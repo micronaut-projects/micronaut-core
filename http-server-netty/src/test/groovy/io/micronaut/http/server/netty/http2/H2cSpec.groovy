@@ -67,9 +67,10 @@ class H2cSpec extends Specification {
 
     private CompletableFuture requestUpgrade(DefaultFullHttpRequest initialRequest) {
         def responseFuture = new CompletableFuture()
+        def group = new NioEventLoopGroup()
         def bootstrap = new Bootstrap()
                 .remoteAddress(embeddedServer.host, embeddedServer.port)
-                .group(new NioEventLoopGroup())
+                .group(group)
                 .channel(NioSocketChannel.class)
                 .handler(new ChannelInitializer<SocketChannel>() {
                     @Override
@@ -119,6 +120,10 @@ class H2cSpec extends Specification {
 
         channel.writeAndFlush(initialRequest)
         channel.read()
+        responseFuture.whenComplete { response, error ->
+            channel.close()
+            group.shutdownGracefully()
+        }
 
         return responseFuture
     }
