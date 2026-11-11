@@ -1,0 +1,326 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.context.typescript;
+
+import io.micronaut.core.annotation.Experimental;
+import org.graalvm.polyglot.Source;
+import org.graalvm.polyglot.io.FileSystem;
+import org.jspecify.annotations.Nullable;
+
+import java.io.IOException;
+import java.net.URI;
+import java.nio.ByteBuffer;
+import java.nio.channels.ClosedChannelException;
+import java.nio.channels.NonWritableChannelException;
+import java.nio.channels.SeekableByteChannel;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AccessMode;
+import java.nio.file.DirectoryStream;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.NotDirectoryException;
+import java.nio.file.OpenOption;
+import java.nio.file.Path;
+import java.nio.file.attribute.FileAttribute;
+import java.nio.file.attribute.FileTime;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * The only file system a JavaScript context sees: the modules the TypeScript compiler emitted, and a module for
+ * every {@code java:} specifier an application imports.
+ *
+ * <p>The compiler leaves an import such as {@code import { Singleton } from "java:jakarta.inject"} in the emitted
+ * JavaScript. At run time that specifier resolves to a module generated here. An annotation is exported as a
+ * decorator that does nothing, because the build already read it from the source; any other Java type is exported as
+ * the host class.</p>
+ */
+@Experimental
+public final class JsModuleFileSystem implements FileSystem {
+
+    private static final String JAVA_SCHEME = "java:";
+    private static final Path ROOT = Path.of("/");
+    private static final Path JAVA_ROOT = Path.of("/micronaut-java");
+    private static final String JAVA_MODULE_SUFFIX = ".mjs";
+    private static final String MODULE_MIME_TYPE = "application/javascript+module";
+
+    private final Map<String, byte[]> modules = new ConcurrentHashMap<>();
+    private final Map<String, JavaModule> javaModules = new ConcurrentHashMap<>();
+    private final Map<String, Source> imports = new ConcurrentHashMap<>();
+
+    /**
+     * Adds a module the compiler emitted.
+     *
+     * @param path The absolute path the module is imported by, for example {@code /app/books.js}
+     * @param source The JavaScript
+     * @return This file system
+     */
+    public JsModuleFileSystem module(String path, String source) {
+        modules.put(key(Path.of(path)), source.getBytes(StandardCharsets.UTF_8));
+        return this;
+    }
+
+    /**
+     * Describes what the module of a {@code java:} specifier exports.
+     *
+     * @param name The name after the scheme, a Java package such as {@code jakarta.inject}
+     * @return The module, to add exports to
+     */
+    public JavaModule javaModule(String name) {
+        return javaModules.computeIfAbsent(name, JavaModule::new);
+    }
+
+    /**
+     * @param path The absolute path of a module
+     * @return A source that evaluates to the namespace of that module. One source serves every context, so the
+     *     contexts of an engine share the code compiled for it.
+     */
+    Source importSource(String path) {
+        return imports.computeIfAbsent(path, p -> Source.newBuilder("js", "export * from " + quote(p) + ";", "import " + p)
+            .mimeType(MODULE_MIME_TYPE)
+            .buildLiteral());
+    }
+
+    @Override
+    public Path parsePath(URI uri) {
+        if ("java".equals(uri.getScheme())) {
+            return javaModulePath(uri.getSchemeSpecificPart());
+        }
+        if ("file".equals(uri.getScheme())) {
+            return Path.of(uri.getPath());
+        }
+        throw new UnsupportedOperationException("Cannot import from " + uri);
+    }
+
+    @Override
+    public Path parsePath(String path) {
+        // The module loader resolves a specifier it does not take for a URI against the importing module
+        int scheme = path.lastIndexOf(JAVA_SCHEME);
+        if (scheme >= 0) {
+            return javaModulePath(path.substring(scheme + JAVA_SCHEME.length()));
+        }
+        return Path.of(path);
+    }
+
+    @Override
+    public void checkAccess(Path path, Set<? extends AccessMode> modes, LinkOption... linkOptions) throws IOException {
+        if (modes.contains(AccessMode.WRITE)) {
+            throw new IOException("The module file system is read-only: " + path);
+        }
+        content(path);
+    }
+
+    @Override
+    public void createDirectory(Path dir, FileAttribute<?>... attrs) throws IOException {
+        throw new IOException("The module file system is read-only: " + dir);
+    }
+
+    @Override
+    public void delete(Path path) throws IOException {
+        throw new IOException("The module file system is read-only: " + path);
+    }
+
+    @Override
+    public SeekableByteChannel newByteChannel(Path path, Set<? extends OpenOption> options, FileAttribute<?>... attrs) throws IOException {
+        return new ReadOnlyChannel(content(path));
+    }
+
+    @Override
+    public DirectoryStream<Path> newDirectoryStream(Path dir, DirectoryStream.Filter<? super Path> filter) throws IOException {
+        throw new NotDirectoryException(dir.toString());
+    }
+
+    @Override
+    public Path toAbsolutePath(Path path) {
+        return path.isAbsolute() ? path : ROOT.resolve(path);
+    }
+
+    @Override
+    public Path toRealPath(Path path, LinkOption... linkOptions) {
+        return toAbsolutePath(path).normalize();
+    }
+
+    @Override
+    public Map<String, Object> readAttributes(Path path, String attributes, LinkOption... options) throws IOException {
+        byte[] content = content(path);
+        FileTime epoch = FileTime.fromMillis(0);
+        Map<String, Object> result = new HashMap<>();
+        result.put("lastModifiedTime", epoch);
+        result.put("lastAccessTime", epoch);
+        result.put("creationTime", epoch);
+        result.put("isRegularFile", true);
+        result.put("isDirectory", false);
+        result.put("isSymbolicLink", false);
+        result.put("isOther", false);
+        result.put("size", (long) content.length);
+        return result;
+    }
+
+    private byte[] content(Path path) throws NoSuchFileException {
+        Path real = toRealPath(path);
+        byte @Nullable [] content;
+        if (real.startsWith(JAVA_ROOT)) {
+            String file = real.getFileName().toString();
+            JavaModule module = javaModules.get(file.substring(0, file.length() - JAVA_MODULE_SUFFIX.length()));
+            content = module == null ? null : module.source().getBytes(StandardCharsets.UTF_8);
+        } else {
+            content = modules.get(key(real));
+        }
+        if (content == null) {
+            throw new NoSuchFileException(path.toString());
+        }
+        return content;
+    }
+
+    private static Path javaModulePath(String name) {
+        return JAVA_ROOT.resolve(name + JAVA_MODULE_SUFFIX);
+    }
+
+    private static String key(Path path) {
+        return (path.isAbsolute() ? path : ROOT.resolve(path)).normalize().toString();
+    }
+
+    private static String quote(String value) {
+        return '"' + value.replace("\\", "\\\\").replace("\"", "\\\"") + '"';
+    }
+
+    /**
+     * What the module of one {@code java:} specifier exports. The build knows the names an application imports and
+     * what each of them is; at run time nothing is discovered.
+     */
+    public static final class JavaModule {
+        private final String name;
+        private final Map<String, String> exports = new LinkedHashMap<>();
+
+        private JavaModule(String name) {
+            this.name = name;
+        }
+
+        /**
+         * Exports an annotation that is applied without arguments, as in {@code @Singleton}.
+         *
+         * @param annotation The simple name of the annotation
+         * @return This module
+         */
+        public JavaModule decorator(String annotation) {
+            return export(annotation, "decorator");
+        }
+
+        /**
+         * Exports an annotation that is applied with arguments, as in {@code @Controller("/books")}.
+         *
+         * @param annotation The simple name of the annotation
+         * @return This module
+         */
+        public JavaModule decoratorFactory(String annotation) {
+            return export(annotation, "factory");
+        }
+
+        /**
+         * Exports a Java class, so that the application can call its static members and construct it.
+         *
+         * @param simpleName The simple name of a class in the package this module is named after
+         * @return This module
+         */
+        public JavaModule type(String simpleName) {
+            return export(simpleName, "Java.type(" + quote(name + "." + simpleName) + ")");
+        }
+
+        private synchronized JavaModule export(String exported, String expression) {
+            exports.put(exported, expression);
+            return this;
+        }
+
+        private synchronized String source() {
+            StringBuilder source = new StringBuilder();
+            // A decorator of the legacy dialect returns nothing to leave its target as it is
+            source.append("const decorator = () => undefined;\n");
+            source.append("const factory = () => decorator;\n");
+            exports.forEach((exported, expression) -> source.append("export const ").append(exported).append(" = ").append(expression).append(";\n"));
+            return source.toString();
+        }
+    }
+
+    private static final class ReadOnlyChannel implements SeekableByteChannel {
+        private final byte[] content;
+        private int position;
+        private boolean open = true;
+
+        ReadOnlyChannel(byte[] content) {
+            this.content = content;
+        }
+
+        @Override
+        public int read(ByteBuffer dst) throws IOException {
+            ensureOpen();
+            if (position >= content.length) {
+                return -1;
+            }
+            int length = Math.min(dst.remaining(), content.length - position);
+            dst.put(content, position, length);
+            position += length;
+            return length;
+        }
+
+        @Override
+        public int write(ByteBuffer src) {
+            throw new NonWritableChannelException();
+        }
+
+        @Override
+        public long position() throws IOException {
+            ensureOpen();
+            return position;
+        }
+
+        @Override
+        public SeekableByteChannel position(long newPosition) throws IOException {
+            ensureOpen();
+            position = (int) Math.max(0, Math.min(newPosition, content.length));
+            return this;
+        }
+
+        @Override
+        public long size() throws IOException {
+            ensureOpen();
+            return content.length;
+        }
+
+        @Override
+        public SeekableByteChannel truncate(long size) {
+            throw new NonWritableChannelException();
+        }
+
+        @Override
+        public boolean isOpen() {
+            return open;
+        }
+
+        @Override
+        public void close() {
+            open = false;
+        }
+
+        private void ensureOpen() throws ClosedChannelException {
+            if (!open) {
+                throw new ClosedChannelException();
+            }
+        }
+    }
+}

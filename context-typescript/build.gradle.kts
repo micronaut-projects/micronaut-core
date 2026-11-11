@@ -1,0 +1,51 @@
+plugins {
+    id("io.micronaut.build.internal.convention-library")
+}
+
+micronautBuild {
+    binaryCompatibility {
+        enabledAfter("5.4.0")
+    }
+}
+
+val graalVersion = libs.versions.managed.graal.get()
+
+dependencies {
+    api(projects.micronautCore)
+    api("org.graalvm.polyglot:polyglot:$graalVersion")
+    // GraalJS: the language, and the Truffle runtime it runs on
+    runtimeOnly("org.graalvm.polyglot:js:$graalVersion") {
+        artifact {
+            type = "pom"
+        }
+    }
+
+    testAnnotationProcessor(projects.micronautInjectJava)
+    testImplementation(libs.junit.jupiter)
+    testRuntimeOnly(libs.junit.platform.launcher)
+    // an EventLoop is the ScheduledExecutorService a JavaScript event loop runs on
+    testImplementation(libs.managed.netty.handler)
+    // the HTTP comparison serves the same route from Java and from TypeScript
+    testImplementation(projects.micronautHttpServerNetty)
+    testImplementation(projects.micronautJacksonDatabind)
+    // the declarations of the Java API are checked against what GraalJS does with the same API
+    testImplementation(projects.micronautInjectTypescript)
+}
+
+tasks.withType<Test>().configureEach {
+    useJUnitPlatform()
+    // -Pmicronaut.typescript.interpreter runs the tests the way a JDK without the Graal compiler runs JavaScript
+    // -Pmicronaut.typescript.http-benchmark runs the comparison that needs wrk on the PATH
+    if (providers.gradleProperty("micronaut.typescript.http-benchmark").isPresent) {
+        systemProperty("micronaut.typescript.http-benchmark", "true")
+    }
+    if (providers.gradleProperty("micronaut.typescript.interpreter").isPresent) {
+        jvmArgs(
+            "-Dtruffle.TruffleRuntime=com.oracle.truffle.api.impl.DefaultTruffleRuntime",
+            "-Dpolyglot.engine.WarnInterpreterOnly=false"
+        )
+    }
+    testLogging {
+        showStandardStreams = true
+    }
+}
