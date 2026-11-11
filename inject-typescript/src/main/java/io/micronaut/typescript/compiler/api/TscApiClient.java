@@ -1,0 +1,339 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.typescript.compiler.api;
+
+import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.type.Argument;
+import io.micronaut.inject.utils.JsonWriter;
+import io.micronaut.json.JsonMapper;
+import io.micronaut.json.tree.JsonNode;
+import org.jspecify.annotations.Nullable;
+
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.EOFException;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * A client of the TypeScript compiler's API server, the mode {@code tsc --api} starts.
+ *
+ * <p>The client and the server exchange MessagePack tuples of {@code [type, method, payload]} over the standard
+ * streams of the compiler process. There are no request identifiers: the exchange is strictly sequential, so a
+ * client is used by one thread at a time. A payload is JSON, except for a source file, which arrives in the binary
+ * form {@link TscSourceFile} reads.</p>
+ *
+ * <p>The compiler documents this protocol as an implementation detail of the release, so a client is only expected
+ * to work with the compiler version it was written against, {@link #COMPILER_VERSION}.</p>
+ */
+@Experimental
+public final class TscApiClient implements AutoCloseable {
+
+    /**
+     * The compiler release this client speaks the protocol of.
+     */
+    public static final String COMPILER_VERSION = "7.1.0-beta";
+
+    private static final int TUPLE_OF_THREE = 0x93;
+    private static final int UINT8 = 0xCC;
+    private static final int BIN8 = 0xC4;
+    private static final int BIN16 = 0xC5;
+    private static final int BIN32 = 0xC6;
+
+    private static final int TYPE_REQUEST = 1;
+    private static final int TYPE_CALL_ERROR = 3;
+    private static final int TYPE_RESPONSE = 4;
+    private static final int TYPE_ERROR = 5;
+    private static final int TYPE_CALL = 6;
+
+    private static final int MAX_STDERR = 16 * 1024;
+
+    private final Process process;
+    private final InputStream in;
+    private final OutputStream out;
+    private final StringBuilder stderr = new StringBuilder();
+
+    private long requestCount;
+    private long requestNanos;
+
+    private TscApiClient(Process process) {
+        this.process = process;
+        this.in = new BufferedInputStream(process.getInputStream(), 1 << 16);
+        this.out = new BufferedOutputStream(process.getOutputStream(), 1 << 16);
+        Thread drain = new Thread(this::drainStderr, "tsc-api-stderr");
+        drain.setDaemon(true);
+        drain.start();
+    }
+
+    /**
+     * Starts the compiler's API server.
+     *
+     * @param executable The {@code tsc} executable
+     * @param workingDirectory The directory relative paths resolve against
+     * @return The client, initialized
+     */
+    public static TscApiClient start(Path executable, Path workingDirectory) {
+        ProcessBuilder builder = new ProcessBuilder(
+            executable.toString(), "--api", "--cwd", workingDirectory.toString()
+        );
+        builder.directory(workingDirectory.toFile());
+        Process process;
+        try {
+            process = builder.start();
+        } catch (IOException e) {
+            throw new TscApiException(null, "Cannot start the TypeScript compiler at " + executable + ": " + e.getMessage(), e);
+        }
+        TscApiClient client = new TscApiClient(process);
+        try {
+            client.request("initialize", null);
+        } catch (RuntimeException e) {
+            client.close();
+            throw e;
+        }
+        return client;
+    }
+
+    /**
+     * Sends a request whose response is JSON.
+     *
+     * @param method The API method
+     * @param params The parameters, a structure of maps, lists, strings, numbers and booleans
+     * @return The response
+     */
+    public JsonNode request(String method, @Nullable Object params) {
+        byte[] payload = requestBinary(method, params);
+        try {
+            JsonNode node = Mapper.INSTANCE.readValue(payload, Argument.of(JsonNode.class));
+            return node != null ? node : JsonNode.nullNode();
+        } catch (IOException e) {
+            throw new TscApiException(method, "The response is not JSON: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Sends a request and returns the response payload as the server wrote it.
+     *
+     * @param method The API method
+     * @param params The parameters
+     * @return The response payload
+     */
+    public byte[] requestBinary(String method, @Nullable Object params) {
+        long start = System.nanoTime();
+        try {
+            writeTuple(TYPE_REQUEST, method, new JsonWriter().value(params).toString().getBytes(StandardCharsets.UTF_8));
+            while (true) {
+                int type = readTupleStart();
+                String responseMethod = new String(readBin(), StandardCharsets.UTF_8);
+                byte[] payload = readBin();
+                switch (type) {
+                    case TYPE_RESPONSE -> {
+                        return payload;
+                    }
+                    case TYPE_ERROR -> throw new TscApiException(method, new String(payload, StandardCharsets.UTF_8), null);
+                    // The server only calls back for the file system operations a client asked to serve
+                    case TYPE_CALL -> writeTuple(TYPE_CALL_ERROR, responseMethod, "The client serves no callbacks".getBytes(StandardCharsets.UTF_8));
+                    default -> throw new TscApiException(method, "Unexpected message type " + type, null);
+                }
+            }
+        } catch (IOException e) {
+            throw new TscApiException(method, "The connection to the TypeScript compiler failed: " + e.getMessage() + stderrSuffix(), e);
+        } finally {
+            requestCount++;
+            requestNanos += System.nanoTime() - start;
+        }
+    }
+
+    /**
+     * Sends several requests in one round trip.
+     *
+     * @param requests The requests
+     * @return The result of each request, in order
+     */
+    public List<JsonNode> batch(List<Request> requests) {
+        if (requests.isEmpty()) {
+            return List.of();
+        }
+        List<Map<String, Object>> encoded = new ArrayList<>(requests.size());
+        for (Request request : requests) {
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("method", request.method());
+            entry.put("params", request.params());
+            encoded.add(entry);
+        }
+        List<JsonNode> results = new ArrayList<>(requests.size());
+        String continuationToken = null;
+        do {
+            Map<String, Object> params = new LinkedHashMap<>();
+            params.put("requests", encoded);
+            if (continuationToken != null) {
+                params.put("continuationToken", continuationToken);
+            }
+            JsonNode response = request("batchRequests", params);
+            JsonNode responses = response.get("responses");
+            if (responses == null || !responses.isArray()) {
+                throw new TscApiException("batchRequests", "No responses", null);
+            }
+            for (JsonNode single : responses.values()) {
+                JsonNode error = single.get("error");
+                if (error != null && !error.isNull()) {
+                    JsonNode failed = single.get("method");
+                    throw new TscApiException(failed != null ? failed.coerceStringValue() : "batchRequests", error.coerceStringValue(), null);
+                }
+                JsonNode result = single.get("result");
+                results.add(result != null ? result : JsonNode.nullNode());
+            }
+            JsonNode token = response.get("continuationToken");
+            continuationToken = token != null && token.isString() ? token.getStringValue() : null;
+        } while (continuationToken != null && !continuationToken.isEmpty());
+        return results;
+    }
+
+    /**
+     * @return The number of round trips made so far
+     */
+    public long getRequestCount() {
+        return requestCount;
+    }
+
+    /**
+     * @return The time spent waiting for the compiler so far, in nanoseconds
+     */
+    public long getRequestNanos() {
+        return requestNanos;
+    }
+
+    @Override
+    public void close() {
+        try {
+            out.close();
+        } catch (IOException ignored) {
+            // the process is going away anyway
+        }
+        try {
+            if (!process.waitFor(2, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+            }
+        } catch (InterruptedException e) {
+            process.destroyForcibly();
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private void writeTuple(int type, String method, byte[] payload) throws IOException {
+        out.write(TUPLE_OF_THREE);
+        out.write(type);
+        writeBin(method.getBytes(StandardCharsets.UTF_8));
+        writeBin(payload);
+        out.flush();
+    }
+
+    private void writeBin(byte[] data) throws IOException {
+        int length = data.length;
+        if (length < 1 << 8) {
+            out.write(BIN8);
+            out.write(length);
+        } else if (length < 1 << 16) {
+            out.write(BIN16);
+            out.write(length >>> 8);
+            out.write(length);
+        } else {
+            out.write(BIN32);
+            out.write(length >>> 24);
+            out.write(length >>> 16);
+            out.write(length >>> 8);
+            out.write(length);
+        }
+        out.write(data);
+    }
+
+    private int readTupleStart() throws IOException {
+        int marker = readByte();
+        if (marker != TUPLE_OF_THREE) {
+            throw new IOException(String.format("Expected a tuple of three (0x93), received 0x%02x", marker));
+        }
+        int type = readByte();
+        return type == UINT8 ? readByte() : type;
+    }
+
+    private byte[] readBin() throws IOException {
+        int marker = readByte();
+        int length = switch (marker) {
+            case BIN8 -> readByte();
+            case BIN16 -> readByte() << 8 | readByte();
+            case BIN32 -> readByte() << 24 | readByte() << 16 | readByte() << 8 | readByte();
+            default -> throw new IOException(String.format("Expected binary data, received 0x%02x", marker));
+        };
+        byte[] data = in.readNBytes(length);
+        if (data.length != length) {
+            throw new EOFException("The compiler closed the stream in the middle of a message");
+        }
+        return data;
+    }
+
+    private int readByte() throws IOException {
+        int b = in.read();
+        if (b < 0) {
+            throw new EOFException("The compiler closed the stream");
+        }
+        return b;
+    }
+
+    private void drainStderr() {
+        try (InputStream err = process.getErrorStream()) {
+            byte[] buffer = new byte[1024];
+            int read;
+            while ((read = err.read(buffer)) > 0) {
+                synchronized (stderr) {
+                    if (stderr.length() < MAX_STDERR) {
+                        stderr.append(new String(buffer, 0, read, StandardCharsets.UTF_8));
+                    }
+                }
+            }
+        } catch (IOException ignored) {
+            // the process ended
+        }
+    }
+
+    private String stderrSuffix() {
+        synchronized (stderr) {
+            return stderr.isEmpty() ? "" : "\n" + stderr;
+        }
+    }
+
+    /**
+     * The mapper is looked up on first use, so a missing implementation fails the request that needed it.
+     */
+    private static final class Mapper {
+        static final JsonMapper INSTANCE = JsonMapper.createDefault();
+    }
+
+    /**
+     * One request of a {@link #batch(List) batch}.
+     *
+     * @param method The API method
+     * @param params The parameters
+     */
+    public record Request(String method, @Nullable Object params) {
+    }
+}
