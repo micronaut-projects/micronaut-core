@@ -124,6 +124,31 @@ class JsRuntimeSpikeTest {
     }
 
     @Test
+    void runsAnAnnotationDeclaredInTypeScript() throws Exception {
+        // what the compiler emits for an annotation declared by a call and one declared by a class, applied as they
+        // are and called with members
+        JsModuleFileSystem modules = new JsModuleFileSystem().module("/app/cars.js", """
+            import { Qualifier } from "java:jakarta.inject";
+            import { annotation } from "micronaut";
+            const Fast = annotation(Qualifier);
+            let CylindersMembers = class CylindersMembers {
+                description;
+            };
+            Qualifier(CylindersMembers.prototype, "description", void 0);
+            CylindersMembers = Qualifier(CylindersMembers) || CylindersMembers;
+            const Cylinders = annotation(CylindersMembers);
+            class Engine {
+            }
+            export const applied = [Fast(Engine), Fast()(Engine), Cylinders({ value: 8 })(Engine), Fast(Engine.prototype, "start", {})]
+                .every(result => result === undefined);
+            """);
+        modules.javaModule("jakarta.inject").annotation("Qualifier");
+        JsEventLoop loop = JsEventLoop.create(engine, group.next(), modules);
+        assertTrue(loop.submit(() -> loop.importModule("/app/cars.js").getMember("applied").asBoolean()).get(10, TimeUnit.SECONDS));
+        loop.close();
+    }
+
+    @Test
     void ordersMicrotasksImmediatesAndTimers() throws Exception {
         JsEventLoop loop = JsEventLoop.create(engine, group.next(), modules());
         loop.submit(() -> loop.context().eval("js", """

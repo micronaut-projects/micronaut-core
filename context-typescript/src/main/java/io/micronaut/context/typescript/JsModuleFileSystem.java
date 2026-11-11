@@ -49,7 +49,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>The compiler leaves an import such as {@code import { Singleton } from "java:jakarta.inject"} in the emitted
  * JavaScript. At run time that specifier resolves to a module generated here. An annotation is exported as a
  * decorator that does nothing, because the build already read it from the source, and that can be applied as it is
- * or called with its members; any other Java type is exported as the host class.</p>
+ * or called with its members; any other Java type is exported as the host class. The module {@code micronaut}
+ * exports {@code annotation}, with which an application declares annotations of its own; those do nothing either.</p>
  */
 @Experimental
 public final class JsModuleFileSystem implements FileSystem {
@@ -59,6 +60,16 @@ public final class JsModuleFileSystem implements FileSystem {
     private static final Path JAVA_ROOT = Path.of("/micronaut-java");
     private static final String JAVA_MODULE_SUFFIX = ".mjs";
     private static final String MODULE_MIME_TYPE = "application/javascript+module";
+    // The module an application imports `annotation` from, to declare annotations of its own
+    private static final String HELPER_MODULE = "micronaut";
+    private static final Path HELPER_MODULE_PATH = JAVA_ROOT.resolve("micronaut-helpers" + JAVA_MODULE_SUFFIX);
+    // A declared annotation does nothing when it runs, as an annotation of the Java API: the build read both from the
+    // source. Applied, it receives a class, or a target and a key; called, it receives its members or nothing.
+    private static final String HELPER_MODULE_SOURCE = """
+        const decorator = () => undefined;
+        const declared = (...args) => args.length >= 2 || typeof args[0] === "function" ? undefined : decorator;
+        export const annotation = () => declared;
+        """;
 
     private final Map<String, byte[]> modules = new ConcurrentHashMap<>();
     private final Map<String, JavaModule> javaModules = new ConcurrentHashMap<>();
@@ -114,6 +125,9 @@ public final class JsModuleFileSystem implements FileSystem {
         int scheme = path.lastIndexOf(JAVA_SCHEME);
         if (scheme >= 0) {
             return javaModulePath(path.substring(scheme + JAVA_SCHEME.length()));
+        }
+        if (path.equals(HELPER_MODULE) || path.endsWith("/" + HELPER_MODULE)) {
+            return HELPER_MODULE_PATH;
         }
         return Path.of(path);
     }
@@ -175,7 +189,9 @@ public final class JsModuleFileSystem implements FileSystem {
     private byte[] content(Path path) throws NoSuchFileException {
         Path real = toRealPath(path);
         byte @Nullable [] content;
-        if (real.startsWith(JAVA_ROOT)) {
+        if (real.equals(HELPER_MODULE_PATH)) {
+            content = HELPER_MODULE_SOURCE.getBytes(StandardCharsets.UTF_8);
+        } else if (real.startsWith(JAVA_ROOT)) {
             String file = real.getFileName().toString();
             JavaModule module = javaModules.get(file.substring(0, file.length() - JAVA_MODULE_SUFFIX.length()));
             content = module == null ? null : module.source().getBytes(StandardCharsets.UTF_8);
