@@ -48,8 +48,8 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * <p>The compiler leaves an import such as {@code import { Singleton } from "java:jakarta.inject"} in the emitted
  * JavaScript. At run time that specifier resolves to a module generated here. An annotation is exported as a
- * decorator that does nothing, because the build already read it from the source; any other Java type is exported as
- * the host class.</p>
+ * decorator that does nothing, because the build already read it from the source, and that can be applied as it is
+ * or called with its members; any other Java type is exported as the host class.</p>
  */
 @Experimental
 public final class JsModuleFileSystem implements FileSystem {
@@ -213,22 +213,24 @@ public final class JsModuleFileSystem implements FileSystem {
         }
 
         /**
-         * Exports an annotation that is applied without arguments, as in {@code @Singleton}.
+         * Exports an annotation that is applied as it is, as in {@code @Singleton}, or called with its members, as
+         * in {@code @Controller("/books")}.
          *
          * @param annotation The simple name of the annotation
          * @return This module
          */
-        public JavaModule decorator(String annotation) {
-            return export(annotation, "decorator");
+        public JavaModule annotation(String annotation) {
+            return export(annotation, "annotation");
         }
 
         /**
-         * Exports an annotation that is applied with arguments, as in {@code @Controller("/books")}.
+         * Exports an annotation whose value is a class. It is always called, because a class given as the value
+         * cannot be told from the class the annotation is applied to.
          *
          * @param annotation The simple name of the annotation
          * @return This module
          */
-        public JavaModule decoratorFactory(String annotation) {
+        public JavaModule annotationFactory(String annotation) {
             return export(annotation, "factory");
         }
 
@@ -252,6 +254,8 @@ public final class JsModuleFileSystem implements FileSystem {
             // A decorator of the legacy dialect returns nothing to leave its target as it is
             source.append("const decorator = () => undefined;\n");
             source.append("const factory = () => decorator;\n");
+            // Applied, it receives a class, or a target and a key; called, it receives a value or nothing
+            source.append("const annotation = (...args) => args.length >= 2 || typeof args[0] === \"function\" ? undefined : decorator;\n");
             exports.forEach((exported, expression) -> source.append("export const ").append(exported).append(" = ").append(expression).append(";\n"));
             return source.toString();
         }

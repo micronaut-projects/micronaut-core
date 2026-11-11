@@ -315,8 +315,9 @@ class JsRuntimeSpikeTest {
     /** What the build would put in the application: the emitted modules and a manifest of its Java imports. */
     static JsModuleFileSystem modules() {
         JsModuleFileSystem modules = new JsModuleFileSystem().module(MODULE, resource("books/books.js"));
-        modules.javaModule("jakarta.inject").decorator("Singleton").decoratorFactory("Named");
-        modules.javaModule("io.micronaut.http.annotation").decoratorFactory("Controller").decoratorFactory("Get").decorator("PathVariable");
+        // the module applies Singleton and PathVariable as they are and calls Named, Controller and Get
+        modules.javaModule("jakarta.inject").annotation("Singleton").annotation("Named");
+        modules.javaModule("io.micronaut.http.annotation").annotation("Controller").annotation("Get").annotation("PathVariable");
         modules.javaModule("java.time").type("Duration");
         return modules;
     }

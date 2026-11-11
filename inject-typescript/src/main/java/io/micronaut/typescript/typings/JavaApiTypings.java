@@ -59,8 +59,8 @@ import java.util.stream.Stream;
  * constants and a record has accessor methods. The types of the JDK that an application meets at the boundary, such
  * as lists, maps and futures, are declared by a small hand-written module, {@value #HELPER_MODULE}.</p>
  *
- * <p>An annotation is declared as a function that returns a decorator, and is always called:
- * {@code @Singleton()}, {@code @Controller("/books")}.</p>
+ * <p>An annotation is declared in two forms, as it is for Python: called with its members,
+ * {@code @Controller("/books")}, and, where no member is required, applied as it is, {@code @Singleton}.</p>
  */
 @Experimental
 public final class JavaApiTypings {
@@ -391,7 +391,26 @@ public final class JavaApiTypings {
                 }
                 members++;
             }
-            String decorator = decoratorType(model);
+            Set<String> targets = targets(model);
+            String decorator = decoratorType(targets);
+            boolean bare = properties.stream().allMatch(property -> property.substring(0, property.indexOf(':')).endsWith("?"));
+            if (bare) {
+                // Applied as it is. A class cannot be told from a class given as the value, so an annotation whose
+                // value is a class has to be called to be applied to one.
+                String name = "export function " + simpleName;
+                if (targets.contains("TYPE") && (value == null || !value.contains("JavaClass"))) {
+                    body.append(indent).append(name).append("<T extends ").append(helper("JavaDecoratorTarget")).append(">(target: T): void;\n");
+                }
+                if (targets.contains("METHOD")) {
+                    body.append(indent).append(name).append("(target: object, propertyKey: string | symbol, descriptor: ").append(helper("JavaPropertyDescriptor")).append("): void;\n");
+                }
+                if (targets.contains("FIELD")) {
+                    body.append(indent).append(name).append("(target: object, propertyKey: string | symbol): void;\n");
+                }
+                if (targets.contains("PARAMETER")) {
+                    body.append(indent).append(name).append("(target: object, propertyKey: string | symbol | undefined, parameterIndex: number): void;\n");
+                }
+            }
             if (value != null) {
                 body.append(indent).append("export function ").append(simpleName).append("(value: ").append(value).append("): ").append(decorator).append(";\n");
             }
@@ -400,7 +419,21 @@ public final class JavaApiTypings {
             body.append(indent).append("export function ").append(simpleName).append("(").append(argument).append("): ").append(decorator).append(";\n");
         }
 
-        private String decoratorType(ClassModel model) {
+        private String decoratorType(Set<String> targets) {
+            List<String> types = new ArrayList<>();
+            for (String target : targets) {
+                types.add(helper(switch (target) {
+                    case "TYPE" -> "JavaClassDecorator";
+                    case "METHOD" -> "JavaMethodDecorator";
+                    case "FIELD" -> "JavaPropertyDecorator";
+                    default -> "JavaParameterDecorator";
+                }));
+            }
+            return String.join(" & ", types);
+        }
+
+        /** What the annotation may be applied to, of the places a decorator can sit on. */
+        private Set<String> targets(ClassModel model) {
             Set<String> targets = new LinkedHashSet<>();
             for (Annotation annotation : model.findAttribute(Attributes.runtimeVisibleAnnotations()).map(a -> a.annotations()).orElse(List.of())) {
                 if (annotation.className().stringValue().equals(TARGET)) {
@@ -408,14 +441,10 @@ public final class JavaApiTypings {
                         if (element.value() instanceof AnnotationValue.OfArray array) {
                             for (AnnotationValue target : array.values()) {
                                 if (target instanceof AnnotationValue.OfEnum constant) {
-                                    switch (constant.constantName().stringValue()) {
-                                        case "TYPE" -> targets.add(helper("JavaClassDecorator"));
-                                        case "METHOD" -> targets.add(helper("JavaMethodDecorator"));
-                                        case "FIELD" -> targets.add(helper("JavaPropertyDecorator"));
-                                        case "PARAMETER" -> targets.add(helper("JavaParameterDecorator"));
-                                        default -> {
-                                            // a constructor, another annotation, a type use: nothing a decorator can sit on
-                                        }
+                                    String elementType = constant.constantName().stringValue();
+                                    // not a constructor, another annotation or a type use: no decorator can sit there
+                                    if (Set.of("TYPE", "METHOD", "FIELD", "PARAMETER").contains(elementType)) {
+                                        targets.add(elementType);
                                     }
                                 }
                             }
@@ -424,9 +453,9 @@ public final class JavaApiTypings {
                 }
             }
             if (targets.isEmpty()) {
-                targets.addAll(List.of(helper("JavaClassDecorator"), helper("JavaMethodDecorator"), helper("JavaPropertyDecorator"), helper("JavaParameterDecorator")));
+                targets.addAll(List.of("TYPE", "METHOD", "FIELD", "PARAMETER"));
             }
-            return String.join(" & ", targets);
+            return targets;
         }
 
         private String annotationMemberType(Signature type) {

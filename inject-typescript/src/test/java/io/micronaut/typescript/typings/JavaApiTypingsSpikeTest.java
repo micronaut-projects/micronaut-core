@@ -66,7 +66,7 @@ public class JavaApiTypingsSpikeTest {
     /** An application written against the generated declarations. */
     public static final String BOOKS = """
         import { Singleton, Named } from "java:jakarta.inject";
-        import { Controller, Get, PathVariable } from "java:io.micronaut.http.annotation";
+        import { Controller, Get, Header, PathVariable } from "java:io.micronaut.http.annotation";
         import { HttpRequest, HttpResponse, HttpStatus, MutableHttpResponse } from "java:io.micronaut.http";
         import type { int } from "micronaut";
 
@@ -75,7 +75,7 @@ public class JavaApiTypingsSpikeTest {
             pages: int;
         }
 
-        @Singleton()
+        @Singleton
         export class BookService {
             constructor(@Named("audit") private readonly audit: string[]) {}
 
@@ -90,15 +90,15 @@ public class JavaApiTypingsSpikeTest {
             constructor(private readonly service: BookService) {}
 
             @Get("/{id}")
-            show(@PathVariable() id: int): MutableHttpResponse<Book> {
+            show(@PathVariable id: int): MutableHttpResponse<Book> {
                 const book = this.service.find(id);
                 return book ? HttpResponse.ok(book) : HttpResponse.notFound();
             }
 
             @Get({ value: "/status", produces: ["text/plain"] })
-            status(request: HttpRequest<any>): string {
+            status(@Header("X-Trace") trace: string, request: HttpRequest<any>): string {
                 const status: HttpStatus = HttpStatus.OK;
-                return request.getPath() + " " + status.getCode() + " " + status.name();
+                return trace + request.getPath() + " " + status.getCode() + " " + status.name();
             }
         }
         """;
@@ -140,7 +140,10 @@ public class JavaApiTypingsSpikeTest {
         assertTrue(annotations.contains("export function Controller(value: string): JavaClassDecorator;"), annotations.lines().filter(l -> l.contains("function Controller")).toList().toString());
         assertTrue(annotations.contains("export function PathVariable(members?: {"));
         String inject = result.files().get("java/jakarta.inject.d.ts");
+        // both forms: called, and applied as it is to a class, a method, a field or a parameter
         assertTrue(inject.contains("export function Singleton(): "), inject);
+        assertTrue(inject.contains("export function Singleton<T extends JavaDecoratorTarget>(target: T): void;"), inject);
+        assertTrue(annotations.contains("export function PathVariable(target: object, propertyKey: string | symbol | undefined, parameterIndex: number): void;"));
     }
 
     @Test
@@ -182,7 +185,7 @@ public class JavaApiTypingsSpikeTest {
         Files.writeString(project.resolve("src/mistakes.ts"), MISTAKES);
         List<String[]> mistakes = check(project);
         mistakes.forEach(mistake -> System.out.printf("  caught: line %s %s %s%n", mistake[1], mistake[3], mistake[4]));
-        assertEquals(List.of("4", "6", "7", "8"), mistakes.stream().map(mistake -> mistake[1]).toList());
+        assertEquals(List.of("4", "6", "7", "8"), mistakes.stream().map(mistake -> mistake[1]).distinct().toList());
     }
 
     @Test

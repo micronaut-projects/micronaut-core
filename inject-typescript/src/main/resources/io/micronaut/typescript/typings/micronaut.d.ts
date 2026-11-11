@@ -10,6 +10,9 @@ declare module "micronaut" {
     export type JavaMethodDecorator = MethodDecorator;
     export type JavaPropertyDecorator = PropertyDecorator;
     export type JavaParameterDecorator = ParameterDecorator;
+    /** What a class decorator is applied to. */
+    export type JavaDecoratorTarget = Function;
+    export type JavaPropertyDescriptor = PropertyDescriptor;
 
     /** java.lang.Class */
     export interface JavaClass<T = any> {

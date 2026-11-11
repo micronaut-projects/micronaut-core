@@ -148,13 +148,19 @@ class JavaApiRuntimeProbeTest {
             """));
         // a JavaScript function where Java expects a functional interface
         assertEquals("X", js("Java.type('java.util.Optional').of('x').map(value => value.toUpperCase()).get()"));
-        // but not where an overload takes a Map: the declarations offer headers(Consumer) and the compiler accepts
-        // the call, while GraalJS tries the function as the Map of headers(Map) and fails
+        // but not where another overload takes a Map. For a function the compiler chooses headers(Consumer), the
+        // overload that takes one. GraalJS prefers a Map to a functional interface whatever the order of declaration,
+        // tries the function as the map of headers(Map) and fails. Leaving the conversion to Map out of the host
+        // access does not change the choice, it only changes the failure.
         ExecutionException ambiguous = assertThrows(ExecutionException.class, () -> js("""
             Java.type('io.micronaut.http.HttpResponse').ok('x').headers(headers => { headers.add('X-A', '1'); }).getHeaders().get('X-A')
             """));
         System.out.println("overload chosen at run time differs from the declaration: " + ambiguous.getCause().getMessage());
         assertTrue(ambiguous.getCause().getMessage().contains("Unsupported Map key type"), ambiguous.getCause().getMessage());
+        // What works is to name the overload, which generated code can do and an application cannot be asked to
+        assertEquals("1", js("""
+            Java.type('io.micronaut.http.HttpResponse').ok('x')['headers(java.util.function.Consumer)'](headers => { headers.add('X-A', '1'); }).getHeaders().get('X-A')
+            """));
 
         // JavaList: indexed, sized and iterable
         assertEquals("2 a b ab 2", js("""
