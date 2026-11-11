@@ -157,6 +157,13 @@ class JavaApiRuntimeProbeTest {
             """));
         System.out.println("overload chosen at run time differs from the declaration: " + ambiguous.getCause().getMessage());
         assertTrue(ambiguous.getCause().getMessage().contains("Unsupported Map key type"), ambiguous.getCause().getMessage());
+        // The declarations therefore leave headers(Consumer) out, and the compiler refuses this call.
+        // Where one overload takes a function, it is declared with one, and GraalJS gives the function to it
+        assertEquals("X-A=1", js("""
+            const seen = [];
+            Java.type('io.micronaut.http.HttpResponse').ok('x').header('X-A', '1').getHeaders().forEachValue((name, value) => seen.push(name + '=' + value));
+            seen.join()
+            """));
         // What works is to name the overload, which generated code can do and an application cannot be asked to
         assertEquals("1", js("""
             Java.type('io.micronaut.http.HttpResponse').ok('x')['headers(java.util.function.Consumer)'](headers => { headers.add('X-A', '1'); }).getHeaders().get('X-A')

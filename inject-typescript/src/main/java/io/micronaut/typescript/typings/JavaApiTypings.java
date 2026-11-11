@@ -31,12 +31,16 @@ import java.lang.classfile.FieldModel;
 import java.lang.classfile.MethodModel;
 import java.lang.classfile.MethodSignature;
 import java.lang.classfile.Signature;
+import java.lang.classfile.constantpool.ClassEntry;
+import java.lang.constant.MethodTypeDesc;
 import java.lang.classfile.TypeAnnotation;
 import java.lang.classfile.attribute.MethodParameterInfo;
 import java.lang.reflect.AccessFlag;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -58,6 +62,12 @@ import java.util.stream.Stream;
  * declarations describe what GraalJS hands to JavaScript for a host object, which is why a Java enum is a class with
  * constants and a record has accessor methods. The types of the JDK that an application meets at the boundary, such
  * as lists, maps and futures, are declared by a small hand-written module, {@value #HELPER_MODULE}.</p>
+ *
+ * <p>A parameter that is a functional interface also takes a function, as GraalJS does. Where GraalJS would give the
+ * function to another overload, the declaration does not offer it: for a function, GraalJS prefers an overload that
+ * takes a map, then one that takes {@code java.util.function.Function}, and refuses to choose between any other two
+ * functional interfaces. An overload that is only reachable with a function GraalJS would misdirect is left out, so
+ * that the compiler refuses the call that would fail when it runs.</p>
  *
  * <p>An annotation is declared in two forms, as it is for Python: called with its members,
  * {@code @Controller("/books")}, and, where no member is required, applied as it is, {@code @Singleton}.</p>
@@ -97,6 +107,32 @@ public final class JavaApiTypings {
         Map.entry("org.reactivestreams.Publisher", new HelperType("JavaPublisher", 1))
     );
 
+    private static final String FUNCTIONAL_INTERFACE = "Ljava/lang/FunctionalInterface;";
+    private static final String FUNCTION = "java.util.function.Function";
+    private static final Set<String> MAPS = Set.of(
+        "java.util.Map", "java.util.HashMap", "java.util.LinkedHashMap", "java.util.SortedMap", "java.util.NavigableMap",
+        "java.util.TreeMap", "java.util.concurrent.ConcurrentMap", "java.util.concurrent.ConcurrentHashMap"
+    );
+
+    /**
+     * The functional interfaces of the JDK as functions: the type arguments that are the parameters, then what the
+     * function returns, a type argument or a type.
+     */
+    private static final Map<String, String> JDK_FUNCTIONS = Map.ofEntries(
+        Map.entry(FUNCTION, "0>1"),
+        Map.entry("java.util.function.BiFunction", "0,1>2"),
+        Map.entry("java.util.function.UnaryOperator", "0>0"),
+        Map.entry("java.util.function.BinaryOperator", "0,0>0"),
+        Map.entry("java.util.function.Supplier", ">0"),
+        Map.entry("java.util.concurrent.Callable", ">0"),
+        Map.entry("java.util.function.Consumer", "0>void"),
+        Map.entry("java.util.function.BiConsumer", "0,1>void"),
+        Map.entry("java.util.function.Predicate", "0>boolean"),
+        Map.entry("java.util.function.BiPredicate", "0,1>boolean"),
+        Map.entry("java.lang.Runnable", ">void"),
+        Map.entry("java.util.Comparator", "0,0>int")
+    );
+
     private static final Map<String, String> SIMPLE_TYPES = Map.ofEntries(
         Map.entry("java.lang.String", "string"),
         Map.entry("java.lang.CharSequence", "string"),
@@ -116,6 +152,9 @@ public final class JavaApiTypings {
     private final Predicate<String> packages;
     private final Map<String, ClassModel> classes = new TreeMap<>();
     private final Map<String, Map<String, String>> documentation;
+    private final Map<String, Boolean> functional = new HashMap<>();
+    private final Set<String> leftOut = new TreeSet<>();
+    private final Set<String> narrowed = new TreeSet<>();
     private int members;
 
     private JavaApiTypings(Predicate<String> packages, Map<String, Map<String, String>> documentation) {
@@ -208,7 +247,7 @@ public final class JavaApiTypings {
             }
             files.put("java/" + entry.getKey() + ".d.ts", module.finish());
         }
-        return new Result(files, byPackage.size(), classes.size(), members);
+        return new Result(files, byPackage.size(), classes.size(), members, List.copyOf(leftOut), List.copyOf(narrowed));
     }
 
     private static String packageOf(String name) {
@@ -241,6 +280,66 @@ public final class JavaApiTypings {
             .orElseGet(() -> type.className().replace('/', '.'));
     }
 
+    /** Whether GraalJS turns a JavaScript function into this interface: it has a single abstract method. */
+    private boolean isFunctional(String name) {
+        Boolean known = functional.get(name);
+        if (known == null) {
+            ClassModel model = classes.get(name);
+            known = model != null && model.flags().has(AccessFlag.INTERFACE) && !isAnnotation(model)
+                && (hasAnnotation(model, FUNCTIONAL_INTERFACE) || abstractMethods(model, new TreeSet<>()) == 1);
+            functional.put(name, known);
+        }
+        return known;
+    }
+
+    private int abstractMethods(ClassModel model, Set<String> visited) {
+        int count = 0;
+        for (MethodModel method : model.methods()) {
+            if (method.flags().has(AccessFlag.ABSTRACT) && !method.flags().has(AccessFlag.STATIC)) {
+                count++;
+            }
+        }
+        for (ClassEntry superinterface : model.interfaces()) {
+            String name = superinterface.asInternalName().replace('/', '.');
+            ClassModel next = classes.get(name);
+            if (next == null) {
+                // an interface that is not declared here may add abstract methods: assume it does
+                return 2;
+            }
+            if (visited.add(name)) {
+                count += abstractMethods(next, visited);
+            }
+        }
+        return count;
+    }
+
+    private static @Nullable MethodModel singleAbstractMethod(ClassModel model) {
+        MethodModel found = null;
+        for (MethodModel method : model.methods()) {
+            if (method.flags().has(AccessFlag.ABSTRACT) && !method.flags().has(AccessFlag.STATIC)) {
+                if (found != null) {
+                    return null;
+                }
+                found = method;
+            }
+        }
+        return found;
+    }
+
+    private ParameterKind kind(Signature signature) {
+        if (!(signature instanceof Signature.ClassTypeSig type)) {
+            return ParameterKind.OTHER;
+        }
+        String name = binaryName(type);
+        if (MAPS.contains(name)) {
+            return ParameterKind.MAP;
+        }
+        if (name.equals(FUNCTION)) {
+            return ParameterKind.FUNCTION;
+        }
+        return JDK_FUNCTIONS.containsKey(name) || isFunctional(name) ? ParameterKind.FUNCTIONAL : ParameterKind.OTHER;
+    }
+
     private static String parameterName(String name) {
         return RESERVED.contains(name) ? name + "_" : name;
     }
@@ -252,8 +351,11 @@ public final class JavaApiTypings {
      * @param packageCount The number of ambient modules
      * @param typeCount The number of Java types declared
      * @param memberCount The number of constructors, methods and fields declared
+     * @param overloadsLeftOut The overloads that are not declared, because GraalJS gives a function to another one
+     * @param overloadsNarrowed The overloads that are declared without the function they would otherwise take
      */
-    public record Result(Map<String, String> files, int packageCount, int typeCount, int memberCount) {
+    public record Result(Map<String, String> files, int packageCount, int typeCount, int memberCount,
+                         List<String> overloadsLeftOut, List<String> overloadsNarrowed) {
 
         /**
          * Writes the files, and the helper module beside them.
@@ -284,6 +386,11 @@ public final class JavaApiTypings {
     }
 
     private record HelperType(String name, int typeArguments) {
+    }
+
+    // What GraalJS can turn a JavaScript function into, in the order it prefers them
+    private enum ParameterKind {
+        MAP, FUNCTION, FUNCTIONAL, OTHER
     }
 
     // One overload: what distinguishes it, where it was declared and what it returns.
@@ -322,6 +429,7 @@ public final class JavaApiTypings {
         /** Imported top-level types by qualified name, with the local name of each. */
         private final Map<String, String> imports = new TreeMap<>();
         private final Set<String> localNames = new TreeSet<>();
+        private int functionDepth;
 
         ModuleWriter(String packageName) {
             this.packageName = packageName;
@@ -533,7 +641,10 @@ public final class JavaApiTypings {
                 Set<String> constructors = new LinkedHashSet<>();
                 for (MethodModel method : model.methods()) {
                     if (method.methodName().equalsString("<init>") && method.flags().has(AccessFlag.PUBLIC)) {
-                        constructors.add(parameters(method, signature(method), scope));
+                        String constructor = parameters(method, signature(method), scope, null);
+                        if (constructor != null) {
+                            constructors.add(constructor);
+                        }
                     }
                 }
                 for (String constructor : constructors) {
@@ -609,13 +720,18 @@ public final class JavaApiTypings {
         }
 
         private List<Member> membersOf(ClassModel model, String name, Scope scope) {
-            List<Member> result = new ArrayList<>();
+            List<MethodModel> methods = new ArrayList<>();
             for (MethodModel method : model.methods()) {
                 String methodName = method.methodName().stringValue();
-                if (methodName.startsWith("<") || !method.flags().has(AccessFlag.PUBLIC)
-                    || method.flags().has(AccessFlag.SYNTHETIC) || method.flags().has(AccessFlag.BRIDGE)) {
-                    continue;
+                if (!methodName.startsWith("<") && method.flags().has(AccessFlag.PUBLIC)
+                    && !method.flags().has(AccessFlag.SYNTHETIC) && !method.flags().has(AccessFlag.BRIDGE)) {
+                    methods.add(method);
                 }
+            }
+            Map<MethodModel, boolean[]> refused = functionsRefused(methods);
+            List<Member> result = new ArrayList<>();
+            for (MethodModel method : methods) {
+                String methodName = method.methodName().stringValue();
                 boolean isStatic = method.flags().has(AccessFlag.STATIC);
                 MethodSignature signature = signature(method);
                 Scope methodScope = (isStatic ? Scope.EMPTY : scope).with(signature.typeParameters());
@@ -624,10 +740,111 @@ public final class JavaApiTypings {
                     returns = returns + " | null";
                 }
                 String returnClass = signature.result() instanceof Signature.ClassTypeSig classType ? binaryName(classType) : null;
+                String parameters = parameters(method, signature, methodScope, refused.get(method));
+                String overload = name + "." + methodName + method.methodTypeSymbol().displayDescriptor();
+                if (parameters == null) {
+                    leftOut.add(overload);
+                    continue;
+                }
+                if (refused.containsKey(method)) {
+                    narrowed.add(overload);
+                }
                 result.add(new Member(name, methodName, isStatic, typeParameters(signature.typeParameters(), methodScope),
-                    parameters(method, signature, methodScope), returns, returnClass, documentation(name, methodName)));
+                    parameters, returns, returnClass, documentation(name, methodName)));
             }
             return result;
+        }
+
+        // Finds the parameters that must not be offered a function: those of an overload that differs from another
+        // in that one parameter only, where GraalJS would give the function to the other overload or to neither.
+        private Map<MethodModel, boolean[]> functionsRefused(List<MethodModel> methods) {
+            Map<MethodModel, boolean[]> refused = new IdentityHashMap<>();
+            for (int i = 0; i < methods.size(); i++) {
+                for (int j = i + 1; j < methods.size(); j++) {
+                    MethodModel first = methods.get(i);
+                    MethodModel second = methods.get(j);
+                    MethodTypeDesc firstType = first.methodTypeSymbol();
+                    MethodTypeDesc secondType = second.methodTypeSymbol();
+                    int count = firstType.parameterCount();
+                    if (count == 0 || count != secondType.parameterCount() || !first.methodName().equalsString(second.methodName().stringValue())
+                        || first.flags().has(AccessFlag.STATIC) != second.flags().has(AccessFlag.STATIC)
+                        || signature(first).arguments().size() != count || signature(second).arguments().size() != count) {
+                        continue;
+                    }
+                    int position = -1;
+                    int differences = 0;
+                    for (int parameter = 0; parameter < count; parameter++) {
+                        if (!firstType.parameterType(parameter).equals(secondType.parameterType(parameter))) {
+                            position = parameter;
+                            differences++;
+                        }
+                    }
+                    if (differences != 1) {
+                        // the same parameters, or another parameter that tells the two apart
+                        continue;
+                    }
+                    ParameterKind firstKind = kind(signature(first).arguments().get(position));
+                    ParameterKind secondKind = kind(signature(second).arguments().get(position));
+                    boolean firstTakesFunction = firstKind == ParameterKind.FUNCTION || firstKind == ParameterKind.FUNCTIONAL;
+                    boolean secondTakesFunction = secondKind == ParameterKind.FUNCTION || secondKind == ParameterKind.FUNCTIONAL;
+                    // a map wins a function, java.util.function.Function wins it from another functional interface,
+                    // and two other functional interfaces are an ambiguity GraalJS reports as an error
+                    if (secondTakesFunction && (firstKind == ParameterKind.MAP || firstKind.compareTo(secondKind) <= 0 && firstTakesFunction)) {
+                        refused.computeIfAbsent(second, ignored -> new boolean[count])[position] = true;
+                    }
+                    if (firstTakesFunction && (secondKind == ParameterKind.MAP || secondKind.compareTo(firstKind) <= 0 && secondTakesFunction)) {
+                        refused.computeIfAbsent(first, ignored -> new boolean[count])[position] = true;
+                    }
+                }
+            }
+            return refused;
+        }
+
+        /** The function a functional interface stands for, or null if it cannot be written as one. */
+        private @Nullable String functionType(Signature.ClassTypeSig type, Scope scope) {
+            String name = binaryName(type);
+            List<Signature.TypeArg> arguments = type.typeArgs();
+            String shape = JDK_FUNCTIONS.get(name);
+            if (shape != null) {
+                int arrow = shape.indexOf('>');
+                List<String> parameters = new ArrayList<>();
+                for (int i = 0; i < arrow; i += 2) {
+                    parameters.add("arg" + parameters.size() + ": " + functionTypeArgument(arguments, shape.charAt(i) - '0', scope));
+                }
+                String result = shape.substring(arrow + 1);
+                String returns = switch (result) {
+                    case "void", "boolean" -> result;
+                    case "int" -> helper("int");
+                    default -> functionTypeArgument(arguments, result.charAt(0) - '0', scope);
+                };
+                return "(" + String.join(", ", parameters) + ") => " + returns;
+            }
+            ClassModel model = classes.get(name);
+            MethodModel method = model == null ? null : singleAbstractMethod(model);
+            if (model == null || method == null || functionDepth > 0) {
+                return null;
+            }
+            MethodSignature signature = signature(method);
+            if (!signature.typeParameters().isEmpty()) {
+                return null;
+            }
+            Map<String, String> variables = new LinkedHashMap<>();
+            List<Signature.TypeParam> parameters = typeParametersOf(model);
+            for (int i = 0; i < parameters.size(); i++) {
+                variables.put(parameters.get(i).identifier(), i < arguments.size() ? typeArgument(arguments.get(i), scope) : ANY);
+            }
+            Scope functionScope = new Scope(variables);
+            functionDepth++;
+            try {
+                String rendered = parameters(method, signature, functionScope, null);
+                return rendered == null ? null : "(" + rendered + ") => " + type(signature.result(), functionScope);
+            } finally {
+                functionDepth--;
+            }
+        }
+
+        private String functionTypeArgument(List<Signature.TypeArg> arguments, int index, Scope scope) {
+            return index < arguments.size() ? typeArgument(arguments.get(index), scope) : ANY;
         }
 
         /** Whether one inherited signature overrides another: it returns a subtype, or is declared by a subtype. */
@@ -663,7 +880,8 @@ public final class JavaApiTypings {
                 .orElseGet(() -> MethodSignature.of(method.methodTypeSymbol()));
         }
 
-        private String parameters(MethodModel method, MethodSignature signature, Scope scope) {
+        // The parameters, or null if the method is only reachable with a function GraalJS gives to another overload
+        private @Nullable String parameters(MethodModel method, MethodSignature signature, Scope scope, boolean @Nullable [] functionRefused) {
             List<Signature> arguments = signature.arguments();
             List<String> names = method.findAttribute(Attributes.methodParameters())
                 .map(attribute -> attribute.parameters().stream()
@@ -679,8 +897,24 @@ public final class JavaApiTypings {
                 String parameterName = names.size() == arguments.size() && !names.get(i).isEmpty() ? parameterName(names.get(i)) : "arg" + i;
                 String parameterType = type(arguments.get(i), scope);
                 boolean rest = varargs && i == arguments.size() - 1 && arguments.get(i) instanceof Signature.ArrayTypeSig;
+                ParameterKind kind = kind(arguments.get(i));
+                if ((kind == ParameterKind.FUNCTION || kind == ParameterKind.FUNCTIONAL) && arguments.get(i) instanceof Signature.ClassTypeSig functional) {
+                    boolean refused = functionRefused != null && functionRefused[i];
+                    String function = refused ? null : functionType(functional, scope);
+                    if (parameterType.equals(ANY)) {
+                        // a functional interface of the JDK has no declaration of its own: it is a function or nothing
+                        if (refused) {
+                            return null;
+                        }
+                        if (function != null) {
+                            parameterType = function;
+                        }
+                    } else if (function != null) {
+                        parameterType = parameterType + " | (" + function + ")";
+                    }
+                }
                 if (!rest && isNullable(method, TypeAnnotation.TargetType.METHOD_FORMAL_PARAMETER, i) && !parameterType.equals(ANY)) {
-                    parameterType = parameterType + " | null";
+                    parameterType = union(parameterType) + " | null";
                 }
                 parameters.add((rest ? "..." : "") + parameterName + ": " + parameterType);
             }

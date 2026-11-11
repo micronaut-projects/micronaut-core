@@ -113,6 +113,7 @@ public class JavaApiTypingsSpikeTest {
             a() { return HttpResponse.ok("x").statuss(404); }
             b(): string { return HttpStatus.OK.getCode(); }
             c() { return HttpResponse.created(); }
+            d() { return HttpResponse.ok("x").headers(headers => { headers.add("X-A", "1"); }); }
         }
         """;
 
@@ -135,6 +136,15 @@ public class JavaApiTypingsSpikeTest {
         assertTrue(http.contains("getContentType(): JavaOptional<MediaType>;"));
         // documentation
         assertTrue(Pattern.compile("/\\*\\* [^\\n]*Common interface for HTTP response[^\\n]* \\*/\\n\\s+export abstract class HttpResponse").matcher(http).find(), "the type's Javadoc is carried over");
+
+        // a functional interface also takes a function
+        System.out.println("function types, for example: " + http.lines().filter(line -> line.contains("=>")).map(String::strip).limit(4).toList());
+        assertTrue(http.contains("=>"), "functional interfaces are declared as functions");
+        // but not where GraalJS would give the function to another overload: headers(Consumer) loses to headers(Map)
+        System.out.printf("overloads left out: %d %s%n", result.overloadsLeftOut().size(), result.overloadsLeftOut().stream().limit(6).toList());
+        System.out.printf("overloads declared without their function: %d %s%n", result.overloadsNarrowed().size(), result.overloadsNarrowed().stream().limit(6).toList());
+        assertTrue(result.overloadsLeftOut().stream().anyMatch(overload -> overload.startsWith("io.micronaut.http.MutableHttpResponse.headers(Consumer")), result.overloadsLeftOut().toString());
+        assertTrue(http.lines().filter(line -> line.strip().startsWith("headers(")).noneMatch(line -> line.contains("=>") || line.contains(": any)")), "headers takes no function");
 
         String annotations = result.files().get("java/io.micronaut.http.annotation.d.ts");
         assertTrue(annotations.contains("export function Controller(value: string): JavaClassDecorator;"), annotations.lines().filter(l -> l.contains("function Controller")).toList().toString());
@@ -185,7 +195,7 @@ public class JavaApiTypingsSpikeTest {
         Files.writeString(project.resolve("src/mistakes.ts"), MISTAKES);
         List<String[]> mistakes = check(project);
         mistakes.forEach(mistake -> System.out.printf("  caught: line %s %s %s%n", mistake[1], mistake[3], mistake[4]));
-        assertEquals(List.of("4", "6", "7", "8"), mistakes.stream().map(mistake -> mistake[1]).distinct().toList());
+        assertEquals(List.of("4", "6", "7", "8", "9"), mistakes.stream().map(mistake -> mistake[1]).distinct().toList());
     }
 
     @Test
