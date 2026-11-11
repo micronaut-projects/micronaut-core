@@ -18,6 +18,10 @@ dependencies {
     runtimeOnly("io.micronaut.serde:micronaut-serde-jackson:${libs.versions.micronaut.serde.get()}")
 
     testImplementation(libs.junit.jupiter)
+    // the Java API the typings spike declares
+    testImplementation(projects.micronautHttpClientCore)
+    testImplementation(projects.micronautHttpServer)
+    testImplementation(projects.micronautRouter)
     testRuntimeOnly(libs.junit.platform.launcher)
 }
 

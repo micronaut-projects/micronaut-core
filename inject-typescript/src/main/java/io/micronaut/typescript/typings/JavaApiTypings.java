@@ -1,0 +1,786 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.typescript.typings;
+
+import io.micronaut.core.annotation.Experimental;
+import org.jspecify.annotations.Nullable;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.lang.classfile.Annotation;
+import java.lang.classfile.AnnotationElement;
+import java.lang.classfile.AnnotationValue;
+import java.lang.classfile.Attributes;
+import java.lang.classfile.ClassFile;
+import java.lang.classfile.ClassModel;
+import java.lang.classfile.ClassSignature;
+import java.lang.classfile.FieldModel;
+import java.lang.classfile.MethodModel;
+import java.lang.classfile.MethodSignature;
+import java.lang.classfile.Signature;
+import java.lang.classfile.TypeAnnotation;
+import java.lang.classfile.attribute.MethodParameterInfo;
+import java.lang.reflect.AccessFlag;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.function.Predicate;
+import java.util.jar.JarEntry;
+import java.util.jar.JarFile;
+import java.util.stream.Stream;
+
+/**
+ * Writes TypeScript declarations for the public Java API on a class path, read from the class files.
+ *
+ * <p>Every Java package becomes one ambient module named {@code java:} and the package, so that
+ * {@code import { HttpResponse } from "java:io.micronaut.http"} type-checks and completes in an editor. The
+ * declarations describe what GraalJS hands to JavaScript for a host object, which is why a Java enum is a class with
+ * constants and a record has accessor methods. The types of the JDK that an application meets at the boundary, such
+ * as lists, maps and futures, are declared by a small hand-written module, {@value #HELPER_MODULE}.</p>
+ *
+ * <p>An annotation is declared as a function that returns a decorator, and is always called:
+ * {@code @Singleton()}, {@code @Controller("/books")}.</p>
+ */
+@Experimental
+public final class JavaApiTypings {
+
+    /**
+     * The module that declares the numeric aliases and the JDK types the generated declarations refer to.
+     */
+    public static final String HELPER_MODULE = "micronaut";
+
+    private static final String NULLABLE = "Nullable;";
+    private static final String INTERNAL = "Lio/micronaut/core/annotation/Internal;";
+    private static final String TARGET = "Ljava/lang/annotation/Target;";
+    private static final String ANY = "any";
+
+    private static final Set<String> RESERVED = Set.of(
+        "arguments", "await", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete",
+        "do", "else", "enum", "eval", "export", "extends", "false", "finally", "for", "function", "if", "implements",
+        "import", "in", "instanceof", "interface", "let", "new", "null", "package", "private", "protected", "public",
+        "return", "static", "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while",
+        "with", "yield"
+    );
+
+    /** The JDK types that have a declaration in the helper module, with the number of type arguments each takes. */
+    private static final Map<String, HelperType> HELPER_TYPES = Map.ofEntries(
+        Map.entry("java.lang.Class", new HelperType("JavaClass", 1)),
+        Map.entry("java.lang.Iterable", new HelperType("JavaIterable", 1)),
+        Map.entry("java.util.Collection", new HelperType("JavaCollection", 1)),
+        Map.entry("java.util.List", new HelperType("JavaList", 1)),
+        Map.entry("java.util.Set", new HelperType("JavaSet", 1)),
+        Map.entry("java.util.Map", new HelperType("JavaMap", 2)),
+        Map.entry("java.util.Optional", new HelperType("JavaOptional", 1)),
+        Map.entry("java.util.concurrent.CompletionStage", new HelperType("JavaFuture", 1)),
+        Map.entry("java.util.concurrent.CompletableFuture", new HelperType("JavaFuture", 1)),
+        Map.entry("org.reactivestreams.Publisher", new HelperType("JavaPublisher", 1))
+    );
+
+    private static final Map<String, String> SIMPLE_TYPES = Map.ofEntries(
+        Map.entry("java.lang.String", "string"),
+        Map.entry("java.lang.CharSequence", "string"),
+        Map.entry("java.lang.Character", "string"),
+        Map.entry("java.lang.Boolean", "boolean"),
+        Map.entry("java.lang.Byte", "int"),
+        Map.entry("java.lang.Short", "int"),
+        Map.entry("java.lang.Integer", "int"),
+        Map.entry("java.lang.Long", "long"),
+        Map.entry("java.lang.Float", "number"),
+        Map.entry("java.lang.Double", "number"),
+        Map.entry("java.lang.Number", "number"),
+        Map.entry("java.lang.Void", "void"),
+        Map.entry("java.lang.Object", ANY)
+    );
+
+    private final Predicate<String> packages;
+    private final Map<String, ClassModel> classes = new TreeMap<>();
+    private final Map<String, Map<String, String>> documentation;
+    private int members;
+
+    private JavaApiTypings(Predicate<String> packages, Map<String, Map<String, String>> documentation) {
+        this.packages = packages;
+        this.documentation = documentation;
+    }
+
+    /**
+     * Generates the declarations of the public types in the selected packages.
+     *
+     * @param classpath Directories of class files and jars
+     * @param packages Selects the Java packages to declare
+     * @param documentation The documentation of members by type name, see {@link JavadocReader}; empty for none
+     * @return The declaration files
+     * @throws IOException If a class path entry cannot be read
+     */
+    public static Result generate(List<Path> classpath, Predicate<String> packages, Map<String, Map<String, String>> documentation) throws IOException {
+        JavaApiTypings typings = new JavaApiTypings(packages, documentation);
+        for (Path entry : classpath) {
+            typings.read(entry);
+        }
+        return typings.write();
+    }
+
+    private void read(Path entry) throws IOException {
+        if (Files.isDirectory(entry)) {
+            try (Stream<Path> files = Files.walk(entry)) {
+                for (Path file : (Iterable<Path>) files.filter(f -> f.toString().endsWith(".class"))::iterator) {
+                    accept(Files.readAllBytes(file));
+                }
+            }
+        } else if (entry.toString().endsWith(".jar") && Files.isRegularFile(entry)) {
+            try (JarFile jar = new JarFile(entry.toFile())) {
+                for (JarEntry jarEntry : (Iterable<JarEntry>) jar.stream()::iterator) {
+                    if (jarEntry.getName().endsWith(".class") && !jarEntry.getName().startsWith("META-INF/")) {
+                        try (InputStream stream = jar.getInputStream(jarEntry)) {
+                            accept(stream.readAllBytes());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private void accept(byte[] bytes) {
+        ClassModel model = ClassFile.of().parse(bytes);
+        String name = model.thisClass().asInternalName().replace('/', '.');
+        String simpleName = name.substring(name.lastIndexOf('.') + 1);
+        if (!model.flags().has(AccessFlag.PUBLIC) || model.flags().has(AccessFlag.SYNTHETIC)
+            || simpleName.equals("package-info") || simpleName.equals("module-info")) {
+            return;
+        }
+        String packageName = packageOf(name);
+        if (!packages.test(packageName) || (packageName + ".").contains(".internal.") || (packageName + ".").contains(".impl.")) {
+            return;
+        }
+        for (String segment : simpleName.split("\\$")) {
+            // an anonymous or local class
+            if (segment.isEmpty() || Character.isDigit(segment.charAt(0))) {
+                return;
+            }
+        }
+        if (hasAnnotation(model, INTERNAL)) {
+            return;
+        }
+        classes.putIfAbsent(name, model);
+    }
+
+    private Result write() {
+        // A nested type is only declared inside its enclosing type
+        classes.keySet().removeIf(name -> {
+            for (int nested = name.lastIndexOf('$'); nested > 0; nested = name.lastIndexOf('$', nested - 1)) {
+                if (!classes.containsKey(name.substring(0, nested))) {
+                    return true;
+                }
+            }
+            return false;
+        });
+        Map<String, List<String>> byPackage = new TreeMap<>();
+        for (String name : classes.keySet()) {
+            if (name.indexOf('$') < 0) {
+                byPackage.computeIfAbsent(packageOf(name), ignored -> new ArrayList<>()).add(name);
+            }
+        }
+        Map<String, String> files = new TreeMap<>();
+        for (Map.Entry<String, List<String>> entry : byPackage.entrySet()) {
+            ModuleWriter module = new ModuleWriter(entry.getKey());
+            for (String name : entry.getValue()) {
+                module.writeType(name, 1);
+            }
+            files.put("java/" + entry.getKey() + ".d.ts", module.finish());
+        }
+        return new Result(files, byPackage.size(), classes.size(), members);
+    }
+
+    private static String packageOf(String name) {
+        int dot = name.lastIndexOf('.');
+        return dot < 0 ? "" : name.substring(0, dot);
+    }
+
+    private static boolean hasAnnotation(ClassModel model, String descriptor) {
+        return Stream.concat(
+            model.findAttribute(Attributes.runtimeVisibleAnnotations()).stream().flatMap(a -> a.annotations().stream()),
+            model.findAttribute(Attributes.runtimeInvisibleAnnotations()).stream().flatMap(a -> a.annotations().stream())
+        ).anyMatch(annotation -> annotation.className().stringValue().equals(descriptor));
+    }
+
+    private static boolean isAnnotation(ClassModel model) {
+        return model.flags().has(AccessFlag.ANNOTATION);
+    }
+
+    private static List<Signature.TypeParam> typeParametersOf(ClassModel model) {
+        return classSignature(model).map(ClassSignature::typeParameters).orElse(List.of());
+    }
+
+    private static Optional<ClassSignature> classSignature(ClassModel model) {
+        return model.findAttribute(Attributes.signature()).map(attribute -> attribute.asClassSignature());
+    }
+
+    private static String binaryName(Signature.ClassTypeSig type) {
+        return type.outerType()
+            .map(outer -> binaryName(outer) + "$" + type.className())
+            .orElseGet(() -> type.className().replace('/', '.'));
+    }
+
+    private static String parameterName(String name) {
+        return RESERVED.contains(name) ? name + "_" : name;
+    }
+
+    /**
+     * The generated files and what they contain.
+     *
+     * @param files The declaration files by path, relative to the directory they are written to
+     * @param packageCount The number of ambient modules
+     * @param typeCount The number of Java types declared
+     * @param memberCount The number of constructors, methods and fields declared
+     */
+    public record Result(Map<String, String> files, int packageCount, int typeCount, int memberCount) {
+
+        /**
+         * Writes the files, and the helper module beside them.
+         *
+         * @param directory The directory, typically {@code .micronaut/types}
+         * @throws IOException If a file cannot be written
+         */
+        public void writeTo(Path directory) throws IOException {
+            for (Map.Entry<String, String> file : files.entrySet()) {
+                Path target = directory.resolve(file.getKey());
+                Files.createDirectories(target.getParent());
+                Files.writeString(target, file.getValue());
+            }
+            try (InputStream helper = JavaApiTypings.class.getResourceAsStream("micronaut.d.ts")) {
+                if (helper == null) {
+                    throw new IOException("The helper module is missing");
+                }
+                Files.write(directory.resolve("micronaut.d.ts"), helper.readAllBytes());
+            }
+        }
+
+        /**
+         * @return The size of the generated declarations in characters
+         */
+        public long size() {
+            return files.values().stream().mapToLong(String::length).sum();
+        }
+    }
+
+    private record HelperType(String name, int typeArguments) {
+    }
+
+    // One overload: what distinguishes it, where it was declared and what it returns.
+    private record Member(String declaringType, String name, boolean isStatic, String typeParameters, String parameters, String returns,
+                          @Nullable String returnClass, @Nullable String documentation) {
+        String key() {
+            return (isStatic ? "static " : "") + name + "(" + parameters + ")";
+        }
+
+        String render() {
+            // A Java method may be called constructor, which TypeScript only takes for a method as a computed name
+            String declared = name.equals("constructor") ? "[\"constructor\"]" : name;
+            return (isStatic ? "static " : "") + declared + typeParameters + "(" + parameters + "): " + returns + ";";
+        }
+    }
+
+    // The type variables that are in scope, with what each is written as.
+    private record Scope(Map<String, String> variables) {
+        static final Scope EMPTY = new Scope(Map.of());
+
+        Scope with(List<Signature.TypeParam> parameters) {
+            if (parameters.isEmpty()) {
+                return this;
+            }
+            Map<String, String> extended = new LinkedHashMap<>(variables);
+            parameters.forEach(parameter -> extended.put(parameter.identifier(), parameter.identifier()));
+            return new Scope(extended);
+        }
+    }
+
+    /** Writes the ambient module of one package. */
+    private final class ModuleWriter {
+        private final String packageName;
+        private final StringBuilder body = new StringBuilder();
+        private final Set<String> helperImports = new TreeSet<>();
+        /** Imported top-level types by qualified name, with the local name of each. */
+        private final Map<String, String> imports = new TreeMap<>();
+        private final Set<String> localNames = new TreeSet<>();
+
+        ModuleWriter(String packageName) {
+            this.packageName = packageName;
+            for (String name : classes.keySet()) {
+                if (name.indexOf('$') < 0 && packageOf(name).equals(packageName)) {
+                    localNames.add(name.substring(packageName.length() + 1));
+                }
+            }
+        }
+
+        String finish() {
+            StringBuilder file = new StringBuilder();
+            file.append("// Generated from the Java API on the class path. Do not edit.\n");
+            file.append("declare module \"java:").append(packageName).append("\" {\n");
+            if (!helperImports.isEmpty()) {
+                file.append("    import type { ").append(String.join(", ", helperImports)).append(" } from \"").append(HELPER_MODULE).append("\";\n");
+            }
+            Map<String, List<String>> byPackage = new TreeMap<>();
+            imports.forEach((qualified, local) -> {
+                String simple = qualified.substring(qualified.lastIndexOf('.') + 1);
+                byPackage.computeIfAbsent(packageOf(qualified), ignored -> new ArrayList<>()).add(simple.equals(local) ? simple : simple + " as " + local);
+            });
+            byPackage.forEach((from, names) -> file.append("    import type { ").append(String.join(", ", names)).append(" } from \"java:").append(from).append("\";\n"));
+            file.append(body).append("}\n");
+            return file.toString();
+        }
+
+        void writeType(String name, int depth) {
+            ClassModel model = classes.get(name);
+            if (model == null) {
+                return;
+            }
+            String simpleName = name.substring(Math.max(name.lastIndexOf('.'), name.lastIndexOf('$')) + 1);
+            String indent = "    ".repeat(depth);
+            line(indent, documentation(name, ""));
+            if (isAnnotation(model)) {
+                writeAnnotation(model, simpleName, indent);
+            } else {
+                writeClass(model, name, simpleName, indent);
+            }
+            List<String> nested = classes.keySet().stream()
+                .filter(candidate -> candidate.startsWith(name + "$") && candidate.indexOf('$', name.length() + 1) < 0)
+                .toList();
+            if (!nested.isEmpty()) {
+                body.append(indent).append("export namespace ").append(simpleName).append(" {\n");
+                nested.forEach(candidate -> writeType(candidate, depth + 1));
+                body.append(indent).append("}\n");
+            }
+        }
+
+        private void writeAnnotation(ClassModel model, String simpleName, String indent) {
+            List<String> properties = new ArrayList<>();
+            String value = null;
+            for (MethodModel member : model.methods()) {
+                if (!member.flags().has(AccessFlag.ABSTRACT)) {
+                    continue;
+                }
+                Signature type = MethodSignature.of(member.methodTypeSymbol()).result();
+                String mapped = type instanceof Signature.ArrayTypeSig array
+                    ? union(annotationMemberType(array.componentSignature())) + " | " + arrayOf(annotationMemberType(array.componentSignature()))
+                    : annotationMemberType(type);
+                boolean optional = member.findAttribute(Attributes.annotationDefault()).isPresent();
+                String memberName = member.methodName().stringValue();
+                properties.add(memberName + (optional ? "?" : "") + ": " + mapped);
+                if (memberName.equals("value")) {
+                    value = mapped;
+                }
+                members++;
+            }
+            String decorator = decoratorType(model);
+            if (value != null) {
+                body.append(indent).append("export function ").append(simpleName).append("(value: ").append(value).append("): ").append(decorator).append(";\n");
+            }
+            boolean allOptional = properties.stream().allMatch(property -> property.substring(0, property.indexOf(':')).endsWith("?"));
+            String argument = properties.isEmpty() ? "" : "members" + (allOptional ? "?" : "") + ": { " + String.join("; ", properties) + " }";
+            body.append(indent).append("export function ").append(simpleName).append("(").append(argument).append("): ").append(decorator).append(";\n");
+        }
+
+        private String decoratorType(ClassModel model) {
+            Set<String> targets = new LinkedHashSet<>();
+            for (Annotation annotation : model.findAttribute(Attributes.runtimeVisibleAnnotations()).map(a -> a.annotations()).orElse(List.of())) {
+                if (annotation.className().stringValue().equals(TARGET)) {
+                    for (AnnotationElement element : annotation.elements()) {
+                        if (element.value() instanceof AnnotationValue.OfArray array) {
+                            for (AnnotationValue target : array.values()) {
+                                if (target instanceof AnnotationValue.OfEnum constant) {
+                                    switch (constant.constantName().stringValue()) {
+                                        case "TYPE" -> targets.add(helper("JavaClassDecorator"));
+                                        case "METHOD" -> targets.add(helper("JavaMethodDecorator"));
+                                        case "FIELD" -> targets.add(helper("JavaPropertyDecorator"));
+                                        case "PARAMETER" -> targets.add(helper("JavaParameterDecorator"));
+                                        default -> {
+                                            // a constructor, another annotation, a type use: nothing a decorator can sit on
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (targets.isEmpty()) {
+                targets.addAll(List.of(helper("JavaClassDecorator"), helper("JavaMethodDecorator"), helper("JavaPropertyDecorator"), helper("JavaParameterDecorator")));
+            }
+            return String.join(" & ", targets);
+        }
+
+        private String annotationMemberType(Signature type) {
+            if (type instanceof Signature.ClassTypeSig classType) {
+                String name = binaryName(classType);
+                ClassModel referenced = classes.get(name);
+                if (referenced != null && isAnnotation(referenced)) {
+                    return ANY;
+                }
+            }
+            return type(type, Scope.EMPTY);
+        }
+
+        private void writeClass(ClassModel model, String name, String simpleName, String indent) {
+            Scope scope = Scope.EMPTY.with(typeParametersOf(model));
+            String typeParameters = typeParameters(typeParametersOf(model), scope);
+            boolean isInterface = model.flags().has(AccessFlag.INTERFACE);
+            boolean isEnum = model.flags().has(AccessFlag.ENUM);
+            String inner = indent + "    ";
+
+            // The methods this type declares, then the overloads it inherits for the same names: TypeScript replaces
+            // the inherited overloads of a name the subtype declares, where Java adds to them
+            Map<String, Member> declared = new LinkedHashMap<>();
+            Set<String> declaredNames = new TreeSet<>();
+            for (Member member : membersOf(model, name, scope)) {
+                declared.putIfAbsent(member.key(), member);
+                if (!member.isStatic()) {
+                    declaredNames.add(member.name());
+                }
+            }
+            Map<String, Set<Integer>> origins = new TreeMap<>();
+            List<Member> inherited = new ArrayList<>();
+            List<Signature.ClassTypeSig> supertypes = supertypes(model);
+            for (int i = 0; i < supertypes.size(); i++) {
+                List<Member> fromSupertype = new ArrayList<>();
+                collectInherited(supertypes.get(i), scope, fromSupertype, new TreeSet<>());
+                for (Member member : fromSupertype) {
+                    origins.computeIfAbsent(member.name(), ignored -> new TreeSet<>()).add(i);
+                    inherited.add(member);
+                }
+            }
+            for (Member member : inherited) {
+                // also where two supertypes declare the name, which TypeScript only accepts if the subtype settles it
+                if (declaredNames.contains(member.name()) || origins.getOrDefault(member.name(), Set.of()).size() > 1) {
+                    Member existing = declared.get(member.key());
+                    if (existing == null || (!existing.declaringType().equals(name) && isMoreSpecific(member, existing))) {
+                        declared.put(member.key(), member);
+                    }
+                }
+            }
+
+            body.append(indent).append("export ").append(isInterface || model.flags().has(AccessFlag.ABSTRACT) ? "abstract " : "")
+                .append("class ").append(simpleName).append(typeParameters).append(" {\n");
+            Set<String> methodNames = new TreeSet<>();
+            declared.values().forEach(member -> methodNames.add((member.isStatic() ? "static " : "") + member.name()));
+            for (FieldModel field : model.fields()) {
+                if (!field.flags().has(AccessFlag.PUBLIC) || field.flags().has(AccessFlag.SYNTHETIC)) {
+                    continue;
+                }
+                boolean isStatic = field.flags().has(AccessFlag.STATIC);
+                String fieldName = field.fieldName().stringValue();
+                if (methodNames.contains((isStatic ? "static " : "") + fieldName) || classes.containsKey(name + "$" + fieldName)) {
+                    continue;
+                }
+                Signature signature = field.findAttribute(Attributes.signature())
+                    .map(attribute -> attribute.asTypeSignature())
+                    .orElseGet(() -> Signature.of(field.fieldTypeSymbol()));
+                String fieldType = type(signature, isStatic ? Scope.EMPTY : scope);
+                body.append(inner).append(isStatic ? "static " : "").append(field.flags().has(AccessFlag.FINAL) ? "readonly " : "")
+                    .append(fieldName).append(": ").append(fieldType).append(";\n");
+                members++;
+            }
+            boolean constructible = false;
+            if (!isInterface && !isEnum && !model.flags().has(AccessFlag.ABSTRACT)) {
+                Set<String> constructors = new LinkedHashSet<>();
+                for (MethodModel method : model.methods()) {
+                    if (method.methodName().equalsString("<init>") && method.flags().has(AccessFlag.PUBLIC)) {
+                        constructors.add(parameters(method, signature(method), scope));
+                    }
+                }
+                for (String constructor : constructors) {
+                    body.append(inner).append("constructor(").append(constructor).append(");\n");
+                    members++;
+                    constructible = true;
+                }
+            }
+            if (!constructible) {
+                body.append(inner).append("private constructor();\n");
+            }
+            if (isEnum) {
+                body.append(inner).append("name(): string;\n").append(inner).append("ordinal(): ").append(helper("int")).append(";\n");
+            }
+            for (Member member : declared.values()) {
+                line(inner, member.documentation());
+                body.append(inner).append(member.render()).append('\n');
+                members++;
+            }
+            body.append(indent).append("}\n");
+
+            List<String> heritage = new ArrayList<>();
+            for (Signature.ClassTypeSig supertype : supertypes) {
+                String supertypeName = binaryName(supertype);
+                ClassModel referenced = classes.get(supertypeName);
+                if (referenced != null && !isAnnotation(referenced) && !supertypeName.equals(name)) {
+                    heritage.add(classType(supertype, scope));
+                }
+            }
+            if (!heritage.isEmpty()) {
+                // Heritage goes on an interface that merges with the class, which lets a class extend several types
+                body.append(indent).append("export interface ").append(simpleName).append(typeParameters)
+                    .append(" extends ").append(String.join(", ", heritage)).append(" {}\n");
+            }
+        }
+
+        private List<Signature.ClassTypeSig> supertypes(ClassModel model) {
+            List<Signature.ClassTypeSig> supertypes = new ArrayList<>();
+            Optional<ClassSignature> signature = classSignature(model);
+            if (signature.isPresent()) {
+                supertypes.add(signature.get().superclassSignature());
+                supertypes.addAll(signature.get().superinterfaceSignatures());
+            } else {
+                model.superclass().ifPresent(superclass -> supertypes.add(Signature.ClassTypeSig.of(superclass.asSymbol())));
+                model.interfaces().forEach(type -> supertypes.add(Signature.ClassTypeSig.of(type.asSymbol())));
+            }
+            return supertypes;
+        }
+
+        /** Collects the instance methods of a supertype and of its supertypes, written for the subtype's scope. */
+        private void collectInherited(Signature.ClassTypeSig supertype, Scope scope, List<Member> into, Set<String> visited) {
+            String name = binaryName(supertype);
+            ClassModel model = classes.get(name);
+            if (model == null || isAnnotation(model) || !visited.add(name)) {
+                return;
+            }
+            // The supertype's own type variables stand for the arguments the subtype gives them
+            Map<String, String> variables = new LinkedHashMap<>();
+            List<Signature.TypeParam> parameters = typeParametersOf(model);
+            List<Signature.TypeArg> arguments = supertype.typeArgs();
+            for (int i = 0; i < parameters.size(); i++) {
+                variables.put(parameters.get(i).identifier(), i < arguments.size() ? typeArgument(arguments.get(i), scope) : ANY);
+            }
+            Scope supertypeScope = new Scope(variables);
+            for (Member member : membersOf(model, name, supertypeScope)) {
+                if (!member.isStatic()) {
+                    into.add(member);
+                }
+            }
+            for (Signature.ClassTypeSig next : supertypes(model)) {
+                collectInherited(next, supertypeScope, into, visited);
+            }
+        }
+
+        private List<Member> membersOf(ClassModel model, String name, Scope scope) {
+            List<Member> result = new ArrayList<>();
+            for (MethodModel method : model.methods()) {
+                String methodName = method.methodName().stringValue();
+                if (methodName.startsWith("<") || !method.flags().has(AccessFlag.PUBLIC)
+                    || method.flags().has(AccessFlag.SYNTHETIC) || method.flags().has(AccessFlag.BRIDGE)) {
+                    continue;
+                }
+                boolean isStatic = method.flags().has(AccessFlag.STATIC);
+                MethodSignature signature = signature(method);
+                Scope methodScope = (isStatic ? Scope.EMPTY : scope).with(signature.typeParameters());
+                String returns = type(signature.result(), methodScope);
+                if (isNullable(method, TypeAnnotation.TargetType.METHOD_RETURN, -1) && !returns.equals("void") && !returns.equals(ANY)) {
+                    returns = returns + " | null";
+                }
+                String returnClass = signature.result() instanceof Signature.ClassTypeSig classType ? binaryName(classType) : null;
+                result.add(new Member(name, methodName, isStatic, typeParameters(signature.typeParameters(), methodScope),
+                    parameters(method, signature, methodScope), returns, returnClass, documentation(name, methodName)));
+            }
+            return result;
+        }
+
+        /** Whether one inherited signature overrides another: it returns a subtype, or is declared by a subtype. */
+        private boolean isMoreSpecific(Member candidate, Member existing) {
+            String candidateReturn = candidate.returnClass();
+            String existingReturn = existing.returnClass();
+            if (candidateReturn != null && existingReturn != null && !candidateReturn.equals(existingReturn)) {
+                return isSubtype(candidateReturn, existingReturn, new TreeSet<>());
+            }
+            return !candidate.declaringType().equals(existing.declaringType())
+                && isSubtype(candidate.declaringType(), existing.declaringType(), new TreeSet<>());
+        }
+
+        private boolean isSubtype(String type, String supertype, Set<String> visited) {
+            if (type.equals(supertype)) {
+                return true;
+            }
+            ClassModel model = classes.get(type);
+            if (model == null || !visited.add(type)) {
+                return false;
+            }
+            for (Signature.ClassTypeSig next : supertypes(model)) {
+                if (isSubtype(binaryName(next), supertype, visited)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private MethodSignature signature(MethodModel method) {
+            return method.findAttribute(Attributes.signature())
+                .map(attribute -> attribute.asMethodSignature())
+                .orElseGet(() -> MethodSignature.of(method.methodTypeSymbol()));
+        }
+
+        private String parameters(MethodModel method, MethodSignature signature, Scope scope) {
+            List<Signature> arguments = signature.arguments();
+            List<String> names = method.findAttribute(Attributes.methodParameters())
+                .map(attribute -> attribute.parameters().stream()
+                    // the parameters the compiler adds, such as the enclosing instance, are not in the signature
+                    .filter(parameter -> !parameter.has(AccessFlag.SYNTHETIC) && !parameter.has(AccessFlag.MANDATED))
+                    .map(MethodParameterInfo::name)
+                    .map(parameterName -> parameterName.map(utf8 -> utf8.stringValue()).orElse(""))
+                    .toList())
+                .orElse(List.of());
+            boolean varargs = method.flags().has(AccessFlag.VARARGS);
+            List<String> parameters = new ArrayList<>();
+            for (int i = 0; i < arguments.size(); i++) {
+                String parameterName = names.size() == arguments.size() && !names.get(i).isEmpty() ? parameterName(names.get(i)) : "arg" + i;
+                String parameterType = type(arguments.get(i), scope);
+                boolean rest = varargs && i == arguments.size() - 1 && arguments.get(i) instanceof Signature.ArrayTypeSig;
+                if (!rest && isNullable(method, TypeAnnotation.TargetType.METHOD_FORMAL_PARAMETER, i) && !parameterType.equals(ANY)) {
+                    parameterType = parameterType + " | null";
+                }
+                parameters.add((rest ? "..." : "") + parameterName + ": " + parameterType);
+            }
+            return String.join(", ", parameters);
+        }
+
+        private boolean isNullable(MethodModel method, TypeAnnotation.TargetType target, int parameter) {
+            for (TypeAnnotation annotation : method.findAttribute(Attributes.runtimeVisibleTypeAnnotations()).map(a -> a.annotations()).orElse(List.of())) {
+                TypeAnnotation.TargetInfo info = annotation.targetInfo();
+                boolean matches = info.targetType() == target && annotation.targetPath().isEmpty()
+                    && (!(info instanceof TypeAnnotation.FormalParameterTarget formal) || formal.formalParameterIndex() == parameter);
+                if (matches && annotation.annotation().className().stringValue().endsWith(NULLABLE)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private String typeParameters(List<Signature.TypeParam> parameters, Scope scope) {
+            if (parameters.isEmpty()) {
+                return "";
+            }
+            List<String> rendered = new ArrayList<>();
+            for (Signature.TypeParam parameter : parameters) {
+                String bound = parameter.classBound().or(() -> parameter.interfaceBounds().stream().findFirst())
+                    .map(type -> type(type, scope))
+                    .orElse(ANY);
+                // A bound that maps to a primitive or to anything says nothing TypeScript can use
+                boolean useful = !bound.equals(ANY) && Character.isUpperCase(bound.charAt(0));
+                rendered.add(parameter.identifier() + (useful ? " extends " + bound : "") + " = any");
+            }
+            return "<" + String.join(", ", rendered) + ">";
+        }
+
+        private String type(Signature signature, Scope scope) {
+            return switch (signature) {
+                case Signature.BaseTypeSig base -> switch (base.baseType()) {
+                    case 'B', 'S', 'I' -> helper("int");
+                    case 'J' -> helper("long");
+                    case 'F', 'D' -> "number";
+                    case 'Z' -> "boolean";
+                    case 'C' -> "string";
+                    default -> "void";
+                };
+                case Signature.TypeVarSig variable -> scope.variables().getOrDefault(variable.identifier(), ANY);
+                case Signature.ArrayTypeSig array -> arrayOf(type(array.componentSignature(), scope));
+                case Signature.ClassTypeSig classType -> classType(classType, scope);
+            };
+        }
+
+        private String classType(Signature.ClassTypeSig type, Scope scope) {
+            String name = binaryName(type);
+            String simple = SIMPLE_TYPES.get(name);
+            if (simple != null) {
+                return simple.equals("int") || simple.equals("long") ? helper(simple) : simple;
+            }
+            HelperType helperType = HELPER_TYPES.get(name);
+            if (helperType != null) {
+                return helper(helperType.name()) + typeArguments(type.typeArgs(), helperType.typeArguments(), scope);
+            }
+            ClassModel model = classes.get(name);
+            if (model == null || isAnnotation(model)) {
+                return ANY;
+            }
+            return reference(name) + typeArguments(type.typeArgs(), typeParametersOf(model).size(), scope);
+        }
+
+        private String typeArguments(List<Signature.TypeArg> arguments, int expected, Scope scope) {
+            if (expected == 0) {
+                return "";
+            }
+            List<String> rendered = new ArrayList<>();
+            for (int i = 0; i < expected; i++) {
+                rendered.add(i < arguments.size() ? typeArgument(arguments.get(i), scope) : ANY);
+            }
+            return "<" + String.join(", ", rendered) + ">";
+        }
+
+        private String typeArgument(Signature.TypeArg argument, Scope scope) {
+            return switch (argument) {
+                case Signature.TypeArg.Unbounded ignored -> ANY;
+                case Signature.TypeArg.Bounded bounded -> type(bounded.boundType(), scope);
+            };
+        }
+
+        /** The name a type is referred to by in this module, importing its top-level type if it is in another. */
+        private String reference(String name) {
+            String typePackage = packageOf(name);
+            String path = name.substring(typePackage.length() + 1);
+            int nested = path.indexOf('$');
+            String topLevel = nested < 0 ? path : path.substring(0, nested);
+            String rest = nested < 0 ? "" : path.substring(nested).replace('$', '.');
+            if (typePackage.equals(packageName)) {
+                return topLevel + rest;
+            }
+            String qualified = typePackage + "." + topLevel;
+            String local = imports.get(qualified);
+            if (local == null) {
+                local = topLevel;
+                if (localNames.contains(local) || imports.containsValue(local)) {
+                    local = typePackage.replace('.', '_') + "_" + topLevel;
+                }
+                imports.put(qualified, local);
+            }
+            return local + rest;
+        }
+
+        private String helper(String name) {
+            helperImports.add(name);
+            return name;
+        }
+
+        private @Nullable String documentation(String type, String member) {
+            Map<String, String> ofType = documentation.get(type.replace('$', '.'));
+            return ofType == null ? null : ofType.get(member);
+        }
+
+        private void line(String indent, @Nullable String documentation) {
+            if (documentation != null && !documentation.isBlank()) {
+                body.append(indent).append("/** ").append(documentation.replace("*/", "* /")).append(" */\n");
+            }
+        }
+
+        private static String arrayOf(String component) {
+            return union(component) + "[]";
+        }
+
+        private static String union(String type) {
+            return type.contains(" | ") || type.contains("=>") ? "(" + type + ")" : type;
+        }
+    }
+}
