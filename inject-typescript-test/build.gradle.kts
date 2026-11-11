@@ -1,0 +1,39 @@
+plugins {
+    id("io.micronaut.build.internal.convention-library")
+}
+
+micronautBuild {
+    binaryCompatibility {
+        enabledAfter("5.4.0")
+    }
+}
+
+dependencies {
+    api(projects.micronautInjectTypescript)
+    api(projects.micronautInjectJavaTest)
+    api(projects.micronautContext)
+    api(libs.managed.groovy)
+    api(libs.spock) {
+        exclude(module = "groovy-all")
+    }
+
+    // the Java API the specifications import from TypeScript
+    testImplementation(projects.micronautHttp)
+    testImplementation(libs.managed.jakarta.annotation.api)
+}
+
+tasks {
+    sourcesJar {
+        from("$projectDir/src/main/groovy")
+    }
+}
+
+tasks.withType<Test>().configureEach {
+    useJUnitPlatform()
+    // The specifications compile TypeScript, so they run only when the compiler executable is named
+    val tsc = providers.gradleProperty("micronaut.typescript.tsc")
+        .orElse(providers.environmentVariable("MICRONAUT_TYPESCRIPT_TSC"))
+    if (tsc.isPresent) {
+        systemProperty("micronaut.typescript.tsc", tsc.get())
+    }
+}

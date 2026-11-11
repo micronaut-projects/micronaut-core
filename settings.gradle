@@ -62,6 +62,7 @@ include 'inject-kotlin-test'
 include 'inject-python'
 include 'inject-python-test'
 include 'inject-typescript'
+include 'inject-typescript-test'
 include "inject-test-utils"
 include "jackson-core"
 include "jackson-databind"
