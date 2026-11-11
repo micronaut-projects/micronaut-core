@@ -1,0 +1,149 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.typescript.processing;
+
+import io.micronaut.core.annotation.Internal;
+import io.micronaut.typescript.compiler.TypeScriptModel;
+import io.micronaut.typescript.compiler.TypeScriptModel.Annotation;
+import io.micronaut.typescript.compiler.TypeScriptModel.Method;
+import io.micronaut.typescript.compiler.TypeScriptModel.Parameter;
+import io.micronaut.typescript.compiler.TypeScriptModel.Type;
+import org.jspecify.annotations.Nullable;
+
+import javax.lang.model.element.Element;
+import javax.lang.model.element.ExecutableElement;
+import javax.lang.model.element.Modifier;
+import javax.lang.model.element.TypeElement;
+import javax.lang.model.element.VariableElement;
+import javax.lang.model.util.ElementFilter;
+import javax.lang.model.util.Elements;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * The Java types that stand for the TypeScript types in the compilation. A TypeScript class is a Java class of the
+ * same shape that carries no annotation, so that the Java compiler can refer to it, write classes that originate from
+ * it and relate it to the Java types it extends; what the decorators say is kept here, by the Java element of the
+ * class, method or parameter they were written on.
+ */
+@Internal
+final class TypeScriptStubs {
+
+    private final Elements elements;
+    private final Map<String, Type> types;
+    private final Map<Element, List<Annotation>> decorators = new HashMap<>();
+    private final Set<Element> nullable = new HashSet<>();
+
+    private boolean indexed;
+
+    TypeScriptStubs(Elements elements, Map<String, Type> types) {
+        this.elements = elements;
+        this.types = types;
+    }
+
+    // The Java types are written in the first round of the compilation and exist from the second one on
+    private void index() {
+        if (!indexed) {
+            indexed = true;
+            for (Type type : types.values()) {
+                index(type);
+            }
+        }
+    }
+
+    private void index(Type type) {
+        TypeElement stub = type(type);
+        if (type.isAnnotation()) {
+            // an annotation is read from its Java type, which carries the annotations of the declaration
+            return;
+        }
+        decorators.put(stub, type.annotations());
+        if (type.isClass()) {
+            Method constructor = TypeScriptModel.constructor(type, types);
+            index(constructor(type), constructor == null ? List.of() : constructor.parameters(), List.of());
+        }
+        for (Method method : type.methods()) {
+            ExecutableElement executable = method(type, method);
+            if (executable != null) {
+                index(executable, method.parameters(), method.annotations());
+                if (method.returnType().nullable()) {
+                    nullable.add(executable);
+                }
+            }
+        }
+    }
+
+    private void index(ExecutableElement executable, List<Parameter> parameters, List<Annotation> annotations) {
+        decorators.put(executable, annotations);
+        List<? extends VariableElement> variables = executable.getParameters();
+        for (int i = 0; i < parameters.size(); i++) {
+            Parameter parameter = parameters.get(i);
+            decorators.put(variables.get(i), parameter.annotations());
+            if (parameter.type().nullable()) {
+                nullable.add(variables.get(i));
+            }
+        }
+    }
+
+    /**
+     * @param element A Java element
+     * @return The decorators written on the TypeScript declaration the element stands for, or null if the element
+     *     stands for none
+     */
+    @Nullable List<Annotation> decorators(Element element) {
+        index();
+        return decorators.get(element);
+    }
+
+    /**
+     * @param element A Java element
+     * @return Whether the TypeScript declaration the element stands for has a type that includes null
+     */
+    boolean isNullable(Element element) {
+        index();
+        return nullable.contains(element);
+    }
+
+    TypeElement type(Type type) {
+        TypeElement element = elements.getTypeElement(type.qualifiedName());
+        if (element == null) {
+            throw new IllegalStateException("The Java type of the TypeScript type " + type.qualifiedName() + " is not part of the compilation");
+        }
+        return element;
+    }
+
+    ExecutableElement constructor(Type type) {
+        for (ExecutableElement constructor : ElementFilter.constructorsIn(type(type).getEnclosedElements())) {
+            if (constructor.getModifiers().contains(Modifier.PUBLIC)) {
+                return constructor;
+            }
+        }
+        throw new IllegalStateException("The Java type of the TypeScript class " + type.qualifiedName() + " has no public constructor");
+    }
+
+    @Nullable ExecutableElement method(Type type, Method method) {
+        // a TypeScript class has one implementation of a name, however many signatures it declares for it
+        for (ExecutableElement candidate : ElementFilter.methodsIn(type(type).getEnclosedElements())) {
+            if (candidate.getSimpleName().contentEquals(method.name()) && candidate.getParameters().size() == method.parameters().size()) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+}

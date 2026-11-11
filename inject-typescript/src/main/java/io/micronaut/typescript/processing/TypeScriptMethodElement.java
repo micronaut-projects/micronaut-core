@@ -1,0 +1,193 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.typescript.processing;
+
+import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.core.annotation.Internal;
+import io.micronaut.inject.ast.ClassElement;
+import io.micronaut.inject.ast.MethodElement;
+import io.micronaut.inject.ast.ParameterElement;
+import io.micronaut.typescript.compiler.TypeScriptModel.Method;
+import io.micronaut.typescript.compiler.TypeScriptModel.Parameter;
+import io.micronaut.typescript.compiler.TypeScriptModel.Type;
+import io.micronaut.typescript.compiler.TypeScriptModel.TypeParameter;
+import org.jspecify.annotations.Nullable;
+
+import javax.lang.model.element.ExecutableElement;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * A method of a TypeScript class or interface.
+ */
+@Internal
+class TypeScriptMethodElement extends AbstractTypeScriptElement implements MethodElement {
+
+    protected final Member member;
+    protected final TypeScriptClassElement declaringType;
+    protected final ClassElement owningType;
+    private ParameterElement @Nullable [] parameters;
+    private @Nullable Map<String, ClassElement> variables;
+    private @Nullable List<TypeScriptGenericPlaceholderElement> typeVariables;
+
+    TypeScriptMethodElement(TypeScriptProcessingEnvironment environment, Member member, TypeScriptClassElement declaringType, ClassElement owningType) {
+        super(environment);
+        this.member = member;
+        this.declaringType = declaringType;
+        this.owningType = owningType;
+    }
+
+    final Member member() {
+        return member;
+    }
+
+    /**
+     * @return What the type variables in scope of the signature stand for: those of the declaring type as the owning
+     *     type binds them, and the method's own
+     */
+    final Map<String, ClassElement> variables() {
+        Map<String, ClassElement> scope = variables;
+        if (scope == null) {
+            scope = new LinkedHashMap<>(declaringType.getTypeArguments());
+            if (!owningType.getName().equals(declaringType.getName())) {
+                scope.putAll(owningType.getTypeArguments(declaringType.getName()));
+            } else {
+                scope.putAll(owningType.getTypeArguments());
+            }
+            for (TypeScriptGenericPlaceholderElement variable : getDeclaredTypeVariables()) {
+                scope.put(variable.getVariableName(), variable);
+            }
+            variables = scope;
+        }
+        return scope;
+    }
+
+    @Override
+    public List<TypeScriptGenericPlaceholderElement> getDeclaredTypeVariables() {
+        List<TypeScriptGenericPlaceholderElement> declared = typeVariables;
+        if (declared == null) {
+            declared = new ArrayList<>();
+            for (TypeParameter parameter : member.method().typeParameters()) {
+                declared.add(new TypeScriptGenericPlaceholderElement(environment, parameter, this, this::variables, 0));
+            }
+            typeVariables = declared;
+        }
+        return declared;
+    }
+
+    @Override
+    public String getName() {
+        return member.method().name();
+    }
+
+    @Override
+    public Method getNativeType() {
+        return member.method();
+    }
+
+    @Override
+    public boolean isStatic() {
+        return member.method().isStatic();
+    }
+
+    @Override
+    public boolean isAbstract() {
+        return member.method().isAbstract() || declaringType.isInterface();
+    }
+
+    @Override
+    public ClassElement getDeclaringType() {
+        return declaringType;
+    }
+
+    @Override
+    public ClassElement getOwningType() {
+        return owningType;
+    }
+
+    @Override
+    public ClassElement getReturnType() {
+        return environment.resolve(member.method().returnType(), variables(), false);
+    }
+
+    @Override
+    public ClassElement getGenericReturnType() {
+        return getReturnType();
+    }
+
+    @Override
+    public ParameterElement[] getParameters() {
+        ParameterElement[] resolved = parameters;
+        if (resolved == null) {
+            List<Parameter> declared = member.method().parameters();
+            resolved = new ParameterElement[declared.size()];
+            for (int i = 0; i < resolved.length; i++) {
+                resolved[i] = new TypeScriptParameterElement(environment, this, declared.get(i), i);
+            }
+            parameters = resolved;
+        }
+        return resolved;
+    }
+
+    @Override
+    public MethodElement withParameters(ParameterElement... newParameters) {
+        TypeScriptMethodElement copy = copyThis();
+        copy.parameters = newParameters;
+        return copy;
+    }
+
+    @Override
+    public ExecutableElement element() {
+        ExecutableElement method = environment.stubs().method(member.owner(), member.method());
+        if (method == null) {
+            throw new IllegalStateException("No Java method stands for " + member.owner().qualifiedName() + "." + getName());
+        }
+        return method;
+    }
+
+    @Override
+    protected TypeScriptMethodElement copyThis() {
+        return new TypeScriptMethodElement(environment, member, declaringType, owningType);
+    }
+
+    @Override
+    public MethodElement withAnnotationMetadata(AnnotationMetadata annotationMetadata) {
+        return (MethodElement) copyWith(annotationMetadata);
+    }
+
+    @Override
+    public boolean equals(Object other) {
+        return other instanceof TypeScriptMethodElement method && method.member.equals(member) && method.owningType.getName().equals(owningType.getName());
+    }
+
+    @Override
+    public int hashCode() {
+        return member.hashCode();
+    }
+
+    /**
+     * A method or constructor as a member of the type that declares it. Two classes may declare methods that read the
+     * same, so the declaring type is part of what identifies one.
+     *
+     * @param owner The type that declares it
+     * @param method The method, or the constructor
+     * @param constructor Whether it is the constructor
+     */
+    record Member(Type owner, Method method, boolean constructor) {
+    }
+}

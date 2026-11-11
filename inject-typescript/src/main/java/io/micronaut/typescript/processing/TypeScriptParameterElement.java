@@ -1,0 +1,83 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.typescript.processing;
+
+import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.core.annotation.Internal;
+import io.micronaut.inject.ast.ClassElement;
+import io.micronaut.inject.ast.MethodElement;
+import io.micronaut.inject.ast.ParameterElement;
+import io.micronaut.typescript.compiler.TypeScriptModel.Parameter;
+
+import javax.lang.model.element.Element;
+
+/**
+ * A parameter of a TypeScript method or constructor.
+ */
+@Internal
+final class TypeScriptParameterElement extends AbstractTypeScriptElement implements ParameterElement {
+
+    private final TypeScriptMethodElement method;
+    private final Parameter parameter;
+    private final int index;
+
+    TypeScriptParameterElement(TypeScriptProcessingEnvironment environment, TypeScriptMethodElement method, Parameter parameter, int index) {
+        super(environment);
+        this.method = method;
+        this.parameter = parameter;
+        this.index = index;
+    }
+
+    @Override
+    public String getName() {
+        return parameter.name();
+    }
+
+    @Override
+    public ClassElement getType() {
+        return environment.resolve(parameter.type(), method.variables(), false);
+    }
+
+    @Override
+    public ClassElement getGenericType() {
+        return getType();
+    }
+
+    @Override
+    public MethodElement getMethodElement() {
+        return method;
+    }
+
+    @Override
+    public Parameter getNativeType() {
+        return parameter;
+    }
+
+    @Override
+    public Element element() {
+        return method.element().getParameters().get(index);
+    }
+
+    @Override
+    protected TypeScriptParameterElement copyThis() {
+        return new TypeScriptParameterElement(environment, method, parameter, index);
+    }
+
+    @Override
+    public ParameterElement withAnnotationMetadata(AnnotationMetadata annotationMetadata) {
+        return (ParameterElement) copyWith(annotationMetadata);
+    }
+}

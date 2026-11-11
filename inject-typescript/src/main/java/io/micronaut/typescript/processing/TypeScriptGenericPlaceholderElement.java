@@ -1,0 +1,144 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.typescript.processing;
+
+import io.micronaut.core.annotation.Internal;
+import io.micronaut.inject.ast.ArrayableClassElement;
+import io.micronaut.inject.ast.ClassElement;
+import io.micronaut.inject.ast.Element;
+import io.micronaut.inject.ast.GenericPlaceholderElement;
+import io.micronaut.typescript.compiler.TypeScriptModel.TypeParameter;
+import io.micronaut.typescript.compiler.TypeScriptModel.TypeReference;
+import org.jspecify.annotations.Nullable;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.function.Supplier;
+
+/**
+ * A type parameter of a TypeScript class or method. As a type it is its bound; the bound is resolved when it is asked
+ * for, because it may name the parameter itself.
+ */
+@Internal
+final class TypeScriptGenericPlaceholderElement implements GenericPlaceholderElement, ArrayableClassElement {
+
+    private final TypeScriptProcessingEnvironment environment;
+    private final TypeParameter parameter;
+    private final @Nullable Element declaringElement;
+    private final Supplier<Map<String, ClassElement>> variables;
+    private final int arrayDimensions;
+    private @Nullable ClassElement bound;
+
+    TypeScriptGenericPlaceholderElement(TypeScriptProcessingEnvironment environment, TypeParameter parameter, @Nullable Element declaringElement,
+                                        Supplier<Map<String, ClassElement>> variables, int arrayDimensions) {
+        this.environment = environment;
+        this.parameter = parameter;
+        this.declaringElement = declaringElement;
+        this.variables = variables;
+        this.arrayDimensions = arrayDimensions;
+    }
+
+    private ClassElement bound() {
+        ClassElement resolved = bound;
+        if (resolved == null) {
+            TypeReference declared = parameter.bound();
+            resolved = environment.resolve(declared == null ? TypeReference.OBJECT : declared, variables.get(), true);
+            bound = resolved;
+        }
+        return resolved;
+    }
+
+    @Override
+    public List<? extends ClassElement> getBounds() {
+        return List.of(bound());
+    }
+
+    @Override
+    public String getVariableName() {
+        return parameter.name();
+    }
+
+    @Override
+    public Optional<Element> getDeclaringElement() {
+        return Optional.ofNullable(declaringElement);
+    }
+
+    @Override
+    public String getName() {
+        return bound().getName();
+    }
+
+    @Override
+    public String getPackageName() {
+        return bound().getPackageName();
+    }
+
+    @Override
+    public boolean isInterface() {
+        return bound().isInterface();
+    }
+
+    @Override
+    public boolean isAssignable(String type) {
+        return bound().isAssignable(type);
+    }
+
+    @Override
+    public Map<String, ClassElement> getTypeArguments() {
+        return bound().getTypeArguments();
+    }
+
+    @Override
+    public Optional<ClassElement> getSuperType() {
+        return bound().getSuperType();
+    }
+
+    @Override
+    public boolean isArray() {
+        return arrayDimensions > 0;
+    }
+
+    @Override
+    public int getArrayDimensions() {
+        return arrayDimensions;
+    }
+
+    @Override
+    public ClassElement withArrayDimensions(int dimensions) {
+        return new TypeScriptGenericPlaceholderElement(environment, parameter, declaringElement, variables, dimensions);
+    }
+
+    @Override
+    public boolean isProtected() {
+        return false;
+    }
+
+    @Override
+    public boolean isPublic() {
+        return true;
+    }
+
+    @Override
+    public Object getNativeType() {
+        return parameter;
+    }
+
+    @Override
+    public String toString() {
+        return parameter.name();
+    }
+}

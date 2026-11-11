@@ -1,0 +1,228 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.typescript.processing;
+
+import io.micronaut.annotation.processing.visitor.ElementProvider;
+import io.micronaut.annotation.processing.visitor.JavaVisitorContext;
+import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.convert.ArgumentConversionContext;
+import io.micronaut.core.convert.value.MutableConvertibleValues;
+import io.micronaut.core.convert.value.MutableConvertibleValuesMap;
+import io.micronaut.expressions.context.ExpressionCompilationContextFactory;
+import io.micronaut.inject.annotation.AnnotationBuilderRegistrations;
+import io.micronaut.inject.ast.ClassElement;
+import io.micronaut.inject.ast.Element;
+import io.micronaut.inject.ast.ElementFactory;
+import io.micronaut.inject.ast.annotation.ElementAnnotationMetadataFactory;
+import io.micronaut.inject.ast.beans.BeanElementBuilder;
+import io.micronaut.inject.visitor.VisitorContext;
+import io.micronaut.inject.writer.GeneratedFile;
+import org.jspecify.annotations.Nullable;
+
+import javax.tools.Diagnostic;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.util.Collection;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+
+/**
+ * The visitor context of a TypeScript compilation. The Java compilation that hosts it writes the classes and the
+ * messages and knows the Java types; the TypeScript types and their annotation metadata come from the sources.
+ */
+@Experimental
+public final class TypeScriptVisitorContext implements VisitorContext {
+
+    private final TypeScriptProcessingEnvironment environment;
+    private final JavaVisitorContext java;
+    private final MutableConvertibleValues<Object> attributes = new MutableConvertibleValuesMap<>();
+
+    TypeScriptVisitorContext(TypeScriptProcessingEnvironment environment) {
+        this.environment = environment;
+        this.java = environment.java();
+    }
+
+    /**
+     * @return The context of the Java compilation that hosts the TypeScript one
+     */
+    public JavaVisitorContext getJavaVisitorContext() {
+        return java;
+    }
+
+    @Override
+    public Language getLanguage() {
+        return Language.TYPESCRIPT;
+    }
+
+    @Override
+    public ElementFactory<?, ?, ?, ?> getElementFactory() {
+        // no element is created from a native type of TypeScript by a visitor yet
+        return java.getElementFactory();
+    }
+
+    @Override
+    public ElementAnnotationMetadataFactory getElementAnnotationMetadataFactory() {
+        return environment.metadataFactory();
+    }
+
+    @Override
+    public ExpressionCompilationContextFactory getExpressionCompilationContextFactory() {
+        return java.getExpressionCompilationContextFactory();
+    }
+
+    @Override
+    public TypeScriptAnnotationMetadataBuilder getAnnotationMetadataBuilder() {
+        return environment.metadataBuilder();
+    }
+
+    @Override
+    public AnnotationBuilderRegistrations getAnnotationBuilderRegistrations() {
+        return java.getAnnotationBuilderRegistrations();
+    }
+
+    @Override
+    public Optional<ClassElement> getClassElement(String name) {
+        ClassElement declared = environment.findClassElement(name);
+        return declared != null ? Optional.of(declared) : java.getClassElement(name);
+    }
+
+    @Override
+    public Optional<ClassElement> getClassElement(String name, ElementAnnotationMetadataFactory annotationMetadataFactory) {
+        ClassElement declared = environment.findClassElement(name);
+        return declared != null ? Optional.of(declared) : java.getClassElement(name);
+    }
+
+    @Override
+    public BeanElementBuilder registerBean(ClassElement beanType, Element... originatingElements) {
+        return java.registerBean(beanType, originatingElements);
+    }
+
+    @Override
+    public Map<String, String> getOptions() {
+        return java.getOptions();
+    }
+
+    @Override
+    public void info(String message, @Nullable Element element) {
+        print(Diagnostic.Kind.NOTE, message, element);
+    }
+
+    @Override
+    public void info(String message) {
+        java.info(message);
+    }
+
+    @Override
+    public void fail(String message, @Nullable Element element) {
+        print(Diagnostic.Kind.ERROR, message, element);
+    }
+
+    @Override
+    public void warn(String message, @Nullable Element element) {
+        print(Diagnostic.Kind.WARNING, message, element);
+    }
+
+    private void print(Diagnostic.Kind kind, String message, @Nullable Element element) {
+        // the message is reported on the Java element that stands for the declaration, until a position in the
+        // TypeScript source is carried by the model
+        javax.lang.model.element.Element reported = element instanceof AbstractTypeScriptElement && element instanceof ElementProvider provider ? provider.element() : null;
+        if (reported != null) {
+            java.getMessager().printMessage(kind, message, reported);
+        } else if (kind == Diagnostic.Kind.ERROR) {
+            java.fail(message, element);
+        } else if (kind == Diagnostic.Kind.WARNING) {
+            java.warn(message, element);
+        } else {
+            java.info(message, element);
+        }
+    }
+
+    @Override
+    public OutputStream visitClass(String classname, @Nullable Element originatingElement) throws IOException {
+        return java.visitClass(classname, originatingElement);
+    }
+
+    @Override
+    public OutputStream visitClass(String classname, Element... originatingElements) throws IOException {
+        return java.visitClass(classname, originatingElements);
+    }
+
+    @Override
+    public void visitServiceDescriptor(String type, String classname) {
+        java.visitServiceDescriptor(type, classname);
+    }
+
+    @Override
+    public void visitServiceDescriptor(String type, String classname, Element originatingElement) {
+        java.visitServiceDescriptor(type, classname, originatingElement);
+    }
+
+    @Override
+    public Optional<GeneratedFile> visitMetaInfFile(String path, Element... originatingElements) {
+        return java.visitMetaInfFile(path, originatingElements);
+    }
+
+    @Override
+    public Optional<GeneratedFile> visitGeneratedFile(String path) {
+        return java.visitGeneratedFile(path);
+    }
+
+    @Override
+    public Optional<GeneratedFile> visitGeneratedFile(String path, Element... originatingElements) {
+        return java.visitGeneratedFile(path, originatingElements);
+    }
+
+    @Override
+    public Optional<GeneratedFile> visitGeneratedSourceFile(String packageName, String fileNameWithoutExtension, Element... originatingElements) {
+        return java.visitGeneratedSourceFile(packageName, fileNameWithoutExtension, originatingElements);
+    }
+
+    @Override
+    public void finish() {
+        java.finish();
+    }
+
+    @Override
+    public MutableConvertibleValues<Object> put(CharSequence key, @Nullable Object value) {
+        return attributes.put(key, value);
+    }
+
+    @Override
+    public MutableConvertibleValues<Object> remove(CharSequence key) {
+        return attributes.remove(key);
+    }
+
+    @Override
+    public MutableConvertibleValues<Object> clear() {
+        return attributes.clear();
+    }
+
+    @Override
+    public Set<String> names() {
+        return attributes.names();
+    }
+
+    @Override
+    public Collection<Object> values() {
+        return attributes.values();
+    }
+
+    @Override
+    public <T> Optional<T> get(CharSequence name, ArgumentConversionContext<T> conversionContext) {
+        return attributes.get(name, conversionContext);
+    }
+}

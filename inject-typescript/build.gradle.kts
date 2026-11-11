@@ -11,6 +11,13 @@ micronautBuild {
 dependencies {
     // JsonWriter writes the requests, and the element model the compiler will produce lives here
     api(projects.micronautCoreProcessor)
+    // the Java compiler hosts the processing: Java types, the annotation types and the classes that are written
+    api(projects.micronautInjectJava)
+    // the Java types that stand for the TypeScript ones are built as Sourcegen models and written as Java source
+    api(mnSourcegen.micronaut.sourcegen.generator.java)
+    api(mnSourcegen.micronaut.sourcegen.generator)
+    // the visitors of the generator need their annotations wherever the generator is on a compiler's class path
+    api(mnSourcegen.micronaut.sourcegen.annotations)
     // JsonMapper and JsonNode read the responses; the mapper implementation comes from the class path
     api(projects.micronautJsonCore)
 

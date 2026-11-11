@@ -1,0 +1,185 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.typescript.processing;
+
+import io.micronaut.core.annotation.Internal;
+import io.micronaut.typescript.compiler.TypeScriptModel.Annotation;
+import io.micronaut.typescript.compiler.TypeScriptModel.ClassValue;
+import io.micronaut.typescript.compiler.TypeScriptModel.EnumValue;
+import org.jspecify.annotations.Nullable;
+
+import javax.lang.model.element.AnnotationMirror;
+import javax.lang.model.element.AnnotationValue;
+import javax.lang.model.element.AnnotationValueVisitor;
+import javax.lang.model.element.Element;
+import javax.lang.model.element.ElementKind;
+import javax.lang.model.element.ExecutableElement;
+import javax.lang.model.element.TypeElement;
+import javax.lang.model.element.VariableElement;
+import javax.lang.model.type.ArrayType;
+import javax.lang.model.type.DeclaredType;
+import javax.lang.model.type.TypeKind;
+import javax.lang.model.type.TypeMirror;
+import javax.lang.model.util.ElementFilter;
+import javax.lang.model.util.Elements;
+import javax.lang.model.util.Types;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Presents a decorator as the annotation it names. The annotation type is the Java one, so its members, defaults,
+ * stereotypes and aliases are read from it exactly as for an annotation written in Java; only the values come from
+ * the TypeScript source, converted to the type the member declares.
+ */
+@Internal
+final class DecoratorMirrors {
+
+    private final Elements elements;
+    private final Types types;
+
+    DecoratorMirrors(Elements elements, Types types) {
+        this.elements = elements;
+        this.types = types;
+    }
+
+    List<AnnotationMirror> mirrors(List<Annotation> decorators) {
+        List<AnnotationMirror> mirrors = new ArrayList<>(decorators.size());
+        for (Annotation decorator : decorators) {
+            mirrors.add(mirror(decorator));
+        }
+        return mirrors;
+    }
+
+    private AnnotationMirror mirror(Annotation decorator) {
+        TypeElement type = elements.getTypeElement(decorator.name());
+        if (type == null || type.getKind() != ElementKind.ANNOTATION_TYPE) {
+            throw new IllegalStateException("The decorator @" + decorator.name() + " names no annotation type of the compilation");
+        }
+        Map<ExecutableElement, AnnotationValue> values = new LinkedHashMap<>();
+        for (ExecutableElement member : ElementFilter.methodsIn(type.getEnclosedElements())) {
+            Object value = decorator.members().get(member.getSimpleName().toString());
+            if (value != null) {
+                values.put(member, value(decorator, member, value, member.getReturnType()));
+            }
+        }
+        return new Mirror((DeclaredType) type.asType(), values);
+    }
+
+    private AnnotationValue value(Annotation decorator, ExecutableElement member, Object value, TypeMirror type) {
+        if (type.getKind() == TypeKind.ARRAY) {
+            TypeMirror component = ((ArrayType) type).getComponentType();
+            List<AnnotationValue> items = new ArrayList<>();
+            for (Object item : value instanceof List<?> list ? list : List.of(value)) {
+                items.add(value(decorator, member, item, component));
+            }
+            return new Value(items);
+        }
+        Object converted = switch (type.getKind()) {
+            case BOOLEAN -> value instanceof Boolean ? value : null;
+            case BYTE -> value instanceof Number number ? (Object) number.byteValue() : null;
+            case SHORT -> value instanceof Number number ? (Object) number.shortValue() : null;
+            case INT -> value instanceof Number number ? (Object) number.intValue() : null;
+            case LONG -> value instanceof Number number ? (Object) number.longValue() : null;
+            case FLOAT -> value instanceof Number number ? (Object) number.floatValue() : null;
+            case DOUBLE -> value instanceof Number number ? (Object) number.doubleValue() : null;
+            case CHAR -> value instanceof String text && text.length() == 1 ? (Object) text.charAt(0) : null;
+            case DECLARED -> declared(value, (DeclaredType) type);
+            default -> null;
+        };
+        if (converted == null) {
+            throw new IllegalStateException("The value " + value + " of the member " + member.getSimpleName() + " of @" + decorator.name()
+                + " is not a " + type);
+        }
+        return new Value(converted);
+    }
+
+    private @Nullable Object declared(Object value, DeclaredType type) {
+        Element element = type.asElement();
+        if (element.getKind() == ElementKind.ENUM) {
+            String constant = value instanceof EnumValue enumValue ? enumValue.constant() : value instanceof String text ? text : null;
+            for (Element enclosed : element.getEnclosedElements()) {
+                if (enclosed.getKind() == ElementKind.ENUM_CONSTANT && enclosed.getSimpleName().contentEquals(String.valueOf(constant))) {
+                    return enclosed;
+                }
+            }
+            return null;
+        }
+        if (element.getKind() == ElementKind.ANNOTATION_TYPE) {
+            return value instanceof Annotation nested ? mirror(nested) : null;
+        }
+        String name = ((TypeElement) element).getQualifiedName().toString();
+        if (name.equals(Class.class.getName())) {
+            if (value instanceof ClassValue classValue) {
+                TypeElement named = elements.getTypeElement(classValue.name());
+                return named == null ? null : types.erasure(named.asType());
+            }
+            return null;
+        }
+        return name.equals(String.class.getName()) && value instanceof String ? value : null;
+    }
+
+    private record Mirror(DeclaredType type, Map<ExecutableElement, AnnotationValue> values) implements AnnotationMirror {
+        @Override
+        public DeclaredType getAnnotationType() {
+            return type;
+        }
+
+        @Override
+        public Map<? extends ExecutableElement, ? extends AnnotationValue> getElementValues() {
+            return values;
+        }
+
+        @Override
+        public String toString() {
+            return "@" + type;
+        }
+    }
+
+    private record Value(Object value) implements AnnotationValue {
+        @Override
+        public Object getValue() {
+            return value;
+        }
+
+        @Override
+        @SuppressWarnings("unchecked")
+        public <R, P> R accept(AnnotationValueVisitor<R, P> visitor, P parameter) {
+            return switch (value) {
+                case Boolean flag -> visitor.visitBoolean(flag, parameter);
+                case Byte number -> visitor.visitByte(number, parameter);
+                case Short number -> visitor.visitShort(number, parameter);
+                case Integer number -> visitor.visitInt(number, parameter);
+                case Long number -> visitor.visitLong(number, parameter);
+                case Float number -> visitor.visitFloat(number, parameter);
+                case Double number -> visitor.visitDouble(number, parameter);
+                case Character character -> visitor.visitChar(character, parameter);
+                case String text -> visitor.visitString(text, parameter);
+                case TypeMirror type -> visitor.visitType(type, parameter);
+                case VariableElement constant -> visitor.visitEnumConstant(constant, parameter);
+                case AnnotationMirror annotation -> visitor.visitAnnotation(annotation, parameter);
+                case List<?> items -> visitor.visitArray((List<? extends AnnotationValue>) items, parameter);
+                default -> visitor.visitUnknown(this, parameter);
+            };
+        }
+
+        @Override
+        public String toString() {
+            return String.valueOf(value);
+        }
+    }
+}
