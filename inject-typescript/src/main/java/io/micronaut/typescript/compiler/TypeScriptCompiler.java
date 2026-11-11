@@ -1,0 +1,166 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.typescript.compiler;
+
+import io.micronaut.core.annotation.Experimental;
+import io.micronaut.json.tree.JsonNode;
+import io.micronaut.typescript.compiler.api.TscApiClient;
+import io.micronaut.typescript.compiler.api.TscResponse;
+import io.micronaut.typescript.compiler.api.TscSourceFile;
+import io.micronaut.typescript.compiler.api.TscSyntax;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Compiles TypeScript sources into Java sources for the Java compiler: the TypeScript compiler checks them, their
+ * model is read from it, and a Java type is written for each TypeScript type.
+ *
+ * <p>The compiler works in a project directory that holds the configuration and the declarations of the Java API,
+ * under {@code .micronaut/types}. The sources are given to each compilation and need not be files. One compiler
+ * process serves every compilation, so a compiler is used by one thread at a time.</p>
+ */
+@Experimental
+public final class TypeScriptCompiler implements AutoCloseable {
+
+    /**
+     * The directory of the project that Java packages start in.
+     */
+    public static final String SOURCE_DIRECTORY = "src";
+
+    private static final String TSCONFIG = """
+        {
+          "compilerOptions": {
+            "target": "es2023",
+            "module": "esnext",
+            "moduleResolution": "bundler",
+            "strict": true,
+            "experimentalDecorators": true,
+            "rootDir": "src",
+            "outDir": "dist",
+            "sourceMap": true,
+            "types": []
+          },
+          "include": ["src", ".micronaut/types"]
+        }
+        """;
+    private static final int CATEGORY_ERROR = 1;
+
+    private final TscApiClient client;
+    private final Path project;
+    private final TscSyntax syntax = TscSyntax.forVersion(TscApiClient.COMPILER_VERSION);
+
+    private TypeScriptCompiler(TscApiClient client, Path project) {
+        this.client = client;
+        this.project = project;
+    }
+
+    /**
+     * @param tsc The executable of the TypeScript compiler
+     * @param project The project directory. A configuration is written to it if it has none.
+     * @return The compiler
+     */
+    public static TypeScriptCompiler start(Path tsc, Path project) {
+        try {
+            Files.createDirectories(project.resolve(SOURCE_DIRECTORY));
+            Path configuration = project.resolve("tsconfig.json");
+            if (!Files.exists(configuration)) {
+                Files.writeString(configuration, TSCONFIG);
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        return new TypeScriptCompiler(TscApiClient.start(tsc, project), project);
+    }
+
+    /**
+     * Compiles sources that are held in memory.
+     *
+     * @param sources The sources by their path below the source directory, for example {@code app/books.ts}. The
+     *     directory of a source is the Java package of its types.
+     * @return The model of the sources
+     * @throws TypeScriptCompilationException If the sources do not compile
+     */
+    public Result compile(Map<String, String> sources) {
+        Map<String, String> files = new LinkedHashMap<>();
+        sources.forEach((path, source) -> files.put(project.resolve(SOURCE_DIRECTORY).resolve(path).toString(), source));
+        Map<String, Object> request = new LinkedHashMap<>();
+        request.put("openProjects", List.of(project.resolve("tsconfig.json").toString()));
+        request.put("fileSystem", Map.of("kind", "layer", "files", files));
+        JsonNode snapshot = client.request("createSnapshot", request);
+        long snapshotId = TscResponse.member(snapshot, "snapshot").getLongValue();
+        JsonNode opened = TscResponse.element(TscResponse.member(snapshot, "projects"), 0);
+        if (opened == null) {
+            throw new TypeScriptCompilationException(List.of("The compiler opened no project for " + project));
+        }
+        String projectId = TscResponse.member(opened, "id").getStringValue();
+
+        Map<String, Object> session = new LinkedHashMap<>();
+        session.put("snapshot", snapshotId);
+        session.put("project", projectId);
+        List<String> errors = new ArrayList<>();
+        for (String method : List.of("getSyntacticDiagnostics", "getSemanticDiagnostics")) {
+            Map<String, Object> params = new LinkedHashMap<>(session);
+            params.put("files", List.copyOf(files.keySet()));
+            for (JsonNode diagnostic : client.request(method, params).values()) {
+                if (TscResponse.member(diagnostic, "category").getIntValue() == CATEGORY_ERROR) {
+                    errors.add(describe(diagnostic));
+                }
+            }
+        }
+        if (!errors.isEmpty()) {
+            throw new TypeScriptCompilationException(errors);
+        }
+
+        List<TscSourceFile> parsed = new ArrayList<>();
+        for (String file : files.keySet()) {
+            Map<String, Object> params = new LinkedHashMap<>(session);
+            params.put("file", file);
+            parsed.add(new TscSourceFile(client.requestBinary("getSourceFile", params), syntax));
+        }
+        String sourceRoot = project.resolve(SOURCE_DIRECTORY).toString();
+        List<TypeScriptModel.Module> modules = new TypeScriptModelExtractor(client, snapshotId, projectId, sourceRoot).extract(parsed);
+        return new Result(modules);
+    }
+
+    @Override
+    public void close() {
+        client.close();
+    }
+
+    private String describe(JsonNode diagnostic) {
+        JsonNode file = TscResponse.optional(diagnostic, "fileName");
+        JsonNode start = TscResponse.optional(diagnostic, "startPosition");
+        String position = start == null ? "" : "(" + (TscResponse.member(start, "line").getIntValue() + 1) + ","
+            + (TscResponse.member(start, "character").getIntValue() + 1) + ")";
+        String name = file == null ? "" : project.relativize(Path.of(file.getStringValue())) + position + ": ";
+        return name + "TS" + TscResponse.member(diagnostic, "code").getIntValue() + ": " + TscResponse.member(diagnostic, "text").getStringValue();
+    }
+
+    /**
+     * What a compilation produces.
+     *
+     * @param modules The model of every source
+     */
+    public record Result(List<TypeScriptModel.Module> modules) {
+    }
+}

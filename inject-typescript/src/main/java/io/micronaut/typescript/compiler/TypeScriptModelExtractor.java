@@ -1,0 +1,797 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.typescript.compiler;
+
+import io.micronaut.core.annotation.Internal;
+import io.micronaut.json.tree.JsonNode;
+import io.micronaut.typescript.compiler.TypeScriptModel.Annotation;
+import io.micronaut.typescript.compiler.TypeScriptModel.ClassValue;
+import io.micronaut.typescript.compiler.TypeScriptModel.EnumValue;
+import io.micronaut.typescript.compiler.TypeScriptModel.Method;
+import io.micronaut.typescript.compiler.TypeScriptModel.Module;
+import io.micronaut.typescript.compiler.TypeScriptModel.Parameter;
+import io.micronaut.typescript.compiler.TypeScriptModel.Type;
+import io.micronaut.typescript.compiler.TypeScriptModel.TypeKind;
+import io.micronaut.typescript.compiler.TypeScriptModel.TypeParameter;
+import io.micronaut.typescript.compiler.TypeScriptModel.TypeReference;
+import io.micronaut.typescript.compiler.api.TscApiClient;
+import io.micronaut.typescript.compiler.api.TscResponse;
+import io.micronaut.typescript.compiler.api.TscSourceFile;
+import org.jspecify.annotations.Nullable;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Reads the {@link TypeScriptModel} of source files from the compiler.
+ *
+ * <p>The structure comes from the syntax tree. What a name refers to comes from the checker, asked for every name
+ * of the application at once: a decorator resolves to the Java annotation its {@code java:} module declares, a type
+ * name to a Java type, to another type of the application or to a type variable.</p>
+ */
+@Internal
+final class TypeScriptModelExtractor {
+
+    private static final long SYMBOL_TYPE_PARAMETER = 1L << 18;
+    private static final long SYMBOL_ALIAS = 1L << 21;
+    private static final String JAVA_MODULE = "\"java:";
+    private static final String HELPER_MODULE = "\"micronaut\".";
+    private static final String ANNOTATION_FUNCTION = "annotation";
+
+    /** The types of the helper module, as the Java types they stand for. */
+    private static final Map<String, String> HELPER_TYPES = Map.ofEntries(
+        Map.entry("int", "int"),
+        Map.entry("long", "long"),
+        Map.entry("JavaClass", "java.lang.Class"),
+        Map.entry("JavaIterable", "java.lang.Iterable"),
+        Map.entry("JavaCollection", "java.util.Collection"),
+        Map.entry("JavaList", "java.util.List"),
+        Map.entry("JavaSet", "java.util.Set"),
+        Map.entry("JavaMap", "java.util.Map"),
+        Map.entry("JavaOptional", "java.util.Optional"),
+        Map.entry("JavaFuture", "java.util.concurrent.CompletionStage"),
+        Map.entry("JavaPublisher", "org.reactivestreams.Publisher")
+    );
+
+    /** The types TypeScript and JavaScript define themselves, as the Java types they stand for. */
+    private static final Map<String, String> GLOBAL_TYPES = Map.ofEntries(
+        Map.entry("Array", "java.util.List"),
+        Map.entry("ReadonlyArray", "java.util.List"),
+        Map.entry("Map", "java.util.Map"),
+        Map.entry("ReadonlyMap", "java.util.Map"),
+        Map.entry("Set", "java.util.Set"),
+        Map.entry("ReadonlySet", "java.util.Set"),
+        Map.entry("Promise", "java.util.concurrent.CompletionStage"),
+        Map.entry("Date", "java.time.Instant"),
+        Map.entry("String", "java.lang.String"),
+        Map.entry("Number", "java.lang.Double"),
+        Map.entry("Boolean", "java.lang.Boolean"),
+        Map.entry("Object", "java.lang.Object")
+    );
+
+    private final TscApiClient client;
+    private final long snapshot;
+    private final String project;
+    private final String sourceRoot;
+
+    private final List<String> handles = new ArrayList<>();
+    private final Map<String, Integer> lookups = new HashMap<>();
+    private final Set<String> valueHandles = new HashSet<>();
+    private final List<@Nullable Resolved> resolved = new ArrayList<>();
+    private final Map<String, Object> literals = new HashMap<>();
+    // The annotations the sources declare, by the name of their Java type
+    private final Set<String> declaredAnnotations = new HashSet<>();
+
+    /**
+     * @param client The compiler
+     * @param snapshot The snapshot the files belong to
+     * @param project The project the files belong to
+     * @param sourceRoot The directory Java packages start in
+     */
+    TypeScriptModelExtractor(TscApiClient client, long snapshot, String project, String sourceRoot) {
+        this.client = client;
+        this.snapshot = snapshot;
+        this.project = project;
+        this.sourceRoot = sourceRoot.endsWith("/") ? sourceRoot : sourceRoot + "/";
+    }
+
+    List<Module> extract(List<TscSourceFile> files) {
+        for (TscSourceFile file : files) {
+            scan(file, file.root(), false, memberClassNames(file));
+        }
+        resolve();
+        List<FileReader> readers = new ArrayList<>();
+        for (TscSourceFile file : files) {
+            FileReader reader = new FileReader(file);
+            // a decorator may name an annotation that another file declares
+            reader.findAnnotationDeclarations();
+            readers.add(reader);
+        }
+        List<Module> modules = new ArrayList<>();
+        for (FileReader reader : readers) {
+            modules.add(reader.read());
+        }
+        return modules;
+    }
+
+    /** Notes every name the checker has to resolve: the names of types, and everything inside a decorator or the declaration of an annotation. */
+    private void scan(TscSourceFile file, int node, boolean inDecorator, Set<String> memberClasses) {
+        boolean decorator = inDecorator;
+        switch (file.kindName(node)) {
+            case "ClassDeclaration" -> {
+                // the defaults of the members of an annotation are values the checker has to resolve
+                if (memberClasses.contains(String.valueOf(file.text(file.child(node, "name"))))) {
+                    decorator = true;
+                }
+            }
+            case "TypeReference" -> lookup(file, file.child(node, "typeName"), false);
+            case "ExpressionWithTypeArguments" -> lookup(file, file.child(node, "expression"), false);
+            case "Decorator" -> decorator = true;
+            case "CallExpression" -> {
+                int callee = file.child(node, "expression");
+                if (file.is(callee, "Identifier") && ANNOTATION_FUNCTION.equals(file.text(callee))) {
+                    decorator = true;
+                }
+            }
+            case "Identifier" -> {
+                if (inDecorator) {
+                    int parent = file.parent(node);
+                    boolean propertyName = file.is(parent, "PropertyAssignment") && file.child(parent, "name") == node;
+                    boolean accessedName = file.is(parent, "PropertyAccessExpression") && file.child(parent, "name") == node;
+                    if (!propertyName && !accessedName) {
+                        lookup(file, node, true);
+                    }
+                }
+            }
+            default -> {
+                // nothing to resolve
+            }
+        }
+        for (int child : file.children(node)) {
+            scan(file, child, decorator, memberClasses);
+        }
+    }
+
+    /** The classes of a file that are handed to {@code annotation}, which makes their properties the members of an annotation. */
+    private static Set<String> memberClassNames(TscSourceFile file) {
+        Set<String> names = new HashSet<>();
+        for (int statement : file.list(file.root(), "statements")) {
+            if (!file.is(statement, "VariableStatement")) {
+                continue;
+            }
+            for (int declaration : file.list(file.child(statement, "declarationList"), "declarations")) {
+                int initializer = file.child(declaration, "initializer");
+                if (!file.is(initializer, "CallExpression") || !ANNOTATION_FUNCTION.equals(file.text(file.child(initializer, "expression")))) {
+                    continue;
+                }
+                List<Integer> arguments = file.list(initializer, "arguments");
+                String name = arguments.size() == 1 && file.is(arguments.get(0), "Identifier") ? file.text(arguments.get(0)) : null;
+                if (name != null) {
+                    names.add(name);
+                }
+            }
+        }
+        return names;
+    }
+
+    private void lookup(TscSourceFile file, int node, boolean value) {
+        if (!file.is(node, "Identifier")) {
+            return;
+        }
+        String handle = file.handle(node);
+        if (lookups.putIfAbsent(handle, handles.size()) == null) {
+            handles.add(handle);
+        }
+        if (value) {
+            valueHandles.add(handle);
+        }
+    }
+
+    private void resolve() {
+        if (handles.isEmpty()) {
+            return;
+        }
+        JsonNode symbols = client.request("getSymbolsAtLocations", params("locations", handles));
+        List<@Nullable Object> references = new ArrayList<>();
+        long[] flags = new long[handles.size()];
+        List<Integer> aliases = new ArrayList<>();
+        List<TscApiClient.Request> aliasRequests = new ArrayList<>();
+        for (int i = 0; i < handles.size(); i++) {
+            JsonNode symbol = TscResponse.element(symbols, i);
+            if (symbol == null) {
+                references.add(null);
+                continue;
+            }
+            Object reference = TscResponse.value(TscResponse.member(symbol, "reference"));
+            references.add(reference);
+            flags[i] = TscResponse.member(symbol, "flags").getLongValue();
+            if ((flags[i] & SYMBOL_ALIAS) != 0) {
+                // an imported name stands for the declaration it was imported from
+                aliases.add(i);
+                aliasRequests.add(new TscApiClient.Request("getAliasedSymbol", params("symbol", reference)));
+            }
+        }
+        List<JsonNode> aliased = client.batch(aliasRequests);
+        for (int i = 0; i < aliases.size(); i++) {
+            JsonNode symbol = aliased.get(i);
+            if (!symbol.isNull()) {
+                references.set(aliases.get(i), TscResponse.value(TscResponse.member(symbol, "reference")));
+                flags[aliases.get(i)] = TscResponse.member(symbol, "flags").getLongValue();
+            }
+        }
+        List<Integer> named = new ArrayList<>();
+        List<TscApiClient.Request> nameRequests = new ArrayList<>();
+        for (int i = 0; i < references.size(); i++) {
+            Object reference = references.get(i);
+            if (reference != null) {
+                named.add(i);
+                nameRequests.add(new TscApiClient.Request("getFullyQualifiedName", params("symbol", reference)));
+            }
+        }
+        @Nullable Resolved[] results = new Resolved[handles.size()];
+        List<JsonNode> names = client.batch(nameRequests);
+        for (int i = 0; i < named.size(); i++) {
+            results[named.get(i)] = new Resolved(names.get(i).getStringValue(), flags[named.get(i)]);
+        }
+        resolved.addAll(java.util.Arrays.asList(results));
+
+        // A constant used as the value of an annotation member has a literal type, which carries its value
+        List<String> values = new ArrayList<>(valueHandles);
+        if (!values.isEmpty()) {
+            JsonNode types = client.request("getTypeAtLocations", params("locations", values));
+            for (int i = 0; i < values.size(); i++) {
+                JsonNode type = TscResponse.element(types, i);
+                JsonNode value = type == null ? null : TscResponse.optional(type, "value");
+                if (value != null && (value.isString() || value.isNumber() || value.isBoolean())) {
+                    literals.put(values.get(i), TscResponse.value(value));
+                }
+            }
+        }
+    }
+
+    private Map<String, Object> params(String name, Object value) {
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("snapshot", snapshot);
+        params.put("project", project);
+        params.put(name, value);
+        return params;
+    }
+
+    /** The Java package of a file, from the directory it is in below the source root. */
+    private String packageOf(String fileName) {
+        String lower = fileName.toLowerCase(Locale.ROOT);
+        String root = sourceRoot.toLowerCase(Locale.ROOT);
+        if (!lower.startsWith(root)) {
+            return "";
+        }
+        String relative = fileName.substring(sourceRoot.length());
+        int directory = relative.lastIndexOf('/');
+        return directory < 0 ? "" : relative.substring(0, directory).replace('/', '.');
+    }
+
+    // What a name refers to: the fully qualified name the checker gives its symbol, and the flags of the symbol.
+    private record Resolved(String qualifiedName, long flags) {
+    }
+
+    /** Reads the types one file declares. */
+    private final class FileReader {
+        private final TscSourceFile file;
+        private final String packageName;
+        private final Set<String> localTypes = new HashSet<>();
+        // the calls that declare an annotation, by the name of the constant they are assigned to
+        private final Map<String, Integer> annotationDeclarations = new LinkedHashMap<>();
+        // the classes whose properties are the members of an annotation, by the name of the annotation
+        private final Map<String, Integer> memberClasses = new HashMap<>();
+
+        FileReader(TscSourceFile file) {
+            this.file = file;
+            this.packageName = packageOf(file.fileName());
+        }
+
+        void findAnnotationDeclarations() {
+            for (int statement : file.list(file.root(), "statements")) {
+                if (!file.is(statement, "VariableStatement")) {
+                    continue;
+                }
+                for (int declaration : file.list(file.child(statement, "declarationList"), "declarations")) {
+                    String name = file.text(file.child(declaration, "name"));
+                    int initializer = file.child(declaration, "initializer");
+                    if (name == null || !file.is(initializer, "CallExpression")) {
+                        continue;
+                    }
+                    Resolved callee = resolved(file.child(initializer, "expression"));
+                    if (callee != null && callee.qualifiedName().equals(HELPER_MODULE + ANNOTATION_FUNCTION)) {
+                        annotationDeclarations.put(name, initializer);
+                        declaredAnnotations.add(qualify(name));
+                        List<Integer> arguments = file.list(initializer, "arguments");
+                        int members = arguments.size() == 1 && file.is(arguments.get(0), "Identifier") ? classDeclaration(file.text(arguments.get(0))) : 0;
+                        if (members != 0) {
+                            memberClasses.put(name, members);
+                        }
+                    }
+                }
+            }
+        }
+
+        /** The class a file declares under a name, or 0. */
+        private int classDeclaration(@Nullable String name) {
+            for (int statement : file.list(file.root(), "statements")) {
+                if (file.is(statement, "ClassDeclaration") && name != null && name.equals(file.text(file.child(statement, "name")))) {
+                    return statement;
+                }
+            }
+            return 0;
+        }
+
+        private String qualify(String name) {
+            return packageName.isEmpty() ? name : packageName + "." + name;
+        }
+
+        Module read() {
+            List<Integer> declarations = new ArrayList<>();
+            for (int statement : file.list(file.root(), "statements")) {
+                if (memberClasses.containsValue(statement)) {
+                    // the declaration of an annotation, not a type of the application
+                    continue;
+                }
+                if (file.is(statement, "ClassDeclaration") || file.is(statement, "InterfaceDeclaration") || file.is(statement, "EnumDeclaration")) {
+                    declarations.add(statement);
+                    String name = file.text(file.child(statement, "name"));
+                    if (name != null) {
+                        localTypes.add(name);
+                    }
+                }
+            }
+            List<Type> types = new ArrayList<>();
+            annotationDeclarations.forEach((name, call) -> types.add(annotationType(name, call)));
+            for (int declaration : declarations) {
+                String name = file.text(file.child(declaration, "name"));
+                if (name != null) {
+                    types.add(file.is(declaration, "EnumDeclaration") ? enumType(declaration, name) : type(declaration, name));
+                }
+            }
+            return new Module(file.fileName(), packageName, types);
+        }
+
+        private Type enumType(int declaration, String name) {
+            List<String> constants = new ArrayList<>();
+            for (int member : file.list(declaration, "members")) {
+                String constant = file.text(file.child(member, "name"));
+                if (constant != null) {
+                    constants.add(constant);
+                }
+            }
+            return new Type(packageName, name, TypeKind.ENUM, List.of(), null, List.of(), List.of(), null, List.of(), constants, Map.of());
+        }
+
+        private Type type(int declaration, String name) {
+            boolean isInterface = file.is(declaration, "InterfaceDeclaration");
+            TypeReference superclass = null;
+            List<TypeReference> interfaces = new ArrayList<>();
+            for (int clause : file.list(declaration, "heritageClauses")) {
+                boolean implementsClause = (file.bits(clause) & 1) != 0;
+                for (int heritage : file.list(clause, "types")) {
+                    // the class a class extends is an expression, every other supertype is a type reference
+                    int supertype = file.is(heritage, "TypeReference") ? file.child(heritage, "typeName") : file.child(heritage, "expression");
+                    TypeReference reference = named(supertype, file.list(heritage, "typeArguments"));
+                    if (reference == null) {
+                        continue;
+                    }
+                    if (isInterface || implementsClause) {
+                        interfaces.add(reference);
+                    } else {
+                        superclass = reference;
+                    }
+                }
+            }
+            Method constructor = null;
+            List<Method> methods = new ArrayList<>();
+            for (int member : file.list(declaration, "members")) {
+                if (has(member, "PrivateKeyword") || has(member, "ProtectedKeyword")) {
+                    continue;
+                }
+                if (file.is(member, "Constructor")) {
+                    constructor = method(member, "constructor", false);
+                } else if (file.is(member, "MethodDeclaration") || file.is(member, "MethodSignature")) {
+                    int methodName = file.child(member, "name");
+                    String text = file.is(methodName, "Identifier") ? file.text(methodName) : null;
+                    if (text != null) {
+                        methods.add(method(member, text, isInterface));
+                    }
+                }
+            }
+            TypeKind kind = isInterface ? TypeKind.INTERFACE : has(declaration, "AbstractKeyword") ? TypeKind.ABSTRACT_CLASS : TypeKind.CLASS;
+            return new Type(packageName, name, kind, typeParameters(declaration), superclass, interfaces, annotations(declaration), constructor, methods, List.of(), Map.of());
+        }
+
+        private Method method(int member, String name, boolean inInterface) {
+            List<Parameter> parameters = new ArrayList<>();
+            for (int parameter : file.list(member, "parameters")) {
+                int parameterName = file.child(parameter, "name");
+                String text = file.is(parameterName, "Identifier") ? file.text(parameterName) : null;
+                int typeNode = file.child(parameter, "type");
+                TypeReference type = typeNode == 0 ? TypeReference.OBJECT : type(typeNode);
+                if (file.child(parameter, "questionToken") != 0) {
+                    type = type.asNullable();
+                }
+                parameters.add(new Parameter(text != null ? text : "arg" + parameters.size(), type, annotations(parameter)));
+            }
+            int returnNode = file.child(member, "type");
+            boolean isConstructor = name.equals("constructor");
+            TypeReference returnType = returnNode != 0 ? type(returnNode) : isConstructor ? TypeReference.VOID : TypeReference.OBJECT;
+            boolean isAbstract = inInterface || has(member, "AbstractKeyword");
+            return new Method(name, has(member, "StaticKeyword"), isAbstract, typeParameters(member), parameters, returnType, annotations(member));
+        }
+
+        private boolean has(int declaration, String modifierKind) {
+            for (int modifier : file.list(declaration, "modifiers")) {
+                if (file.is(modifier, modifierKind)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private List<TypeParameter> typeParameters(int declaration) {
+            List<TypeParameter> parameters = new ArrayList<>();
+            for (int parameter : file.list(declaration, "typeParameters")) {
+                String name = file.text(file.child(parameter, "name"));
+                int constraint = file.child(parameter, "constraint");
+                if (name != null) {
+                    parameters.add(new TypeParameter(name, constraint == 0 ? null : type(constraint)));
+                }
+            }
+            return parameters;
+        }
+
+        private List<Annotation> annotations(int declaration) {
+            List<Annotation> annotations = new ArrayList<>();
+            for (int modifier : file.list(declaration, "modifiers")) {
+                if (!file.is(modifier, "Decorator")) {
+                    continue;
+                }
+                Annotation annotation = annotation(file.child(modifier, "expression"));
+                if (annotation != null) {
+                    annotations.add(annotation);
+                }
+            }
+            return annotations;
+        }
+
+        /** The annotation an expression applies: its name alone, or a call with its members. Null for any other decorator. */
+        private @Nullable Annotation annotation(int expression) {
+            boolean called = file.is(expression, "CallExpression");
+            Resolved callee = resolved(called ? file.child(expression, "expression") : expression);
+            String name = callee == null ? null : annotationName(callee.qualifiedName());
+            if (name == null) {
+                // a decorator of the application itself: it runs, and says nothing to the build
+                return null;
+            }
+            Map<String, Object> members = new LinkedHashMap<>();
+            if (called) {
+                List<Integer> arguments = file.list(expression, "arguments");
+                if (arguments.size() == 1 && file.is(arguments.get(0), "ObjectLiteralExpression")) {
+                    for (int property : file.list(arguments.get(0), "properties")) {
+                        String member = file.is(property, "PropertyAssignment") ? file.text(file.child(property, "name")) : null;
+                        if (member != null) {
+                            members.put(member, value(file.child(property, "initializer")));
+                        }
+                    }
+                } else if (!arguments.isEmpty()) {
+                    members.put("value", value(arguments.get(0)));
+                }
+            }
+            return new Annotation(name, members);
+        }
+
+        /** The Java annotation type a name refers to: one of the class path, or one the sources declare. */
+        private @Nullable String annotationName(String qualified) {
+            if (qualified.startsWith(JAVA_MODULE)) {
+                return javaName(qualified);
+            }
+            String declared;
+            if (qualified.startsWith("\"")) {
+                int end = qualified.lastIndexOf("\".");
+                String declaringPackage = packageOf(qualified.substring(1, end));
+                declared = (declaringPackage.isEmpty() ? "" : declaringPackage + ".") + qualified.substring(end + 2);
+            } else {
+                declared = qualify(qualified);
+            }
+            return declaredAnnotations.contains(declared) ? declared : null;
+        }
+
+        /**
+         * Reads the declaration of an annotation. {@code annotation<Members>(Stereotype, ...)} declares the members by
+         * its type argument and the annotations of the annotation by its arguments; a member that may be left out has
+         * an empty default. {@code annotation(MembersClass)} hands both to a class, which can also say what a member
+         * defaults to and is annotated with.
+         */
+        private Type annotationType(String name, int call) {
+            Integer membersClass = memberClasses.get(name);
+            if (membersClass != null) {
+                return annotationType(name, membersClass, annotations(membersClass));
+            }
+            List<Annotation> stereotypes = new ArrayList<>();
+            for (int argument : file.list(call, "arguments")) {
+                Annotation stereotype = annotation(argument);
+                if (stereotype == null) {
+                    throw new TypeScriptCompilationException(List.of(file.fileName() + ": the annotation " + name
+                        + " is declared by the annotations it carries, or by one class of the same file: " + file.sourceText(argument).strip()));
+                }
+                stereotypes.add(stereotype);
+            }
+            List<Method> members = new ArrayList<>();
+            Map<String, Object> defaults = new LinkedHashMap<>();
+            List<Integer> typeArguments = file.list(call, "typeArguments");
+            for (int signature : typeArguments.isEmpty() ? List.<Integer>of() : memberSignatures(typeArguments.get(0))) {
+                String member = file.is(signature, "PropertySignature") ? file.text(file.child(signature, "name")) : null;
+                if (member == null) {
+                    continue;
+                }
+                int declaredType = file.child(signature, "type");
+                TypeReference type = declaredType == 0 ? TypeReference.of("java.lang.String") : type(declaredType);
+                if (file.child(signature, "postfixToken") != 0) {
+                    // a member that may be left out has a default in Java
+                    Object empty = emptyValue(type);
+                    if (empty == null) {
+                        throw new TypeScriptCompilationException(List.of(file.fileName() + ": the optional member " + member
+                            + " of the annotation " + name + " needs a default, which a class that declares the annotation can give"));
+                    }
+                    defaults.put(member, empty);
+                }
+                members.add(new Method(member, false, true, List.of(), List.of(), type, List.of()));
+            }
+            return new Type(packageName, name, TypeKind.ANNOTATION, List.of(), null, List.of(), stereotypes, null, members, List.of(), defaults);
+        }
+
+        /**
+         * Reads the class form: the properties of the class are the members, an initializer is the default of a
+         * member, and the decorators of a property are the annotations of the member.
+         */
+        private Type annotationType(String name, Integer membersClass, List<Annotation> stereotypes) {
+            List<Method> members = new ArrayList<>();
+            Map<String, Object> defaults = new LinkedHashMap<>();
+            for (int property : file.list(membersClass, "members")) {
+                String member = file.is(property, "PropertyDeclaration") ? file.text(file.child(property, "name")) : null;
+                if (member == null) {
+                    throw new TypeScriptCompilationException(List.of(file.fileName() + ": the class that declares the annotation " + name
+                        + " can only have properties: " + file.sourceText(property).strip()));
+                }
+                int initializer = file.child(property, "initializer");
+                Object defaultValue = initializer == 0 ? null : value(initializer);
+                int declaredType = file.child(property, "type");
+                TypeReference type = declaredType != 0 ? type(declaredType) : literalType(defaultValue);
+                if (defaultValue == null && file.is(file.child(property, "postfixToken"), "QuestionToken")) {
+                    defaultValue = emptyValue(type);
+                    if (defaultValue == null) {
+                        throw new TypeScriptCompilationException(List.of(file.fileName() + ": the optional member " + member
+                            + " of the annotation " + name + " needs a default"));
+                    }
+                }
+                if (defaultValue != null) {
+                    defaults.put(member, defaultValue);
+                }
+                members.add(new Method(member, false, true, List.of(), List.of(), type, annotations(property)));
+            }
+            return new Type(packageName, name, TypeKind.ANNOTATION, List.of(), null, List.of(), stereotypes, null, members, List.of(), defaults);
+        }
+
+        private static TypeReference literalType(@Nullable Object value) {
+            return TypeReference.of(value instanceof Boolean ? "boolean" : value instanceof Number ? "double" : "java.lang.String");
+        }
+
+        /** The members of a type literal, or of an interface of this file that a type names. */
+        private List<Integer> memberSignatures(int typeNode) {
+            if (file.is(typeNode, "TypeLiteral")) {
+                return file.list(typeNode, "members");
+            }
+            if (file.is(typeNode, "TypeReference")) {
+                String name = file.text(file.child(typeNode, "typeName"));
+                for (int statement : file.list(file.root(), "statements")) {
+                    if (file.is(statement, "InterfaceDeclaration") && name != null && name.equals(file.text(file.child(statement, "name")))) {
+                        return file.list(statement, "members");
+                    }
+                }
+            }
+            throw new TypeScriptCompilationException(List.of(file.fileName() + ": the members of an annotation are declared by a type literal"
+                + " or an interface of the same file: " + file.sourceText(typeNode).strip()));
+        }
+
+        private static @Nullable Object emptyValue(TypeReference type) {
+            return switch (type.name()) {
+                case "java.lang.String" -> "";
+                case "int", "long", "double" -> 0L;
+                case "boolean" -> false;
+                case "java.util.List" -> List.of();
+                default -> null;
+            };
+        }
+
+        private Object value(int node) {
+            switch (file.kindName(node)) {
+                case "StringLiteral", "NoSubstitutionTemplateLiteral" -> {
+                    return String.valueOf(file.text(node));
+                }
+                case "NumericLiteral" -> {
+                    return number(String.valueOf(file.text(node)));
+                }
+                case "TrueKeyword" -> {
+                    return true;
+                }
+                case "FalseKeyword" -> {
+                    return false;
+                }
+                case "PrefixUnaryExpression" -> {
+                    Object operand = value(file.child(node, "operand"));
+                    if (operand instanceof Long integer) {
+                        return -integer;
+                    }
+                    if (operand instanceof Double fraction) {
+                        return -fraction;
+                    }
+                }
+                case "ArrayLiteralExpression" -> {
+                    List<Object> elements = new ArrayList<>();
+                    for (int element : file.list(node, "elements")) {
+                        elements.add(value(element));
+                    }
+                    return elements;
+                }
+                case "PropertyAccessExpression" -> {
+                    // an enum constant
+                    String type = typeName(file.child(node, "expression"));
+                    String constant = file.text(file.child(node, "name"));
+                    if (type != null && constant != null) {
+                        return new EnumValue(type, constant);
+                    }
+                }
+                case "Identifier" -> {
+                    Object literal = literals.get(file.handle(node));
+                    if (literal != null) {
+                        return literal instanceof Number number && number.doubleValue() == Math.rint(number.doubleValue()) ? (Object) number.longValue() : literal;
+                    }
+                    String type = typeName(node);
+                    if (type != null) {
+                        return new ClassValue(type);
+                    }
+                }
+                default -> {
+                    // falls through to the failure below
+                }
+            }
+            throw new TypeScriptCompilationException(List.of(file.fileName() + ": the value of an annotation member has to be a constant, a class or a list of those: "
+                + file.sourceText(node).strip()));
+        }
+
+        private static Object number(String text) {
+            return text.contains(".") || text.contains("e") || text.contains("E") ? (Object) Double.parseDouble(text) : (Object) Long.parseLong(text);
+        }
+
+        private @Nullable Resolved resolved(int node) {
+            Integer index = file.is(node, "Identifier") ? lookups.get(file.handle(node)) : null;
+            return index == null ? null : resolved.get(index);
+        }
+
+        /** The name of the Java type an identifier refers to, or null if it does not refer to a type. */
+        private @Nullable String typeName(int identifier) {
+            TypeReference reference = named(identifier, List.of());
+            return reference == null || reference.typeVariable() ? null : reference.name();
+        }
+
+        /** The Java type a name refers to with the given type arguments, or null if the name is not that of a type. */
+        private @Nullable TypeReference named(int identifier, List<Integer> typeArguments) {
+            Resolved name = resolved(identifier);
+            if (name == null) {
+                return null;
+            }
+            String qualified = name.qualifiedName();
+            if ((name.flags() & SYMBOL_TYPE_PARAMETER) != 0) {
+                // the checker qualifies a type parameter with the type that declares it
+                return new TypeReference(qualified.substring(qualified.lastIndexOf('.') + 1), List.of(), true, false);
+            }
+            List<TypeReference> arguments = new ArrayList<>();
+            for (int argument : typeArguments) {
+                arguments.add(type(argument));
+            }
+            String java;
+            if (qualified.startsWith(JAVA_MODULE)) {
+                java = javaName(qualified);
+            } else if (qualified.startsWith(HELPER_MODULE)) {
+                java = HELPER_TYPES.get(qualified.substring(HELPER_MODULE.length()));
+            } else if (qualified.startsWith("\"")) {
+                // a type of the application, exported by the module of another file or of this one
+                int end = qualified.lastIndexOf("\".");
+                String typePackage = packageOf(qualified.substring(1, end));
+                java = (typePackage.isEmpty() ? "" : typePackage + ".") + qualified.substring(end + 2);
+            } else if (localTypes.contains(qualified)) {
+                java = (packageName.isEmpty() ? "" : packageName + ".") + qualified;
+            } else if (qualified.equals("Record")) {
+                return TypeReference.of("java.util.Map", TypeReference.of("java.lang.String"), arguments.size() > 1 ? arguments.get(1) : TypeReference.OBJECT);
+            } else {
+                java = GLOBAL_TYPES.get(qualified);
+            }
+            return java == null ? null : new TypeReference(java, arguments, false, false);
+        }
+
+        private TypeReference type(int node) {
+            switch (file.kindName(node)) {
+                case "StringKeyword" -> {
+                    return TypeReference.of("java.lang.String");
+                }
+                case "NumberKeyword" -> {
+                    return TypeReference.of("double");
+                }
+                case "BooleanKeyword" -> {
+                    return TypeReference.of("boolean");
+                }
+                case "VoidKeyword" -> {
+                    return TypeReference.VOID;
+                }
+                case "BigIntKeyword" -> {
+                    return TypeReference.of("java.math.BigInteger");
+                }
+                case "ArrayType" -> {
+                    return TypeReference.of("java.util.List", type(file.child(node, "elementType")));
+                }
+                case "ParenthesizedType" -> {
+                    return type(file.child(node, "type"));
+                }
+                case "TypeReference" -> {
+                    TypeReference reference = named(file.child(node, "typeName"), file.list(node, "typeArguments"));
+                    return reference != null ? reference : TypeReference.OBJECT;
+                }
+                case "UnionType" -> {
+                    // T | null and T | undefined are a nullable T, any other union is beyond what Java can say
+                    TypeReference only = null;
+                    int others = 0;
+                    boolean nullable = false;
+                    for (int member : file.list(node, "types")) {
+                        if (isNull(member)) {
+                            nullable = true;
+                        } else {
+                            only = type(member);
+                            others++;
+                        }
+                    }
+                    TypeReference union = others == 1 && only != null ? only : TypeReference.OBJECT;
+                    return nullable ? union.asNullable() : union;
+                }
+                default -> {
+                    return TypeReference.OBJECT;
+                }
+            }
+        }
+
+        private boolean isNull(int typeNode) {
+            if (file.is(typeNode, "UndefinedKeyword") || file.is(typeNode, "NullKeyword")) {
+                return true;
+            }
+            return file.is(typeNode, "LiteralType") && file.is(file.child(typeNode, "literal"), "NullKeyword");
+        }
+
+        private static String javaName(String qualified) {
+            // "java:jakarta.inject".Singleton is jakarta.inject.Singleton
+            int end = qualified.indexOf('"', JAVA_MODULE.length());
+            return qualified.substring(JAVA_MODULE.length(), end) + qualified.substring(end + 1);
+        }
+    }
+}

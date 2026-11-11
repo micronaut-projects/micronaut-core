@@ -204,6 +204,15 @@ public final class TscSourceFile {
 
     /**
      * @param node A node index
+     * @return The six bits a few kinds keep beside their data: whether a heritage clause is an implements clause in
+     *     bit 0, the operator of a unary expression in all six
+     */
+    public int bits(int node) {
+        return data(node) >>> 24 & 0x3F;
+    }
+
+    /**
+     * @param node A node index
      * @return The index of its first child, 0 if it has none
      */
     public int firstChild(int node) {
