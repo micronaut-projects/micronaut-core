@@ -84,6 +84,11 @@ public final class JavaApiTypings {
     private static final String INTERNAL = "Lio/micronaut/core/annotation/Internal;";
     private static final String TARGET = "Ljava/lang/annotation/Target;";
     private static final String ANY = "any";
+    // The annotations that are written on the members of an annotation
+    private static final Set<String> MEMBER_ANNOTATIONS = Set.of(
+        "io/micronaut/context/annotation/NonBinding", "io/micronaut/context/annotation/AliasFor",
+        "io/micronaut/context/annotation/Aliases", "jakarta/enterprise/util/Nonbinding"
+    );
 
     private static final Set<String> RESERVED = Set.of(
         "arguments", "await", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete",
@@ -172,10 +177,27 @@ public final class JavaApiTypings {
      * @throws IOException If a class path entry cannot be read
      */
     public static Result generate(List<Path> classpath, Predicate<String> packages, Map<String, Map<String, String>> documentation) throws IOException {
+        return generate(classpath, List.of(), packages, documentation);
+    }
+
+    /**
+     * Generates the declarations of the public types in the selected packages, and of single classes that are not
+     * on a class path that can be listed, such as those of the JDK.
+     *
+     * @param classpath Directories of class files and jars
+     * @param classFiles The class files of further types to declare, if their package is selected
+     * @param packages Selects the Java packages to declare
+     * @param documentation The documentation of members by type name, see {@link JavadocReader}; empty for none
+     * @return The declaration files
+     * @throws IOException If a class path entry cannot be read
+     */
+    public static Result generate(List<Path> classpath, List<byte[]> classFiles, Predicate<String> packages,
+                                  Map<String, Map<String, String>> documentation) throws IOException {
         JavaApiTypings typings = new JavaApiTypings(packages, documentation);
         for (Path entry : classpath) {
             typings.read(entry);
         }
+        classFiles.forEach(typings::accept);
         return typings.write();
     }
 
@@ -563,12 +585,20 @@ public final class JavaApiTypings {
             if (targets.isEmpty()) {
                 targets.addAll(List.of("TYPE", "METHOD", "FIELD", "PARAMETER"));
             }
+            if (MEMBER_ANNOTATIONS.contains(model.thisClass().asInternalName())) {
+                // a member of an annotation is a method in Java, and a property of the class that declares it in TypeScript
+                targets.add("FIELD");
+            }
             return targets;
         }
 
         private String annotationMemberType(Signature type) {
             if (type instanceof Signature.ClassTypeSig classType) {
                 String name = binaryName(classType);
+                if (name.equals("java.lang.Class")) {
+                    // a class of the application is given as it is, a Java class as its declaration
+                    return helper("JavaClassLiteral");
+                }
                 ClassModel referenced = classes.get(name);
                 if (referenced != null && isAnnotation(referenced)) {
                     return ANY;

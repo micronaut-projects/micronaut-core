@@ -20,6 +20,9 @@ declare module "micronaut" {
         getSimpleName(): string;
     }
 
+    /** A class where an annotation takes one: a class of the application, or the declaration of a Java type. */
+    export type JavaClassLiteral = JavaClass<any> | Function;
+
     /** java.lang.Iterable */
     export interface JavaIterable<T = any> extends Iterable<T> {
     }
@@ -69,4 +72,52 @@ declare module "micronaut" {
     /** org.reactivestreams.Publisher */
     export interface JavaPublisher<T = any> {
     }
+
+    /**
+     * What applying an annotation gives: a decorator of a class, a method, a property or a parameter.
+     */
+    export type AnnotationDecorator = ClassDecorator & MethodDecorator & PropertyDecorator & ParameterDecorator;
+
+    type RequiredAnnotationMembers<M> = { [K in keyof M]-?: {} extends Pick<M, K> ? never : K }[keyof M];
+
+    /**
+     * An annotation declared in TypeScript. It is applied by its name where no member is required, and called with
+     * its members otherwise, as an annotation of the Java API is.
+     */
+    export type DeclaredAnnotation<M> =
+        ([RequiredAnnotationMembers<M>] extends [never] ? AnnotationDecorator & (() => AnnotationDecorator) : unknown)
+        & ((members: M) => AnnotationDecorator);
+
+    /**
+     * Declares an annotation from a class: its properties are the members, an initializer is the default of an
+     * optional member, and the decorators of the class and of its properties are the annotations of the annotation
+     * and of its members.
+     *
+     * ```
+     * @Qualifier
+     * class CylindersMembers {
+     *     declare value: int;
+     *     @NonBinding description?: string;
+     * }
+     * export const Cylinders = annotation(CylindersMembers);
+     * ```
+     *
+     * The declaration is read by the build, so the class and the constant have to be at the top of the same module.
+     * The class is never constructed.
+     */
+    export function annotation<M extends object>(members: abstract new () => M): DeclaredAnnotation<M>;
+    /**
+     * Declares an annotation. The arguments are the annotations of the annotation, which make it a stereotype: a
+     * qualifier, a scope, an interceptor binding. A type argument declares its members; one that may be left out has
+     * an empty default.
+     *
+     * ```
+     * export const Fast = annotation(Qualifier);
+     * export const Cylinders = annotation<{ value: int; description?: string }>(Qualifier);
+     * ```
+     *
+     * A member that has a default of its own or an annotation needs the class form. The declaration is read by the
+     * build, so it has to be the initializer of a constant at the top of a module.
+     */
+    export function annotation<M extends object = {}>(...stereotypes: Function[]): DeclaredAnnotation<M>;
 }
