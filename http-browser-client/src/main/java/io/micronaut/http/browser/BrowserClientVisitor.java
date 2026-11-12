@@ -232,12 +232,14 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
             body = "{ " + String.join(", ", bodyProperties) + " }";
         }
 
+        String secured = secured(element);
+        String note = secured == null ? "" : ". Secured: " + secured;
         List<String> produced = List.of(element.stringValues(PRODUCES));
         if (produced.contains(EVENT_STREAM)) {
             // A route that publishes events is not one result but many, over a response that stays open: the page
             // is given what it can iterate, and ends the request by leaving the loop
             String item = types.type(ClientTypes.event(element.getGenericReturnType()));
-            return "    /** " + method + " " + template + ", as server-sent events */\n"
+            return "    /** " + method + " " + template + ", as server-sent events" + note + " */\n"
                 + "    " + element.getName() + "(" + String.join(", ", parameters) + "): AsyncGenerator<ServerEvent<" + item + ">, void, undefined> {\n"
                 + "        return events(\"" + method + "\", `" + path + "`, " + (query.isEmpty() ? "undefined" : "{ " + String.join(", ", query) + " }") + ", \""
                 + (item.equals("string") ? "text" : "json") + "\");\n"
@@ -253,7 +255,7 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
         if (nullable && !returned.endsWith(" | null")) {
             returned += " | null";
         }
-        return "    /** " + method + " " + template + " */\n"
+        return "    /** " + method + " " + template + note + " */\n"
             + "    " + element.getName() + "(" + String.join(", ", parameters) + "): Promise<" + returned + "> {\n"
             + "        return request(\"" + method + "\", `" + path + "`, " + (query.isEmpty() ? "undefined" : "{ " + String.join(", ", query) + " }") + ", "
             + (body == null ? "undefined" : body) + ", \"" + (nothing ? "none" : text ? "text" : "json") + "\", " + nullable + ");\n"
@@ -288,6 +290,21 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
             throw new IllegalStateException("Failed to read the part of the client that sends a request", e);
         }
         return module.toString();
+    }
+
+    // What a route asks of who calls it, as the annotations of Micronaut Security and of Jakarta say it. The client
+    // cannot enforce it, and says it where a developer reads what a function does.
+    private static @Nullable String secured(MethodElement element) {
+        for (String annotation : List.of("io.micronaut.security.annotation.Secured", "jakarta.annotation.security.RolesAllowed")) {
+            String[] rules = element.stringValues(annotation);
+            if (rules.length > 0) {
+                return String.join(", ", rules);
+            }
+        }
+        if (element.hasAnnotation("jakarta.annotation.security.DenyAll")) {
+            return "nobody is allowed";
+        }
+        return null;
     }
 
     // The path of a route below the path of its controller

@@ -2,8 +2,21 @@
 export interface ClientOptions {
     /** What every path is appended to, such as `https://api.example.com`. The page's own origin when left out. */
     baseUrl?: string;
-    /** Headers sent with every request. */
-    headers?: Record<string, string>;
+    /**
+     * Headers sent with every request, or a function that returns them, asked before each request: where a token
+     * can change, or has to be fetched.
+     */
+    headers?: Record<string, string> | (() => Record<string, string> | Promise<Record<string, string>>);
+    /**
+     * Whether cookies and other credentials are sent: `include` sends them to another origin too. What `fetch`
+     * does by default when left out, which is to send them to the page's own origin only.
+     */
+    credentials?: RequestCredentials;
+    /**
+     * Called when the server answers 401. Where it returns true, after signing in again or renewing a token, the
+     * request is sent once more.
+     */
+    unauthorized?: () => boolean | Promise<boolean>;
     /** The function that sends a request, where it is not the `fetch` of the platform. */
     fetch?: typeof fetch;
 }
@@ -38,8 +51,17 @@ export interface ServerEvent<T> {
     id: string | null;
 }
 
-function send(method: string, path: string, query: Record<string, unknown> | undefined, body: unknown,
-              accept: string | undefined, signal: AbortSignal | undefined): Promise<Response> {
+async function send(method: string, path: string, query: Record<string, unknown> | undefined, body: unknown,
+                    accept: string | undefined, signal: AbortSignal | undefined): Promise<Response> {
+    const response = await sendOnce(method, path, query, body, accept, signal);
+    if (response.status === 401 && clientOptions.unauthorized !== undefined && await clientOptions.unauthorized()) {
+        return sendOnce(method, path, query, body, accept, signal);
+    }
+    return response;
+}
+
+async function sendOnce(method: string, path: string, query: Record<string, unknown> | undefined, body: unknown,
+                        accept: string | undefined, signal: AbortSignal | undefined): Promise<Response> {
     let url = (clientOptions.baseUrl ?? "") + path;
     if (query !== undefined) {
         const parameters = new URLSearchParams();
@@ -56,11 +78,15 @@ function send(method: string, path: string, query: Record<string, unknown> | und
             url += (url.includes("?") ? "&" : "?") + text;
         }
     }
-    const headers: Record<string, string> = { ...(clientOptions.headers ?? {}) };
+    const configured = typeof clientOptions.headers === "function" ? await clientOptions.headers() : clientOptions.headers;
+    const headers: Record<string, string> = { ...(configured ?? {}) };
     if (accept !== undefined) {
         headers["Accept"] = accept;
     }
     const init: RequestInit = { method, headers, signal };
+    if (clientOptions.credentials !== undefined) {
+        init.credentials = clientOptions.credentials;
+    }
     if (body !== undefined) {
         headers["Content-Type"] = "application/json";
         init.body = JSON.stringify(body);

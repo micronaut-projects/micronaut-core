@@ -16,6 +16,7 @@ dependencies {
     // the annotations of the controllers the specifications compile
     testImplementation(projects.micronautHttp)
     testImplementation(libs.managed.reactor)
+    testImplementation(libs.managed.jakarta.annotation.api)
 }
 
 tasks.withType<Test>().configureEach {

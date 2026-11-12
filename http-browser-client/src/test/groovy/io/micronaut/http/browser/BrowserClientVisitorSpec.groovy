@@ -109,6 +109,12 @@ class BookController {
         return reactor.core.publisher.Flux.empty();
     }
 
+    @Get("/sales")
+    @jakarta.annotation.security.RolesAllowed({"ADMIN", "SALES"})
+    Map<String, Integer> sales() {
+        return Map.of();
+    }
+
     @Get(value = "/ticks", produces = "text/event-stream")
     reactor.core.publisher.Flux<String> ticks() {
         return reactor.core.publisher.Flux.empty();
@@ -240,11 +246,15 @@ export interface Book {
         return events("GET", `/books/ticks`, undefined, "text");
     }''')
 
+        and: "what a route asks of who calls it is said where a developer reads it"
+        client.contains("    /** GET /books/sales. Secured: ADMIN, SALES */\n    sales(): Promise<Record<string, number>> {")
+
         and: "a handler of errors is no route"
         !client.contains("failed(")
 
         and: "the part that sends a request comes with it"
         client.contains("export function configure(options: ClientOptions): void {")
+        client.contains("unauthorized?: () => boolean | Promise<boolean>;")
         client.contains("export class HttpError extends Error {")
     }
 

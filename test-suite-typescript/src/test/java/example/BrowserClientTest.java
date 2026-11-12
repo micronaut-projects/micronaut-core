@@ -45,7 +45,7 @@ class BrowserClientTest {
 
     // What a page would do: find a book, ask for one that is not there, read a shelf, and read text
     private static final String SCRIPT = """
-        import { book, hello, ticker, configure, HttpError, type Book, type Shelf } from "./server.ts";
+        import { account, book, hello, ticker, configure, HttpError, type Book, type Shelf } from "./server.ts";
 
         configure({ baseUrl: process.argv[2] });
 
@@ -60,6 +60,28 @@ class BrowserClientTest {
         const greeting: string = await hello.hello("Sam & Ada");
 
         console.log(JSON.stringify({ found, titles: shelf.books.map((each) => each.title), shelf: shelf.name, missing, greeting }));
+
+        // a token that has expired: the server answers 401, the client is asked, renews it, and the call is sent again
+        let token = "expired";
+        let asked = 0;
+        configure({
+            headers: () => ({ Authorization: `Bearer ${token}` }),
+            unauthorized: () => {
+                asked++;
+                token = "renewed";
+                return true;
+            }
+        });
+        const name = await account.name();
+        // and where nothing can be done about it, the call fails with the status
+        configure({ headers: {}, unauthorized: () => false });
+        let refused = 0;
+        try {
+            await account.name();
+        } catch (e) {
+            refused = e instanceof HttpError ? e.status : -1;
+        }
+        console.log(JSON.stringify({ name, asked, refused }));
 
         // server-sent events: read to the end, read as objects with a name and an id, and left after two
         const words: string[] = [];
@@ -114,9 +136,11 @@ class BrowserClientTest {
         assertTrue(process.waitFor(60, TimeUnit.SECONDS), "Node did not end");
 
         String[] lines = output.split("\n");
-        assertTrue(lines.length >= 2, output);
+        assertTrue(lines.length >= 3, output);
         assertEquals("{\"found\":{\"title\":\"Dune\",\"pages\":412},\"titles\":[\"Dune\",\"Emma\"],\"shelf\":\"classics\","
-            + "\"missing\":\"404 no book called Ulysses\",\"greeting\":\"Hello Sam & Ada from TypeScript\"}", lines[lines.length - 2], output);
+            + "\"missing\":\"404 no book called Ulysses\",\"greeting\":\"Hello Sam & Ada from TypeScript\"}", lines[lines.length - 3], output);
+        // a header that changes between requests, and a request sent again after a 401 the page could answer
+        assertEquals("{\"name\":\"Sam\",\"asked\":1,\"refused\":401}", lines[lines.length - 2], output);
         // events arrive one by one, an object in an event is read as JSON, and leaving the loop ends an endless stream
         assertEquals("{\"words\":[\"a\",\"stream\",\"of\",\"words\"],\"arrivals\":[\"arrived Dune: Dune (412)\",\"arrived Emma: Emma (474)\"],"
             + "\"ticks\":[\"tick 1\",\"tick 2\"]}", lines[lines.length - 1], output);
