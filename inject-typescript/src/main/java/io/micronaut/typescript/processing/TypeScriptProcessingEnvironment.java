@@ -51,6 +51,8 @@ final class TypeScriptProcessingEnvironment {
 
     static final String JS_ERROR = "io.micronaut.context.typescript.JsError";
     private static final String INTROSPECTED = "io.micronaut.core.annotation.Introspected";
+    // a class the configuration is bound to keeps its values where the framework sets them, in Java
+    private static final String CONFIGURATION_READER = "io.micronaut.context.annotation.ConfigurationReader";
     private static final Map<String, String> BOXED = Map.of(
         "int", "java.lang.Integer", "long", "java.lang.Long", "double", "java.lang.Double",
         "boolean", "java.lang.Boolean", "void", "java.lang.Void"
@@ -107,8 +109,8 @@ final class TypeScriptProcessingEnvironment {
     }
 
     /**
-     * Whether the objects of a class are data: the class, or one it extends, is marked as introspected, by the
-     * annotation itself or by one that carries it. The Java type of such a class keeps the values of the properties,
+     * Whether the objects of a class are data: the class, or one it extends, is marked as introspected or as a class
+     * the configuration is bound to, by the annotation itself or by one that carries it. The Java type of such a class keeps the values of the properties,
      * and an object is copied when it passes between Java and JavaScript. It is decided from the decorators as they
      * are written, since it shapes the Java type and is asked before that type exists.
      *
@@ -242,14 +244,15 @@ final class TypeScriptProcessingEnvironment {
     private boolean isIntrospected(List<Annotation> annotations, Set<String> seen) {
         for (Annotation annotation : annotations) {
             String name = annotation.name();
-            if (name.equals(INTROSPECTED)) {
+            if (name.equals(INTROSPECTED) || name.equals(CONFIGURATION_READER)) {
                 return true;
             }
             if (!seen.add(name)) {
                 continue;
             }
             Type declared = types.get(name);
-            if (declared != null ? isIntrospected(declared.annotations(), seen) : java.getClassElement(name).filter(type -> type.hasStereotype(INTROSPECTED)).isPresent()) {
+            if (declared != null ? isIntrospected(declared.annotations(), seen)
+                : java.getClassElement(name).filter(type -> type.hasStereotype(INTROSPECTED) || type.hasStereotype(CONFIGURATION_READER)).isPresent()) {
                 return true;
             }
         }

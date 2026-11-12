@@ -20,6 +20,7 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
+import io.micronaut.inject.ast.annotation.MutableAnnotationMetadataDelegate;
 import io.micronaut.typescript.compiler.TypeScriptModel.Method;
 import io.micronaut.typescript.compiler.TypeScriptModel.Parameter;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
@@ -163,6 +164,12 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
     @Override
     protected TypeScriptMethodElement copyThis() {
         return new TypeScriptMethodElement(environment, member, declaringType, owningType);
+    }
+
+    // The annotations of the method are the decorators of its declaration, which is where a visitor adds to them
+    @Override
+    public MutableAnnotationMetadataDelegate<AnnotationMetadata> getMethodAnnotationMetadata() {
+        return getElementAnnotationMetadata();
     }
 
     @Override

@@ -74,6 +74,48 @@ export class Flaky {
 }
 '''
 
+    void "configuration reaches a bean written in TypeScript"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { ConfigurationProperties, Property, Requires, Value } from "java:io.micronaut.context.annotation";
+import type { int } from "micronaut";
+
+@ConfigurationProperties("shop")
+export class ShopConfiguration {
+    name: string = "unnamed";
+    limit: int = 10;
+    tags: string[] = [];
+}
+
+@Singleton
+export class Shop {
+    constructor(private readonly configuration: ShopConfiguration,
+                @Value("${shop.currency:EUR}") private readonly currency: string,
+                @Property({ name: "shop.limit" }) private readonly limit: int) {
+    }
+
+    describe(): string {
+        return `${this.configuration.name} ${this.configuration.limit} ${this.configuration.tags.join("+")} ${this.currency} ${this.limit}`;
+    }
+}
+
+@Singleton
+@Requires({ property: "shop.audit", value: "true" })
+export class Audit {
+}
+''', ["shop.name": "Corner", "shop.limit": 25, "shop.tags": ["open", "late"]])
+
+        expect: "values and properties are injected, and a configuration class is bound"
+        getBean(context, "app.Shop").describe() == "Corner 25 open+late EUR 25"
+
+        and: "a bean whose requirement is not met is not there"
+        !context.containsBean(context.classLoader.loadClass("app.Audit"))
+
+        cleanup:
+        context?.close()
+    }
+
     // the Java bean the TypeScript beans are given, which has to be there before the application starts
     private final Recorder recorder = new Recorder()
 
