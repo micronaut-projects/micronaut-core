@@ -10,6 +10,8 @@ val typescriptCompiler: Configuration by configurations.creating {
 
 dependencies {
     typescriptCompiler(projects.micronautInjectTypescript)
+    // the compiler reads JSON with the mapper it finds: the build that runs it supplies one
+    typescriptCompiler("io.micronaut.serde:micronaut-serde-jackson:${libs.versions.micronaut.serde.get()}")
     // a visitor that writes a client for the browser from the routes of the controllers
     typescriptCompiler(projects.micronautHttpBrowserClient)
 

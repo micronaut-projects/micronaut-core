@@ -26,11 +26,12 @@ dependencies {
     api(mnSourcegen.micronaut.sourcegen.generator)
     // the visitors of the generator need their annotations wherever the generator is on a compiler's class path
     api(mnSourcegen.micronaut.sourcegen.annotations)
-    // JsonMapper and JsonNode read the responses; the mapper implementation comes from the class path
+    // JsonMapper and JsonNode read the responses. The mapper implementation comes from the class path of whoever runs
+    // the compiler: this module does not depend on Micronaut Serialization, which depends on core.
     api(projects.micronautJsonCore)
 
-    // the JsonMapper implementation: Micronaut Serialization on Jackson
-    runtimeOnly("io.micronaut.serde:micronaut-serde-jackson:${libs.versions.micronaut.serde.get()}")
+    // the JsonMapper implementation of the tests: Micronaut Serialization on Jackson
+    testRuntimeOnly("io.micronaut.serde:micronaut-serde-jackson:${libs.versions.micronaut.serde.get()}")
 
     testImplementation(libs.junit.jupiter)
     // the Java API the typings spike declares

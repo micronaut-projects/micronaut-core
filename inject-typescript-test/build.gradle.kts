@@ -51,10 +51,14 @@ dependencies {
 // TypeScript compiler finds them.
 val nodeModules = providers.gradleProperty("micronaut.typescript.node-modules")
 val vitestModules = layout.buildDirectory.dir("vitest-modules")
+// What reads the packages: the tool of the compiler module, and a JSON mapper for the package descriptions
+val npmPackager: Configuration by configurations.creating {
+    isCanBeConsumed = false
+}
 val packageVitest = tasks.register<JavaExec>("packageVitest") {
     description = "Writes the modules of the vitest package where the TypeScript run time finds them."
     onlyIf { nodeModules.isPresent }
-    classpath = sourceSets.main.get().runtimeClasspath
+    classpath = npmPackager
     mainClass.set("io.micronaut.typescript.tool.NpmPackages")
     outputs.dir(vitestModules)
     argumentProviders.add(CommandLineArgumentProvider {
@@ -63,6 +67,8 @@ val packageVitest = tasks.register<JavaExec>("packageVitest") {
 }
 
 dependencies {
+    npmPackager(projects.micronautInjectTypescript)
+    npmPackager("io.micronaut.serde:micronaut-serde-jackson:${libs.versions.micronaut.serde.get()}")
     // runs test files with the vitest package, and brings the modules that start a run
     testImplementation(projects.micronautContextTypescriptVitest)
     testRuntimeOnly(files(vitestModules).builtBy(packageVitest))
