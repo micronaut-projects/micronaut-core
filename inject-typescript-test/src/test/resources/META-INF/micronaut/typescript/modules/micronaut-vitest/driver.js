@@ -2,7 +2,6 @@
 // uses, and its TestRunner, the class that ties the runner to `expect`, to snapshots and to the state of a worker.
 // The test files import the real `vitest` module. Java starts the run on an event loop and reads the report when
 // the promise settles.
-import "./platform.js";
 import "./process.js";
 import { startTests } from "vitest/internal/browser";
 import { TestRunner } from "vitest";

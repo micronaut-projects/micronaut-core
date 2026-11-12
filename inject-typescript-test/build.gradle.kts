@@ -44,29 +44,24 @@ dependencies {
     testImplementation("io.micronaut.serde:micronaut-serde-support:${libs.versions.micronaut.serde.get()}")
 }
 
-// -Pmicronaut.typescript.node-modules names a node_modules directory that has Vitest's packages. The specification
-// that runs tests with Vitest's own runner needs them where the run time finds modules. For version 4, the default,
-// those are @vitest/runner and @vitest/expect; with -Pmicronaut.typescript.vitest-version=5 it is vitest itself,
-// which has the runner inside.
+// -Pmicronaut.typescript.node-modules names a node_modules directory that has the vitest package. The specification
+// that runs tests with Vitest needs its modules where the run time finds modules, and its declarations where the
+// TypeScript compiler finds them.
 val nodeModules = providers.gradleProperty("micronaut.typescript.node-modules")
-val vitestVersion = providers.gradleProperty("micronaut.typescript.vitest-version").orElse("4")
-val vitestModules = vitestVersion.flatMap { layout.buildDirectory.dir("vitest$it-modules") }
+val vitestModules = layout.buildDirectory.dir("vitest-modules")
 val packageVitest = tasks.register<JavaExec>("packageVitest") {
-    description = "Writes the modules of Vitest's runner where the TypeScript run time finds them."
+    description = "Writes the modules of the vitest package where the TypeScript run time finds them."
     onlyIf { nodeModules.isPresent }
     classpath = sourceSets.main.get().runtimeClasspath
     mainClass.set("io.micronaut.typescript.tool.NpmPackages")
     outputs.dir(vitestModules)
     argumentProviders.add(CommandLineArgumentProvider {
-        listOf(nodeModules.get(), vitestModules.get().asFile.path) +
-            (if (vitestVersion.get() == "5") listOf("vitest") else listOf("@vitest/runner", "@vitest/expect"))
+        listOf(nodeModules.get(), vitestModules.get().asFile.path, "vitest")
     })
 }
 
 dependencies {
     testRuntimeOnly(files(vitestModules).builtBy(packageVitest))
-    // how the run is started, and what stands in for a module of that version that cannot be loaded
-    testRuntimeOnly(files(vitestVersion.map { "src/test/vitest$it" }))
 }
 
 tasks {
@@ -84,6 +79,7 @@ tasks.withType<Test>().configureEach {
         systemProperty("micronaut.typescript.tsc", tsc.get())
     }
     if (nodeModules.isPresent) {
-        systemProperty("micronaut.typescript.vitest", vitestVersion.get())
+        // the compiler resolves `vitest` in this directory, for the declarations of the package
+        systemProperty("micronaut.typescript.node-modules", nodeModules.get())
     }
 }

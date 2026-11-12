@@ -18,6 +18,7 @@ package io.micronaut.typescript.annotation.processing.test
 import io.micronaut.context.ApplicationContext
 import io.micronaut.core.type.Argument
 import io.micronaut.json.JsonMapper
+import io.micronaut.typescript.compiler.TypeScriptCompilationException
 import io.micronaut.context.polyglot.PolyglotValueConverter
 import io.micronaut.context.typescript.JsBeanHolder
 import io.micronaut.context.typescript.JsEventLoop
@@ -31,59 +32,27 @@ import java.util.function.Function
 import java.util.function.Supplier
 
 /**
- * Spike S7: tests written against Vitest's API run in the JVM, on Vitest's own runner and assertions, loaded by the
- * module loader of the run time with no Node, and a test is given beans of the application it runs in.
+ * Spike S7: tests written against Vitest's API run in the JVM on the vitest package itself, loaded by the module
+ * loader of the run time with no Node, and a test is given beans of the application it runs in. The test files
+ * import the real {@code vitest} module and are checked against its own declarations; the run is driven by its
+ * {@code TestRunner}, with the runner Vitest's browser mode uses.
  *
- * <p>It runs where {@code -Pmicronaut.typescript.node-modules} names a {@code node_modules} directory with Vitest's
- * packages, which the build then writes to the class path of the tests. For version 4 those are
- * {@code @vitest/runner} and {@code @vitest/expect}, and a few lines stand in for the {@code vitest} module. With
- * {@code -Pmicronaut.typescript.vitest-version=5} it is the {@code vitest} package itself: the test files import
- * the real module, and the run is driven by its own {@code TestRunner}.</p>
+ * <p>It runs where {@code -Pmicronaut.typescript.node-modules} names a {@code node_modules} directory with the
+ * {@code vitest} package, which the build then writes to the class path of the tests.</p>
  */
-@Requires({ System.getProperty("micronaut.typescript.vitest") })
+@Requires({ System.getProperty("micronaut.typescript.node-modules") })
 class VitestRunnerSpikeSpec extends AbstractTypeScriptTypeElementSpec {
 
-    // What the compiler is told about the two modules a test imports. Vitest's own declarations are not used here.
+    // What the compiler is told about the module a test asks the application through. The declarations of vitest
+    // are the package's own.
     private static final String DECLARATIONS = '''\
-declare module "vitest" {
-    type Body = () => void | Promise<void>;
-    interface TestApi {
-        (name: string, body: Body): void;
-        skip(name: string, body?: Body): void;
-        (name: string, body: Body, timeout: number): void;
-        each<T extends unknown[]>(cases: T[]): (name: string, body: (...values: T) => void | Promise<void>) => void;
-    }
-    export const it: TestApi;
-    export const test: TestApi;
-    export function describe(name: string, body: () => void): void;
-    export function beforeAll(body: Body): void;
-    export function beforeEach(body: Body): void;
-    export function afterEach(body: Body): void;
-    export function afterAll(body: Body): void;
-    export function expect(value: unknown): any;
-    export const vi: {
-        fn<T extends (...values: any[]) => unknown>(implementation?: T): T & { mock: { calls: unknown[][] } };
-        spyOn<T extends object>(target: T, method: keyof T): unknown;
-        // what only the vitest module itself has
-        useFakeTimers(): void;
-        useRealTimers(): void;
-        advanceTimersByTime(milliseconds: number): void;
-        mock(path: string): void;
-    };
-    export namespace expect {
-        function objectContaining(value: object): unknown;
-        function any(type: unknown): unknown;
-        function soft(value: unknown): any;
-        function poll(read: () => unknown, options?: { interval?: number; timeout?: number }): any;
-        function assertions(count: number): void;
-    }
-}
-
 declare module "micronaut/test" {
+    import type { TestAPI } from "vitest";
     export function inject<T>(type: abstract new (...args: any[]) => T): T;
     // a Java interface is declared as a value that constructs nothing, so its type is named
     export function inject<T>(type: object): T;
-    export function test(name: string, body: (fixtures: { inject: typeof inject }) => void | Promise<void>): void;
+    export const test: TestAPI<{ inject: typeof inject }>;
+    export const it: typeof test;
 }
 '''
 
@@ -193,7 +162,7 @@ describe("greeter", () => {
 });
 '''
 
-    // What the vitest module of version 5 has that the two packages of version 4 do not
+    // What takes Vitest's own TestRunner, or the vitest module itself
     private static final String WHOLE_MODULE_TESTS = '''\
 import { describe, expect, it, vi } from "vitest";
 
@@ -235,8 +204,7 @@ describe("the vitest module", () => {
 });
 '''
 
-    @Requires({ System.getProperty("micronaut.typescript.vitest") == "5" })
-    void "the vitest module of version 5 runs on its own TestRunner, with what the two packages of version 4 lack"() {
+    void "assertions are counted, soft failures collected and snapshots written, as Vitest's TestRunner does it"() {
         given:
         ApplicationContext context = buildContext(
             ["app/greeter.ts": GREETER, "app/whole.test.ts": WHOLE_MODULE_TESTS],
@@ -282,6 +250,34 @@ describe("the vitest module", () => {
 
         cleanup:
         context?.close()
+    }
+
+    void "a test file is checked against the declarations of the vitest package"() {
+        when: "a matcher Vitest does not have, a spy on a method the bean does not have, and a fixture that is not there"
+        buildContext(
+            ["app/greeter.ts": GREETER, "app/wrong.test.ts": '''\
+import { expect, it, vi } from "vitest";
+import { inject, test } from "micronaut/test";
+import { Greeter } from "./greeter";
+
+it("is not written for Vitest", () => {
+    expect(1).toBeAtLeastAsGreatAs(2);
+    vi.spyOn(inject(Greeter), "shout");
+});
+
+test("asks for what is not there", ({ context }) => {
+    expect(context).toBeDefined();
+});
+'''],
+            ["types/modules.d.ts": DECLARATIONS],
+            [:])
+
+        then:
+        TypeScriptCompilationException refused = thrown()
+        refused.errors.size() == 3
+        refused.errors.any { it.contains("wrong.test.ts(6,") && it.contains("'toBeAtLeastAsGreatAs' does not exist on type 'Assertion<void, number>'") }
+        refused.errors.any { it.contains("wrong.test.ts(7,") && it.contains("No overload matches this call") }
+        refused.errors.any { it.contains("wrong.test.ts(10,") && it.contains("'context' does not exist on type 'TestContext & {") }
     }
 
     void "a test file written against Vitest runs on Vitest's runner, with beans of the application"() {

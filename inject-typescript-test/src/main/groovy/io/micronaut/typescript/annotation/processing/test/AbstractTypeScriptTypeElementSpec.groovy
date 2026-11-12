@@ -107,6 +107,11 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
             }
             JavaApiTypings.generate(classpath, jdk, { String name -> name.startsWith("io.micronaut") || name.startsWith("jakarta.") || name.startsWith("java.") }, [:])
                 .writeTo(project.resolve(".micronaut/types"))
+            // npm packages a specification imports are resolved where a project has them, for their declarations
+            String nodeModules = System.getProperty("micronaut.typescript.node-modules")
+            if (nodeModules) {
+                Files.createSymbolicLink(project.resolve("node_modules"), Path.of(nodeModules).toRealPath())
+            }
             compiler = TypeScriptCompiler.start(Path.of(System.getProperty("micronaut.typescript.tsc")), project)
             Runtime.runtime.addShutdownHook(new Thread({ compiler.close() }))
         }
