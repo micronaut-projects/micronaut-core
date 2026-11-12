@@ -1,0 +1,50 @@
+A Java type is imported from a module named after its package, with the prefix `java:`:
+
+[source,typescript]
+----
+import { HttpStatus } from "java:io.micronaut.http";
+import { ApplicationContext } from "java:io.micronaut.context";
+import { Singleton } from "java:jakarta.inject";
+----
+
+The build generates declarations for the Java API of the classpath, so the compiler checks calls of Java methods and an editor completes them. An annotation is declared as a decorator, a class with its constructors, methods and fields, generics and nullability included.
+
+== Numbers
+
+A TypeScript `number` is a Java `double`. The `micronaut` module exports the types `int` and `long`, which are numbers to TypeScript and select the Java type:
+
+[source,typescript]
+----
+import type { int } from "micronaut";
+
+export class Page {
+    constructor(readonly number: int, readonly size: int) {
+    }
+}
+----
+
+== Overloads
+
+GraalJS chooses among the overloads of a Java method when the method is called, and for a function it does not always choose what the declarations of the Java method would suggest: it prefers a parameter of type `Map` to a functional interface, and reports an error between two functional interfaces. The generated declarations leave out, or narrow, an overload that could not be reached, so that such a call is a compile error and not a failure at run time.
+
+== A Java interface as a value
+
+A Java interface is declared as a value that constructs nothing. Where a function takes a class to return an object of it, such as `inject` of `micronaut/test`, the type of an interface is named: `inject<ApplicationContext>(ApplicationContext)`.
+
+== Java exceptions
+
+A Java exception that TypeScript catches is an `Error`, and an object of its Java class:
+
+[source,typescript]
+----
+import { IllegalStateException } from "java:java.lang";
+
+try {
+    this.inventory.reserve(sku);
+} catch (e) {
+    if (e instanceof IllegalStateException) {
+        return e.getMessage();
+    }
+    throw e;
+}
+----

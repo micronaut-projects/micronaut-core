@@ -1,0 +1,10 @@
+Micronaut framework supports TypeScript through compile-time processing of TypeScript sources.
+
+The build drives the TypeScript compiler, reads the classes, decorators and types of the sources, and writes the same bean definitions, introspections and routes it writes for Java. At run time the compiled JavaScript runs on https://www.graalvm.org/javascript/[GraalJS] inside the JVM, on the event loops of the server. There is no Node.js process.
+
+[source,typescript]
+----
+include::test-suite-typescript/src/main/typescript/example/hello.ts[]
+----
+
+WARNING: TypeScript support is experimental and under development. There is no command-line tool or build plugin for applications yet, and what this section describes can change. The sections that follow say what is particular to TypeScript; <<tsLimitations, Limitations>> lists what is missing.

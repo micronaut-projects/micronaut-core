@@ -1,0 +1,22 @@
+== Sources and packages
+
+Every source set has its TypeScript sources in `src/<name>/typescript`. The directory of a source file below it is the Java package of the types the file declares.
+
+A class has to be exported for Micronaut to see it as a bean: the run time creates the object of a bean by importing its class from the module.
+
+A source imports another by its path without an extension, as TypeScript writes it, and the tests of an application import its sources the same way:
+
+[source,typescript]
+----
+import { Greeter } from "./greeter";
+----
+
+== The `micronaut` module
+
+The module `micronaut` belongs to the framework. It exports `annotation`, with which an application declares annotations, `provided`, the body of a method the framework implements, and the number types `int` and `long`.
+
+== npm packages
+
+A package from npm can be loaded when it is written as ECMAScript modules and needs nothing of Node.js. The build reads the packages from the `node_modules` directory of the project and decides which module each name stands for, from the `exports` of the package; the run time resolves nothing itself.
+
+WARNING: Loading npm packages is at an early stage. A package in the CommonJS format is left out, and so is a package installed below another one.

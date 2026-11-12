@@ -4,6 +4,7 @@ import { Greeter } from "./greeter";
 
 // A bean of the application, written in TypeScript in another source set, is given to the test as it is given to
 // a bean: on the loop of the test it is the JavaScript object of the class.
+// tag::test[]
 @MicronautTest
 export class GreeterTest {
     constructor(private readonly greeter: Greeter) {
@@ -20,3 +21,4 @@ export class GreeterTest {
         Assertions.assertEquals("Hello Sam", await this.greeter.greetLater("Sam"));
     }
 }
+// end::test[]

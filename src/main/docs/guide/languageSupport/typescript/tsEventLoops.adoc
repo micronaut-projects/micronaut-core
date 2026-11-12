@@ -1,0 +1,46 @@
+A GraalJS context accepts one thread at a time, so Micronaut gives every event loop a JavaScript context of its own, and each context loads the modules of the application for itself. This decides how a bean written in TypeScript behaves.
+
+== One bean, one object for each event loop
+
+To the application context and to every Java caller a TypeScript `@Singleton` is one bean. Behind it each event loop has its own JavaScript object, created the first time the bean is called on that loop. Within a loop, TypeScript beans hold each other's JavaScript objects, so a call from one to another is an ordinary JavaScript call.
+
+A call runs where the caller is. On the thread of an event loop it runs at once in that loop's context. From any other thread it is carried to a loop, and the caller waits for the result or receives a `CompletionStage`.
+
+== State is per loop
+
+The fields of a bean and the variables of a module exist once for each loop. What one loop assigns, the others do not see:
+
+[source,typescript]
+----
+include::test-suite-typescript/src/main/typescript/docs/books.ts[tags=bean, indent=0]
+----
+<1> Each loop builds this map for itself. That suits what can be rebuilt: a cache, a compiled template, a table that is fixed when the application starts.
+<2> A plain object that crosses to Java is copied; see <<tsShapes, Interfaces and Type Aliases>>.
+<3> An `async` method is a `CompletionStage` to Java.
+
+A counter, a session, or anything else that a second request must see belongs in a Java bean, which every loop reaches. The build warns when a method of a singleton assigns a field, and when a function assigns a variable of its module. Mark a field with `@LoopLocal` from `java:io.micronaut.context.typescript` to say that a value for each loop is what is meant.
+
+== Running on every loop
+
+A scheduled job, an event listener and a call from another thread run on one loop. A method that has to run on every loop, such as one that empties a cache, says so:
+
+[source,typescript]
+----
+import { EveryLoop } from "java:io.micronaut.context.typescript";
+
+@Singleton
+export class Prices {
+    private readonly cache = new Map<string, number>();
+
+    @EveryLoop
+    clear(): void {
+        this.cache.clear();
+    }
+}
+----
+
+Such a method returns `void` or `Promise<void>`, since each loop would give its own answer. It acts on calls from Java only: a call from another TypeScript object is a JavaScript call on the loop it is made on.
+
+== An object never leaves its loop
+
+What crosses between Java and TypeScript is a Java object, or data that is copied at the boundary. An object of a class that is neither a bean nor data cannot be handed to Java, and the framework refuses to hand a JavaScript object to another loop.

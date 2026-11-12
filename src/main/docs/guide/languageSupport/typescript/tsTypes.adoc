@@ -1,0 +1,52 @@
+The build maps the types of a signature to Java types:
+
+[cols="1,1,2"]
+|===
+|TypeScript |Java |Notes
+
+|`string`, `boolean`
+|`String`, `boolean`
+|
+
+|`number`
+|`double`
+|`int` and `long` from the `micronaut` module select those types
+
+|`bigint`
+|`BigInteger`
+|
+
+|`T \| null`, `T \| undefined`, `x?: T`
+|`T`, nullable
+|A primitive is boxed
+
+|`T[]`, `Set<T>`, `Map<K, V>`, `Record<string, V>`
+|`List<T>`, `Set<T>`, `Map<K, V>`, `Map<String, V>`
+|
+
+|`Promise<T>`
+|`CompletionStage<T>`
+|See <<tsAsync, Promises and Blocking Calls>>
+
+|`AsyncIterable<T>`
+|`Publisher<T>`
+|
+
+|A class
+|The Java class the build writes for it
+|
+
+|An interface or object type with only properties
+|A Java bean
+|See <<tsShapes, Interfaces and Type Aliases>>
+
+|A union of string literals, an `enum`
+|A Java enum
+|
+
+|Other unions, conditional and mapped types, object types written in place
+|`Object` or `Map`
+|A build error where a precise type is needed, such as an injection point
+|===
+
+The directory of a source file is the Java package of its types: the class `Book` of `docs/books.ts` is the Java class `docs.Book`.

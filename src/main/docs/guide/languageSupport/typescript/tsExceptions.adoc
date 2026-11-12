@@ -1,0 +1,26 @@
+An exported class that extends `Error` has a Java exception:
+
+[source,typescript]
+----
+include::test-suite-typescript/src/main/typescript/docs/books.ts[tags=error, indent=0]
+----
+<1> The build writes `docs.BookNotFound`, a Java `RuntimeException` with the property `title`.
+
+When TypeScript throws the error, Java catches it by that type, with its message, its properties and its cause. The stack trace names the TypeScript file and line. So an error of TypeScript is handled like any exception of the application:
+
+[source,typescript]
+----
+include::test-suite-typescript/src/main/typescript/docs/books.ts[tags=controller, indent=0]
+----
+<1> The controller is given the library, another bean written in TypeScript.
+<2> The method throws what the library throws.
+<3> An error handler for the TypeScript error, by its class.
+
+In the other direction, a Java exception that TypeScript does not catch reaches the Java caller as the exception it is, not wrapped.
+
+== What to know
+
+* The class has to be exported. An error of a class that a module keeps to itself arrives in Java as a plain `JsError`, and the build warns about it.
+* A TypeScript class cannot extend a Java exception.
+* A checked Java exception stays wrapped.
+* A Java exception that passed through TypeScript keeps its Java stack trace, in which the TypeScript frames it crossed do not appear.

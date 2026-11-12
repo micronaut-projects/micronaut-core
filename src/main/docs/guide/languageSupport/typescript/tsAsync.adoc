@@ -1,0 +1,39 @@
+Nothing should block an event loop, so work that waits returns a promise.
+
+[cols="1,1"]
+|===
+|TypeScript |Java
+
+|A method declared `async`, or one that returns `Promise<T>`
+|Returns `CompletionStage<T>`. The caller never waits, whichever thread it is on.
+
+|An `async *` generator, or a method that returns `AsyncIterable<T>`
+|Returns a `Publisher<T>` that starts when Java subscribes
+
+|`await` of a Java `CompletionStage`
+|The value the stage completes with
+
+|`await` of a Java `Publisher` of one item, such as a `Mono`
+|That item
+
+|`for await` over a Java `Publisher`
+|Each item, requested as the loop asks for the next one
+
+|A call of a Java method that blocks
+|A promise: the method runs on a virtual thread and the promise settles on the calling loop
+|===
+
+A Java method counts as blocking when it is marked `@Blocking`. The build knows this for the methods of the Java objects a TypeScript class is given through its constructor, which is where blocking calls are turned into promises.
+
+A controller method that returns a promise keeps the request on the event loop:
+
+[source,typescript]
+----
+@Get("/later/{name}")
+async later(name: string): Promise<string> {
+    const greeting = await this.greetings.find(name);
+    return greeting.toUpperCase();
+}
+----
+
+NOTE: An event loop never waits for another loop. A method that a test calls and that returns a promise is the one case where a thread waits for a promise: the thread JUnit calls the test on.

@@ -1,0 +1,21 @@
+A TypeScript class implements a Java interface with `implements`. The generated Java class implements the interface, so the bean can be injected wherever the interface is expected and Java calls the TypeScript methods through it.
+
+TypeScript asks a class to write every method of an interface it implements, and has no default methods. For a Java interface with default methods the declarations therefore have a second type, `Required`, with only the methods a class has to write:
+
+[source,typescript]
+----
+import { Function } from "java:java.util.function";
+import { Singleton } from "java:jakarta.inject";
+
+@Singleton
+export class Upper implements Function.Required<string, string> { // <1>
+    apply(value: string): string {
+        return value.toUpperCase();
+    }
+}
+----
+<1> `Function` declares `andThen` and `compose` as default methods. A class that implements `Function.Required` implements `Function`, and Java finds the default methods on it.
+
+The same form is used for the interfaces of the framework, for example `MethodInterceptor.Required` for an interceptor.
+
+NOTE: A TypeScript class cannot extend a Java class.

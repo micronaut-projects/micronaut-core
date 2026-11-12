@@ -1,0 +1,30 @@
+TypeScript is compiled to JavaScript when the application is built, and the JavaScript runs on GraalJS, a Truffle language, in the same JVM as the rest of the application.
+
+== Choosing a JDK
+
+Truffle compiles JavaScript to native code at run time only when the JVM provides a Graal compiler that matches the GraalJS artifacts on the classpath. On any other JVM the application still works, but every function is interpreted. In a measurement of a trivial route, a route written in TypeScript reached about 89% of the throughput of the same route written in Java with the Graal compiler, and about half without it. Use a GraalVM JDK of the matching release line.
+
+== There is no Node.js
+
+GraalJS is the language and nothing else. The modules of Node.js (`node:fs`, `node:http` and the others), `require` and the `process` object do not exist, and an npm package that needs them does not load. A package that is written as ECMAScript modules and uses only the language and the web APIs below can be loaded; see <<tsModules, Modules, Packages and npm>>.
+
+An event loop defines these web APIs:
+
+* `setTimeout`, `setInterval`, `clearTimeout`, `clearInterval`, `setImmediate` and `queueMicrotask`, on the timers of the event loop
+* `Event` and `EventTarget`
+* `AbortController` and `AbortSignal`
+* `performance.now()` and `performance.timeOrigin`
+
+Assume that a web API that is not in this list is absent. `TextDecoder`, for example, is.
+
+== Configuration
+
+[configuration]
+----
+micronaut:
+  typescript:
+    event-loops: 8
+    warm-up: true
+----
+
+`event-loops` is the number of event loops, and of JavaScript contexts, when the application has no Netty server; with the server, TypeScript runs on the event loops of the server's worker group. `warm-up` creates the JavaScript object of every bean on every loop when the application starts, and not when a loop first calls the bean.

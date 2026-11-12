@@ -1,0 +1,33 @@
+TypeScript support is under development. This is what an application cannot do today.
+
+== Language
+
+* There is no field injection: a bean is given its dependencies through its constructor.
+* A static method of a TypeScript class cannot be called from Java.
+* A TypeScript class cannot extend a Java class.
+* A decorator cannot be put on an interface, an enum, a variable of a module or a type argument.
+* A class that is neither a bean nor data cannot be handed to Java.
+
+== Data and exceptions
+
+* A property of type `Map` arrives from Java as a plain object.
+* The Java type of a data class has none of the methods of the class.
+* An interface or object type that is data cannot carry an annotation.
+* A checked Java exception stays wrapped when it passes through TypeScript.
+* A Java exception that passed through TypeScript shows no TypeScript frames.
+
+== Run time
+
+* The APIs of Node.js do not exist, and of the web APIs only those listed in <<tsRuntime, Runtime Requirements>>.
+* An npm package has to be written as ECMAScript modules.
+* The state of a bean is per event loop. See <<tsEventLoops, Event Loops and State>>.
+
+== Tests
+
+* `vi.mock` and inline snapshots do not work.
+* A test file cannot configure the application it runs in.
+
+== Tooling
+
+* There is no command-line tool and no build plugin for applications yet.
+* An editor is not yet given the declarations of the Java API.

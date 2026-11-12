@@ -1,0 +1,31 @@
+Tests of a TypeScript application are written against https://vitest.dev[Vitest]. They run inside the JVM, in the application, on the `vitest` package the project installs: its own runner, its own `expect` and its own `vi`.
+
+[source,typescript]
+----
+include::test-suite-typescript/src/test/typescript/docs/books.test.ts[tags=test, indent=0]
+----
+<1> The module `micronaut/test` is what a test asks the application through.
+<2> `inject` returns a bean by its class. For a class written in TypeScript it is the JavaScript object the bean has on the event loop of the test, so it is an object of the class and a spy can be put on it.
+<3> A test may be `async`. This one calls the application over HTTP, through a declarative client.
+
+A file is a test file by its name, as in Vitest: `.test.ts` or `.spec.ts`. The build writes a JUnit test for each file, which runs the file and reports its tests, so a test file runs wherever the Java tests of the build run. `greeter.test.ts` is the class `greeter_test`, shown under the path of the file. A failed assertion is reported with what was expected, what was found and the difference Vitest prints, and names the line of the TypeScript source.
+
+== What works and what does not
+
+Hooks, `it.each`, `it.skip`, fixtures through `test.extend`, timeouts, the matchers of `expect` with `expect.soft`, `expect.poll` and `expect.assertions`, spies with `vi.fn` and `vi.spyOn`, and fake timers work as Vitest documents them.
+
+* `vi.mock` does not work. Vitest mocks a module through a transform of Vite, which is not part of the build.
+* Snapshots are not yet kept as files, and inline snapshots do not work.
+* The tests of a file are reported when the whole file has run.
+* Each test file runs in an application context of its own.
+
+== Tests with the annotations of JUnit
+
+A test can also be a class with the annotations of JUnit and Micronaut Test as decorators. The guide uses this form where an example stands beside the same test in Java:
+
+[source,typescript]
+----
+include::test-suite-typescript/src/test/typescript/example/GreeterTest.ts[tags=test, indent=0]
+----
+
+The dependencies of such a test come through its constructor. A test method that returns a promise is waited for. `@BeforeAll` and `@AfterAll` cannot be used, since they are static methods.
