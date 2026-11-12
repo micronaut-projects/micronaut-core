@@ -17,6 +17,8 @@ dependencies {
     implementation("io.micronaut.serde:micronaut-serde-jackson:${libs.versions.micronaut.serde.get()}")
 
     testImplementation(projects.micronautHttpClient)
+    // runs the test files written against Vitest, as dynamic tests of JUnit
+    testImplementation(projects.micronautContextTypescriptVitest)
     testImplementation(libs.micronaut.test.junit5) {
         exclude(group = "io.micronaut")
     }
@@ -29,6 +31,26 @@ dependencies {
 // The sources are compiled only where the executable of the TypeScript compiler is named
 val tsc = providers.gradleProperty("micronaut.typescript.tsc")
     .orElse(providers.environmentVariable("MICRONAUT_TYPESCRIPT_TSC"))
+
+// The test files written against Vitest need the vitest package: its declarations to compile, its modules to run.
+// -Pmicronaut.typescript.node-modules names a node_modules directory that has it. Without it those files are left
+// out, and the other tests run.
+val nodeModules = providers.gradleProperty("micronaut.typescript.node-modules")
+val npmModules = layout.buildDirectory.dir("npm-modules")
+val packageNpmModules = tasks.register<JavaExec>("packageNpmModules") {
+    description = "Writes the modules of the vitest package where the TypeScript run time finds them."
+    onlyIf { nodeModules.isPresent }
+    classpath = typescriptCompiler
+    mainClass.set("io.micronaut.typescript.tool.NpmPackages")
+    outputs.dir(npmModules)
+    argumentProviders.add(CommandLineArgumentProvider {
+        listOf(nodeModules.get(), npmModules.get().asFile.path, "vitest")
+    })
+}
+
+dependencies {
+    testRuntimeOnly(files(npmModules).builtBy(packageNpmModules))
+}
 
 // Every source set has TypeScript sources in src/<name>/typescript. They are compiled after the Java classes of the
 // source set, into a directory of its output.
@@ -48,13 +70,15 @@ sourceSets.all {
         mainClass.set("io.micronaut.typescript.tool.TypeScriptCompile")
         inputs.dir(sources).withPropertyName("typeScriptSources").withPathSensitivity(PathSensitivity.RELATIVE).optional()
         inputs.files(against).withPropertyName("typeScriptClasspath").withNormalizer(ClasspathNormalizer::class)
+        inputs.property("typeScriptNodeModules", nodeModules.orElse(""))
         if (library != null) {
             inputs.dir(library).withPropertyName("typeScriptLibrary").withPathSensitivity(PathSensitivity.RELATIVE).optional()
         }
         outputs.dir(classes).withPropertyName("typeScriptClasses")
         outputs.dir(work).withPropertyName("typeScriptWork")
         argumentProviders.add(CommandLineArgumentProvider {
-            (if (library == null) listOf() else listOf("--library", library.asFile.path)) + listOf(
+            (if (library == null) listOf() else listOf("--library", library.asFile.path)) +
+            (if (nodeModules.isPresent) listOf("--node-modules", nodeModules.get()) else listOf()) + listOf(
                 "--tsc", tsc.get(),
                 "--sources", sources.asFile.path,
                 "--classpath", against.asPath,
@@ -78,6 +102,11 @@ tasks.withType<Test>().configureEach {
         excludeTags("fails")
     }
     onlyIf { tsc.isPresent }
+    filter {
+        // test files that fail on purpose are run by a test that checks how they fail
+        excludeTestsMatching("example.failing.*")
+        isFailOnNoMatchingTests = false
+    }
     testLogging {
         showStandardStreams = true
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL

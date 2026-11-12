@@ -58,10 +58,7 @@ export class Driver {
             globalThis.__vitest_worker__.filepath = file.filepath;
             return collectStart(file);
         };
-        return reportOf(await startTests(JSON.parse(files), runner));
-    }
-
-    static snapshots() {
-        return JSON.stringify(Object.fromEntries(snapshotFiles));
+        const collected = await startTests(Array.from(files), runner);
+        return { tests: reportOf(collected), snapshots: Object.fromEntries(snapshotFiles) };
     }
 }

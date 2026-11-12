@@ -1,4 +1,4 @@
-// What Java is told of a run: every test of the files Vitest's runner collected and ran, as data.
+// What Java is told of a run: every test of the files Vitest's runner collected and ran, as objects Java reads.
 function report(task, path, tests) {
     if (task.type === "test") {
         const result = task.result || {};
@@ -34,7 +34,7 @@ export function reportOf(files) {
             report(task, [], tests);
         }
     }
-    return JSON.stringify(tests);
+    return tests;
 }
 
 // What the runner is configured with. Vitest's own configuration has many more settings; these are the ones its

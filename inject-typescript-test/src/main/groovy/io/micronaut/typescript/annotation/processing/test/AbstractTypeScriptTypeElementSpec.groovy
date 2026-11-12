@@ -111,6 +111,9 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
             String nodeModules = System.getProperty("micronaut.typescript.node-modules")
             if (nodeModules) {
                 Files.createSymbolicLink(project.resolve("node_modules"), Path.of(nodeModules).toRealPath())
+                if (Files.isDirectory(Path.of(nodeModules, "vitest"))) {
+                    JavaApiTypings.writeTestModule(project.resolve(".micronaut/types"))
+                }
             }
             compiler = TypeScriptCompiler.start(Path.of(System.getProperty("micronaut.typescript.tsc")), project)
             Runtime.runtime.addShutdownHook(new Thread({ compiler.close() }))

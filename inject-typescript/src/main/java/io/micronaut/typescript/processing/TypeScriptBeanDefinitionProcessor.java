@@ -51,6 +51,7 @@ import javax.lang.model.element.TypeElement;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.io.StringWriter;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -206,7 +207,12 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     private void writeStubs(TypeScriptProcessingEnvironment current) {
         SourceGenerator generator = SourceGenerators.findByLanguage(VisitorContext.Language.JAVA)
             .orElseThrow(() -> new IllegalStateException("The Java source generator of Micronaut Sourcegen is not on the processor path"));
-        for (ObjectDef definition : new TypeScriptStubGenerator(current).generate()) {
+        List<ObjectDef> definitions = new ArrayList<>(new TypeScriptStubGenerator(current).generate());
+        // and a test of JUnit for each test file written against Vitest, which declares no class of its own
+        Set<String> typeNames = new HashSet<>();
+        definitions.forEach(definition -> typeNames.add(definition.getName()));
+        definitions.addAll(TypeScriptTestFiles.generate(modules, typeNames, javaVisitorContext));
+        for (ObjectDef definition : definitions) {
             try {
                 StringWriter source = new StringWriter();
                 generator.write(definition, source);

@@ -375,6 +375,28 @@ public final class JavaApiTypings {
     }
 
     /**
+     * Writes the declarations of {@code micronaut/test}, the module a test written against Vitest asks the
+     * application through. They refer to the declarations of {@code vitest}, so they are written only for a project
+     * that has the package: elsewhere the compiler would report that it cannot find it.
+     *
+     * @param directory The directory, typically {@code .micronaut/types}
+     * @throws IOException If the file cannot be written
+     */
+    public static void writeTestModule(Path directory) throws IOException {
+        Files.createDirectories(directory);
+        writeModule(directory, "micronaut-test.d.ts");
+    }
+
+    private static void writeModule(Path directory, String module) throws IOException {
+        try (InputStream helper = JavaApiTypings.class.getResourceAsStream(module)) {
+            if (helper == null) {
+                throw new IOException("The helper module " + module + " is missing");
+            }
+            Files.write(directory.resolve(module), helper.readAllBytes());
+        }
+    }
+
+    /**
      * The generated files and what they contain.
      *
      * @param files The declaration files by path, relative to the directory they are written to
@@ -399,12 +421,7 @@ public final class JavaApiTypings {
                 Files.createDirectories(target.getParent());
                 Files.writeString(target, file.getValue());
             }
-            try (InputStream helper = JavaApiTypings.class.getResourceAsStream("micronaut.d.ts")) {
-                if (helper == null) {
-                    throw new IOException("The helper module is missing");
-                }
-                Files.write(directory.resolve("micronaut.d.ts"), helper.readAllBytes());
-            }
+            writeModule(directory, "micronaut.d.ts");
         }
 
         /**

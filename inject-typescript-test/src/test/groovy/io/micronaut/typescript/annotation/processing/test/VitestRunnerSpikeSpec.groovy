@@ -16,20 +16,11 @@
 package io.micronaut.typescript.annotation.processing.test
 
 import io.micronaut.context.ApplicationContext
-import io.micronaut.core.type.Argument
-import io.micronaut.json.JsonMapper
 import io.micronaut.typescript.compiler.TypeScriptCompilationException
-import io.micronaut.context.polyglot.PolyglotValueConverter
-import io.micronaut.context.typescript.JsBeanHolder
-import io.micronaut.context.typescript.JsEventLoop
 import io.micronaut.context.typescript.JsRuntime
-import org.graalvm.polyglot.Value
-import org.graalvm.polyglot.proxy.ProxyExecutable
+import io.micronaut.context.typescript.vitest.VitestReport
+import io.micronaut.context.typescript.vitest.VitestRun
 import spock.lang.Requires
-
-import java.util.concurrent.TimeUnit
-import java.util.function.Function
-import java.util.function.Supplier
 
 /**
  * Spike S7: tests written against Vitest's API run in the JVM on the vitest package itself, loaded by the module
@@ -42,19 +33,6 @@ import java.util.function.Supplier
  */
 @Requires({ System.getProperty("micronaut.typescript.node-modules") })
 class VitestRunnerSpikeSpec extends AbstractTypeScriptTypeElementSpec {
-
-    // What the compiler is told about the module a test asks the application through. The declarations of vitest
-    // are the package's own.
-    private static final String DECLARATIONS = '''\
-declare module "micronaut/test" {
-    import type { TestAPI } from "vitest";
-    export function inject<T>(type: abstract new (...args: any[]) => T): T;
-    // a Java interface is declared as a value that constructs nothing, so its type is named
-    export function inject<T>(type: object): T;
-    export const test: TestAPI<{ inject: typeof inject }>;
-    export const it: typeof test;
-}
-'''
 
     private static final String GREETER = '''\
 import { Singleton } from "java:jakarta.inject";
@@ -208,23 +186,12 @@ describe("the vitest module", () => {
         given:
         ApplicationContext context = buildContext(
             ["app/greeter.ts": GREETER, "app/whole.test.ts": WHOLE_MODULE_TESTS],
-            ["types/modules.d.ts": DECLARATIONS],
+            [:],
             [:])
-        JsRuntime runtime = context.getBean(JsRuntime)
-        JsEventLoop loop = runtime.group().loops().get(0)
-
         when:
-        ProxyExecutable beans = { Value[] arguments -> null } as ProxyExecutable
-        String report = loop.submit({
-            Value driver = loop.exported("/micronaut-vitest/driver.js", "Driver")
-            return loop.toCompletableFuture(driver.invokeMember("run", '["/app/whole.test.js"]', beans), { Value value -> value.asString() } as PolyglotValueConverter<String>)
-        } as Supplier).thenCompose(Function.identity()).get(60, TimeUnit.SECONDS)
-        List<Map> tests = JsonMapper.createDefault().readValue(report, Argument.listOf(Argument.mapOf(String, Object)))
-        println tests.collect { "${it.name}: ${it.state} ${it.errors.collect { e -> e.message }}" }.join("\n")
-
-        String snapshots = loop.submit({ loop.exported("/micronaut-vitest/driver.js", "Driver").invokeMember("snapshots").asString() } as Supplier).get(10, TimeUnit.SECONDS)
-        Map<String, String> written = JsonMapper.createDefault().readValue(snapshots, Argument.mapOf(String, String))
-        Map<String, Map> byName = tests.collectEntries { [(it.name): it] }
+        VitestReport report = VitestRun.report(context, ["/app/whole.test.js"])
+        Map<String, String> written = report.snapshots()
+        Map<String, VitestReport.Test> byName = report.tests().collectEntries { [(it.name()): it] }
 
         then: "timers the test moves, and an assertion that is tried again until it holds"
         byName["has fake timers"].state == "pass"
@@ -232,11 +199,11 @@ describe("the vitest module", () => {
 
         and: "every soft assertion that failed is reported, not only the first"
         byName["collects soft failures"].state == "fail"
-        byName["collects soft failures"].errors*.message == ["expected 1 to be 2 // Object.is equality", "expected 2 to be 3 // Object.is equality"]
+        byName["collects soft failures"].failures*.message == ["expected 1 to be 2 // Object.is equality", "expected 2 to be 3 // Object.is equality"]
 
         and: "the number of assertions a test announced is checked when it ends, which Vitest's TestRunner does"
         byName["counts assertions"].state == "fail"
-        byName["counts assertions"].errors[0].message == "expected number of assertions to be 2, but got 1"
+        byName["counts assertions"].failures[0].message == "expected number of assertions to be 2, but got 1"
 
         and: "a snapshot is written through the environment the run supplies, where Java can keep it as a file"
         byName["matches a snapshot"].state == "pass"
@@ -246,7 +213,7 @@ describe("the vitest module", () => {
 
         and: "a module cannot be mocked: that is done by a transform of Vite"
         byName["mocks a module"].state == "fail"
-        byName["mocks a module"].errors[0].message.contains("Vitest mocker was not initialized")
+        byName["mocks a module"].failures[0].message.contains("Vitest mocker was not initialized")
 
         cleanup:
         context?.close()
@@ -269,7 +236,7 @@ test("asks for what is not there", ({ context }) => {
     expect(context).toBeDefined();
 });
 '''],
-            ["types/modules.d.ts": DECLARATIONS],
+            [:],
             [:])
 
         then:
@@ -284,31 +251,13 @@ test("asks for what is not there", ({ context }) => {
         given:
         ApplicationContext context = buildContext(
             ["app/greeter.ts": GREETER, "app/greeter.test.ts": TESTS],
-            ["types/modules.d.ts": DECLARATIONS],
+            [:],
             [:])
         JsRuntime runtime = context.getBean(JsRuntime)
-        JsEventLoop loop = runtime.group().loops().get(0)
 
-        when: "the driver is started on a loop, with what gives a test the bean of a class"
-        ProxyExecutable beans = { Value[] arguments ->
-            Value type = arguments[0]
-            if (type.isHostObject() && type.asHostObject() instanceof Class) {
-                return context.getBean((Class) type.asHostObject())
-            }
-            Collection<JsBeanHolder> holders = context.getBeansOfType(JsBeanHolder)
-            JsBeanHolder holder = holders.find { it.micronautJsBean().type(loop).equals(type) }
-            if (holder == null) {
-                throw new IllegalArgumentException("No bean of the class among " + holders*.getClass()*.name)
-            }
-            return holder.micronautJsBean().instance(loop)
-        } as ProxyExecutable
-        String report = loop.submit({
-            Value driver = loop.exported("/micronaut-vitest/driver.js", "Driver")
-            return loop.toCompletableFuture(driver.invokeMember("run", '["/app/greeter.test.js"]', beans), { Value value -> value.asString() } as PolyglotValueConverter<String>)
-        } as Supplier).thenCompose(Function.identity()).get(60, TimeUnit.SECONDS)
-        List<Map> tests = JsonMapper.createDefault().readValue(report, Argument.listOf(Argument.mapOf(String, Object)))
-        Map<String, Map> byName = tests.collectEntries { [(it.name): it] }
-        println tests.collect { "${it.suites.join(' > ')} > ${it.name}: ${it.state}" }.join("\n")
+        when: "the file is run on an event loop of the application"
+        List<VitestReport.Test> tests = VitestRun.report(context, ["/app/greeter.test.js"]).tests()
+        Map<String, VitestReport.Test> byName = tests.collectEntries { [(it.name()): it] }
 
         then: "Java is told of every test, by its name and the suites it is in"
         tests*.name == ["greets", "greets later", "is given what it asks for by name", "is given a Java bean by its type",
@@ -326,24 +275,24 @@ test("asks for what is not there", ({ context }) => {
                                                         "never ends", "is thrown a Java exception"]
 
         and: "a test that does not end is stopped by Vitest's timeout, on the timers of the event loop"
-        byName["never ends"].errors[0].message.contains("timed out in 50ms")
+        byName["never ends"].failures[0].message.contains("timed out in 50ms")
 
         and: "a Java exception fails the test, though Vitest cannot read it as it reads an error of JavaScript"
-        byName["is thrown a Java exception"].errors[0].message.contains("No bean of the class")
-        byName["is thrown a Java exception"].errors[0].message.contains("Failed to fully serialize error")
+        byName["is thrown a Java exception"].failures[0].message.contains("The application has no bean of the class Unknown")
+        byName["is thrown a Java exception"].failures[0].message.contains("Failed to fully serialize error")
 
         and: "a failed assertion comes with the difference Vitest prints"
-        Map compared = byName["compares objects"].errors[0]
+        VitestReport.Failure compared = byName["compares objects"].failures[0]
         compared.name == "AssertionError"
         compared.diff.contains("-     3,")
         compared.diff.contains("+     2,")
 
         and: "a failure names the line of the TypeScript source"
-        StackTraceElement[] frames = runtime.stackTrace((String) compared.stack)
+        StackTraceElement[] frames = runtime.stackTrace(compared.stack())
         frames.find { it.fileName == "app/greeter.test.ts" }?.lineNumber == TESTS.readLines().findIndexOf { it.contains("pages: [1, 3]") } + 1
-        Map thrown = byName["throws after an await"].errors[0]
+        VitestReport.Failure thrown = byName["throws after an await"].failures[0]
         thrown.message == "thrown by the test"
-        runtime.stackTrace((String) thrown.stack).find { it.fileName == "app/greeter.test.ts" }?.lineNumber == TESTS.readLines().findIndexOf { it.contains('new Error("thrown by the test")') } + 1
+        runtime.stackTrace(thrown.stack()).find { it.fileName == "app/greeter.test.ts" }?.lineNumber == TESTS.readLines().findIndexOf { it.contains('new Error("thrown by the test")') } + 1
 
         cleanup:
         context?.close()

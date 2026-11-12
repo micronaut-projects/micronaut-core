@@ -61,6 +61,8 @@ val packageVitest = tasks.register<JavaExec>("packageVitest") {
 }
 
 dependencies {
+    // runs test files with the vitest package, and brings the modules that start a run
+    testImplementation(projects.micronautContextTypescriptVitest)
     testRuntimeOnly(files(vitestModules).builtBy(packageVitest))
 }
 

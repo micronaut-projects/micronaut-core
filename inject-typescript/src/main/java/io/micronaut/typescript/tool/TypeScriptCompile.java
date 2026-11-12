@@ -20,6 +20,7 @@ import io.micronaut.typescript.compiler.TypeScriptCompilationException;
 import io.micronaut.typescript.compiler.TypeScriptCompiler;
 import io.micronaut.typescript.processing.TypeScriptBeanDefinitionProcessor;
 import io.micronaut.typescript.typings.JavaApiTypings;
+import org.jspecify.annotations.Nullable;
 
 import javax.annotation.processing.Processor;
 import javax.tools.Diagnostic;
@@ -83,6 +84,7 @@ public final class TypeScriptCompile {
     private final Path work;
     private final List<String> packages;
     private final List<String> options;
+    private @Nullable Path nodeModules;
 
     /**
      * @param tsc The executable of the TypeScript compiler
@@ -108,10 +110,24 @@ public final class TypeScriptCompile {
     }
 
     /**
+     * Names the directory of the npm packages of the project. The TypeScript compiler finds the declarations of a
+     * package there, such as those of {@code vitest}. Without it the test files written against Vitest are left
+     * out of the compilation, since they import what the compiler could not find.
+     *
+     * @param nodeModules The {@code node_modules} directory
+     * @return This compilation
+     */
+    public TypeScriptCompile nodeModules(Path nodeModules) {
+        this.nodeModules = nodeModules;
+        return this;
+    }
+
+    /**
      * Runs a compilation from the command line. The arguments are {@code --tsc}, {@code --sources},
      * {@code --classpath}, {@code --output} and {@code --work}, each followed by its value, lists in the form of a
      * class path. {@code --library} takes the directories of sources compiled before, which the sources may import
-     * from. {@code --packages} takes the prefixes of the Java packages to declare, separated by commas. An
+     * from. {@code --node-modules} takes the directory of the npm packages of the project. {@code --packages} takes
+     * the prefixes of the Java packages to declare, separated by commas. An
      * argument that starts with {@code -A} is an option of the processors.
      *
      * @param args The arguments
@@ -140,6 +156,10 @@ public final class TypeScriptCompile {
             packages == null ? DEFAULT_PACKAGES : entries(packages, ","),
             options
         );
+        String nodeModules = named.get("node-modules");
+        if (nodeModules != null) {
+            compile.nodeModules(Path.of(nodeModules));
+        }
         if (!compile.run(System.err)) {
             System.exit(1);
         }
@@ -154,6 +174,15 @@ public final class TypeScriptCompile {
     public boolean run(PrintStream messages) {
         try {
             Map<String, String> sources = sources(sourceDirectories);
+            Path packages = nodeModules;
+            if (packages == null) {
+                // a test file written against Vitest imports the package, which the compiler has nowhere to find
+                List<String> tests = sources.keySet().stream().filter(TypeScriptCompile::isVitestFile).toList();
+                if (!tests.isEmpty()) {
+                    messages.println("warning: " + tests.size() + " test file(s) written against Vitest are not compiled, since no node_modules directory is named: " + tests);
+                    sources.keySet().removeAll(tests);
+                }
+            }
             if (sources.isEmpty()) {
                 return true;
             }
@@ -161,7 +190,18 @@ public final class TypeScriptCompile {
             // a source of the same path is the one being compiled
             library.keySet().removeAll(sources.keySet());
             Path project = Files.createDirectories(work).toRealPath();
+            // the compiler looks for a package in the node_modules directory of the project it compiles
+            Path link = project.resolve("node_modules");
+            Files.deleteIfExists(link);
+            Path declarations = project.resolve(".micronaut/types");
+            Files.deleteIfExists(declarations.resolve("micronaut-test.d.ts"));
+            if (packages != null) {
+                Files.createSymbolicLink(link, packages.toRealPath());
+            }
             declareJavaApi(project);
+            if (packages != null && Files.isDirectory(packages.resolve("vitest"))) {
+                JavaApiTypings.writeTestModule(declarations);
+            }
             TypeScriptCompiler.Result compiled;
             try (TypeScriptCompiler compiler = TypeScriptCompiler.start(tsc, project)) {
                 compiled = compiler.compile(sources, library);
@@ -250,6 +290,10 @@ public final class TypeScriptCompile {
             }
         }
         return compiledJava;
+    }
+
+    private static boolean isVitestFile(String path) {
+        return path.endsWith(".test.ts") || path.endsWith(".spec.ts");
     }
 
     private static List<Path> paths(String list) {
