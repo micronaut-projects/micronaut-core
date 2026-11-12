@@ -30,3 +30,4 @@ export class ShopConfiguration {
 * Private fields are not copied.
 * An object of a class that extends a data class is copied as the class it is.
 * A property of type `Map` arrives from Java as a plain object.
+* A Java method that declares no type for what it is given, such as a generic method, is handed an object of an exported data class as the Java bean of the class. A plain object without a class arrives there as a view of the JavaScript object.
