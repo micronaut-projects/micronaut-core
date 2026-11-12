@@ -36,6 +36,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -156,6 +157,8 @@ public final class JsEventLoop implements AutoCloseable {
     private final Value objectFactory;
     // the classes the generated types create objects of, by the module and the name they are exported with
     private final Map<String, Value> exported = new HashMap<>();
+    // the mapping of each class an object was handed to Java as, by the constructor of the class
+    private final Map<Value, Optional<JsClassMapping<?>>> classMappings = new HashMap<>();
     private final Map<Integer, ScheduledFuture<?>> timers = new HashMap<>();
     private int lastTimer;
     private volatile Consumer<Throwable> uncaughtErrorHandler = Throwable::printStackTrace;
@@ -249,10 +252,45 @@ public final class JsEventLoop implements AutoCloseable {
                 builder.denyAccess(type);
             }
         }
+        List<JsClassMapping<?>> classes = new ArrayList<>();
         for (TargetTypeMapping<?> mapping : mappings) {
             register(builder, mapping);
+            if (mapping instanceof JsClassMapping<?> known) {
+                classes.add(known);
+            }
+        }
+        if (!classes.isEmpty()) {
+            // A Java method that declares no more than Object, a generic one for example, is handed an object of a
+            // data class as the Java type of that class, and not as a view of the JavaScript object: what crosses
+            // is a copy, here as everywhere. An object of no such class arrives as the engine hands it over.
+            builder.targetTypeMapping(Value.class, Object.class,
+                value -> isObject(value) && classMapping(classes, value) != null,
+                value -> {
+                    JsClassMapping<?> mapping = classMapping(classes, value);
+                    return mapping == null ? value : mapping.convert(value);
+                });
         }
         return builder.build();
+    }
+
+    // The mapping of the class an object is of, found once for each class on each loop
+    private static @Nullable JsClassMapping<?> classMapping(List<JsClassMapping<?>> classes, Value value) {
+        JsEventLoop loop = CURRENT.get();
+        if (loop == null) {
+            return null;
+        }
+        Value constructor = value.getMember("constructor");
+        if (constructor == null || constructor.isNull()) {
+            return null;
+        }
+        return loop.classMappings.computeIfAbsent(constructor, ignored -> {
+            for (JsClassMapping<?> candidate : classes) {
+                if (candidate.isInstance(value)) {
+                    return Optional.of(candidate);
+                }
+            }
+            return Optional.empty();
+        }).orElse(null);
     }
 
     @SuppressWarnings("unchecked")

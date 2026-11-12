@@ -1,0 +1,40 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.context.typescript;
+
+import io.micronaut.context.polyglot.TargetTypeMapping;
+import io.micronaut.core.annotation.Experimental;
+import org.graalvm.polyglot.Value;
+
+/**
+ * How an object of a class written in TypeScript becomes the Java type the build wrote for the class, for a class
+ * the run time can tell the objects of. The build writes one for every exported class whose objects are data.
+ *
+ * <p>A Java method that declares the Java type is handed it by the mapping of that type. This one also serves a
+ * Java method that declares no more than {@code Object}, such as a generic one: the object is known by its class,
+ * and arrives as the Java type of the class and not as a view of the JavaScript object.</p>
+ *
+ * @param <T> The Java type of the class
+ */
+@Experimental
+public interface JsClassMapping<T> extends TargetTypeMapping<T> {
+
+    /**
+     * @param value A value of the event loop the calling thread runs
+     * @return Whether it is an object of the class, or of a class that extends it
+     */
+    boolean isInstance(Value value);
+}

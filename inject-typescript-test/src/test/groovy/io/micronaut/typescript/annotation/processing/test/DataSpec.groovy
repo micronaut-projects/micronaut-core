@@ -26,6 +26,7 @@ import io.micronaut.http.client.BlockingHttpClient
 import io.micronaut.http.client.HttpClient
 import io.micronaut.runtime.server.EmbeddedServer
 import io.micronaut.typescript.annotation.processing.test.fixture.Store
+import io.micronaut.typescript.annotation.processing.test.fixture.Untyped
 
 import java.util.concurrent.TimeUnit
 import java.util.function.Supplier
@@ -240,7 +241,7 @@ export class Crate extends Parcel {
         !source.contains('putMember("slug"')
 
         and: "a bean tells the run time how the class is given to a Java method"
-        sources["app.BookTargetTypeMapping"].contains("public final class BookTargetTypeMapping implements TargetTypeMapping<Book>")
+        sources["app.BookTargetTypeMapping"].contains("public final class BookTargetTypeMapping implements JsClassMapping<Book>")
         sources["app.BookTargetTypeMapping"].contains("return Book.fromPolyglotValue(value);")
 
         and: "a method that returns data names the conversion, and one that takes a list of it has the list copied"
@@ -466,6 +467,74 @@ export class BookController {
 
         cleanup:
         client?.close()
+        context?.close()
+    }
+
+    void "a Java method that declares no type is handed an object of a data class as the Java type of the class"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Singleton } from "java:jakarta.inject";
+import type { Untyped } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import type { int } from "micronaut";
+
+@Introspected
+export class Book {
+    constructor(readonly title: string, readonly pages: int) {
+    }
+}
+
+@Introspected
+export class Novel extends Book {
+    constructor(title: string, pages: int, readonly hero: string) {
+        super(title, pages);
+    }
+}
+
+export class Lost extends Error {
+    constructor(readonly title: string) {
+        super(`lost `);
+    }
+}
+
+class Scrap {
+    constructor(readonly text: string) {
+    }
+}
+
+@Singleton
+export class Desk {
+    constructor(private readonly untyped: Untyped) {
+    }
+
+    types(): string[] {
+        return [
+            this.untyped.typeOf(new Book("Dune", 412)),
+            this.untyped.typeOf(new Novel("Emma", 474, "Emma")),
+            this.untyped.typeOf(new Lost("Ulysses")),
+            this.untyped.typeOf(new Scrap("a note")),
+            this.untyped.typeOf({ title: "no class" }),
+            this.untyped.typeOf("text")
+        ];
+    }
+}
+''', [:])
+        context.registerSingleton(Untyped, new Untyped())
+
+        when:
+        List<String> types = context.getBean(context.classLoader.loadClass("app.Desk")).types()
+
+        then: "an object of a data class, of a class that extends one, and of an error class arrive as the Java types of their classes"
+        types[0] == "app.Book"
+        types[1] == "app.Novel"
+        types[2] == "app.Lost"
+
+        and: "an object of a class that is no data, and one of no class, arrive as the engine hands them over"
+        types[3].contains("Polyglot")
+        types[4].contains("Polyglot")
+        types[5] == "java.lang.String"
+
+        cleanup:
         context?.close()
     }
 }

@@ -102,7 +102,7 @@ export class Stock {
 
         and: "with a bean that tells the run time an error of the class when one is thrown"
         sources["app.OutOfStockTargetTypeMapping"].contains("implements JsExceptionMapping<OutOfStock>")
-        sources["app.OutOfStockTargetTypeMapping"].contains('JsConversions.isInstance(error, "/app/source.js", "OutOfStock")')
+        sources["app.OutOfStockTargetTypeMapping"].contains('JsConversions.isInstance(value, "/app/source.js", "OutOfStock")')
 
         and: "a class its module keeps to itself has none"
         !sources["app.Hidden"].contains("JsError")

@@ -15,7 +15,6 @@
  */
 package io.micronaut.context.typescript;
 
-import io.micronaut.context.polyglot.TargetTypeMapping;
 import io.micronaut.core.annotation.Experimental;
 import org.graalvm.polyglot.Value;
 
@@ -27,11 +26,12 @@ import org.graalvm.polyglot.Value;
  * @param <T> The generated Java exception
  */
 @Experimental
-public interface JsExceptionMapping<T extends JsError> extends TargetTypeMapping<T> {
+public interface JsExceptionMapping<T extends JsError> extends JsClassMapping<T> {
 
     /**
      * @param error What was thrown. To be called on the thread of the loop it belongs to.
      * @return Whether it is an object of the class, or of a class that extends it
      */
+    @Override
     boolean isInstance(Value error);
 }

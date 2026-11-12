@@ -87,6 +87,7 @@ final class TypeScriptStubGenerator {
     private static final ClassTypeDef TARGET_TYPE_MAPPING = ClassTypeDef.of("io.micronaut.context.polyglot.TargetTypeMapping");
     private static final ClassTypeDef JS_ERROR = ClassTypeDef.of(RUNTIME_PACKAGE + "JsError");
     private static final ClassTypeDef JS_EXCEPTION_MAPPING = ClassTypeDef.of(RUNTIME_PACKAGE + "JsExceptionMapping");
+    private static final ClassTypeDef JS_CLASS_MAPPING = ClassTypeDef.of(RUNTIME_PACKAGE + "JsClassMapping");
     // the names the Python generator gives the same two conversions
     private static final String FROM_POLYGLOT_VALUE = GuestConversions.FROM_POLYGLOT_VALUE;
     private static final String AS_POLYGLOT_VALUE = "asPolyglotValue";
@@ -551,10 +552,14 @@ final class TypeScriptStubGenerator {
         ClassTypeDef dataType = ClassTypeDef.of(element.getName());
         Type declared = element.getNativeType();
         boolean exception = environment.isException(declared);
-        ClassDef.ClassDefBuilder mapping = GuestConversions.targetTypeMapping(element.getName() + "TargetTypeMapping", exception ? JS_EXCEPTION_MAPPING : TARGET_TYPE_MAPPING, dataType);
-        if (exception) {
-            // how the run time knows an error of the class when one is thrown
-            mapping.addMethod(MethodDef.builder("isInstance").addModifiers(Modifier.PUBLIC).addParameter(ParameterDef.of("error", VALUE)).returns(TypeDef.Primitive.BOOLEAN)
+        // an exported class can be asked whether an object is one of its own; an interface or a type alias cannot
+        boolean known = exception || declared.isClass() && declared.exportName() != null;
+        ClassDef.ClassDefBuilder mapping = GuestConversions.targetTypeMapping(element.getName() + "TargetTypeMapping",
+            exception ? JS_EXCEPTION_MAPPING : known ? JS_CLASS_MAPPING : TARGET_TYPE_MAPPING, dataType);
+        if (known) {
+            // how the run time knows an object of the class: an error when one is thrown, and data that is handed to
+            // a Java method which declares no type for it
+            mapping.addMethod(MethodDef.builder("isInstance").addModifiers(Modifier.PUBLIC).addParameter(ParameterDef.of("value", VALUE)).returns(TypeDef.Primitive.BOOLEAN)
                 .build((aThis, parameters) -> JS_CONVERSIONS.invokeStatic("isInstance", TypeDef.Primitive.BOOLEAN, parameters.get(0),
                     ExpressionDef.constant(environment.modulePath(element.getName())),
                     ExpressionDef.constant(declared.exportName() != null ? declared.exportName() : element.getSimpleName())).returning()));
