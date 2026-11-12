@@ -20,6 +20,7 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
+import io.micronaut.inject.ast.annotation.MethodElementAnnotationsHelper;
 import io.micronaut.inject.ast.annotation.MutableAnnotationMetadataDelegate;
 import io.micronaut.typescript.compiler.TypeScriptModel.Method;
 import io.micronaut.typescript.compiler.TypeScriptModel.Parameter;
@@ -42,6 +43,7 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
     protected final Member member;
     protected final TypeScriptClassElement declaringType;
     protected final ClassElement owningType;
+    private final MethodElementAnnotationsHelper helper;
     private ParameterElement @Nullable [] parameters;
     private @Nullable Map<String, ClassElement> variables;
     private @Nullable List<TypeScriptGenericPlaceholderElement> typeVariables;
@@ -51,6 +53,7 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
         this.member = member;
         this.declaringType = declaringType;
         this.owningType = owningType;
+        this.helper = new MethodElementAnnotationsHelper(this, environment.metadataFactory());
     }
 
     final Member member() {
@@ -169,7 +172,19 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
     // The annotations of the method are the decorators of its declaration, which is where a visitor adds to them
     @Override
     public MutableAnnotationMetadataDelegate<AnnotationMetadata> getMethodAnnotationMetadata() {
-        return getElementAnnotationMetadata();
+        return helper.getMethodAnnotationMetadata(presetAnnotationMetadata);
+    }
+
+    @Override
+    protected MutableAnnotationMetadataDelegate<?> getAnnotationMetadataToWrite() {
+        return helper.getMethodAnnotationMetadata(presetAnnotationMetadata);
+    }
+
+    // Read as a member of its class, a method also has what the class is annotated with, as a Java method has: the
+    // advice a class asks for applies to its methods
+    @Override
+    public AnnotationMetadata getAnnotationMetadata() {
+        return helper.getAnnotationMetadata(presetAnnotationMetadata);
     }
 
     @Override

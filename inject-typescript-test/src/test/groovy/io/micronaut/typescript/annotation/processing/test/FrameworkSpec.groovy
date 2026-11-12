@@ -110,6 +110,14 @@ export class Greeter {
         return `Hi ${name}`;
     }
 }
+
+@Singleton
+@Logged
+export class Polite {
+    welcome(name: string): string {
+        return `Welcome ${name}`;
+    }
+}
 ''')
         def greeter = getBean(context, "app.Greeter")
 
@@ -122,6 +130,9 @@ export class Greeter {
 
         and: "a method without the annotation is called as it is"
         greeter.plain("Fred") == "Hi Fred"
+
+        and: "an annotation on the class applies to its methods"
+        getBean(context, "app.Polite").welcome("Fred") == "[Welcome Fred]"
 
         cleanup:
         context?.close()
