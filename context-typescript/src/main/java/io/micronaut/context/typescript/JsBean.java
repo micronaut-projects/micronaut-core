@@ -20,7 +20,11 @@ import io.micronaut.core.annotation.Experimental;
 import org.graalvm.polyglot.Value;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.function.Function;
@@ -41,6 +45,8 @@ import java.util.function.Function;
  */
 @Experimental
 public final class JsBean {
+
+    private static final Logger LOG = LoggerFactory.getLogger(JsBean.class);
 
     @SuppressWarnings("NullAway")
     private static final PolyglotValueConverter<Object> NOTHING = value -> null;
@@ -225,6 +231,70 @@ public final class JsBean {
                 publisher.subscribe(subscriber);
             });
         };
+    }
+
+    /**
+     * Calls a method that returns nothing on every event loop, on the object each loop has. A caller that is no event
+     * loop waits until every loop has run it. An event loop runs its own call at once and does not wait for the
+     * others, since a loop never waits for another: a failure on another loop is logged.
+     *
+     * @param method The name of the method
+     * @param arguments The arguments. A JavaScript object is refused by every loop but its own.
+     */
+    public void callOnEveryLoop(String method, Object[] arguments) {
+        JsEventLoopGroup group = group();
+        JsEventLoop current = group.current();
+        List<CompletableFuture<Object>> others = new ArrayList<>();
+        for (JsEventLoop loop : group.loops()) {
+            if (loop != current) {
+                others.add(loop.submit(() -> {
+                    invoke(loop, method, arguments);
+                    return null;
+                }));
+            }
+        }
+        if (current != null) {
+            for (CompletableFuture<Object> other : others) {
+                other.whenComplete((ignored, failure) -> {
+                    if (failure != null) {
+                        LOG.warn("The call of [{}.{}] failed on another event loop", exportName, method, JsEventLoop.unwrap(failure));
+                    }
+                });
+            }
+            invoke(current, method, arguments);
+            return;
+        }
+        try {
+            CompletableFuture.allOf(others.toArray(CompletableFuture[]::new)).join();
+        } catch (CompletionException e) {
+            throw rethrow(e);
+        }
+    }
+
+    /**
+     * Calls a method whose result arrives later on every event loop, on the object each loop has.
+     *
+     * @param method The name of the method. What its promises settle with is dropped.
+     * @param arguments The arguments. A JavaScript object is refused by every loop but its own.
+     * @return A stage that completes when the method has finished on every loop, with the first failure if one
+     *     failed. The caller never waits, whichever thread it is.
+     */
+    public CompletableFuture<@Nullable Void> callOnEveryLoopAsync(String method, Object[] arguments) {
+        JsEventLoopGroup group = group();
+        JsEventLoop current = group.current();
+        List<CompletableFuture<Object>> finished = new ArrayList<>();
+        for (JsEventLoop loop : group.loops()) {
+            if (loop == current) {
+                try {
+                    finished.add(loop.toCompletableFuture(invoke(loop, method, arguments), NOTHING));
+                } catch (RuntimeException e) {
+                    finished.add(CompletableFuture.failedFuture(e));
+                }
+            } else {
+                finished.add(loop.submit(() -> loop.toCompletableFuture(invoke(loop, method, arguments), NOTHING)).thenCompose(Function.identity()));
+            }
+        }
+        return CompletableFuture.allOf(finished.toArray(CompletableFuture[]::new));
     }
 
     /**

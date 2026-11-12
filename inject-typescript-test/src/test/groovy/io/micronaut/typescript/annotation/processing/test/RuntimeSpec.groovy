@@ -240,6 +240,92 @@ export class Counted {
         served.close()
     }
 
+    void "a method marked for every loop runs on the object of each"() {
+        given:
+        String source = '''\
+import { Singleton } from "java:jakarta.inject";
+import { EveryLoop } from "java:io.micronaut.context.typescript";
+import type { int } from "micronaut";
+
+@Singleton
+export class Rates {
+    private readonly rates = new Map<string, number>();
+
+    rate(sku: string): number {
+        let rate = this.rates.get(sku);
+        if (rate === undefined) {
+            rate = sku.length * 1.5;
+            this.rates.set(sku, rate);
+        }
+        return rate;
+    }
+
+    cached(): int {
+        return this.rates.size;
+    }
+
+    @EveryLoop
+    forget(sku: string): void {
+        this.rates.delete(sku);
+    }
+
+    @EveryLoop
+    async forgetAll(): Promise<void> {
+        await Promise.resolve();
+        this.rates.clear();
+    }
+}
+'''
+        ApplicationContext cached = buildContext(source)
+        def rates = getBean(cached, "app.Rates")
+        def loops = eventLoops(cached).loops()
+        Closure<List<Integer>> sizes = { loops.collect { loop -> loop.submit { rates.cached() }.get(5, TimeUnit.SECONDS) } }
+        Closure fill = { loops.each { loop -> loop.submit { rates.rate("abcd") }.get(5, TimeUnit.SECONDS) } }
+
+        when: "every loop has cached the rate for itself"
+        fill()
+
+        then:
+        sizes() == [1, 1]
+
+        when: "a thread that is no event loop calls the method"
+        rates.forget("abcd")
+
+        then: "it comes back when every loop has run it"
+        sizes() == [0, 0]
+
+        when: "an event loop calls it"
+        fill()
+        int own = loops[0].submit {
+            rates.forget("abcd")
+            rates.cached()
+        }.get(5, TimeUnit.SECONDS)
+
+        then: "its own object is done at once, and it does not wait for the other loop"
+        own == 0
+        new PollingConditions(timeout: 5).eventually {
+            assert sizes() == [0, 0]
+        }
+
+        when: "the method is async"
+        fill()
+        rates.forgetAll().toCompletableFuture().get(5, TimeUnit.SECONDS)
+
+        then: "the stage completes when every loop has finished"
+        sizes() == [0, 0]
+
+        when:
+        String stub = buildStubSources("app", source)["app.Rates"]
+
+        then:
+        stub.contains('this.micronautJsBean.callOnEveryLoop("forget", new Object[]{sku});')
+        stub.contains('this.micronautJsBean.callOnEveryLoopAsync("forgetAll", new Object[]{})')
+        stub.contains('this.micronautJsBean.call("rate", double.class, new Object[]{sku})')
+
+        cleanup:
+        cached.close()
+    }
+
     void "a blocking method of a Java bean is awaited and runs off the event loop"() {
         given:
         String source = '''\

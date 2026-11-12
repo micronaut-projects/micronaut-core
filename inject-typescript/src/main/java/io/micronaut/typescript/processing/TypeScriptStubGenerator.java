@@ -79,6 +79,7 @@ final class TypeScriptStubGenerator {
     private static final String COMPLETABLE_FUTURE = "java.util.concurrent.CompletableFuture";
     private static final String PUBLISHER = "org.reactivestreams.Publisher";
     private static final String BLOCKING = "io.micronaut.core.annotation.Blocking";
+    private static final String EVERY_LOOP = RUNTIME_PACKAGE + "EveryLoop";
     private static final ClassTypeDef JS_BLOCKING_CALLS = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBlockingCalls");
     private static final ClassTypeDef JS_BLOCKING_METHODS = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBlockingMethods");
     private static final ClassTypeDef JS_BLOCKING_BUILDER = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBlockingMethods.Builder");
@@ -241,7 +242,10 @@ final class TypeScriptStubGenerator {
             } else if (method.isAbstract()) {
                 builder.addMethod(signature(method, Modifier.PUBLIC, Modifier.ABSTRACT).build());
             } else {
-                builder.addMethod(signature(method, Modifier.PUBLIC).build((aThis, parameters) -> call(method, aThis.field(BEAN, JS_BEAN), parameters)));
+                boolean everyLoop = isEveryLoop(method);
+                builder.addMethod(signature(method, Modifier.PUBLIC).build((aThis, parameters) -> everyLoop
+                    ? callOnEveryLoop(method, aThis.field(BEAN, JS_BEAN), parameters)
+                    : call(method, aThis.field(BEAN, JS_BEAN), parameters)));
             }
         }
         return builder.build();
@@ -273,6 +277,35 @@ final class TypeScriptStubGenerator {
             return bean.invoke("callPublisher", declared, name, classLiteral(itemType(returnType)), arguments).cast(declared).returning();
         }
         return bean.invoke("call", declared, name, classLiteral(returnType), arguments).cast(declared).returning();
+    }
+
+    // Whether a method is marked to run on every event loop. It has nothing to return then: each loop would give its
+    // own answer. The decorator is read from the model, since the annotations of an element cannot be read yet.
+    private boolean isEveryLoop(MethodElement method) {
+        if (!(method.getNativeType() instanceof io.micronaut.typescript.compiler.TypeScriptModel.Method declared)
+            || declared.annotations().stream().noneMatch(annotation -> annotation.name().equals(EVERY_LOOP))) {
+            return false;
+        }
+        ClassElement returnType = method.getReturnType();
+        String returnName = returnType.getName();
+        boolean stage = returnName.equals(COMPLETION_STAGE) || returnName.equals(COMPLETABLE_FUTURE);
+        if (returnType.isVoid() || stage && itemType(returnType).getName().equals(Void.class.getName())) {
+            return true;
+        }
+        environment.java().fail("The method [" + method.getName() + "] of [" + method.getDeclaringType().getName()
+            + "] runs on every event loop, so it has no one value to return: declare it to return void or Promise<void>", null);
+        return false;
+    }
+
+    /** The body of a method that runs on every event loop. */
+    private static StatementDef callOnEveryLoop(MethodElement method, ExpressionDef bean, List<? extends ExpressionDef> parameters) {
+        ExpressionDef name = ExpressionDef.constant(method.getName());
+        ExpressionDef arguments = OBJECT_ARRAY.instantiate(parameters);
+        if (method.getReturnType().isVoid()) {
+            return bean.invoke("callOnEveryLoop", TypeDef.VOID, name, arguments);
+        }
+        TypeDef declared = JavaSignatures.sourceSignatureType(method.getReturnType());
+        return bean.invoke("callOnEveryLoopAsync", declared, name, arguments).cast(declared).returning();
     }
 
     private static ClassElement itemType(ClassElement generic) {

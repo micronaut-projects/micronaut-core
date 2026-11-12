@@ -88,6 +88,26 @@ export default Chosen;
         context.close()
     }
 
+    void "a method that runs on every loop has no value to return"() {
+        when:
+        buildBeanDefinition("app", "Rates", '''
+import { Singleton } from "java:jakarta.inject";
+import { EveryLoop } from "java:io.micronaut.context.typescript";
+
+@Singleton
+export class Rates {
+    @EveryLoop
+    forget(sku: string): number {
+        return sku.length;
+    }
+}
+''')
+
+        then:
+        RuntimeException e = thrown()
+        e.message.contains("The method [forget] of [app.Rates] runs on every event loop, so it has no one value to return")
+    }
+
     void "a field of a singleton that a method assigns is pointed out"() {
         when:
         List<String> warnings = buildWarnings("app", '''
