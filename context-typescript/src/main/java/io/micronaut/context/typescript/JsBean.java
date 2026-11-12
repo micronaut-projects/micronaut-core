@@ -331,6 +331,52 @@ public final class JsBean {
         }
     }
 
+    /**
+     * Tells the bean that Micronaut has injected its fields. While the bean is created that changes nothing: every
+     * loop reads the fields as it creates its object. Later it does: Micronaut injects a bean again when it
+     * refreshes it, or when something the bean depends on was built again, and the JavaScript objects the loops have
+     * by then are assigned what the fields hold now. A thread that is no event loop waits until every loop has done
+     * so. An event loop assigns to its own object and does not wait for the others.
+     */
+    public void fieldsInjected() {
+        JsEventLoopGroup group = boundGroup;
+        JsInjectedFields injected = injectedFields;
+        if (group == null || injected == null) {
+            return;
+        }
+        @Nullable Object[] fields = injected.micronautJsFields();
+        JsEventLoop current = group.current();
+        List<CompletableFuture<Object>> others = new ArrayList<>();
+        for (JsEventLoop loop : group.loops()) {
+            if (loop != current) {
+                others.add(loop.submit(() -> {
+                    assign(loop, fields);
+                    return null;
+                }));
+            }
+        }
+        if (current != null) {
+            others.forEach(other -> reportLater("the fields injected again", other));
+            assign(current, fields);
+            return;
+        }
+        try {
+            CompletableFuture.allOf(others.toArray(CompletableFuture[]::new)).join();
+        } catch (CompletionException e) {
+            throw rethrow(e);
+        }
+    }
+
+    // On a loop's thread: gives the object of the loop, if it has one, what the injected fields hold
+    private void assign(JsEventLoop loop, @Nullable Object[] fields) {
+        Value instance = instances[loop.index()];
+        if (instance != null) {
+            for (int i = 0; i + 1 < fields.length; i += 2) {
+                instance.putMember(String.valueOf(fields[i]), given(loop, fields[i + 1]));
+            }
+        }
+    }
+
     private void reportLater(String what, CompletableFuture<?> settled) {
         settled.whenComplete((ignored, failure) -> {
             if (failure != null) {
@@ -603,10 +649,7 @@ public final class JsBean {
             JsInjectedFields injected = injectedFields;
             if (injected != null) {
                 try {
-                    @Nullable Object[] fields = injected.micronautJsFields();
-                    for (int i = 0; i + 1 < fields.length; i += 2) {
-                        instance.putMember(String.valueOf(fields[i]), given(loop, fields[i + 1]));
-                    }
+                    assign(loop, injected.micronautJsFields());
                 } catch (RuntimeException e) {
                     // an object that has some of its fields is not handed to anyone
                     instances[loop.index()] = null;

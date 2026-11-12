@@ -66,6 +66,9 @@ final class TypeScriptProcessingEnvironment {
     private static final String CONFIGURATION_READER = "io.micronaut.context.annotation.ConfigurationReader";
     private static final Set<String> DATA_STEREOTYPES = Set.of(INTROSPECTED, CONFIGURATION_READER);
     private static final String POST_CONSTRUCT = "jakarta.annotation.PostConstruct";
+    // injected last by a class that has injected fields: see addInjectionHooks
+    private static final Method INJECTION_HOOK = new Method("micronautFieldsInjected", false, false, List.of(), List.of(), TypeReference.VOID,
+        List.of(new Annotation("jakarta.inject.Inject", Map.of())));
     // what makes a method one that Micronaut calls while it creates a bean
     private static final Set<String> CREATION_STEREOTYPES = Set.of("jakarta.inject.Inject", POST_CONSTRUCT);
     // what makes a field of a Java class one that Micronaut injects
@@ -124,6 +127,7 @@ final class TypeScriptProcessingEnvironment {
             }
         }
         resolveShapes();
+        addInjectionHooks();
         this.stubs = new TypeScriptStubs(java.getElements(), types, this::isData, this::isInjected);
         this.metadataBuilder = new TypeScriptAnnotationMetadataBuilder(java, stubs);
         this.metadataFactory = new TypeScriptElementAnnotationMetadataFactory(false, metadataBuilder, java.getElementAnnotationMetadataFactory());
@@ -419,6 +423,33 @@ final class TypeScriptProcessingEnvironment {
      */
     static boolean isAfterInjection(Method method) {
         return method.annotations().stream().anyMatch(annotation -> annotation.name().equals(POST_CONSTRUCT));
+    }
+
+    /**
+     * Gives every class that has injected fields a method Micronaut injects after them, which takes nothing. Micronaut
+     * sets a field of the Java type and tells nobody, also when it injects a bean a second time: a bean it refreshes,
+     * or one that depends on what was built again. The method is how the Java type learns that its fields were set,
+     * so that the JavaScript objects the event loops already have are given what the fields hold now.
+     */
+    private void addInjectionHooks() {
+        for (Type type : List.copyOf(types.values())) {
+            if (!type.isClass() || isData(type) || type.fields().stream().noneMatch(this::isInjected)
+                || type.methods().stream().anyMatch(method -> method.name().equals(INJECTION_HOOK.name()))) {
+                continue;
+            }
+            List<Method> methods = new ArrayList<>(type.methods());
+            methods.add(INJECTION_HOOK);
+            types.put(type.qualifiedName(), new Type(type.packageName(), type.name(), type.kind(), type.typeParameters(), type.superclass(), type.interfaces(),
+                type.annotations(), type.constructor(), methods, type.enumConstants(), type.memberDefaults(), type.exportName(), type.fields()));
+        }
+    }
+
+    /**
+     * @param method A method of a class
+     * @return Whether it is the method the build adds to learn that Micronaut has injected the fields of a bean
+     */
+    static boolean isInjectionHook(Method method) {
+        return method == INJECTION_HOOK;
     }
 
     // Whether one of the annotations is one of the named ones, or carries one of them

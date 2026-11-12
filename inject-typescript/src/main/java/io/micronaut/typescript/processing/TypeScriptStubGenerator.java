@@ -393,7 +393,11 @@ final class TypeScriptStubGenerator {
         }
         int converterFields = 0;
         for (MethodElement method : declaredMethods(element)) {
-            if (method.isAbstract()) {
+            if (method.getNativeType() instanceof Method hook && TypeScriptProcessingEnvironment.isInjectionHook(hook)) {
+                // Micronaut calls it when it has injected the fields, the first time and every time after: the
+                // objects the event loops have by then are given what the fields hold now
+                builder.addMethod(signature(method, Modifier.PUBLIC).build((aThis, parameters) -> aThis.field(BEAN, JS_BEAN).invoke("fieldsInjected", TypeDef.VOID)));
+            } else if (method.isAbstract()) {
                 builder.addMethod(signature(method, Modifier.PUBLIC, Modifier.ABSTRACT).build());
             } else {
                 // A static method is called on the class each loop has, as a method is on the object each loop has

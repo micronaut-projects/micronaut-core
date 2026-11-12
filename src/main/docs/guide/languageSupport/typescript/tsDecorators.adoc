@@ -38,6 +38,8 @@ include::test-suite-typescript/src/main/typescript/docs/fields.ts[tags=fields, i
 
 An injected field is assigned once the constructor has returned, so it is `undefined` inside the constructor, and it holds its value before the first method is called. A value the class gave the field itself is replaced. Each event loop has its own object of the class, as <<tsEventLoops, Event Loops and State>> explains, and a field that holds another TypeScript bean holds the object of the same loop.
 
+Micronaut injects a bean again when it refreshes it, or when something the bean depends on was built again while the application is developed. The objects the event loops have by then stay the same objects, and are assigned what the fields hold now. A constructor argument is given once: a class that must follow such a change takes the dependency in a field.
+
 Two beans that are each injected into a field of the other are refused, as they are in Java. One of them asks for a `Provider` of the other instead.
 
 == Methods Micronaut calls

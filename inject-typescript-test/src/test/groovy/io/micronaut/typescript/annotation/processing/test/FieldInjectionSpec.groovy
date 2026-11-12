@@ -1,6 +1,7 @@
 package io.micronaut.typescript.annotation.processing.test
 
 import io.micronaut.context.ApplicationContext
+import io.micronaut.context.env.PropertySource
 import io.micronaut.context.exceptions.CircularDependencyException
 import io.micronaut.inject.BeanDefinition
 import io.micronaut.typescript.annotation.processing.test.fixture.RateStore
@@ -116,6 +117,36 @@ export class Desk {
 
         and: "a field nothing injects keeps what the class gave it"
         loop.submit { desk.visit() }.get(5, TimeUnit.SECONDS) == 11
+
+        cleanup:
+        context.close()
+    }
+
+    void "what Micronaut injects again reaches the objects the event loops already have"() {
+        given:
+        ApplicationContext context = buildContext(SOURCE, ["desk.limit": 7])
+        def desk = getBean(context, "app.Desk")
+        def loops = eventLoops(context).loops()
+
+        expect: "every loop has its object"
+        loops.collect { loop -> loop.submit { desk.greet("Fred") }.get(5, TimeUnit.SECONDS) }.unique() == ["Reception: Good day, Fred / Hi Fred"]
+
+        when: "the configuration changes, and Micronaut injects the bean again"
+        context.environment.addPropertySource(PropertySource.of("later", ["desk.sign": "Closed", "desk.limit": 9]))
+        context.environment.refresh()
+        context.inject(desk)
+
+        then: "the objects are the same ones, and hold what the fields hold now"
+        loops.collect { loop -> loop.submit { [desk.greet("Fred"), desk.describe(), desk.visit()] }.get(5, TimeUnit.SECONDS) }.unique() ==
+            [["Closed: Good day, Fred / Hi Fred", "limit 9, note null, running true, in the constructor undefined", 11]]
+
+        when: "a bean is refreshed, as one is that depends on what was built again"
+        context.environment.addPropertySource(PropertySource.of("latest", ["desk.sign": "Open again"]))
+        context.environment.refresh()
+        context.refreshBean(context.findBeanRegistration(desk).get())
+
+        then:
+        loops.collect { loop -> loop.submit { desk.greet("Fred") }.get(5, TimeUnit.SECONDS) }.unique() == ["Open again: Good day, Fred / Hi Fred"]
 
         cleanup:
         context.close()
