@@ -90,7 +90,7 @@ public final class JsEventLoop implements AutoCloseable {
     private static final String JAVA_TIE = """
         (function () {
             const JAVA = Symbol.for("micronaut.java");
-            return function (instance, java, methods, prefix) {
+            return function (instance, java, methods, prefix, converted) {
                 Object.defineProperty(instance, JAVA, { value: java });
                 let base = Object.getPrototypeOf(instance);
                 for (let next = Object.getPrototypeOf(base); next !== null && next !== Object.prototype; next = Object.getPrototypeOf(next)) {
@@ -100,7 +100,7 @@ public final class JsEventLoop implements AutoCloseable {
                     if (!Object.prototype.hasOwnProperty.call(base, name)) {
                         Object.defineProperty(base, name, {
                             value: function (...args) {
-                                return this[JAVA][prefix + name](...args);
+                                return converted(this[JAVA][prefix + name](...args));
                             },
                             writable: true,
                             configurable: true,
@@ -752,7 +752,9 @@ public final class JsEventLoop implements AutoCloseable {
             tie = context.eval("js", JAVA_TIE);
             javaTie = tie;
         }
-        tie.executeVoid(instance, java, ProxyArray.fromArray((Object[]) methods), JsBean.SUPER_PREFIX);
+        // what the Java method returns comes back as TypeScript declares it: data as an object of its class
+        ProxyExecutable converted = returned -> returned[0].isHostObject() ? JsConversions.dataToJs(this, returned[0].asHostObject()) : returned[0];
+        tie.executeVoid(instance, java, ProxyArray.fromArray((Object[]) methods), JsBean.SUPER_PREFIX, converted);
     }
 
     private void requireEventLoop() {

@@ -42,6 +42,7 @@ import io.micronaut.typescript.compiler.TypeScriptModel.ClassValue;
 import io.micronaut.typescript.compiler.TypeScriptModel.EnumValue;
 import io.micronaut.typescript.compiler.TypeScriptModel.Field;
 import io.micronaut.typescript.compiler.TypeScriptModel.Method;
+import io.micronaut.typescript.compiler.TypeScriptModel.SuperArgument;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
 import io.micronaut.typescript.compiler.TypeScriptModel.TypeReference;
 import io.micronaut.typescript.processing.TypeScriptClassElement.JavaMethod;
@@ -100,6 +101,8 @@ final class TypeScriptStubGenerator {
     private static final Set<String> SCALARS = Set.of("java.lang.String", "java.lang.Integer", "java.lang.Long", "java.lang.Double", "java.lang.Float",
         "java.lang.Short", "java.lang.Byte", "java.lang.Boolean", "java.lang.Character", "java.lang.Void", "java.math.BigInteger");
     private static final String BEAN = "micronautJsBean";
+    private static final Map<String, String> PRIMITIVES = Map.of("java.lang.Byte", "byte", "java.lang.Short", "short", "java.lang.Integer", "int",
+        "java.lang.Long", "long", "java.lang.Float", "float", "java.lang.Double", "double");
     private static final String SUPER_PREFIX = "micronautSuper$";
     private static final TypeDef.Array OBJECT_ARRAY = TypeDef.OBJECT.array();
     private static final ClassTypeDef CLASS = ClassTypeDef.of(Class.class);
@@ -214,11 +217,34 @@ final class TypeScriptStubGenerator {
         // the class a test extends, if that is a test too: it has the one constructor JUnit takes a test to have
         MethodElement testSuperConstructor = test && stubSuperclass && superType.get() instanceof TypeScriptClassElement extended
             && environment.isTest(extended.getNativeType()) ? extended.getPrimaryConstructor().orElse(null) : null;
+        // The constructor of the Java class the class extends, itself or through classes of the application, takes
+        // what the TypeScript constructor passes to super(). The Java object is created first, so the build passes the
+        // same on: a class that extends a class of the application hands it to the constructor a subclass calls.
+        JavaSuperConstructor.Resolution javaConstructor = test ? null : JavaSuperConstructor.of(element, environment);
+        MethodElement javaSuper = javaConstructor == null ? null : javaConstructor.constructor();
+        ClassElement extendedJava = element.javaBase();
+        List<ClassElement> javaParameterTypes = new ArrayList<>();
+        List<TypeDef> javaParameterDefs = new ArrayList<>();
+        if (javaSuper != null && extendedJava != null) {
+            JavaMethod bound = new JavaMethod(javaSuper, TypeScriptClassElement.typeArguments(extendedJava, javaSuper));
+            for (ParameterElement parameter : javaSuper.getParameters()) {
+                ClassElement type = bound.bound(parameter.getGenericType());
+                javaParameterTypes.add(type);
+                javaParameterDefs.add(JavaSignatures.sourceSignatureType(type));
+            }
+        }
         if (!test) {
-            builder.addMethod(MethodDef.constructor()
-                .addModifiers(Modifier.PROTECTED)
-                .addParameter("internal", MARKER)
-                .build((aThis, parameters) -> superCall(aThis.superRef(), stubSuperclass)));
+            MethodDef.MethodDefBuilder marker = MethodDef.constructor().addModifiers(Modifier.PROTECTED).addParameter("internal", MARKER);
+            for (int i = 0; i < javaParameterDefs.size(); i++) {
+                marker.addParameter("javaArgument" + i, javaParameterDefs.get(i));
+            }
+            builder.addMethod(marker.build((aThis, parameters) -> {
+                if (javaParameterDefs.isEmpty()) {
+                    return superCall(aThis.superRef(), stubSuperclass);
+                }
+                List<ExpressionDef> handedOn = new ArrayList<>(parameters);
+                return javaSuperCall(aThis.superRef(), stubSuperclass, javaParameterDefs, handedOn.subList(1, handedOn.size()));
+            }));
         }
         // The methods of the Java class the class extends, itself or through the classes of the application it
         // extends. JavaScript cannot extend a Java class, so the Java type does, and has a method for each that calls
@@ -298,9 +324,14 @@ final class TypeScriptStubGenerator {
             blocking.values().forEach(calls -> builder.addField(FieldDef.builder(calls.get(0).field(), calls.get(0).fieldType()).addModifiers(Modifier.PRIVATE).build()));
             builder.addMethod(definition.build((aThis, parameters) -> {
                 List<StatementDef> statements = new ArrayList<>();
-                statements.add(testSuperConstructor != null
-                    ? testSuperCall(aThis.superRef(), testSuperConstructor, parameters.get(injected))
-                    : superCall(aThis.superRef(), stubSuperclass));
+                if (testSuperConstructor != null) {
+                    statements.add(testSuperCall(aThis.superRef(), testSuperConstructor, parameters.get(injected)));
+                } else if (javaConstructor == null || javaParameterDefs.isEmpty()) {
+                    statements.add(superCall(aThis.superRef(), stubSuperclass));
+                } else {
+                    statements.add(javaSuperCall(aThis.superRef(), stubSuperclass, javaParameterDefs,
+                        javaArguments(javaConstructor.arguments(), javaParameterTypes, constructorParameters, parameters)));
+                }
                 List<ExpressionDef> dependencies = new ArrayList<>(parameters.subList(0, injected));
                 blocking.forEach((position, calls) -> {
                     ExpressionDef dependency = parameters.get(position);
@@ -903,6 +934,62 @@ final class TypeScriptStubGenerator {
         return literalType(type) instanceof ClassTypeDef literal && literal.getName().equals(Object.class.getName())
             ? JS_CONVERSIONS.getStaticField("ANY", CONVERTER)
             : JS_CONVERSIONS.invokeStatic("of", CONVERTER, classLiteral(type));
+    }
+
+    // Calls the constructor of the Java class, or the constructor of the generated type of the class in between that
+    // hands the arguments on to it
+    private static StatementDef javaSuperCall(io.micronaut.sourcegen.model.VariableDef.Super superRef, boolean stubSuperclass, List<TypeDef> types,
+                                              List<? extends ExpressionDef> arguments) {
+        if (!stubSuperclass) {
+            return superRef.invokeSuperConstructor(types, arguments.toArray(ExpressionDef[]::new));
+        }
+        List<TypeDef> withMarker = new ArrayList<>();
+        withMarker.add(MARKER);
+        withMarker.addAll(types);
+        List<ExpressionDef> values = new ArrayList<>();
+        values.add(MARKER.getStaticField("BY_SUBCLASS", MARKER));
+        values.addAll(arguments);
+        return superRef.invokeSuperConstructor(withMarker, values.toArray(ExpressionDef[]::new));
+    }
+
+    // What super() of the TypeScript constructor passes, as the Java constructor takes it: a parameter of the
+    // constructor, as the number Java asks for where both are numbers, or a literal
+    private static List<ExpressionDef> javaArguments(List<SuperArgument> passed, List<ClassElement> types, ParameterElement[] own, List<? extends ExpressionDef> parameters) {
+        List<ExpressionDef> arguments = new ArrayList<>();
+        for (int i = 0; i < types.size(); i++) {
+            ClassElement target = types.get(i);
+            SuperArgument argument = i < passed.size() ? passed.get(i) : new SuperArgument(SuperArgument.Kind.NULL, "undefined");
+            String primitive = PRIMITIVES.getOrDefault(target.getName(), target.getName());
+            boolean number = JavaSuperConstructor.isNumber(target) && !target.getName().equals("java.lang.Number");
+            arguments.add(switch (argument.kind()) {
+                case STRING -> ExpressionDef.constant(argument.text());
+                case BOOLEAN -> ExpressionDef.constant(Boolean.parseBoolean(argument.text()));
+                case NUMBER -> number ? ExpressionDef.constant(numberOf(argument.text())).cast(TypeDef.primitive(primitive)) : ExpressionDef.constant(numberOf(argument.text()));
+                case PARAMETER -> {
+                    ExpressionDef handedOn = ExpressionDef.nullValue();
+                    for (int index = 0; index < own.length && index < parameters.size(); index++) {
+                        if (own[index].getName().equals(argument.text())) {
+                            ClassElement given = own[index].getType();
+                            handedOn = number && given.isPrimitive() && !given.getName().equals(primitive) ? parameters.get(index).cast(TypeDef.primitive(primitive)) : parameters.get(index);
+                        }
+                    }
+                    yield handedOn;
+                }
+                default -> target.isPrimitive() && target.getArrayDimensions() == 0
+                    ? target.getName().equals("boolean") ? ExpressionDef.constant(false) : ExpressionDef.constant(0).cast(TypeDef.primitive(target.getName()))
+                    : ExpressionDef.nullValue();
+            });
+        }
+        return arguments;
+    }
+
+    private static double numberOf(String literal) {
+        String digits = literal.replace("_", "");
+        try {
+            return digits.startsWith("0x") || digits.startsWith("0X") ? Long.decode(digits) : Double.parseDouble(digits);
+        } catch (NumberFormatException e) {
+            return 0;
+        }
     }
 
     private static StatementDef superCall(io.micronaut.sourcegen.model.VariableDef.Super superRef, boolean stubSuperclass) {

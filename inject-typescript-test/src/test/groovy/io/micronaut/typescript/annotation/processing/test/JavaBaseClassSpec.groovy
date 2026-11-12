@@ -111,6 +111,113 @@ export class Yearly extends Quarterly {
         context.close()
     }
 
+    void "the constructor of the Java class is passed what super() is passed: parameters of the constructor and literals"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Value } from "java:io.micronaut.context.annotation";
+import { Labelled, Report } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import type { JavaList } from "micronaut";
+
+@Singleton
+export class Monthly extends Report<string> {
+    constructor(@Value("${report.author:Sam}") author: string, @Value("${report.edition:3}") edition: number) {
+        super(author, edition);
+    }
+
+    lines(): JavaList<string> {
+        return ["north"] as unknown as JavaList<string>;
+    }
+
+    protected line(item: string): string {
+        return `> ${item}, ${this.footer()}`;
+    }
+}
+
+export class Fixed extends Monthly {
+    constructor(readonly note: string) {
+        super("Alex", 7);
+    }
+}
+
+@Singleton
+export class Noted extends Fixed {
+    constructor() {
+        super("noted");
+    }
+
+    notes(): string {
+        return this.note;
+    }
+}
+
+@Singleton
+export class Named extends Labelled {
+    constructor() {
+        super("named in TypeScript");
+    }
+}
+''', ["report.edition": 4])
+        def monthly = getBean(context, "app.Monthly")
+        def noted = getBean(context, "app.Noted")
+
+        expect: "a value of the configuration reaches the Java class, a number as the int its constructor takes"
+        monthly.render() == "Report by Sam: > north, edition 4"
+
+        and: "a protected method is overridden, and one the class inherits is called"
+        monthly.line("south") == "> south, edition 4"
+
+        and: "a class in between hands on what the class that extends it passes"
+        noted.render() == "Report by Alex: > north, edition 7"
+        noted.notes() == "noted"
+
+        and: "Micronaut injected the field of the Java class"
+        monthly.fieldInjected()
+
+        and: "a literal reaches a class that has a constructor without parameters too"
+        getBean(context, "app.Named").label() == "named in TypeScript"
+
+        cleanup:
+        context.close()
+    }
+
+    void "data a method of the Java class returns arrives as an object of its TypeScript class"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Report } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import type { JavaList } from "micronaut";
+
+@Introspected
+export class Entry {
+    constructor(readonly label: string) {
+    }
+
+    loud(): string {
+        return this.label.toUpperCase();
+    }
+}
+
+@Singleton
+export class Entries extends Report<Entry> {
+    lines(): JavaList<Entry> {
+        return [new Entry("north"), new Entry("south")] as unknown as JavaList<Entry>;
+    }
+
+    loudest(): string {
+        return this.first().loud();
+    }
+}
+''')
+
+        expect:
+        getBean(context, "app.Entries").loudest() == "NORTH"
+
+        cleanup:
+        context.close()
+    }
+
     void "what a Java class cannot be extended for is said by the build"() {
         when:
         buildContext("""
@@ -131,8 +238,7 @@ export class Mine extends ${type}${arguments} {
 
         where:
         type       | from                                                             | arguments          | passed    | message
-        "Titled"   | "io.micronaut.typescript.annotation.processing.test.fixture"     | ""                 | '"mine"'  | "which has no public or protected constructor without parameters"
-        "Labelled" | "io.micronaut.typescript.annotation.processing.test.fixture"     | ""                 | '"mine"'  | "and pass arguments to super()"
+        "Labelled" | "io.micronaut.typescript.annotation.processing.test.fixture"     | ""                 | '"mine".toUpperCase()' | "has to be a parameter of the constructor or a literal"
         "Sealed"   | "io.micronaut.typescript.annotation.processing.test.fixture"     | ""                 | ""        | "which is final"
     }
 }

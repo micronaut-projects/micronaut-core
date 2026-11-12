@@ -29,15 +29,36 @@ import java.util.List;
  */
 public abstract class Report<T> {
 
+    @Inject
+    protected BeanContext injected;
+
     private final String author;
+    private final int edition;
     private boolean running;
 
     protected Report() {
-        this.author = "nobody";
+        this("nobody");
     }
 
     public Report(String author) {
+        this(author, 1);
+    }
+
+    protected Report(String author, int edition) {
         this.author = author;
+        this.edition = edition;
+    }
+
+    public boolean fieldInjected() {
+        return injected != null;
+    }
+
+    public T first() {
+        return lines().get(0);
+    }
+
+    protected String footer() {
+        return "edition " + edition;
     }
 
     public String title() {

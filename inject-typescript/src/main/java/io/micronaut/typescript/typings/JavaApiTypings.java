@@ -442,9 +442,14 @@ public final class JavaApiTypings {
 
     // One overload: what distinguishes it, where it was declared and what it returns.
     private record Member(String declaringType, String name, boolean isStatic, String typeParameters, String parameters, String returns,
-                          @Nullable String returnClass, @Nullable String documentation, boolean blocking, boolean isAbstract, String overrideKey) {
+                          @Nullable String returnClass, @Nullable String documentation, boolean blocking, boolean isAbstract, String overrideKey,
+                          boolean isProtected) {
         Member notBlocking() {
-            return new Member(declaringType, name, isStatic, typeParameters, parameters, returns, returnClass, documentation, false, isAbstract, overrideKey);
+            return new Member(declaringType, name, isStatic, typeParameters, parameters, returns, returnClass, documentation, false, isAbstract, overrideKey, isProtected);
+        }
+
+        Member asPublic() {
+            return new Member(declaringType, name, isStatic, typeParameters, parameters, returns, returnClass, documentation, blocking, isAbstract, overrideKey, false);
         }
 
         String key() {
@@ -455,7 +460,8 @@ public final class JavaApiTypings {
             // A Java method may be called constructor, which TypeScript only takes for a method as a computed name
             String declared = name.equals("constructor") ? "[\"constructor\"]" : name;
             // A blocking method is awaited: given to a TypeScript class, the object runs it off the event loop
-            return (isStatic ? "static " : "") + declared + typeParameters + "(" + parameters + "): " + (blocking ? "Promise<" + returns + ">" : returns) + ";";
+            return (isProtected ? "protected " : "") + (isStatic ? "static " : "") + declared + typeParameters + "(" + parameters + "): "
+                + (blocking ? "Promise<" + returns + ">" : returns) + ";";
         }
     }
 
@@ -682,6 +688,15 @@ public final class JavaApiTypings {
                 }
             }
             declared.replaceAll((key, member) -> member.blocking() && plain.contains(key) ? member.notBlocking() : member);
+            // The overloads of a name are all public or all protected to TypeScript. Where Java has both, or a subtype
+            // makes public what it inherits as protected, the name is public.
+            Set<String> publicNames = new TreeSet<>();
+            for (Member member : declared.values()) {
+                if (!member.isProtected()) {
+                    publicNames.add((member.isStatic() ? "static " : "") + member.name());
+                }
+            }
+            declared.replaceAll((key, member) -> member.isProtected() && publicNames.contains((member.isStatic() ? "static " : "") + member.name()) ? member.asPublic() : member);
 
             body.append(indent).append("export ").append(isInterface || model.flags().has(AccessFlag.ABSTRACT) ? "abstract " : "")
                 .append("class ").append(simpleName).append(typeParameters).append(" {\n");
@@ -722,12 +737,25 @@ public final class JavaApiTypings {
                 }
             }
             if (!constructible) {
-                // A class that cannot be created with new can still be extended, where it has a constructor without
-                // parameters for a subclass to call: the one constructor a TypeScript class may call
-                boolean extensible = !isInterface && !isEnum && !model.flags().has(AccessFlag.FINAL) && model.methods().stream().anyMatch(method ->
-                    method.methodName().equalsString("<init>") && method.methodTypeSymbol().parameterCount() == 0
-                        && (method.flags().has(AccessFlag.PUBLIC) || method.flags().has(AccessFlag.PROTECTED)));
-                body.append(inner).append(extensible ? "protected constructor();\n" : "private constructor();\n");
+                // A class that cannot be created with new can still be extended: it has the constructors a subclass
+                // may call, which are protected to TypeScript whatever they are to Java
+                Set<String> forSubclasses = new LinkedHashSet<>();
+                if (!isInterface && !isEnum && !model.flags().has(AccessFlag.FINAL)) {
+                    for (MethodModel method : model.methods()) {
+                        if (method.methodName().equalsString("<init>") && (method.flags().has(AccessFlag.PUBLIC) || method.flags().has(AccessFlag.PROTECTED))) {
+                            String constructor = parameters(method, signature(method), scope, null);
+                            if (constructor != null) {
+                                forSubclasses.add(constructor);
+                            }
+                        }
+                    }
+                }
+                if (forSubclasses.isEmpty()) {
+                    body.append(inner).append("private constructor();\n");
+                }
+                for (String constructor : forSubclasses) {
+                    body.append(inner).append("protected constructor(").append(constructor).append(");\n");
+                }
             }
             if (isEnum) {
                 body.append(inner).append("name(): string;\n").append(inner).append("ordinal(): ").append(helper("int")).append(";\n");
@@ -853,9 +881,11 @@ public final class JavaApiTypings {
 
         private List<Member> membersOf(ClassModel model, String name, Scope scope) {
             List<MethodModel> methods = new ArrayList<>();
+            // a class that can be extended also has its protected methods, for the class that extends it
+            boolean extensible = !model.flags().has(AccessFlag.INTERFACE) && !model.flags().has(AccessFlag.FINAL);
             for (MethodModel method : model.methods()) {
                 String methodName = method.methodName().stringValue();
-                if (!methodName.startsWith("<") && method.flags().has(AccessFlag.PUBLIC)
+                if (!methodName.startsWith("<") && (method.flags().has(AccessFlag.PUBLIC) || extensible && method.flags().has(AccessFlag.PROTECTED))
                     && !method.flags().has(AccessFlag.SYNTHETIC) && !method.flags().has(AccessFlag.BRIDGE)) {
                     methods.add(method);
                 }
@@ -884,7 +914,7 @@ public final class JavaApiTypings {
                 }
                 result.add(new Member(name, methodName, isStatic, typeParameters(signature.typeParameters(), methodScope),
                     parameters, returns, returnClass, documentation(name, methodName), !isStatic && (blockingType || isBlocking(method)),
-                    method.flags().has(AccessFlag.ABSTRACT), overrideKey(method)));
+                    method.flags().has(AccessFlag.ABSTRACT), overrideKey(method), method.flags().has(AccessFlag.PROTECTED)));
             }
             return result;
         }

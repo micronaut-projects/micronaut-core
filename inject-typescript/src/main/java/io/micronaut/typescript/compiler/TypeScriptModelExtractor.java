@@ -25,6 +25,7 @@ import io.micronaut.typescript.compiler.TypeScriptModel.JavaImport;
 import io.micronaut.typescript.compiler.TypeScriptModel.Method;
 import io.micronaut.typescript.compiler.TypeScriptModel.Module;
 import io.micronaut.typescript.compiler.TypeScriptModel.Parameter;
+import io.micronaut.typescript.compiler.TypeScriptModel.SuperArgument;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
 import io.micronaut.typescript.compiler.TypeScriptModel.TypeKind;
 import io.micronaut.typescript.compiler.TypeScriptModel.TypeParameter;
@@ -334,7 +335,7 @@ final class TypeScriptModelExtractor {
         private @Nullable String currentClass;
         // where each declaration is written, for the messages of the build
         private final Map<String, Integer> lines = new LinkedHashMap<>();
-        private final Map<String, Integer> superArguments = new LinkedHashMap<>();
+        private final Map<String, List<SuperArgument>> superArguments = new LinkedHashMap<>();
         private final Map<String, String> documentation = new LinkedHashMap<>();
 
         FileReader(TscSourceFile file) {
@@ -375,6 +376,41 @@ final class TypeScriptModelExtractor {
                 }
             }
             return 0;
+        }
+
+        private static Method asProtected(Method method) {
+            return new Method(method.name(), method.isStatic(), method.isAbstract(), method.typeParameters(), method.parameters(), method.returnType(), method.annotations(), true);
+        }
+
+        // What a constructor passes to super(), as far as it can be told without running the constructor
+        private SuperArgument superArgument(int node, Method constructor) {
+            String text = file.text(node);
+            if (file.is(node, "Identifier") && text != null) {
+                if (text.equals("undefined")) {
+                    return new SuperArgument(SuperArgument.Kind.NULL, text);
+                }
+                boolean parameter = constructor.parameters().stream().anyMatch(declared -> declared.name().equals(text));
+                return new SuperArgument(parameter ? SuperArgument.Kind.PARAMETER : SuperArgument.Kind.OTHER, text);
+            }
+            if ((file.is(node, "StringLiteral") || file.is(node, "NoSubstitutionTemplateLiteral")) && text != null) {
+                return new SuperArgument(SuperArgument.Kind.STRING, text);
+            }
+            if (file.is(node, "NumericLiteral") && text != null) {
+                return new SuperArgument(SuperArgument.Kind.NUMBER, text);
+            }
+            if (file.is(node, "PrefixUnaryExpression") && "-".equals(file.operatorName(node))) {
+                int operand = file.child(node, "operand");
+                if (file.is(operand, "NumericLiteral") && file.text(operand) != null) {
+                    return new SuperArgument(SuperArgument.Kind.NUMBER, "-" + file.text(operand));
+                }
+            }
+            if (file.is(node, "TrueKeyword") || file.is(node, "FalseKeyword")) {
+                return new SuperArgument(SuperArgument.Kind.BOOLEAN, String.valueOf(file.is(node, "TrueKeyword")));
+            }
+            if (file.is(node, "NullKeyword")) {
+                return new SuperArgument(SuperArgument.Kind.NULL, "null");
+            }
+            return new SuperArgument(SuperArgument.Kind.OTHER, file.sourceText(node).strip());
         }
 
         // Notes the documentation comment of a declaration: the last one written before it. The compiler hands it
@@ -546,7 +582,10 @@ final class TypeScriptModelExtractor {
             Method constructor = null;
             List<Method> methods = new ArrayList<>();
             for (int member : file.list(declaration, "members")) {
-                if (has(member, "PrivateKeyword") || has(member, "ProtectedKeyword")) {
+                // A protected method is kept for the case that it overrides a method of a Java class, which Java
+                // then calls. Nothing else that is private or protected is of interest to Java.
+                boolean isProtected = has(member, "ProtectedKeyword");
+                if (has(member, "PrivateKeyword") || isProtected && !file.is(member, "MethodDeclaration")) {
                     continue;
                 }
                 if (file.is(member, "Constructor")) {
@@ -556,14 +595,18 @@ final class TypeScriptModelExtractor {
                     for (int statement : file.list(file.child(member, "body"), "statements")) {
                         int call = file.is(statement, "ExpressionStatement") ? file.child(statement, "expression") : 0;
                         if (file.is(call, "CallExpression") && file.is(file.child(call, "expression"), "SuperKeyword")) {
-                            superArguments.put(name, file.list(call, "arguments").size());
+                            List<SuperArgument> passed = new ArrayList<>();
+                            for (int argument : file.list(call, "arguments")) {
+                                passed.add(superArgument(argument, constructor));
+                            }
+                            superArguments.put(name, passed);
                         }
                     }
                 } else if (file.is(member, "MethodDeclaration") || file.is(member, "MethodSignature")) {
                     int methodName = file.child(member, "name");
                     String text = file.is(methodName, "Identifier") ? file.text(methodName) : null;
                     if (text != null) {
-                        methods.add(method(member, text, isInterface));
+                        methods.add(isProtected ? asProtected(method(member, text, false)) : method(member, text, isInterface));
                         mark(name + "." + text, methodName);
                         documentCallable(name + "." + text, member);
                     }

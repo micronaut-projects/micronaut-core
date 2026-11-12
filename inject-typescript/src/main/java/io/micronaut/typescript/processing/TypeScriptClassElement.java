@@ -353,7 +353,8 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
     private <T extends Element> List<T> withJavaMethods(List<T> written, ElementQuery<T> query) {
         ElementQuery.Result<T> result = query.result();
         Class<T> elementType = result.getElementType();
-        if (result.isOnlyDeclared() || elementType != MethodElement.class && elementType != MemberElement.class || !type.isClass() || isData() || arrayDimensions > 0) {
+        if (result.isOnlyDeclared() || elementType != MethodElement.class && elementType != MemberElement.class && elementType != FieldElement.class
+            || !type.isClass() || isData() || arrayDimensions > 0) {
             return written;
         }
         List<ClassElement> javaTypes = javaSupertypes();
@@ -372,6 +373,9 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
                 if (member instanceof MethodElement method && !method.isStatic() && !method.isPrivate() && !names.contains(method.getName())
                     && seen.add(signature(method))) {
                     all.add((T) ownedByThis(method));
+                } else if (member instanceof FieldElement field && !field.isStatic() && !javaType.isInterface()) {
+                    // a field of the Java class the class extends, which Micronaut injects where it is marked so
+                    all.add((T) field);
                 }
             }
         }
@@ -596,12 +600,27 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
             if (elementType == MethodElement.class || elementType == MemberElement.class) {
                 boolean isInterface = classNode.kind() == TypeKind.INTERFACE;
                 for (Method method : classNode.methods()) {
+                    if (method.isProtected() && !overridesJavaMethod(classNode, method)) {
+                        // what a class keeps to itself and its subclasses is nothing Java calls
+                        continue;
+                    }
                     if (includeAbstract || !(method.isAbstract() || isInterface)) {
                         enclosed.add(new Member(classNode, method, false));
                     }
                 }
             }
             return enclosed;
+        }
+
+        // A protected method that overrides one of a Java class is what Java calls where it calls that one
+        private boolean overridesJavaMethod(Type classNode, Method method) {
+            TypeScriptClassElement declaring = classNode.equals(type) ? TypeScriptClassElement.this : environment.classElement(classNode);
+            for (JavaMethod candidate : declaring.javaMethods(method.name())) {
+                if (candidate.method().getParameters().length == method.parameters().size()) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         @Override

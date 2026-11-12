@@ -217,6 +217,15 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
                 current.visitorContext().fail("The class [" + element.getName() + "] cannot extend " + problem, element);
             }
         }
+        // and a class that extends such a class: whether it hands on what the constructor of the Java class takes
+        for (TypeScriptClassElement element : current.classElements()) {
+            if (element.directJavaBase() == null && element.javaBase() != null) {
+                JavaSuperConstructor.Resolution resolution = JavaSuperConstructor.of(element, current);
+                if (resolution != null && resolution.problem() != null) {
+                    current.visitorContext().fail("The class [" + element.getName() + "] cannot extend " + resolution.problem(), element);
+                }
+            }
+        }
     }
 
     private static @Nullable String javaBaseProblem(TypeScriptClassElement element, ClassElement base, TypeScriptProcessingEnvironment current) {
@@ -233,19 +242,8 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         if (base.isInner() && !base.isStatic()) {
             return "the Java class " + name + ", which is an inner class: only a class that needs no enclosing object can be extended";
         }
-        boolean withoutParameters = false;
-        for (io.micronaut.inject.ast.ConstructorElement constructor : base.getEnclosedElements(ElementQuery.CONSTRUCTORS)) {
-            withoutParameters |= constructor.getParameters().length == 0 && (constructor.isPublic() || constructor.isProtected());
-        }
-        if (!withoutParameters) {
-            return "the Java class " + name + ", which has no public or protected constructor without parameters. The constructor of a Java class "
-                + "cannot be passed arguments from TypeScript yet";
-        }
-        if (current.superArguments(element.getName()) > 0) {
-            return "the Java class " + name + " and pass arguments to super(): the Java object is created with the constructor without parameters, "
-                + "before the constructor of the TypeScript class runs, so the arguments would be lost";
-        }
-        return null;
+        JavaSuperConstructor.Resolution resolution = JavaSuperConstructor.of(element, current);
+        return resolution == null ? null : resolution.problem();
     }
 
     // JavaScript cannot extend a Java class. Where a class names one, the module is made to extend what stands in for

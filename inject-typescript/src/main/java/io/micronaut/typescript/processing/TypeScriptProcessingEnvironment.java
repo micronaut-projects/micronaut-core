@@ -23,6 +23,7 @@ import io.micronaut.typescript.compiler.TypeScriptDocumentation;
 import io.micronaut.typescript.compiler.TypeScriptModel.Annotation;
 import io.micronaut.typescript.compiler.TypeScriptModel.Field;
 import io.micronaut.typescript.compiler.TypeScriptModel.Method;
+import io.micronaut.typescript.compiler.TypeScriptModel.SuperArgument;
 import io.micronaut.typescript.compiler.TypeScriptModel.Module;
 import io.micronaut.typescript.compiler.TypeScriptModel.Parameter;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
@@ -79,7 +80,7 @@ final class TypeScriptProcessingEnvironment {
     private final Map<String, Type> types = new LinkedHashMap<>();
     private final Map<String, String> modulePaths = new HashMap<>();
     // how many arguments the constructor of a class passes to super(), by the name of the class
-    private final Map<String, Integer> superArguments = new HashMap<>();
+    private final Map<String, List<SuperArgument>> superArguments = new HashMap<>();
     private final Set<String> refusedJavaBases = new HashSet<>();
     private final Map<String, String> sources = new HashMap<>();
     private final Map<String, Integer> lines = new HashMap<>();
@@ -104,7 +105,7 @@ final class TypeScriptProcessingEnvironment {
             for (Type type : module.types()) {
                 types.put(type.qualifiedName(), type);
                 modulePaths.put(type.qualifiedName(), path);
-                Integer passed = module.superArguments().get(type.name());
+                List<SuperArgument> passed = module.superArguments().get(type.name());
                 if (passed != null) {
                     superArguments.put(type.qualifiedName(), passed);
                 }
@@ -184,10 +185,10 @@ final class TypeScriptProcessingEnvironment {
 
     /**
      * @param qualifiedName The name of a class of the sources
-     * @return How many arguments its constructor passes to {@code super()}
+     * @return What its constructor passes to {@code super()}, or null if it has no constructor that calls it
      */
-    int superArguments(String qualifiedName) {
-        return superArguments.getOrDefault(qualifiedName, 0);
+    @Nullable List<SuperArgument> superArguments(String qualifiedName) {
+        return superArguments.get(qualifiedName);
     }
 
     /**

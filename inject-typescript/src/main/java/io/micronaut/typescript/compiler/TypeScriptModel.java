@@ -69,14 +69,43 @@ public final class TypeScriptModel {
      * @param javaImports What the module imports from Java, other than what it imports as a type only
      * @param lines The line of the source a declaration is written on, counted from one: by the name of a type, or by
      *     the name of a type and of its member with a dot between them, {@code constructor} for the constructor
-     * @param superArguments How many arguments the constructor of a class passes to {@code super()}, by the name of
-     *     the class. A class whose constructor does not call it is not among them.
+     * @param superArguments What the constructor of a class passes to {@code super()}, by the name of the class. A
+     *     class whose constructor does not call it is not among them.
      * @param documentation The documentation comment of a declaration, as {@link TypeScriptDocumentation#clean} gives
      *     it: by the keys of {@code lines}, and for a parameter that has a comment of its own by the key of its
      *     method or constructor followed by its name in parentheses
      */
     public record Module(String fileName, String packageName, List<Type> types, List<String> reassignedVariables, List<JavaImport> javaImports,
-                         Map<String, Integer> lines, Map<String, Integer> superArguments, Map<String, String> documentation) {
+                         Map<String, Integer> lines, Map<String, List<SuperArgument>> superArguments, Map<String, String> documentation) {
+    }
+
+    /**
+     * An argument of a call of {@code super()}. Where a class extends a Java class, the Java object is created
+     * before the constructor of the TypeScript class runs, so the build has to know the arguments without running
+     * it: a parameter of the constructor handed on, or a literal.
+     *
+     * @param kind What it is
+     * @param text The name of the parameter, the value of the literal, or the source of any other expression
+     */
+    public record SuperArgument(Kind kind, String text) {
+
+        /**
+         * What an argument of {@code super()} is.
+         */
+        public enum Kind {
+            /** A parameter of the constructor. */
+            PARAMETER,
+            /** A string literal. */
+            STRING,
+            /** A number literal. */
+            NUMBER,
+            /** {@code true} or {@code false}. */
+            BOOLEAN,
+            /** {@code null} or {@code undefined}. */
+            NULL,
+            /** Anything else, which only running the constructor would tell. */
+            OTHER
+        }
     }
 
     /**
@@ -168,9 +197,27 @@ public final class TypeScriptModel {
      * @param parameters The parameters
      * @param returnType The return type
      * @param annotations The decorators that are Java annotations
+     * @param isProtected Whether it is declared {@code protected}. Such a method is one Java knows of only where it
+     *     overrides a method of a Java class.
      */
     public record Method(String name, boolean isStatic, boolean isAbstract, List<TypeParameter> typeParameters,
-                         List<Parameter> parameters, TypeReference returnType, List<Annotation> annotations) {
+                         List<Parameter> parameters, TypeReference returnType, List<Annotation> annotations, boolean isProtected) {
+
+        /**
+         * A method that is not protected.
+         *
+         * @param name The name, {@code constructor} for a constructor
+         * @param isStatic Whether it is static
+         * @param isAbstract Whether it has no body
+         * @param typeParameters The type parameters
+         * @param parameters The parameters
+         * @param returnType The return type
+         * @param annotations The decorators that are Java annotations
+         */
+        public Method(String name, boolean isStatic, boolean isAbstract, List<TypeParameter> typeParameters,
+                      List<Parameter> parameters, TypeReference returnType, List<Annotation> annotations) {
+            this(name, isStatic, isAbstract, typeParameters, parameters, returnType, annotations, false);
+        }
     }
 
     /**
