@@ -93,6 +93,7 @@ import io.micronaut.inject.ast.WildcardElement;
 import io.micronaut.inject.visitor.TypeElementQuery;
 import io.micronaut.inject.visitor.TypeElementVisitor;
 import io.micronaut.inject.visitor.VisitorContext;
+import io.micronaut.polyglot.processing.GuestConversions;
 import io.micronaut.polyglot.processing.JavaSignatures;
 import io.micronaut.python.processing.element.AbstractPythonClassElement;
 import io.micronaut.python.processing.element.PythonClassElement;
@@ -7178,27 +7179,21 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     }
 
     private static ExpressionDef convertPrimitive(ClassElement returnType, ExpressionDef invokedValue) {
-        String primitiveTypeName = returnType.getName();
-        return switch (primitiveTypeName) {
-            case "int", "java.lang.Integer" ->
-                invokedValue.invoke(AS_INT, TypeDef.Primitive.INT);
-            case BOOLEAN_TYPE, "java.lang.Boolean" ->
-                invokedValue.invoke(AS_BOOLEAN, TypeDef.Primitive.BOOLEAN);
-            case DOUBLE_TYPE, JAVA_LANG_DOUBLE ->
-                invokedValue.invoke(AS_DOUBLE, TypeDef.Primitive.DOUBLE);
-            case FLOAT_TYPE, JAVA_LANG_FLOAT ->
-                invokedValue.invoke(AS_FLOAT, TypeDef.Primitive.FLOAT);
-            case "long", "java.lang.Long" ->
-                invokedValue.invoke(AS_LONG, TypeDef.Primitive.LONG);
-            case SHORT_TYPE, JAVA_LANG_SHORT ->
-                invokedValue.invoke(AS_SHORT, TypeDef.Primitive.SHORT);
-            case "byte", "java.lang.Byte" ->
-                invokedValue.invoke(AS_BYTE, TypeDef.Primitive.BYTE);
-            case "char", "java.lang.Character" ->
-                invokedValue.invoke(AS_STRING_METHOD, TypeDef.STRING)
-                    .invoke(CHAR_AT, TypeDef.Primitive.CHAR, ExpressionDef.constant(0));
-            default -> invokedValue.invoke(AS_STRING_METHOD, TypeDef.STRING);
-        };
+        return primitiveValue(returnType.getName(), invokedValue);
+    }
+
+    // A number, a boolean or a character read from a polyglot value, by the accessor the guest languages share. Any
+    // other type is read as a string.
+    private static ExpressionDef primitiveValue(String typeName, ExpressionDef value) {
+        String accessor = GuestConversions.valueAccessor(typeName);
+        if (accessor != null) {
+            return value.invoke(accessor, GuestConversions.primitiveOf(typeName));
+        }
+        if ("char".equals(typeName) || "java.lang.Character".equals(typeName)) {
+            return value.invoke(AS_STRING_METHOD, TypeDef.STRING)
+                .invoke(CHAR_AT, TypeDef.Primitive.CHAR, ExpressionDef.constant(0));
+        }
+        return value.invoke(AS_STRING_METHOD, TypeDef.STRING);
     }
 
     /**
@@ -7232,88 +7227,58 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     }
 
     private ExpressionDef convertValueForType(ClassElement type, ExpressionDef member) {
-        if (type instanceof GenericPlaceholderElement || type.isArray()) {
-            return convertRuntimeValue(type, member);
-        } else if (type.isPrimitive()) {
-            return switch (type.getName()) {
-                case "int" -> member.invoke(AS_INT, TypeDef.Primitive.INT);
-                case BOOLEAN_TYPE -> member.invoke(AS_BOOLEAN, TypeDef.Primitive.BOOLEAN);
-                case DOUBLE_TYPE -> member.invoke(AS_DOUBLE, TypeDef.Primitive.DOUBLE);
-                case FLOAT_TYPE -> member.invoke(AS_FLOAT, TypeDef.Primitive.FLOAT);
-                case "long" -> member.invoke(AS_LONG, TypeDef.Primitive.LONG);
-                case SHORT_TYPE -> member.invoke(AS_SHORT, TypeDef.Primitive.SHORT);
-                case "byte" -> member.invoke(AS_BYTE, TypeDef.Primitive.BYTE);
-                case "char" -> member.invoke(AS_STRING_METHOD, TypeDef.STRING).invoke(CHAR_AT, TypeDef.Primitive.CHAR, ExpressionDef.constant(0));
-                default -> member.invoke(AS_STRING_METHOD, TypeDef.STRING);
-            };
-        } else {
-            String referenceTypeName = type.getName();
-            switch (referenceTypeName) {
-                case "java.lang.Integer":
-                    return convertNullableValue(member, member.invoke(AS_INT, TypeDef.Primitive.INT));
-                case "java.lang.Boolean":
-                    return convertNullableValue(member, member.invoke(AS_BOOLEAN, TypeDef.Primitive.BOOLEAN));
-                case JAVA_LANG_DOUBLE:
-                    return convertNullableValue(member, member.invoke(AS_DOUBLE, TypeDef.Primitive.DOUBLE));
-                case JAVA_LANG_FLOAT:
-                    return convertNullableValue(member, member.invoke(AS_FLOAT, TypeDef.Primitive.FLOAT));
-                case "java.lang.Long":
-                    return convertNullableValue(member, member.invoke(AS_LONG, TypeDef.Primitive.LONG));
-                case JAVA_LANG_SHORT:
-                    return convertNullableValue(member, member.invoke(AS_SHORT, TypeDef.Primitive.SHORT));
-                case "java.lang.Byte":
-                    return convertNullableValue(member, member.invoke(AS_BYTE, TypeDef.Primitive.BYTE));
-                case "java.lang.Character":
-                    return convertNullableValue(member, member.invoke(AS_STRING_METHOD, TypeDef.STRING).invoke(CHAR_AT, TypeDef.Primitive.CHAR, ExpressionDef.constant(0)));
-                case JAVA_LANG_STRING:
-                    return convertNullableValue(member, member.invoke(AS_STRING_METHOD, TypeDef.STRING));
-                default:
-                    if (type.isAssignable(List.class)) {
-                        ClassElement componentType = type.getFirstTypeArgument().orElse(null);
-                        if (componentType != null && isGeneratedWrapperType(allClasses, componentType)) {
-                            return PYTHON_CONVERSION.invokeStatic(
-                                "convertList",
-                                List.of(POLYGLOT_VALUE, POLYGLOT_VALUE_CONVERTER),
-                                ClassTypeDef.of(List.class),
-                                member,
-                                generatedWrapperConverter(componentType)
-                            );
-                        }
-                        ExpressionDef genericType = toClassExpression(componentType);
-                        return uncheckedCast(PYTHON_CONVERSION.invokeStatic("convertList", ClassTypeDef.of(List.class), member, genericType), type);
-                    } else if (type.isAssignable(Map.class)) {
-                        Map<String, ClassElement> typeArguments = type.getTypeArguments();
-                        ExpressionDef keyType = toClassExpression(typeArguments.get("K"));
-                        ExpressionDef valueType = toClassExpression(typeArguments.get("V"));
-                        return uncheckedCast(PYTHON_CONVERSION.invokeStatic("convertMap", ClassTypeDef.of(Map.class), member, keyType, valueType), type);
-                    } else if (type.isAssignable(Set.class)) {
-                        ClassElement componentType = type.getFirstTypeArgument().orElse(null);
-                        ExpressionDef genericType = toClassExpression(componentType);
-                        return uncheckedCast(PYTHON_CONVERSION.invokeStatic("convertSet", ClassTypeDef.of(Set.class), member, genericType), type);
-                    } else if (type.isAssignable(java.util.Optional.class)) {
-                        ClassElement componentType = type.getFirstTypeArgument().orElse(null);
-                        ExpressionDef genericType = toClassExpression(componentType);
-                        return uncheckedCast(PYTHON_CONVERSION.invokeStatic("convertOptional", ClassTypeDef.of(java.util.Optional.class), member, genericType), type);
-                    } else if (isGeneratedWrapperType(allClasses, type)) {
-                        return javaClassType(type).invokeStatic(FROM_POLYGLOT_VALUE, POLYGLOT_VALUE, member);
-                    } else {
-                        return convertRuntimeValue(type, member);
-                    }
+        // which conversion a declared type gets is decided as for every guest language
+        switch (GuestConversions.kindOf(type, candidate -> isGeneratedWrapperType(allClasses, candidate))) {
+            case PRIMITIVE -> {
+                return primitiveValue(type.getName(), member);
+            }
+            case BOXED -> {
+                return convertNullableValue(member, primitiveValue(type.getName(), member));
+            }
+            case STRING -> {
+                return convertNullableValue(member, member.invoke(AS_STRING_METHOD, TypeDef.STRING));
+            }
+            case LIST -> {
+                ClassElement componentType = type.getFirstTypeArgument().orElse(null);
+                if (componentType != null && isGeneratedWrapperType(allClasses, componentType)) {
+                    return PYTHON_CONVERSION.invokeStatic(
+                        "convertList",
+                        List.of(POLYGLOT_VALUE, POLYGLOT_VALUE_CONVERTER),
+                        ClassTypeDef.of(List.class),
+                        member,
+                        generatedWrapperConverter(componentType)
+                    );
+                }
+                ExpressionDef genericType = toClassExpression(componentType);
+                return uncheckedCast(PYTHON_CONVERSION.invokeStatic("convertList", ClassTypeDef.of(List.class), member, genericType), type);
+            }
+            case MAP -> {
+                Map<String, ClassElement> typeArguments = type.getTypeArguments();
+                ExpressionDef keyType = toClassExpression(typeArguments.get("K"));
+                ExpressionDef valueType = toClassExpression(typeArguments.get("V"));
+                return uncheckedCast(PYTHON_CONVERSION.invokeStatic("convertMap", ClassTypeDef.of(Map.class), member, keyType, valueType), type);
+            }
+            case SET -> {
+                ClassElement componentType = type.getFirstTypeArgument().orElse(null);
+                ExpressionDef genericType = toClassExpression(componentType);
+                return uncheckedCast(PYTHON_CONVERSION.invokeStatic("convertSet", ClassTypeDef.of(Set.class), member, genericType), type);
+            }
+            case OPTIONAL -> {
+                ClassElement componentType = type.getFirstTypeArgument().orElse(null);
+                ExpressionDef genericType = toClassExpression(componentType);
+                return uncheckedCast(PYTHON_CONVERSION.invokeStatic("convertOptional", ClassTypeDef.of(java.util.Optional.class), member, genericType), type);
+            }
+            case GUEST -> {
+                return javaClassType(type).invokeStatic(FROM_POLYGLOT_VALUE, POLYGLOT_VALUE, member);
+            }
+            default -> {
+                return convertRuntimeValue(type, member);
             }
         }
     }
 
     private static ExpressionDef generatedWrapperConverter(ClassElement componentType) {
-        MethodDef convertMethod = MethodDef.builder(CONVERT_METHOD)
-            .addModifiers(Modifier.PUBLIC, Modifier.ABSTRACT)
-            .addParameter(ParameterDef.of("element", POLYGLOT_VALUE))
-            .returns(TypeDef.OBJECT)
-            .build();
-        MethodDef implementation = MethodDef.override(convertMethod)
-            .build((aThis, methodParameters) -> ClassTypeDef.of(componentType)
-                .invokeStatic(FROM_POLYGLOT_VALUE, POLYGLOT_VALUE, methodParameters.get(0))
-                .returning());
-        return new ExpressionDef.Lambda(POLYGLOT_VALUE_CONVERTER, convertMethod, implementation);
+        return GuestConversions.fromPolyglotValueConverter(POLYGLOT_VALUE_CONVERTER, ClassTypeDef.of(componentType));
     }
 
     /**

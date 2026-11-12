@@ -21,14 +21,13 @@ import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.visitor.TypeElementQuery;
 import io.micronaut.inject.visitor.TypeElementVisitor;
 import io.micronaut.inject.visitor.VisitorContext;
+import io.micronaut.polyglot.processing.GuestConversions;
 import io.micronaut.sourcegen.model.ExpressionDef;
 import io.micronaut.sourcegen.generator.SourceGenerators;
 import io.micronaut.sourcegen.model.ClassDef;
 import io.micronaut.sourcegen.model.ClassTypeDef;
 import io.micronaut.sourcegen.model.MethodDef;
-import io.micronaut.sourcegen.model.ParameterDef;
 import io.micronaut.sourcegen.model.TypeDef;
-import org.graalvm.polyglot.Value;
 
 import javax.lang.model.element.Modifier;
 import java.util.ArrayList;
@@ -76,23 +75,8 @@ public final class TargetTypeMappingGenerator implements TypeElementVisitor<Obje
         String mappingName = element.getName() + "TargetTypeMapping";
         // referenced by its canonical name: a nested Python class is a member type of its enclosing stub
         ClassTypeDef thisType = ClassTypeDef.of(element.getCanonicalName());
-        ClassDef.ClassDefBuilder builder = ClassDef.builder(mappingName)
-            .addModifiers(Modifier.PUBLIC, Modifier.FINAL)
-            .addAnnotation(ClassTypeDef.of("jakarta.inject.Singleton"))
-            .addSuperinterface(TypeDef.parameterized(
-                ClassTypeDef.of(TARGET_TYPE_MAPPING), thisType
-            ));
-
-        builder.addMethod(MethodDef.builder("targetType")
-            .addModifiers(Modifier.PUBLIC)
-            .returns(TypeDef.parameterized(Class.class, thisType))
-            .build((aThis, params) -> thisType.getStaticField("class", TypeDef.CLASS).returning()));
-
-        builder.addMethod(MethodDef.builder("convert")
-            .addModifiers(Modifier.PUBLIC)
-            .addParameter(ParameterDef.of("value", TypeDef.of(Value.class)))
-            .returns(thisType)
-            .build((aThis, params) -> thisType.invokeStatic(FROM_POLYGLOT_VALUE, thisType, params.getFirst()).returning()));
+        // the singleton that names the type and converts by its fromPolyglotValue, as for every guest language
+        ClassDef.ClassDefBuilder builder = GuestConversions.targetTypeMapping(mappingName, ClassTypeDef.of(TARGET_TYPE_MAPPING), thisType);
 
         List<ClassElement> assignableTargetTypes = assignableTargetTypes(element);
         if (!assignableTargetTypes.isEmpty()) {

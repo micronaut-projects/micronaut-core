@@ -22,6 +22,7 @@ import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.GenericPlaceholderElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
+import io.micronaut.polyglot.processing.GuestConversions;
 import io.micronaut.polyglot.processing.JavaSignatures;
 import io.micronaut.sourcegen.model.AnnotationDef;
 import io.micronaut.sourcegen.model.AnnotationObjectDef;
@@ -86,8 +87,10 @@ final class TypeScriptStubGenerator {
     private static final ClassTypeDef JS_ERROR = ClassTypeDef.of(RUNTIME_PACKAGE + "JsError");
     private static final ClassTypeDef JS_EXCEPTION_MAPPING = ClassTypeDef.of(RUNTIME_PACKAGE + "JsExceptionMapping");
     // the names the Python generator gives the same two conversions
-    private static final String FROM_POLYGLOT_VALUE = "fromPolyglotValue";
+    private static final String FROM_POLYGLOT_VALUE = GuestConversions.FROM_POLYGLOT_VALUE;
     private static final String AS_POLYGLOT_VALUE = "asPolyglotValue";
+    // the accessors of a polyglot value the run time has under the same name, answering for no value too
+    private static final Set<String> NULL_SAFE_ACCESSORS = Set.of("asInt", "asLong", "asFloat", "asBoolean", "asDouble");
     private static final String CONVERTER_FIELD = "micronautConverter";
     private static final Set<String> SCALARS = Set.of("java.lang.String", "java.lang.Integer", "java.lang.Long", "java.lang.Double", "java.lang.Float",
         "java.lang.Short", "java.lang.Byte", "java.lang.Boolean", "java.lang.Character", "java.lang.Void", "java.math.BigInteger");
@@ -489,10 +492,7 @@ final class TypeScriptStubGenerator {
         ClassTypeDef dataType = ClassTypeDef.of(element.getName());
         Type declared = element.getNativeType();
         boolean exception = environment.isException(declared);
-        ClassDef.ClassDefBuilder mapping = ClassDef.builder(element.getName() + "TargetTypeMapping")
-            .addModifiers(Modifier.PUBLIC, Modifier.FINAL)
-            .addAnnotation(ClassTypeDef.of("jakarta.inject.Singleton"))
-            .addSuperinterface(TypeDef.parameterized(exception ? JS_EXCEPTION_MAPPING : TARGET_TYPE_MAPPING, dataType));
+        ClassDef.ClassDefBuilder mapping = GuestConversions.targetTypeMapping(element.getName() + "TargetTypeMapping", exception ? JS_EXCEPTION_MAPPING : TARGET_TYPE_MAPPING, dataType);
         if (exception) {
             // how the run time knows an error of the class when one is thrown
             mapping.addMethod(MethodDef.builder("isInstance").addModifiers(Modifier.PUBLIC).addParameter(ParameterDef.of("error", VALUE)).returns(TypeDef.Primitive.BOOLEAN)
@@ -500,12 +500,7 @@ final class TypeScriptStubGenerator {
                     ExpressionDef.constant(environment.modulePath(element.getName())),
                     ExpressionDef.constant(declared.exportName() != null ? declared.exportName() : element.getSimpleName())).returning()));
         }
-        return mapping
-            .addMethod(MethodDef.builder("targetType").addModifiers(Modifier.PUBLIC).returns(TypeDef.parameterized(Class.class, dataType))
-                .build((aThis, parameters) -> new ExpressionDef.Constant(CLASS, dataType).returning()))
-            .addMethod(MethodDef.builder("convert").addModifiers(Modifier.PUBLIC).addParameter(ParameterDef.of("value", VALUE)).returns(dataType)
-                .build((aThis, parameters) -> dataType.invokeStatic(FROM_POLYGLOT_VALUE, dataType, parameters.get(0)).returning()))
-            .build();
+        return mapping.build();
     }
 
     // How a conversion starts, whatever the class: nothing is nothing, a Java object of the class that went to
@@ -586,13 +581,9 @@ final class TypeScriptStubGenerator {
     private static ExpressionDef read(ExpressionDef object, String name, ClassElement type, Map<String, ExpressionDef> converters) {
         ExpressionDef member = object.invoke("getMember", VALUE, ExpressionDef.constant(name));
         if (type.isPrimitive()) {
-            String conversion = switch (type.getName()) {
-                case "int" -> "asInt";
-                case "long" -> "asLong";
-                case "float" -> "asFloat";
-                case "boolean" -> "asBoolean";
-                default -> "asDouble";
-            };
+            // the accessor the guest languages share, where the run time has one that also answers for no value
+            String accessor = GuestConversions.valueAccessor(type.getName());
+            String conversion = accessor != null && NULL_SAFE_ACCESSORS.contains(accessor) ? accessor : "asDouble";
             return JS_CONVERSIONS.invokeStatic(conversion, TypeDef.primitive(type.getName()), member);
         }
         ExpressionDef converter = converters.get(name);
@@ -617,38 +608,51 @@ final class TypeScriptStubGenerator {
      * holds, and a type the build knows nothing more of by the run time.
      */
     private ExpressionDef converter(ClassElement type, int depth) {
-        if (type instanceof TypeScriptClassElement declared) {
-            if (declared.isData() && !declared.isArray()) {
-                ClassTypeDef dataType = ClassTypeDef.of(declared.getName());
-                MethodDef convert = MethodDef.builder("convert").addModifiers(Modifier.PUBLIC, Modifier.ABSTRACT)
-                    .addParameter(ParameterDef.of("value", VALUE)).returns(TypeDef.OBJECT).build();
-                MethodDef implementation = MethodDef.override(convert)
-                    .build((aThis, parameters) -> dataType.invokeStatic(FROM_POLYGLOT_VALUE, dataType, parameters.get(0)).returning());
-                return new ExpressionDef.Lambda(CONVERTER, convert, implementation);
-            }
-            return JS_CONVERSIONS.invokeStatic("of", CONVERTER, classLiteral(type));
+        if (depth > 8) {
+            return runtimeConverter(type);
         }
-        if (depth > 8 || type.isPrimitive() || type.isArray() || type instanceof GenericPlaceholderElement) {
-            return literalType(type) instanceof ClassTypeDef literal && literal.getName().equals(Object.class.getName())
-                ? JS_CONVERSIONS.getStaticField("ANY", CONVERTER)
-                : JS_CONVERSIONS.invokeStatic("of", CONVERTER, classLiteral(type));
-        }
-        List<ClassElement> arguments = new ArrayList<>(type.getTypeArguments().values());
-        ExpressionDef first = arguments.isEmpty() ? JS_CONVERSIONS.getStaticField("ANY", CONVERTER) : converter(arguments.get(0), depth + 1);
-        return switch (type.getName()) {
-            case "java.lang.String" -> JS_CONVERSIONS.getStaticField("STRING", CONVERTER);
-            case "java.lang.Integer" -> JS_CONVERSIONS.getStaticField("INTEGER", CONVERTER);
-            case "java.lang.Long" -> JS_CONVERSIONS.getStaticField("LONG", CONVERTER);
-            case "java.lang.Double" -> JS_CONVERSIONS.getStaticField("DOUBLE", CONVERTER);
-            case "java.lang.Boolean" -> JS_CONVERSIONS.getStaticField("BOOLEAN", CONVERTER);
-            case "java.lang.Object" -> JS_CONVERSIONS.getStaticField("ANY", CONVERTER);
-            case "java.util.List", "java.util.Collection", "java.lang.Iterable" -> JS_CONVERSIONS.invokeStatic("listOf", CONVERTER, first);
-            case "java.util.Set" -> JS_CONVERSIONS.invokeStatic("setOf", CONVERTER, first);
-            case "java.util.Optional" -> JS_CONVERSIONS.invokeStatic("optionalOf", CONVERTER, first);
-            case "java.util.Map" -> JS_CONVERSIONS.invokeStatic("mapOf", CONVERTER, first,
-                arguments.size() > 1 ? converter(arguments.get(1), depth + 1) : JS_CONVERSIONS.getStaticField("ANY", CONVERTER));
-            default -> JS_CONVERSIONS.invokeStatic("of", CONVERTER, classLiteral(type));
+        // which conversion a declared type gets is decided as for every guest language
+        return switch (GuestConversions.kindOf(type, TypeScriptStubGenerator::isDataType)) {
+            case GUEST -> GuestConversions.fromPolyglotValueConverter(CONVERTER, ClassTypeDef.of(type.getName()));
+            case STRING -> JS_CONVERSIONS.getStaticField("STRING", CONVERTER);
+            case BOXED -> switch (type.getName()) {
+                case "java.lang.Integer" -> JS_CONVERSIONS.getStaticField("INTEGER", CONVERTER);
+                case "java.lang.Long" -> JS_CONVERSIONS.getStaticField("LONG", CONVERTER);
+                case "java.lang.Double" -> JS_CONVERSIONS.getStaticField("DOUBLE", CONVERTER);
+                case "java.lang.Boolean" -> JS_CONVERSIONS.getStaticField("BOOLEAN", CONVERTER);
+                default -> runtimeConverter(type);
+            };
+            case LIST -> JS_CONVERSIONS.invokeStatic("listOf", CONVERTER, argumentConverter(type, 0, depth));
+            case SET -> JS_CONVERSIONS.invokeStatic("setOf", CONVERTER, argumentConverter(type, 0, depth));
+            case OPTIONAL -> JS_CONVERSIONS.invokeStatic("optionalOf", CONVERTER, argumentConverter(type, 0, depth));
+            case MAP -> JS_CONVERSIONS.invokeStatic("mapOf", CONVERTER, argumentConverter(type, 0, depth), argumentConverter(type, 1, depth));
+            // a Java collection that is no list is copied as one
+            default -> isJavaType(type) && (type.getName().equals("java.util.Collection") || type.getName().equals("java.lang.Iterable"))
+                ? JS_CONVERSIONS.invokeStatic("listOf", CONVERTER, argumentConverter(type, 0, depth))
+                : runtimeConverter(type);
         };
+    }
+
+    private static boolean isDataType(ClassElement type) {
+        return type instanceof TypeScriptClassElement declared && declared.isData();
+    }
+
+    private static boolean isJavaType(ClassElement type) {
+        return !(type instanceof TypeScriptClassElement || type instanceof GenericPlaceholderElement || type.isPrimitive() || type.isArray());
+    }
+
+    // The converter of a type argument by its position, or of any value where the type is named without it
+    private ExpressionDef argumentConverter(ClassElement type, int index, int depth) {
+        List<ClassElement> arguments = new ArrayList<>(type.getTypeArguments().values());
+        return index < arguments.size() ? converter(arguments.get(index), depth + 1) : JS_CONVERSIONS.getStaticField("ANY", CONVERTER);
+    }
+
+    // A type the build has no conversion of its own for is left to the run time: any value for Object, and
+    // otherwise the type by its class
+    private static ExpressionDef runtimeConverter(ClassElement type) {
+        return literalType(type) instanceof ClassTypeDef literal && literal.getName().equals(Object.class.getName())
+            ? JS_CONVERSIONS.getStaticField("ANY", CONVERTER)
+            : JS_CONVERSIONS.invokeStatic("of", CONVERTER, classLiteral(type));
     }
 
     private static StatementDef superCall(io.micronaut.sourcegen.model.VariableDef.Super superRef, boolean stubSuperclass) {

@@ -244,7 +244,7 @@ export class Crate extends Parcel {
         sources["app.BookTargetTypeMapping"].contains("return Book.fromPolyglotValue(value);")
 
         and: "a method that returns data names the conversion, and one that takes a list of it has the list copied"
-        sources["app.Library"].contains("micronautConverter1 = JsConversions.listOf((value) -> Book.fromPolyglotValue(value))")
+        sources["app.Library"].contains("micronautConverter1 = JsConversions.listOf((element) -> Book.fromPolyglotValue(element))")
         sources["app.Library"].contains('this.micronautJsBean.call("titles", Library.micronautConverter2, new Object[]{JsBean.copied(books)})')
     }
 
