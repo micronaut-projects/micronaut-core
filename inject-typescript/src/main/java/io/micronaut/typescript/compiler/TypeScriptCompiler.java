@@ -103,11 +103,28 @@ public final class TypeScriptCompiler implements AutoCloseable {
      * @throws TypeScriptCompilationException If the sources do not compile
      */
     public Result compile(Map<String, String> sources) {
+        return compile(sources, Map.of());
+    }
+
+    /**
+     * Compiles sources that import from sources compiled before them, such as the tests of an application. Those
+     * are read for what they export and are not compiled again: their Java types are on the class path, and their
+     * JavaScript is where the run time finds it.
+     *
+     * @param sources The sources to compile, by their path below the source directory
+     * @param library The sources they may import from, by their path below the source directory
+     * @return The model of the sources and the JavaScript emitted for them
+     * @throws TypeScriptCompilationException If the sources do not compile
+     */
+    public Result compile(Map<String, String> sources, Map<String, String> library) {
         Map<String, String> files = new LinkedHashMap<>();
+        Map<String, String> all = new LinkedHashMap<>();
+        library.forEach((path, source) -> all.put(project.resolve(SOURCE_DIRECTORY).resolve(path).toString(), source));
         sources.forEach((path, source) -> files.put(project.resolve(SOURCE_DIRECTORY).resolve(path).toString(), source));
+        all.putAll(files);
         Map<String, Object> request = new LinkedHashMap<>();
         request.put("openProjects", List.of(project.resolve("tsconfig.json").toString()));
-        request.put("fileSystem", Map.of("kind", "layer", "files", files));
+        request.put("fileSystem", Map.of("kind", "layer", "files", all));
         JsonNode snapshot = client.request("createSnapshot", request);
         long snapshotId = TscResponse.member(snapshot, "snapshot").getLongValue();
         JsonNode opened = TscResponse.element(TscResponse.member(snapshot, "projects"), 0);

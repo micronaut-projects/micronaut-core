@@ -77,6 +77,7 @@ public final class TypeScriptCompile {
 
     private final Path tsc;
     private final List<Path> sourceDirectories;
+    private final List<Path> libraryDirectories;
     private final List<Path> classpath;
     private final Path output;
     private final Path work;
@@ -86,16 +87,19 @@ public final class TypeScriptCompile {
     /**
      * @param tsc The executable of the TypeScript compiler
      * @param sourceDirectories The directories of the sources
+     * @param libraryDirectories The directories of TypeScript sources that were compiled before and that the sources
+     *     may import from, such as those of an application for its tests. Their classes are on the class path.
      * @param classpath What the sources are compiled against: jars and directories of classes
      * @param output The directory the classes and resources are written to
      * @param work A directory the compilation keeps to itself, for the declarations and the emitted JavaScript
      * @param packages The prefixes of the Java packages whose types TypeScript can import
      * @param options The options of the processors, each as {@code -Aname=value}
      */
-    public TypeScriptCompile(Path tsc, List<Path> sourceDirectories, List<Path> classpath, Path output, Path work,
+    public TypeScriptCompile(Path tsc, List<Path> sourceDirectories, List<Path> libraryDirectories, List<Path> classpath, Path output, Path work,
                              List<String> packages, List<String> options) {
         this.tsc = tsc;
         this.sourceDirectories = List.copyOf(sourceDirectories);
+        this.libraryDirectories = List.copyOf(libraryDirectories);
         this.classpath = List.copyOf(classpath);
         this.output = output;
         this.work = work;
@@ -106,7 +110,8 @@ public final class TypeScriptCompile {
     /**
      * Runs a compilation from the command line. The arguments are {@code --tsc}, {@code --sources},
      * {@code --classpath}, {@code --output} and {@code --work}, each followed by its value, lists in the form of a
-     * class path. {@code --packages} takes the prefixes of the Java packages to declare, separated by commas. An
+     * class path. {@code --library} takes the directories of sources compiled before, which the sources may import
+     * from. {@code --packages} takes the prefixes of the Java packages to declare, separated by commas. An
      * argument that starts with {@code -A} is an option of the processors.
      *
      * @param args The arguments
@@ -124,9 +129,11 @@ public final class TypeScriptCompile {
             }
         }
         String packages = named.get("packages");
+        String library = named.get("library");
         TypeScriptCompile compile = new TypeScriptCompile(
             Path.of(required(named, "tsc")),
             paths(required(named, "sources")),
+            library == null ? List.of() : paths(library),
             paths(required(named, "classpath")),
             Path.of(required(named, "output")),
             Path.of(required(named, "work")),
@@ -146,15 +153,18 @@ public final class TypeScriptCompile {
      */
     public boolean run(PrintStream messages) {
         try {
-            Map<String, String> sources = sources();
+            Map<String, String> sources = sources(sourceDirectories);
             if (sources.isEmpty()) {
                 return true;
             }
+            Map<String, String> library = sources(libraryDirectories);
+            // a source of the same path is the one being compiled
+            library.keySet().removeAll(sources.keySet());
             Path project = Files.createDirectories(work).toRealPath();
             declareJavaApi(project);
             TypeScriptCompiler.Result compiled;
             try (TypeScriptCompiler compiler = TypeScriptCompiler.start(tsc, project)) {
-                compiled = compiler.compile(sources);
+                compiled = compiler.compile(sources, library);
             } catch (TypeScriptCompilationException e) {
                 e.getErrors().forEach(messages::println);
                 return false;
@@ -166,9 +176,9 @@ public final class TypeScriptCompile {
     }
 
     // The sources of every directory, by their path below it
-    private Map<String, String> sources() throws IOException {
+    private static Map<String, String> sources(List<Path> directories) throws IOException {
         Map<String, String> sources = new LinkedHashMap<>();
-        for (Path directory : sourceDirectories) {
+        for (Path directory : directories) {
             if (!Files.isDirectory(directory)) {
                 continue;
             }

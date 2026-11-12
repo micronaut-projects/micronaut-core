@@ -244,7 +244,36 @@ public final class JsModuleFileSystem implements FileSystem {
 
     @Override
     public Path toRealPath(Path path, LinkOption... linkOptions) {
-        return toAbsolutePath(path).normalize();
+        Path real = toAbsolutePath(path).normalize();
+        Path name = real.getFileName();
+        if (name == null || real.startsWith(JAVA_ROOT) || exists(real)) {
+            return real;
+        }
+        // TypeScript imports another source without its extension, and the compiler emits the import as written:
+        // "./books" is the module books.js, or the index of a directory of that name
+        Path module = real.resolveSibling(name + ".js");
+        if (exists(module)) {
+            return module;
+        }
+        Path index = real.resolve("index.js");
+        return exists(index) ? index : real;
+    }
+
+    // Whether a module of the application has this path
+    private boolean exists(Path real) {
+        String key = key(real);
+        if (modules.containsKey(key)) {
+            return true;
+        }
+        if (classLoader == null) {
+            return false;
+        }
+        byte[] content = load(classLoader, key);
+        if (content == null) {
+            return false;
+        }
+        modules.put(key, content);
+        return true;
     }
 
     @Override
