@@ -71,9 +71,12 @@ public final class TypeScriptModel {
      *     the name of a type and of its member with a dot between them, {@code constructor} for the constructor
      * @param superArguments How many arguments the constructor of a class passes to {@code super()}, by the name of
      *     the class. A class whose constructor does not call it is not among them.
+     * @param documentation The documentation comment of a declaration, as {@link TypeScriptDocumentation#clean} gives
+     *     it: by the keys of {@code lines}, and for a parameter that has a comment of its own by the key of its
+     *     method or constructor followed by its name in parentheses
      */
     public record Module(String fileName, String packageName, List<Type> types, List<String> reassignedVariables, List<JavaImport> javaImports,
-                         Map<String, Integer> lines, Map<String, Integer> superArguments) {
+                         Map<String, Integer> lines, Map<String, Integer> superArguments, Map<String, String> documentation) {
     }
 
     /**

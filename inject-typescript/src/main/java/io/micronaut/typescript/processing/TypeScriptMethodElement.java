@@ -199,6 +199,11 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
     }
 
     @Override
+    public Optional<String> getDocumentation(boolean parseContent) {
+        return documented(environment.documentation(member.owner().qualifiedName(), member.constructor() ? "constructor" : member.method().name()), parseContent);
+    }
+
+    @Override
     public ParameterElement[] getParameters() {
         ParameterElement[] resolved = parameters;
         if (resolved == null) {

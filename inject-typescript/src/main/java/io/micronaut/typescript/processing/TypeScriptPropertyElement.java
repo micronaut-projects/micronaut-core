@@ -67,6 +67,11 @@ final class TypeScriptPropertyElement extends AbstractTypeScriptElement implemen
         this.annotationMetadata = new PropertyElementAnnotationMetadata(this, readMethod, writeMethod, field, null, null, false);
     }
 
+    @Override
+    public Optional<String> getDocumentation(boolean parseContent) {
+        return field.getDocumentation(parseContent);
+    }
+
     /**
      * @param field A field
      * @return The method of the Java type that reads it

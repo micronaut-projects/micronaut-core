@@ -335,6 +335,7 @@ final class TypeScriptModelExtractor {
         // where each declaration is written, for the messages of the build
         private final Map<String, Integer> lines = new LinkedHashMap<>();
         private final Map<String, Integer> superArguments = new LinkedHashMap<>();
+        private final Map<String, String> documentation = new LinkedHashMap<>();
 
         FileReader(TscSourceFile file) {
             this.file = file;
@@ -374,6 +375,34 @@ final class TypeScriptModelExtractor {
                 }
             }
             return 0;
+        }
+
+        // Notes the documentation comment of a declaration: the last one written before it. The compiler hands it
+        // over as a node of the declaration.
+        private void document(String key, int node) {
+            int comment = 0;
+            for (int child : node == 0 ? List.<Integer>of() : file.children(node)) {
+                if (file.is(child, "JSDoc")) {
+                    comment = child;
+                }
+            }
+            if (comment != 0) {
+                String text = TypeScriptDocumentation.clean(file.sourceText(comment));
+                if (!text.isEmpty()) {
+                    documentation.putIfAbsent(key, text);
+                }
+            }
+        }
+
+        // and that of a method or a constructor, with the comments its parameters have of their own
+        private void documentCallable(String key, int member) {
+            document(key, member);
+            for (int parameter : file.list(member, "parameters")) {
+                int name = file.child(parameter, "name");
+                if (file.is(name, "Identifier")) {
+                    document(key + "(" + file.text(name) + ")", parameter);
+                }
+            }
         }
 
         // Notes the line a declaration starts on: the first line after what comes before it that is not blank
@@ -422,6 +451,7 @@ final class TypeScriptModelExtractor {
                 String name = file.text(file.child(declaration, "name"));
                 if (name != null) {
                     mark(name, file.child(declaration, "name"));
+                    document(name, declaration);
                     if (file.is(declaration, "TypeAliasDeclaration")) {
                         types.add(new Type(packageName, name, TypeKind.INTERFACE, typeParameters(declaration), null, List.of(), List.of(), null, List.of(), List.of(), Map.of(),
                             exportName(declaration, name), properties(file.child(declaration, "type"))));
@@ -430,7 +460,7 @@ final class TypeScriptModelExtractor {
                     }
                 }
             }
-            return new Module(file.fileName(), packageName, merged(types), reassignedVariables(), javaImports(), lines, superArguments);
+            return new Module(file.fileName(), packageName, merged(types), reassignedVariables(), javaImports(), lines, superArguments, documentation);
         }
 
         /**
@@ -486,6 +516,7 @@ final class TypeScriptModelExtractor {
                 String constant = file.text(file.child(member, "name"));
                 if (constant != null) {
                     constants.add(constant);
+                    document(name + "." + constant, member);
                 }
             }
             return new Type(packageName, name, TypeKind.ENUM, List.of(), null, List.of(), List.of(), null, List.of(), constants, Map.of(), exportName(declaration, name), List.of());
@@ -521,6 +552,7 @@ final class TypeScriptModelExtractor {
                 if (file.is(member, "Constructor")) {
                     constructor = method(member, "constructor", false);
                     mark(name + ".constructor", member);
+                    documentCallable(name + ".constructor", member);
                     for (int statement : file.list(file.child(member, "body"), "statements")) {
                         int call = file.is(statement, "ExpressionStatement") ? file.child(statement, "expression") : 0;
                         if (file.is(call, "CallExpression") && file.is(file.child(call, "expression"), "SuperKeyword")) {
@@ -533,6 +565,7 @@ final class TypeScriptModelExtractor {
                     if (text != null) {
                         methods.add(method(member, text, isInterface));
                         mark(name + "." + text, methodName);
+                        documentCallable(name + "." + text, member);
                     }
                 }
             }
@@ -546,10 +579,13 @@ final class TypeScriptModelExtractor {
         /** The properties an interface or an object type declares. A method written as a property is one too. */
         private List<Field> properties(int declaration) {
             List<Field> properties = new ArrayList<>();
+            // an object type takes its name from the alias that declares it
+            String owner = file.text(file.child(file.is(declaration, "TypeLiteral") ? file.parent(declaration) : declaration, "name"));
             for (int member : file.list(declaration, "members")) {
                 int memberName = file.child(member, "name");
                 String name = file.is(member, "PropertySignature") && (file.is(memberName, "Identifier") || file.is(memberName, "StringLiteral")) ? file.text(memberName) : null;
                 if (name != null) {
+                    document(owner + "." + name, member);
                     properties.add(new Field(name, fieldType(member), false, has(member, "ReadonlyKeyword"), true, false, false, List.of()));
                 }
             }
@@ -596,6 +632,7 @@ final class TypeScriptModelExtractor {
                     String name = file.text(file.child(member, "name"));
                     if (name != null) {
                         mark(currentClass + "." + name, file.child(member, "name"));
+                        document(currentClass + "." + name, member);
                         fields.add(new Field(name, fieldType(member), has(member, "StaticKeyword"), has(member, "ReadonlyKeyword"), isPublic(member) && !name.startsWith("#"),
                             assigned.contains(name), false, annotations(member)));
                     }

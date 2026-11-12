@@ -24,6 +24,7 @@ import io.micronaut.typescript.compiler.TypeScriptModel.Parameter;
 import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.element.Element;
+import java.util.Optional;
 
 /**
  * A parameter of a TypeScript method or constructor.
@@ -63,6 +64,13 @@ final class TypeScriptParameterElement extends AbstractTypeScriptElement impleme
     @Override
     public MethodElement getMethodElement() {
         return method;
+    }
+
+    // What the comment of the parameter says, or the tag for it in the comment of the method
+    @Override
+    public Optional<String> getDocumentation(boolean parseContent) {
+        return Optional.ofNullable(environment.parameterDocumentation(method.member().owner().qualifiedName(),
+            method.member().constructor() ? "constructor" : method.member().method().name(), parameter.name()));
     }
 
     @Override

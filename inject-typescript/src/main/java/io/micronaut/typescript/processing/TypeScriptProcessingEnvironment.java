@@ -19,6 +19,7 @@ import io.micronaut.annotation.processing.visitor.JavaVisitorContext;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.PrimitiveElement;
+import io.micronaut.typescript.compiler.TypeScriptDocumentation;
 import io.micronaut.typescript.compiler.TypeScriptModel.Annotation;
 import io.micronaut.typescript.compiler.TypeScriptModel.Field;
 import io.micronaut.typescript.compiler.TypeScriptModel.Method;
@@ -79,6 +80,7 @@ final class TypeScriptProcessingEnvironment {
     private final Set<String> refusedJavaBases = new HashSet<>();
     private final Map<String, String> sources = new HashMap<>();
     private final Map<String, Integer> lines = new HashMap<>();
+    private final Map<String, String> documentation = new HashMap<>();
     private final Map<String, TypeScriptClassElement> classes = new HashMap<>();
     private final Map<String, Boolean> data = new HashMap<>();
     // the interfaces and object type aliases that are data by their shape
@@ -108,6 +110,11 @@ final class TypeScriptProcessingEnvironment {
                 module.lines().forEach((key, line) -> {
                     if (key.equals(type.name()) || key.startsWith(prefix)) {
                         lines.put(type.qualifiedName() + key.substring(type.name().length()), line);
+                    }
+                });
+                module.documentation().forEach((key, comment) -> {
+                    if (key.equals(type.name()) || key.startsWith(prefix)) {
+                        documentation.put(type.qualifiedName() + key.substring(type.name().length()), comment);
                     }
                 });
             }
@@ -145,6 +152,31 @@ final class TypeScriptProcessingEnvironment {
             line = lines.get(qualifiedName);
         }
         return line == null ? source : source + ":" + line;
+    }
+
+    /**
+     * @param qualifiedName The name of a type of the sources
+     * @param member The name of a member of it, {@code constructor} for its constructor, or null for the type itself
+     * @return The documentation comment of the declaration, without its markers, or null if it has none
+     */
+    @Nullable String documentation(String qualifiedName, @Nullable String member) {
+        return documentation.get(member == null ? qualifiedName : qualifiedName + "." + member);
+    }
+
+    /**
+     * @param qualifiedName The name of a class of the sources
+     * @param callable The name of a method of it, or {@code constructor}
+     * @param parameter The name of a parameter of that method
+     * @return What the sources say about the parameter: in a comment of its own, or in a {@code @param} tag of the
+     *     comment of the method. Null if they say nothing.
+     */
+    @Nullable String parameterDocumentation(String qualifiedName, String callable, String parameter) {
+        String own = documentation.get(qualifiedName + "." + callable + "(" + parameter + ")");
+        if (own != null) {
+            return TypeScriptDocumentation.description(own);
+        }
+        String ofCallable = documentation.get(qualifiedName + "." + callable);
+        return ofCallable == null ? null : TypeScriptDocumentation.parameter(ofCallable, parameter);
     }
 
     /**

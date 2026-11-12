@@ -25,6 +25,7 @@ import io.micronaut.typescript.compiler.TypeScriptModel.Type;
 import javax.lang.model.element.Element;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * A field of a TypeScript class that the Java type of the class has too: a property of a class whose objects are
@@ -87,6 +88,17 @@ final class TypeScriptFieldElement extends AbstractTypeScriptElement implements 
     @Override
     public ClassElement getDeclaringType() {
         return declaringType;
+    }
+
+    // A field a constructor parameter declares is documented where the parameter is
+    @Override
+    public Optional<String> getDocumentation(boolean parseContent) {
+        String owner = member.owner().qualifiedName();
+        String comment = environment.documentation(owner, member.field().name());
+        if (comment == null && member.field().parameter()) {
+            comment = environment.parameterDocumentation(owner, "constructor", member.field().name());
+        }
+        return documented(comment, parseContent);
     }
 
     @Override

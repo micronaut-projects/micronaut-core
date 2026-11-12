@@ -50,3 +50,21 @@ The build maps the types of a signature to Java types:
 |===
 
 The directory of a source file is the Java package of its types: the class `Book` of `docs/books.ts` is the Java class `docs.Book`.
+
+== Documentation comments
+
+A comment that starts with `/**` is the documentation of the declaration that follows it, as a Javadoc comment is in Java. The build hands it to whatever describes the application, such as the tools that write an OpenAPI document or a JSON schema: the comment of a class describes the type, the comment of a method the operation, and a parameter is described by its `@param` tag or by a comment of its own. A property of a data class is described by the comment of its field, or of the constructor parameter that declares it.
+
+[source,typescript]
+----
+/**
+ * Finds a book.
+ *
+ * @param id The number of the book
+ * @returns The book, or nothing
+ */
+@Get("/{id}")
+find(id: int): Book | null {
+----
+
+The tag `@returns` is handed on as `@return`, the name Javadoc has for it. A type in braces and a hyphen after the name of a parameter, which TSDoc and JSDoc write, are left out of what is said about the parameter.

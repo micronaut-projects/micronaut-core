@@ -329,6 +329,11 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
     }
 
     @Override
+    public Optional<String> getDocumentation(boolean parseContent) {
+        return documented(environment.documentation(getName(), null), parseContent);
+    }
+
+    @Override
     public boolean isAssignable(ClassElement other) {
         return isAssignable(other.getName());
     }

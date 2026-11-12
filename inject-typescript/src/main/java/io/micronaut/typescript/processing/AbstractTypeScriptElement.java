@@ -19,6 +19,10 @@ import io.micronaut.annotation.processing.visitor.ElementProvider;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.ast.annotation.AbstractAnnotationElement;
+import io.micronaut.typescript.compiler.TypeScriptDocumentation;
+import org.jspecify.annotations.Nullable;
+
+import java.util.Optional;
 
 /**
  * An element of a TypeScript source. Its annotations are the decorators of the declaration; the Java element that
@@ -32,6 +36,19 @@ abstract class AbstractTypeScriptElement extends AbstractAnnotationElement imple
     protected AbstractTypeScriptElement(TypeScriptProcessingEnvironment environment) {
         super(environment.metadataFactory());
         this.environment = environment;
+    }
+
+    /**
+     * @param comment The documentation comment of the declaration, without its markers, or null if it has none
+     * @param parseContent Whether only what the comment says before its tags is asked for
+     * @return The documentation of the element
+     */
+    protected final Optional<String> documented(@Nullable String comment, boolean parseContent) {
+        if (comment == null) {
+            return Optional.empty();
+        }
+        String text = parseContent ? TypeScriptDocumentation.description(comment) : comment;
+        return text.isEmpty() ? Optional.empty() : Optional.of(text);
     }
 
     /**
