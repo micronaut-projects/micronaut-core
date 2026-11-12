@@ -105,6 +105,7 @@ final class TypeScriptStubGenerator {
     private static final String PUBLISHER = "org.reactivestreams.Publisher";
     private static final String BLOCKING = "io.micronaut.core.annotation.Blocking";
     private static final String EVERY_LOOP = RUNTIME_PACKAGE + "EveryLoop";
+    private static final String PRE_DESTROY = "jakarta.annotation.PreDestroy";
     private static final ClassTypeDef JS_BLOCKING_CALLS = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBlockingCalls");
     private static final ClassTypeDef JS_BLOCKING_METHODS = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBlockingMethods");
     private static final ClassTypeDef JS_BLOCKING_BUILDER = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBlockingMethods.Builder");
@@ -335,12 +336,13 @@ final class TypeScriptStubGenerator {
                 builder.addMethod(signature(method, Modifier.PUBLIC, Modifier.ABSTRACT).build());
             } else {
                 boolean everyLoop = isEveryLoop(method);
+                boolean everyObject = !everyLoop && isBeforeDestruction(method);
                 // What is returned is copied to Java on the event loop, with everything it holds, so that the caller is
                 // never left with a view of a JavaScript object. How is decided here, from the declared type, and
                 // kept once for the class.
                 ClassElement returned = resultType(method.getReturnType());
                 ExpressionDef described;
-                if (!everyLoop && isCopied(returned)) {
+                if (!everyLoop && !everyObject && isCopied(returned)) {
                     String field = CONVERTER_FIELD + converterFields++;
                     builder.addField(FieldDef.builder(field, CONVERTER).addModifiers(Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL).initializer(converter(returned, 0)).build());
                     described = ClassTypeDef.of(element.getName()).getStaticField(field, CONVERTER);
@@ -362,9 +364,10 @@ final class TypeScriptStubGenerator {
                         return aThis.field(BEAN, JS_BEAN).invoke("callAwaited", TypeDef.VOID,
                             ExpressionDef.constant(method.getName()), OBJECT_ARRAY.instantiate(given(method, parameters)));
                     }
-                    return everyLoop
-                        ? callOnEveryLoop(method, aThis.field(BEAN, JS_BEAN), parameters)
-                        : call(method, aThis.field(BEAN, JS_BEAN), parameters, described);
+                    if (everyLoop || everyObject) {
+                        return callOnEveryLoop(method, aThis.field(BEAN, JS_BEAN), parameters, everyLoop ? "Loop" : "Object");
+                    }
+                    return call(method, aThis.field(BEAN, JS_BEAN), parameters, described);
                 }));
             }
         }
@@ -860,15 +863,31 @@ final class TypeScriptStubGenerator {
         return false;
     }
 
-    /** The body of a method that runs on every event loop. */
-    private static StatementDef callOnEveryLoop(MethodElement method, ExpressionDef bean, List<? extends ExpressionDef> parameters) {
+    /**
+     * Whether Micronaut calls the method before it destroys the bean, and the method returns nothing or a promise of
+     * nothing. A bean has an object on every event loop, so each of them is told, and not the one a single call
+     * would reach.
+     */
+    private static boolean isBeforeDestruction(MethodElement method) {
+        if (!(method.getNativeType() instanceof io.micronaut.typescript.compiler.TypeScriptModel.Method declared)
+            || declared.annotations().stream().noneMatch(annotation -> annotation.name().equals(PRE_DESTROY))) {
+            return false;
+        }
+        ClassElement returnType = method.getReturnType();
+        String returnName = returnType.getName();
+        boolean stage = returnName.equals(COMPLETION_STAGE) || returnName.equals(COMPLETABLE_FUTURE);
+        return returnType.isVoid() || stage && itemType(returnType).getName().equals(Void.class.getName());
+    }
+
+    /** The body of a method that runs on every event loop, or on every object the loops have. */
+    private static StatementDef callOnEveryLoop(MethodElement method, ExpressionDef bean, List<? extends ExpressionDef> parameters, String every) {
         ExpressionDef name = ExpressionDef.constant(method.getName());
         ExpressionDef arguments = OBJECT_ARRAY.instantiate(given(method, parameters));
         if (method.getReturnType().isVoid()) {
-            return bean.invoke("callOnEveryLoop", TypeDef.VOID, name, arguments);
+            return bean.invoke("callOnEvery" + every, TypeDef.VOID, name, arguments);
         }
         TypeDef declared = JavaSignatures.sourceSignatureType(method.getReturnType());
-        return bean.invoke("callOnEveryLoopAsync", declared, name, arguments).cast(declared).returning();
+        return bean.invoke("callOnEvery" + every + "Async", declared, name, arguments).cast(declared).returning();
     }
 
     // What a call gives the run time to convert: the value itself, or what a promise or a publisher delivers

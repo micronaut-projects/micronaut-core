@@ -40,6 +40,12 @@ An injected field is assigned once the constructor has returned, so it is `undef
 
 Two beans that are each injected into a field of the other are refused, as they are in Java. One of them asks for a `Provider` of the other instead.
 
+== Methods Micronaut calls
+
+A method marked `@Inject` is given its arguments, and a method marked `@PostConstruct` runs, once the fields are assigned. A method marked `@PreDestroy` runs before the bean is destroyed. Each must return nothing; a `@PreDestroy` method may also be `async`.
+
+A bean has an object on every event loop, so these methods run once for each object and not once for the bean: a loop calls the injected methods and then the `@PostConstruct` method as it creates its object, and the `@PreDestroy` method runs on every object that was created. A `@PostConstruct` method that throws therefore fails the first call that reaches the loop, and not the creation of the bean.
+
 == The decorator dialect
 
 The sources are compiled with `experimentalDecorators`, the decorators TypeScript has had since before the standard. They are the only ones that can be put on a parameter.

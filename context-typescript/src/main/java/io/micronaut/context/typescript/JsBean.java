@@ -62,6 +62,9 @@ public final class JsBean {
     private String[] providedMethods = new String[0];
     // the Java object that holds what Micronaut injected into the fields of the class
     private @Nullable JsInjectedFields injectedFields;
+    // The calls Micronaut made as it created the bean, before the bean had its loops: a method it injects, a method
+    // that runs after injection. Written by the thread that creates the bean, and read by the loops once it is bound.
+    private final List<CreationCall> creationCalls = new ArrayList<>();
     // the one loop that runs what other threads call, for an object that is not one per loop
     private @Nullable JsEventLoop home;
     // one slot for each loop, written and read by that loop's thread alone
@@ -226,7 +229,21 @@ public final class JsBean {
      * @param arguments The arguments
      */
     public void callVoid(String method, Object[] arguments) {
+        if (duringCreation(method, arguments)) {
+            return;
+        }
         call(method, NOTHING, arguments);
+    }
+
+    // A bean has an object on every loop, and none while Micronaut creates it: the loops are given to it afterwards.
+    // What Micronaut calls until then, a method it injects or one marked to run after injection, is part of creating
+    // the bean. It is kept, and every loop makes the calls on its object as it creates it, after the fields.
+    private boolean duringCreation(String method, Object[] arguments) {
+        if (boundGroup != null) {
+            return false;
+        }
+        creationCalls.add(new CreationCall(method, arguments.clone()));
+        return true;
     }
 
     /**
@@ -344,13 +361,56 @@ public final class JsBean {
      * @param arguments The arguments. A JavaScript object is refused by every loop but its own.
      */
     public void callOnEveryLoop(String method, Object[] arguments) {
+        if (duringCreation(method, arguments)) {
+            return;
+        }
+        onEveryLoop(method, arguments, false);
+    }
+
+    /**
+     * Calls a method that returns nothing on the object of every event loop that has created one, as
+     * {@link #callOnEveryLoop(String, Object[])} calls it on every loop. It is how a method that runs before the bean
+     * is destroyed reaches each object, without a loop creating one to be told that it ends.
+     *
+     * @param method The name of the method
+     * @param arguments The arguments. A JavaScript object is refused by every loop but its own.
+     */
+    public void callOnEveryObject(String method, Object[] arguments) {
+        if (boundGroup == null) {
+            // no loop was ever given the bean, so there is no object
+            return;
+        }
+        onEveryLoop(method, arguments, true);
+    }
+
+    /**
+     * Calls a method whose result arrives later on the object of every event loop that has created one.
+     *
+     * @param method The name of the method. What its promises settle with is dropped.
+     * @param arguments The arguments. A JavaScript object is refused by every loop but its own.
+     * @return A stage that completes when the method has finished on every object, with the first failure if one
+     *     failed. The caller never waits, whichever thread it is.
+     */
+    public CompletableFuture<@Nullable Void> callOnEveryObjectAsync(String method, Object[] arguments) {
+        if (boundGroup == null) {
+            return CompletableFuture.completedFuture(null);
+        }
+        return onEveryLoopAsync(method, arguments, true);
+    }
+
+    // On a loop's thread: the call, or nothing where only the loops that have an object are meant and this has none
+    private @Nullable Value invoke(JsEventLoop loop, String method, Object[] arguments, boolean existing) {
+        return existing && instances[loop.index()] == null ? null : invoke(loop, method, arguments);
+    }
+
+    private void onEveryLoop(String method, Object[] arguments, boolean existing) {
         JsEventLoopGroup group = group();
         JsEventLoop current = group.current();
         List<CompletableFuture<Object>> others = new ArrayList<>();
         for (JsEventLoop loop : group.loops()) {
             if (loop != current) {
                 others.add(loop.submit(() -> {
-                    invoke(loop, method, arguments);
+                    invoke(loop, method, arguments, existing);
                     return null;
                 }));
             }
@@ -363,7 +423,7 @@ public final class JsBean {
                     }
                 });
             }
-            invoke(current, method, arguments);
+            invoke(current, method, arguments, existing);
             return;
         }
         try {
@@ -382,21 +442,29 @@ public final class JsBean {
      *     failed. The caller never waits, whichever thread it is.
      */
     public CompletableFuture<@Nullable Void> callOnEveryLoopAsync(String method, Object[] arguments) {
+        return onEveryLoopAsync(method, arguments, false);
+    }
+
+    private CompletableFuture<@Nullable Void> onEveryLoopAsync(String method, Object[] arguments, boolean existing) {
         JsEventLoopGroup group = group();
         JsEventLoop current = group.current();
         List<CompletableFuture<Object>> finished = new ArrayList<>();
         for (JsEventLoop loop : group.loops()) {
             if (loop == current) {
                 try {
-                    finished.add(loop.toCompletableFuture(invoke(loop, method, arguments), NOTHING));
+                    finished.add(settled(loop, invoke(loop, method, arguments, existing)));
                 } catch (RuntimeException e) {
                     finished.add(CompletableFuture.failedFuture(e));
                 }
             } else {
-                finished.add(loop.submit(() -> loop.toCompletableFuture(invoke(loop, method, arguments), NOTHING)).thenCompose(Function.identity()));
+                finished.add(loop.submit(() -> settled(loop, invoke(loop, method, arguments, existing))).thenCompose(Function.identity()));
             }
         }
         return CompletableFuture.allOf(finished.toArray(CompletableFuture[]::new));
+    }
+
+    private static CompletableFuture<Object> settled(JsEventLoop loop, @Nullable Value result) {
+        return result == null ? CompletableFuture.completedFuture(null) : loop.toCompletableFuture(result, NOTHING);
     }
 
     /**
@@ -441,6 +509,17 @@ public final class JsBean {
                     throw e;
                 }
             }
+            if (!creationCalls.isEmpty()) {
+                try {
+                    for (CreationCall call : creationCalls) {
+                        instance.invokeMember(call.method(), prepared(loop, call.method(), call.arguments()));
+                    }
+                } catch (RuntimeException e) {
+                    // nor is one whose method that runs after injection failed: the next call tries again
+                    instances[loop.index()] = null;
+                    throw e;
+                }
+            }
             Object implemented = implementation;
             if (implemented != null && providedMethods.length > 0) {
                 // what Java implements is called there, and the data it returns comes back as TypeScript declares it
@@ -478,6 +557,12 @@ public final class JsBean {
     }
 
     private Value invoke(JsEventLoop loop, String method, Object[] arguments) {
+        Object[] given = prepared(loop, method, arguments);
+        return instance(loop).invokeMember(method, given);
+    }
+
+    // The arguments of a call as the loop is given them
+    private Object[] prepared(JsEventLoop loop, String method, Object[] arguments) {
         Object[] given = arguments;
         boolean copied = false;
         for (int i = 0; i < arguments.length; i++) {
@@ -494,7 +579,7 @@ public final class JsBean {
                 given[i] = onLoop(loop, argument);
             }
         }
-        return instance(loop).invokeMember(method, given);
+        return given;
     }
 
     // The Java object of a TypeScript class is given to JavaScript as the object of the same loop behind it, and data
@@ -556,6 +641,15 @@ public final class JsBean {
      * @param value The argument
      */
     private record Copied(Object value) {
+    }
+
+    /**
+     * A call Micronaut made while it created the bean.
+     *
+     * @param method The name of the method
+     * @param arguments The arguments
+     */
+    private record CreationCall(String method, Object[] arguments) {
     }
 
     private enum NoSubscription implements org.reactivestreams.Subscription {

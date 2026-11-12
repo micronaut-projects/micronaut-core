@@ -4,6 +4,7 @@ import io.micronaut.context.ApplicationContext
 import io.micronaut.context.exceptions.CircularDependencyException
 import io.micronaut.inject.BeanDefinition
 import io.micronaut.typescript.annotation.processing.test.fixture.RateStore
+import io.micronaut.typescript.annotation.processing.test.fixture.Recorder
 
 import java.util.concurrent.TimeUnit
 
@@ -298,6 +299,70 @@ export class Right {
 
         cleanup:
         context.close()
+    }
+
+    void "a method that runs after injection finds the fields, and a method that is injected is called"() {
+        given:
+        String source = '''\
+import { PostConstruct, PreDestroy } from "java:jakarta.annotation";
+import { Inject, Singleton } from "java:jakarta.inject";
+import { Value } from "java:io.micronaut.context.annotation";
+import type { Recorder } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+export class Paper {
+    size(): string {
+        return "A4";
+    }
+}
+
+@Singleton
+export class Printer {
+    @Value("${printer.name:Office}")
+    private name!: string;
+
+    private ready = "not ready";
+    private paper = "none";
+
+    @Inject
+    private recorder!: Recorder;
+
+    @Inject
+    load(paper: Paper): void {
+        this.paper = paper.size();
+    }
+
+    @PostConstruct
+    start(): void {
+        this.ready = `${this.name} is ready`;
+        this.recorder.record("started");
+    }
+
+    @PreDestroy
+    stop(): void {
+        this.recorder.record("stopped");
+    }
+
+    status(): string {
+        return `${this.ready}, paper ${this.paper}`;
+    }
+}
+'''
+        ApplicationContext context = buildContext(source)
+        Recorder recorder = new Recorder()
+        context.registerSingleton(Recorder, recorder)
+        def printer = getBean(context, "app.Printer")
+
+        expect: "each loop made the calls on its object, as it created it"
+        eventLoops(context).loops().collect { loop -> loop.submit { printer.status() }.get(5, TimeUnit.SECONDS) } == ["Office is ready, paper A4"] * 2
+        recorder.recorded().collect { it.replaceAll(/ on .*/, "") } == ["started", "started"]
+        recorder.recorded().collect { it.replaceAll(/.* on /, "") }.toSet().size() == 2
+
+        when:
+        context.close()
+
+        then:
+        recorder.recorded().collect { it.replaceAll(/ on .*/, "") } == ["started", "started", "stopped", "stopped"]
     }
 
     void "a blocking method of a Java bean in a field is awaited and runs off the event loop"() {
