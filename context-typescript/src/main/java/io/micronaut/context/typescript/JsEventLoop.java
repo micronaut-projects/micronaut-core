@@ -15,27 +15,36 @@
  */
 package io.micronaut.context.typescript;
 
+import io.micronaut.context.polyglot.PolyglotValueConverter;
+import io.micronaut.context.polyglot.TargetTypeMapping;
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.async.publisher.Publishers;
+import io.micronaut.core.convert.ConversionService;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Engine;
 import org.graalvm.polyglot.HostAccess;
 import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.io.IOAccess;
+import org.graalvm.polyglot.proxy.ProxyArray;
 import org.graalvm.polyglot.proxy.ProxyExecutable;
 import org.jspecify.annotations.Nullable;
+import org.reactivestreams.Publisher;
 
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
-import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -52,30 +61,120 @@ import java.util.function.Supplier;
 public final class JsEventLoop implements AutoCloseable {
 
     private static final Object[] NO_ARGUMENTS = new Object[0];
+    private static final ThreadLocal<@Nullable JsEventLoop> CURRENT = new ThreadLocal<>();
+    // A blocking call of Java gets a virtual thread of its own
+    private static final Executor VIRTUAL_THREADS = Thread::startVirtualThread;
+    private static final ClassValue<Boolean> PUBLISHER = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(Class<?> type) {
+            return Publishers.isConvertibleToPublisher(type);
+        }
+    };
+    // A publisher of one item at most, such as a Mono: awaited like a stage. One of many items is only iterated,
+    // because a promise resolved with an awaitable takes its value, and a stream returned from an async function
+    // would silently become its first item
+    private static final ClassValue<Boolean> SINGLE_PUBLISHER = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(Class<?> type) {
+            return Publishers.isConvertibleToPublisher(type) && (Publishers.isSingle(type) || Publishers.isCompletable(type));
+        }
+    };
+    // GraalJS gives a Java object a prototype of its own, which is where a member the object does not have is looked
+    // up. There are two: one for a Java object that implements a functional interface, which JavaScript sees as a
+    // function and which some publishers of Reactor are, and one for any other. A `then` there makes a stage awaitable whichever Java call returned it, and an async iterator makes a
+    // publisher the subject of `for await`. Both are getters that answer undefined for any other Java object, so
+    // that only stages and publishers are awaitable or iterable. Objects of JavaScript itself are not touched.
+    private static final String JAVA_INTEROP = """
+        (samples, isAwaitable, toPromise, isPublisher, subscribe) => {
+            const iterate = (publisher) => () => {
+                const subscription = subscribe(publisher);
+                return {
+                    next: () => new Promise((resolve, reject) => subscription.request(
+                        (value) => resolve({ value, done: false }),
+                        () => resolve({ value: undefined, done: true }),
+                        reject)),
+                    return: (value) => {
+                        subscription.cancel();
+                        return Promise.resolve({ value, done: true });
+                    },
+                    [Symbol.asyncIterator]() {
+                        return this;
+                    }
+                };
+            };
+            let installed = 0;
+            for (const sample of samples) {
+                const prototype = Object.getPrototypeOf(sample);
+                if (prototype === null || prototype === Object.prototype || prototype === Function.prototype || Object.hasOwn(prototype, 'then')) {
+                    continue;
+                }
+                Object.defineProperty(prototype, 'then', {
+                    configurable: true,
+                    get() {
+                        if (!isAwaitable(this)) {
+                            return undefined;
+                        }
+                        const awaitable = this;
+                        return (onFulfilled, onRejected) => toPromise(awaitable).then(onFulfilled, onRejected);
+                    }
+                });
+                Object.defineProperty(prototype, Symbol.asyncIterator, {
+                    configurable: true,
+                    get() {
+                        return isPublisher(this) ? iterate(this) : undefined;
+                    }
+                });
+                installed++;
+            }
+            return installed;
+        }
+        """;
+
+    // Reactor gives its publishers a method named `then`, which takes another publisher. JavaScript takes any object
+    // with a callable `then` for a promise and calls it with two functions, so that awaiting a Mono, or returning a
+    // Flux from an async function, fails on the number of arguments. The members of the two types are therefore kept
+    // from JavaScript, which awaits a Mono and iterates a Flux and leaves their operators to Java.
+    private static final List<String> OPAQUE_TYPES = List.of("reactor.core.publisher.Mono", "reactor.core.publisher.Flux");
+    private static final HostAccess DEFAULT_HOST_ACCESS = hostAccess(List.of());
 
     private final ScheduledExecutorService executor;
     private final JsModuleFileSystem modules;
     private final Context context;
     private final Thread thread;
+    private final int index;
+    private final Executor blockingExecutor;
     private final Value promiseFactory;
-    private final Value errorFactory;
+    private final Value asyncIterator;
     private final Map<Integer, ScheduledFuture<?>> timers = new HashMap<>();
     private int lastTimer;
     private volatile Consumer<Throwable> uncaughtErrorHandler = Throwable::printStackTrace;
 
-    private JsEventLoop(Engine engine, ScheduledExecutorService executor, JsModuleFileSystem modules) {
+    private JsEventLoop(Engine engine, ScheduledExecutorService executor, JsModuleFileSystem modules, HostAccess hostAccess, int index, Executor blockingExecutor) {
         this.executor = executor;
         this.modules = modules;
+        this.index = index;
+        this.blockingExecutor = blockingExecutor;
         this.thread = Thread.currentThread();
         this.context = Context.newBuilder("js")
             .engine(engine)
             .allowIO(IOAccess.newBuilder().fileSystem(modules).build())
-            .allowHostAccess(HostAccess.ALL)
+            .allowHostAccess(hostAccess)
             .allowHostClassLookup(name -> true)
             .option("js.esm-eval-returns-exports", "true")
             .build();
         this.promiseFactory = context.eval("js", "(register) => new Promise((resolve, reject) => { register(resolve, reject); })");
-        this.errorFactory = context.eval("js", "(message) => new Error(message)");
+        this.asyncIterator = context.eval("js", "(value) => value != null && typeof value[Symbol.asyncIterator] === 'function' ? value[Symbol.asyncIterator]() : null");
+        Value installed = context.eval("js", JAVA_INTEROP).execute(
+            ProxyArray.fromArray(new Object(), (Runnable) () -> { }),
+            (ProxyExecutable) arguments -> isAwaitable(arguments[0]),
+            (ProxyExecutable) arguments -> awaitableToPromise(arguments[0]),
+            (ProxyExecutable) arguments -> isPublisher(arguments[0]),
+            (ProxyExecutable) arguments -> JsPublisherIterator.subscribe(this, publisherOf(arguments[0])));
+        if (installed.asInt() == 0) {
+            context.close();
+            throw new IllegalStateException("GraalJS gives a Java object no prototype of its own: the option js.foreign-object-prototype must not be disabled");
+        }
+        CURRENT.set(this);
         Value global = context.getBindings("js");
         global.putMember("setTimeout", (ProxyExecutable) arguments -> startTimer(arguments, false));
         global.putMember("setInterval", (ProxyExecutable) arguments -> startTimer(arguments, true));
@@ -83,6 +182,39 @@ public final class JsEventLoop implements AutoCloseable {
         global.putMember("clearInterval", (ProxyExecutable) this::clearTimer);
         global.putMember("setImmediate", (ProxyExecutable) this::setImmediate);
         context.eval("js", "globalThis.queueMicrotask = (callback) => { Promise.resolve().then(callback); };");
+    }
+
+    /**
+     * Builds the host access of the event loops of an engine.
+     *
+     * @param mappings How a JavaScript object handed to a Java method becomes the Java type the method declares
+     * @return The host access, to create every event loop of the engine with
+     */
+    public static HostAccess hostAccess(Collection<? extends TargetTypeMapping<?>> mappings) {
+        HostAccess.Builder builder = HostAccess.newBuilder(HostAccess.ALL);
+        for (Class<?> type : Publishers.getKnownReactiveTypes()) {
+            if (OPAQUE_TYPES.contains(type.getName())) {
+                builder.denyAccess(type);
+            }
+        }
+        for (TargetTypeMapping<?> mapping : mappings) {
+            register(builder, mapping);
+        }
+        return builder.build();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> void register(HostAccess.Builder builder, TargetTypeMapping<T> mapping) {
+        builder.targetTypeMapping(Value.class, mapping.targetType(), JsEventLoop::isObject, mapping::convert);
+        for (Class<?> assignable : mapping.assignableTargetTypes()) {
+            builder.targetTypeMapping(Value.class, (Class<Object>) assignable, JsEventLoop::isObject, mapping::convert);
+        }
+    }
+
+    // An object of JavaScript itself: not a Java object passing through, a function or an array. The TypeScript
+    // compiler checked that it has the shape of the type it is handed to.
+    private static boolean isObject(Value value) {
+        return value.hasMembers() && !value.isHostObject() && !value.isProxyObject() && !value.canExecute() && !value.hasArrayElements();
     }
 
     /**
@@ -94,8 +226,32 @@ public final class JsEventLoop implements AutoCloseable {
      * @return The event loop
      */
     public static JsEventLoop create(Engine engine, ScheduledExecutorService executor, JsModuleFileSystem modules) {
+        return create(engine, executor, modules, DEFAULT_HOST_ACCESS);
+    }
+
+    /**
+     * Creates a context on the thread of an executor.
+     *
+     * @param engine The engine, shared by the event loops of an application so that they share compiled code
+     * @param executor A scheduler that runs every task on one thread
+     * @param modules The modules the context can import
+     * @param hostAccess What JavaScript may reach of Java and how its values convert, from {@link #hostAccess}. The
+     *     contexts of an engine have to be given the same instance: the engine refuses a context configured differently.
+     * @return The event loop
+     */
+    public static JsEventLoop create(Engine engine, ScheduledExecutorService executor, JsModuleFileSystem modules, HostAccess hostAccess) {
+        return await(start(engine, executor, modules, hostAccess, 0, VIRTUAL_THREADS));
+    }
+
+    // Starts the creation of a context on the thread of an executor, so that the loops of a group are created together
+    static CompletableFuture<JsEventLoop> start(Engine engine, ScheduledExecutorService executor, JsModuleFileSystem modules, HostAccess hostAccess, int index, @Nullable Executor blockingExecutor) {
+        Executor blocking = blockingExecutor != null ? blockingExecutor : VIRTUAL_THREADS;
+        return CompletableFuture.supplyAsync(() -> new JsEventLoop(engine, executor, modules, hostAccess, index, blocking), executor);
+    }
+
+    static JsEventLoop await(CompletableFuture<JsEventLoop> created) {
         try {
-            return CompletableFuture.supplyAsync(() -> new JsEventLoop(engine, executor, modules), executor).get();
+            return created.get();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted while creating a JavaScript context", e);
@@ -106,10 +262,24 @@ public final class JsEventLoop implements AutoCloseable {
     }
 
     /**
+     * @return The event loop the calling thread runs, or {@code null} when the thread is not an event loop
+     */
+    public static @Nullable JsEventLoop current() {
+        return CURRENT.get();
+    }
+
+    /**
      * @return Whether the calling thread is the one that runs this loop's context
      */
     public boolean inEventLoop() {
         return Thread.currentThread() == thread;
+    }
+
+    /**
+     * @return The position of this loop in its group, or zero for a loop created on its own
+     */
+    public int index() {
+        return index;
     }
 
     /**
@@ -165,12 +335,83 @@ public final class JsEventLoop implements AutoCloseable {
                 if (failure == null) {
                     resolve.executeVoid(value);
                 } else {
-                    Throwable cause = failure instanceof CompletionException && failure.getCause() != null ? failure.getCause() : failure;
-                    reject.executeVoid(errorFactory.execute(String.valueOf(cause.getMessage())));
+                    // The Java exception itself, as a call that fails without a stage in between throws it
+                    reject.executeVoid(unwrap(failure));
                 }
             }));
             return null;
         });
+    }
+
+    /**
+     * Exposes the first item of a publisher to JavaScript, where it can be awaited. One item is requested and the
+     * subscription is cancelled when it arrives. A publisher that completes without an item gives {@code null}.
+     *
+     * @param publisher The publisher. It may signal on any thread.
+     * @return A promise that settles on the loop's thread
+     */
+    public Value toPromise(Publisher<?> publisher) {
+        requireEventLoop();
+        return promiseFactory.execute((ProxyExecutable) arguments -> {
+            publisher.subscribe(new JsFirstItemSubscriber(this, arguments[0], arguments[1]));
+            return null;
+        });
+    }
+
+    /**
+     * Calls Java off the loop and exposes what it returns to JavaScript, where it can be awaited.
+     *
+     * @param call The call. It runs on a thread that may block, a virtual thread unless the group was given another
+     *     executor, and so it must not touch a JavaScript object.
+     * @return A promise that settles on the loop's thread
+     */
+    public Value blocking(Callable<?> call) {
+        requireEventLoop();
+        return promiseFactory.execute((ProxyExecutable) arguments -> {
+            Value resolve = arguments[0];
+            Value reject = arguments[1];
+            blockingExecutor.execute(() -> {
+                Object result;
+                try {
+                    result = call.call();
+                } catch (Throwable e) {
+                    Throwable failure = unwrap(e);
+                    execute(() -> reject.executeVoid(failure));
+                    return;
+                }
+                execute(() -> resolve.executeVoid(result));
+            });
+            return null;
+        });
+    }
+
+    /**
+     * Gives JavaScript a view of a Java object whose blocking methods return promises and run off the loop.
+     *
+     * @param methods The Java object and its blocking methods
+     * @return The view, for this loop
+     */
+    public Object blockingView(JsBlockingMethods methods) {
+        return new JsBlockingView(this, methods);
+    }
+
+    /**
+     * Exposes what a JavaScript call returned as a publisher. To be called on the loop's thread.
+     *
+     * @param result An async iterable, such as what an async generator returns, whose items are published as they are
+     *     requested; a promise or a plain value, published as the only item, or as none when it is {@code null}; or a
+     *     Java publisher handed back untouched
+     * @param converter Converts each item to Java, on the loop's thread
+     * @param <T> The Java type of an item
+     * @return The publisher. It signals on the loop's thread.
+     */
+    public <T> Publisher<T> toPublisher(Value result, PolyglotValueConverter<T> converter) {
+        requireEventLoop();
+        if (result.isHostObject() && isPublisher(result)) {
+            return Publishers.convertToPublisher(ConversionService.SHARED, result.asHostObject());
+        }
+        Value iterator = asyncIterator.execute(result);
+        return subscriber -> execute(() -> new JsSubscription<>(this, result, iterator.isNull() ? null : iterator, converter, subscriber).start());
     }
 
     /**
@@ -182,7 +423,7 @@ public final class JsEventLoop implements AutoCloseable {
      * @param <T> The Java type
      * @return The converted value, completed on the loop's thread
      */
-    public <T> CompletableFuture<T> toCompletableFuture(Value result, Function<Value, T> converter) {
+    public <T> CompletableFuture<T> toCompletableFuture(Value result, PolyglotValueConverter<T> converter) {
         requireEventLoop();
         CompletableFuture<T> future = new CompletableFuture<>();
         if (result.isHostObject() && result.asHostObject() instanceof CompletionStage<?> stage) {
@@ -191,17 +432,20 @@ public final class JsEventLoop implements AutoCloseable {
                 if (failure == null) {
                     complete(future, context.asValue(value), converter);
                 } else {
-                    future.completeExceptionally(failure);
+                    future.completeExceptionally(unwrap(failure));
                 }
             }));
         } else if (result.canInvokeMember("then")) {
             result.invokeMember("then",
                 (ProxyExecutable) arguments -> {
-                    complete(future, arguments.length > 0 ? arguments[0] : context.asValue(null), converter);
+                    Value value = arguments.length > 0 ? arguments[0] : context.asValue(null);
+                    // not inside this promise job: what waits for the future may call JavaScript again
+                    execute(() -> complete(future, value, converter));
                     return null;
                 },
                 (ProxyExecutable) arguments -> {
-                    future.completeExceptionally(new JsRejectionException(arguments.length > 0 ? arguments[0].toString() : "undefined"));
+                    Throwable failure = rejection(arguments.length > 0 ? arguments[0] : null);
+                    execute(() -> future.completeExceptionally(failure));
                     return null;
                 });
         } else {
@@ -226,6 +470,7 @@ public final class JsEventLoop implements AutoCloseable {
         Runnable close = () -> {
             timers.values().forEach(timer -> timer.cancel(false));
             timers.clear();
+            CURRENT.remove();
             context.close();
         };
         if (inEventLoop()) {
@@ -235,9 +480,49 @@ public final class JsEventLoop implements AutoCloseable {
         }
     }
 
-    private static <T> void complete(CompletableFuture<T> future, Value value, Function<Value, T> converter) {
+    // What a rejected promise failed with: the Java exception JavaScript let through or threw on, as it is
+    static Throwable rejection(@Nullable Value reason) {
+        if (reason == null) {
+            return new JsRejectionException("undefined");
+        }
+        if (reason.isHostObject() && reason.asHostObject() instanceof Throwable failure) {
+            return failure;
+        }
+        return new JsRejectionException(reason.toString());
+    }
+
+    static Throwable unwrap(Throwable failure) {
+        Throwable current = failure;
+        while ((current instanceof CompletionException || current instanceof ExecutionException || current instanceof java.lang.reflect.InvocationTargetException) && current.getCause() != null) {
+            current = current.getCause();
+        }
+        return current;
+    }
+
+    static boolean isPublisher(Value value) {
+        return value.isHostObject() && value.asHostObject() != null && PUBLISHER.get(value.asHostObject().getClass());
+    }
+
+    private static boolean isAwaitable(Value value) {
+        if (!value.isHostObject()) {
+            return false;
+        }
+        Object host = value.asHostObject();
+        return host instanceof CompletionStage<?> || (host != null && SINGLE_PUBLISHER.get(host.getClass()));
+    }
+
+    private static Publisher<Object> publisherOf(Value value) {
+        return Publishers.convertToPublisher(ConversionService.SHARED, value.asHostObject());
+    }
+
+    private Value awaitableToPromise(Value value) {
+        Object host = value.asHostObject();
+        return host instanceof CompletionStage<?> stage ? toPromise(stage) : toPromise(publisherOf(value));
+    }
+
+    private static <T> void complete(CompletableFuture<T> future, Value value, PolyglotValueConverter<T> converter) {
         try {
-            future.complete(converter.apply(value));
+            future.complete(converter.convert(value));
         } catch (RuntimeException e) {
             future.completeExceptionally(e);
         }
@@ -278,7 +563,7 @@ public final class JsEventLoop implements AutoCloseable {
         return null;
     }
 
-    private void guarded(Runnable task) {
+    void guarded(Runnable task) {
         try {
             task.run();
         } catch (RuntimeException e) {

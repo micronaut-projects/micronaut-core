@@ -1,0 +1,158 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.context.typescript;
+
+import io.micronaut.core.annotation.Experimental;
+import org.graalvm.polyglot.Value;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Callable;
+
+/**
+ * A Java object and the methods of it that block. Given to a TypeScript class in place of the object, it shows those
+ * methods as returning promises, and runs them off the event loop.
+ *
+ * <p>The build knows which methods are annotated {@link io.micronaut.core.annotation.Blocking}, so the type it
+ * generates for a TypeScript class carries the calls. Nothing is looked up by reflection when the application runs.</p>
+ *
+ * @param target The Java object
+ * @param methods The blocking methods by name
+ */
+@Experimental
+public record JsBlockingMethods(Object target, Map<String, Method> methods) {
+
+    /**
+     * @param target The Java object
+     * @param methods The blocking methods by name
+     */
+    public JsBlockingMethods {
+        methods = Map.copyOf(methods);
+    }
+
+    /**
+     * Starts the description of the blocking methods of a Java object, for the type the build generates.
+     *
+     * @param target The Java object
+     * @param calls The generated type, which calls each method by its number
+     * @return A builder to add the methods to
+     */
+    public static Builder of(Object target, JsBlockingCalls calls) {
+        return new Builder(target, calls);
+    }
+
+    /**
+     * Converts an argument of a blocking method on the loop's thread, and refuses one that would still be a
+     * JavaScript object afterwards: the method runs on another thread, which may not read it while the loop runs.
+     *
+     * @param argument The argument JavaScript gave
+     * @param type The type the Java method declares
+     * @param <T> The type
+     * @return The Java value
+     */
+    public static <T> T argument(Value argument, Class<T> type) {
+        T converted = argument.as(type);
+        if (converted == null || converted instanceof String || converted instanceof Number || converted instanceof Boolean || converted instanceof Character) {
+            return converted;
+        }
+        Value guest = Value.asValue(converted);
+        if (guest.isHostObject() || guest.isString() || guest.isNumber() || guest.isBoolean()) {
+            return converted;
+        }
+        throw new IllegalArgumentException("A blocking method is given Java objects and values copied out of JavaScript, not a JavaScript object or function: ["
+            + argument + "] cannot be passed as [" + type.getName() + "]");
+    }
+
+    /**
+     * Collects the blocking methods of a Java object. Overloads of a name are tried in the order they were added: the
+     * first that takes as many arguments as were given, and whose types the arguments convert to, is called.
+     */
+    public static final class Builder {
+        private final Object target;
+        private final JsBlockingCalls calls;
+        private final Map<String, List<Overload>> overloads = new LinkedHashMap<>();
+
+        private Builder(Object target, JsBlockingCalls calls) {
+            this.target = target;
+            this.calls = calls;
+        }
+
+        /**
+         * @param name The name of the method
+         * @param number The number {@link JsBlockingCalls#blockingCall} knows the method by
+         * @param parameterTypes The types the method declares for its parameters
+         * @return This builder
+         */
+        public Builder method(String name, int number, Class<?>... parameterTypes) {
+            overloads.computeIfAbsent(name, ignored -> new ArrayList<>()).add(new Overload(number, List.of(parameterTypes)));
+            return this;
+        }
+
+        /**
+         * @return The Java object with its blocking methods
+         */
+        public JsBlockingMethods build() {
+            Map<String, Method> methods = new LinkedHashMap<>();
+            overloads.forEach((name, candidates) -> methods.put(name, arguments -> prepare(name, List.copyOf(candidates), arguments)));
+            return new JsBlockingMethods(target, methods);
+        }
+
+        private Callable<?> prepare(String name, List<Overload> candidates, Value[] arguments) {
+            RuntimeException refused = null;
+            for (Overload candidate : candidates) {
+                if (candidate.parameterTypes.size() != arguments.length) {
+                    continue;
+                }
+                try {
+                    Object[] converted = new Object[arguments.length];
+                    for (int i = 0; i < converted.length; i++) {
+                        converted[i] = argument(arguments[i], candidate.parameterTypes.get(i));
+                    }
+                    int number = candidate.number;
+                    // a list that may hold null
+                    List<Object> given = Collections.unmodifiableList(Arrays.asList(converted));
+                    return () -> calls.blockingCall(number, given);
+                } catch (ClassCastException | IllegalArgumentException | NullPointerException e) {
+                    refused = refused == null ? e : refused;
+                }
+            }
+            throw new IllegalArgumentException("No blocking method [" + name + "] of [" + target.getClass().getName() + "] takes the "
+                + arguments.length + " argument(s) given" + (refused == null ? "" : ": " + refused.getMessage()), refused);
+        }
+
+        private record Overload(int number, List<Class<?>> parameterTypes) {
+        }
+    }
+
+    /**
+     * One blocking method.
+     */
+    @FunctionalInterface
+    public interface Method {
+
+        /**
+         * Reads the arguments on the loop's thread.
+         *
+         * @param arguments The arguments JavaScript gave
+         * @return The call of the Java method, which runs on a thread that may block
+         */
+        Callable<?> prepare(Value[] arguments);
+    }
+}

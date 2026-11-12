@@ -1,0 +1,139 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.context.typescript;
+
+import io.micronaut.core.annotation.Experimental;
+import org.graalvm.polyglot.Engine;
+import org.graalvm.polyglot.HostAccess;
+import org.jspecify.annotations.Nullable;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
+
+/**
+ * The event loops of an application: one JavaScript context for each executor it is given, all of one engine so that
+ * they share compiled code. The executors are meant to be the event loops that serve requests, so that a request is
+ * answered by the JavaScript of the loop it arrived on, without changing threads. How many there are is decided by
+ * whoever supplies them.
+ */
+@Experimental
+public final class JsEventLoopGroup implements AutoCloseable {
+
+    private final List<JsEventLoop> loops;
+    private final AtomicInteger next = new AtomicInteger();
+
+    private JsEventLoopGroup(List<JsEventLoop> loops) {
+        this.loops = List.copyOf(loops);
+    }
+
+    /**
+     * Creates a context on the thread of each executor. The contexts are created at the same time.
+     *
+     * @param engine The engine the contexts share
+     * @param executors Schedulers that each run every task on one thread, as the event loops of a Netty group do
+     * @param modules The modules the contexts can import
+     * @param hostAccess What JavaScript may reach of Java and how its values convert, from {@link JsEventLoop#hostAccess}
+     * @param blockingExecutor Runs the blocking calls of Java, or {@code null} to give each a virtual thread
+     * @return The group
+     */
+    public static JsEventLoopGroup create(Engine engine,
+                                          Iterable<? extends ScheduledExecutorService> executors,
+                                          JsModuleFileSystem modules,
+                                          HostAccess hostAccess,
+                                          @Nullable Executor blockingExecutor) {
+        List<CompletableFuture<JsEventLoop>> starting = new ArrayList<>();
+        for (ScheduledExecutorService executor : executors) {
+            starting.add(JsEventLoop.start(engine, executor, modules, hostAccess, starting.size(), blockingExecutor));
+        }
+        if (starting.isEmpty()) {
+            throw new IllegalArgumentException("A group needs at least one event loop");
+        }
+        List<JsEventLoop> loops = new ArrayList<>(starting.size());
+        RuntimeException failure = null;
+        for (CompletableFuture<JsEventLoop> created : starting) {
+            try {
+                loops.add(JsEventLoop.await(created));
+            } catch (RuntimeException e) {
+                failure = failure == null ? e : failure;
+            }
+        }
+        if (failure != null) {
+            loops.forEach(JsEventLoop::close);
+            throw failure;
+        }
+        return new JsEventLoopGroup(loops);
+    }
+
+    /**
+     * @return The loops, in the order of the executors
+     */
+    public List<JsEventLoop> loops() {
+        return loops;
+    }
+
+    /**
+     * @return How many loops there are
+     */
+    public int size() {
+        return loops.size();
+    }
+
+    /**
+     * @return The loop of this group the calling thread runs, or {@code null} when the thread is none of them
+     */
+    public @Nullable JsEventLoop current() {
+        JsEventLoop loop = JsEventLoop.current();
+        return loop != null && loop.index() < loops.size() && loops.get(loop.index()) == loop ? loop : null;
+    }
+
+    /**
+     * @return The loop that takes the next call made from a thread that is no event loop. The loops take turns.
+     */
+    public JsEventLoop next() {
+        return loops.get(Math.floorMod(next.getAndIncrement(), loops.size()));
+    }
+
+    /**
+     * Runs a task on every loop, each on its own thread.
+     *
+     * @param task The task, given the loop it runs on
+     * @return A stage that completes when the task has run on every loop, with the first failure if one failed
+     */
+    public CompletableFuture<Void> onEveryLoop(Consumer<JsEventLoop> task) {
+        CompletableFuture<?>[] ran = new CompletableFuture<?>[loops.size()];
+        for (int i = 0; i < ran.length; i++) {
+            JsEventLoop loop = loops.get(i);
+            ran[i] = loop.submit(() -> {
+                task.accept(loop);
+                return null;
+            });
+        }
+        return CompletableFuture.allOf(ran);
+    }
+
+    /**
+     * Closes the contexts. The executors are left to their owner.
+     */
+    @Override
+    public void close() {
+        loops.forEach(JsEventLoop::close);
+    }
+}

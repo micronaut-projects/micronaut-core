@@ -191,15 +191,16 @@ class JavaApiRuntimeProbeTest {
     }
 
     @Test
-    void aJavaFutureIsNotAwaitable() throws Exception {
-        // The helper module says so, and the facade exists because of it: await hands the Java future back as it is
+    void aJavaFutureIsAwaitable() throws Exception {
+        // GraalJS alone hands the Java future back as it is. The event loop gives the prototype of Java objects a `then`
+        // that only a stage answers, so the await takes the value
         CompletableFuture<String> future = CompletableFuture.completedFuture("done");
         String outcome = loop.submit(() -> {
-            Value probe = loop.context().eval("js", "(async (future) => { const awaited = await future; return (awaited === future) + ' ' + typeof awaited.then; })");
+            Value probe = loop.context().eval("js", "(async (future) => { const awaited = await future; return awaited + ' ' + typeof future.then + ' ' + typeof ({}).then + ' ' + typeof Java.type('java.util.Optional').empty().then; })");
             return loop.toCompletableFuture(probe.execute(future), Value::asString);
         }).thenCompose(result -> result).get(5, TimeUnit.SECONDS);
-        System.out.println("await on a Java CompletableFuture: same object and typeof then = " + outcome);
-        assertEquals("true undefined", outcome);
+        System.out.println("await on a Java CompletableFuture, and typeof then of the future, a JavaScript object and another Java object = " + outcome);
+        assertEquals("done function undefined undefined", outcome);
         // and an Optional of nothing is not null either
         assertEquals("false", js("String(Java.type('java.util.Optional').empty() === null)"));
         assertEquals(Optional.empty(), Optional.empty());

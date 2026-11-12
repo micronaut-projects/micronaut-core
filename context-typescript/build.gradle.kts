@@ -12,6 +12,10 @@ val graalVersion = libs.versions.managed.graal.get()
 
 dependencies {
     api(projects.micronautCore)
+    // the run-time types every guest language shares
+    api(projects.micronautContextPolyglot)
+    // a Java publisher is awaited and iterated from JavaScript, and an async generator is a publisher to Java
+    api(projects.micronautCoreReactive)
     api("org.graalvm.polyglot:polyglot:$graalVersion")
     // GraalJS: the language, and the Truffle runtime it runs on
     runtimeOnly("org.graalvm.polyglot:js:$graalVersion") {
@@ -25,6 +29,8 @@ dependencies {
     testRuntimeOnly(libs.junit.platform.launcher)
     // an EventLoop is the ScheduledExecutorService a JavaScript event loop runs on
     testImplementation(libs.managed.netty.handler)
+    // a Mono is awaited and a Flux iterated
+    testImplementation(libs.managed.reactor)
     // the HTTP comparison serves the same route from Java and from TypeScript
     testImplementation(projects.micronautHttpServerNetty)
     testImplementation(projects.micronautJacksonDatabind)

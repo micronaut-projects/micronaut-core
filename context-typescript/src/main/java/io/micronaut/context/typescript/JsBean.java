@@ -1,0 +1,313 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.context.typescript;
+
+import io.micronaut.context.polyglot.PolyglotValueConverter;
+import io.micronaut.core.annotation.Experimental;
+import org.graalvm.polyglot.Value;
+import org.jspecify.annotations.Nullable;
+import org.reactivestreams.Publisher;
+
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.function.Function;
+
+/**
+ * What the Java type generated for a TypeScript class calls: one Java object for the bean, and behind it one
+ * JavaScript object for each event loop.
+ *
+ * <ul>
+ * <li>The JavaScript object of a loop is created the first time the bean is called there, from the Java objects the
+ * bean was injected with, or ahead of that by {@link #warmUp()}.</li>
+ * <li>A call made on an event loop runs at once, on the object of that loop. A call made on any other thread is
+ * carried to a loop, the loops taking turns, and a call that returns a value makes that thread wait for it. An event
+ * loop never waits for another.</li>
+ * <li>A JavaScript object does not leave its loop. An argument that belongs to another loop is refused, whether or
+ * not that loop happens to be idle, and a result is converted to Java on the loop before it is handed on.</li>
+ * </ul>
+ */
+@Experimental
+public final class JsBean {
+
+    @SuppressWarnings("NullAway")
+    private static final PolyglotValueConverter<Object> NOTHING = value -> null;
+
+    private final JsEventLoopGroup group;
+    private final String module;
+    private final String exportName;
+    private final Object[] dependencies;
+    // one slot for each loop, written and read by that loop's thread alone
+    private final @Nullable Value[] instances;
+
+    /**
+     * @param group The event loops
+     * @param module The absolute path of the module that exports the class
+     * @param exportName The name the class is exported with
+     * @param dependencies The Java objects the constructor of the class is given, on every loop. A
+     *     {@link JsBlockingMethods} is given as a view of its object whose blocking methods return promises.
+     */
+    public JsBean(JsEventLoopGroup group, String module, String exportName, Object... dependencies) {
+        this.group = group;
+        this.module = module;
+        this.exportName = exportName;
+        this.dependencies = dependencies.clone();
+        this.instances = new Value[group.size()];
+    }
+
+    /**
+     * Calls a method and waits for what it returns.
+     *
+     * @param method The name of the method
+     * @param converter Converts what the method returned to Java, on the loop's thread
+     * @param arguments The arguments
+     * @param <T> The Java type of the result
+     * @return The converted result
+     */
+    public <T> T call(String method, PolyglotValueConverter<T> converter, Object... arguments) {
+        JsEventLoop loop = group.current();
+        if (loop != null) {
+            return converter.convert(invoke(loop, method, arguments));
+        }
+        JsEventLoop assigned = group.next();
+        try {
+            return assigned.submit(() -> converter.convert(invoke(assigned, method, arguments))).join();
+        } catch (CompletionException e) {
+            throw rethrow(e);
+        }
+    }
+
+    /**
+     * Calls a method and waits for what it returns, converted to the type the Java method declares. A Java object
+     * that passed through JavaScript is returned as it is, and a JavaScript value is converted as GraalJS converts it
+     * for a Java method that takes the type. An object of JavaScript converts to a view that reads it, which is only
+     * good on the loop: it is refused when the caller is another thread.
+     *
+     * @param method The name of the method
+     * @param type The Java type of the result
+     * @param arguments The arguments
+     * @param <T> The Java type of the result
+     * @return The converted result
+     */
+    public <T> @Nullable T call(String method, Class<T> type, Object[] arguments) {
+        JsEventLoop loop = group.current();
+        if (loop != null) {
+            return convert(invoke(loop, method, arguments), type);
+        }
+        return call(method, leavingConverter(type, method), arguments);
+    }
+
+    /**
+     * Calls a method that returns nothing, and waits for it to return.
+     *
+     * @param method The name of the method
+     * @param arguments The arguments
+     */
+    public void callVoid(String method, Object[] arguments) {
+        call(method, NOTHING, arguments);
+    }
+
+    /**
+     * Calls a method whose result arrives later, converted as {@link #call(String, Class, Object[])} converts.
+     *
+     * @param method The name of the method
+     * @param type The Java type of the result
+     * @param arguments The arguments
+     * @param <T> The Java type of the result
+     * @return The converted result, completed on the loop's thread
+     */
+    public <T> CompletableFuture<@Nullable T> callAsync(String method, Class<T> type, Object[] arguments) {
+        return callAsync(method, converter(type), arguments);
+    }
+
+    /**
+     * Calls a method each time the publisher is subscribed to, with items converted as
+     * {@link #call(String, Class, Object[])} converts.
+     *
+     * @param method The name of the method
+     * @param type The Java type of an item
+     * @param arguments The arguments
+     * @param <T> The Java type of an item
+     * @return The publisher. It signals on the loop's thread.
+     */
+    public <T> Publisher<T> callPublisher(String method, Class<T> type, Object[] arguments) {
+        return callPublisher(method, converter(type), arguments);
+    }
+
+    /**
+     * Calls a method whose result arrives later: one that returns a promise, or is declared {@code async}.
+     *
+     * @param method The name of the method
+     * @param converter Converts what the promise settled with to Java, on the loop's thread
+     * @param arguments The arguments
+     * @param <T> The Java type of the result
+     * @return The converted result, completed on the loop's thread. The caller never waits, whichever thread it is.
+     */
+    public <T> CompletableFuture<T> callAsync(String method, PolyglotValueConverter<T> converter, Object... arguments) {
+        JsEventLoop loop = group.current();
+        if (loop != null) {
+            try {
+                return loop.toCompletableFuture(invoke(loop, method, arguments), converter);
+            } catch (RuntimeException e) {
+                return CompletableFuture.failedFuture(e);
+            }
+        }
+        JsEventLoop assigned = group.next();
+        return assigned.submit(() -> assigned.toCompletableFuture(invoke(assigned, method, arguments), converter)).thenCompose(Function.identity());
+    }
+
+    /**
+     * Calls a method each time the publisher is subscribed to, on the loop of the subscribing thread or, from a
+     * thread that is no event loop, on the next loop in turn. Nothing runs until then.
+     *
+     * @param method The name of the method. An async generator is published item by item as items are requested; a
+     *     promise or a plain value is the only item.
+     * @param converter Converts an item to Java, on the loop's thread
+     * @param arguments The arguments
+     * @param <T> The Java type of an item
+     * @return The publisher. It signals on the loop's thread.
+     */
+    public <T> Publisher<T> callPublisher(String method, PolyglotValueConverter<T> converter, Object... arguments) {
+        return subscriber -> {
+            JsEventLoop current = group.current();
+            JsEventLoop loop = current != null ? current : group.next();
+            loop.execute(() -> {
+                Publisher<T> publisher;
+                try {
+                    publisher = loop.toPublisher(invoke(loop, method, arguments), converter);
+                } catch (RuntimeException e) {
+                    publisher = failed -> {
+                        failed.onSubscribe(JsBean.NoSubscription.INSTANCE);
+                        failed.onError(e);
+                    };
+                }
+                publisher.subscribe(subscriber);
+            });
+        };
+    }
+
+    /**
+     * Creates the JavaScript object of every loop now, so that no request pays for it.
+     *
+     * @return A stage that completes when every loop has its object
+     */
+    public CompletableFuture<Void> warmUp() {
+        return group.onEveryLoop(this::instance);
+    }
+
+    /**
+     * @param loop A loop of the group. To be called on its thread.
+     * @return The JavaScript object of the bean on that loop
+     */
+    public Value instance(JsEventLoop loop) {
+        Value instance = instances[loop.index()];
+        if (instance == null) {
+            Object[] arguments = new Object[dependencies.length];
+            for (int i = 0; i < arguments.length; i++) {
+                Object dependency = dependencies[i];
+                arguments[i] = dependency instanceof JsBlockingMethods blocking ? loop.blockingView(blocking) : onLoop(loop, dependency);
+            }
+            instance = loop.importModule(module).getMember(exportName).newInstance(arguments);
+            instances[loop.index()] = instance;
+        }
+        return instance;
+    }
+
+    private Value invoke(JsEventLoop loop, String method, Object[] arguments) {
+        Object[] given = arguments;
+        boolean copied = false;
+        for (int i = 0; i < arguments.length; i++) {
+            Object argument = arguments[i];
+            if (argument instanceof Value value && !loop.context().equals(value.getContext()) && !value.isHostObject() && !isScalar(value)) {
+                throw new IllegalArgumentException("A JavaScript object does not leave its event loop: an argument of [" + exportName + "." + method
+                    + "] belongs to another loop. Pass a Java object, or copy the data");
+            }
+            if (argument instanceof JsBeanHolder) {
+                if (!copied) {
+                    given = arguments.clone();
+                    copied = true;
+                }
+                given[i] = onLoop(loop, argument);
+            }
+        }
+        return instance(loop).invokeMember(method, given);
+    }
+
+    // The Java object of a TypeScript class is given to JavaScript as the object of the same loop behind it
+    private static @Nullable Object onLoop(JsEventLoop loop, @Nullable Object value) {
+        return value instanceof JsBeanHolder holder ? holder.micronautJsBean().instance(loop) : value;
+    }
+
+    // A converter may give null, which the neutral interface does not say
+    @SuppressWarnings("NullAway")
+    private static <T> PolyglotValueConverter<T> converter(Class<T> type) {
+        return value -> convert(value, type);
+    }
+
+    @SuppressWarnings("NullAway")
+    private <T> PolyglotValueConverter<T> leavingConverter(Class<T> type, String method) {
+        return value -> leaving(convert(value, type), method);
+    }
+
+    private static <T> @Nullable T convert(Value value, Class<T> type) {
+        if (value.isNull()) {
+            return null;
+        }
+        if (value.isHostObject() && type.isInstance(value.asHostObject())) {
+            return type.cast(value.asHostObject());
+        }
+        return value.as(type);
+    }
+
+    // What a caller on another thread may be handed: Java's own values, never a view of a JavaScript object
+    private <T> @Nullable T leaving(@Nullable T result, String method) {
+        if (result == null || result instanceof String || result instanceof Number || result instanceof Boolean || result instanceof Character) {
+            return result;
+        }
+        Value guest = Value.asValue(result);
+        if (guest.isHostObject() || isScalar(guest)) {
+            return result;
+        }
+        throw new IllegalStateException("A JavaScript object does not leave its event loop: [" + exportName + "." + method
+            + "] returned one to a thread that is no event loop. Return a Java object or a value, or call it from an event loop");
+    }
+
+    private static boolean isScalar(Value value) {
+        return value.isNull() || value.isString() || value.isNumber() || value.isBoolean();
+    }
+
+    private static RuntimeException rethrow(CompletionException e) {
+        Throwable cause = JsEventLoop.unwrap(e);
+        if (cause instanceof RuntimeException runtime) {
+            return runtime;
+        }
+        if (cause instanceof Error error) {
+            throw error;
+        }
+        return e;
+    }
+
+    private enum NoSubscription implements org.reactivestreams.Subscription {
+        INSTANCE;
+
+        @Override
+        public void request(long n) {
+        }
+
+        @Override
+        public void cancel() {
+        }
+    }
+}

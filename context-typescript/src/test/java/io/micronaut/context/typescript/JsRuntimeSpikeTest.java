@@ -21,6 +21,8 @@ import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.nio.NioIoHandler;
 import io.netty.util.concurrent.EventExecutor;
 import org.graalvm.polyglot.Engine;
+import org.graalvm.polyglot.HostAccess;
+import io.micronaut.context.polyglot.TargetTypeMapping;
 import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.proxy.ProxyExecutable;
 import org.graalvm.polyglot.proxy.ProxyObject;
@@ -110,7 +112,7 @@ class JsRuntimeSpikeTest {
 
         // A Java failure rejects the promise, and the rejection comes back as a failure
         ExecutionException failure = assertThrows(ExecutionException.class, () -> onLoop(loop, () -> service.title(13)));
-        assertInstanceOf(JsRejectionException.class, failure.getCause());
+        assertInstanceOf(IllegalStateException.class, failure.getCause());
         assertTrue(failure.getCause().getMessage().contains("book 13 is cursed"), failure.getCause().getMessage());
 
         // A timer and a Java type imported from a java: module
@@ -121,6 +123,51 @@ class JsRuntimeSpikeTest {
         // Every completion happened on the loop's thread, although the repository answered elsewhere
         assertEquals(List.of(loopThread, loopThread), completionThreads);
         loop.close();
+    }
+
+    @Test
+    void convertsAJavaScriptObjectToTheJavaTypeAMethodDeclares() throws Exception {
+        JsModuleFileSystem modules = new JsModuleFileSystem().module("/app/shelf.js", """
+            export const describe = (shelf) => shelf.describe({ title: "Dune", pages: 612 });
+            """);
+        Shelf shelf = new Shelf();
+
+        // a mapping tells the host access how an object of JavaScript becomes the Java type
+        TargetTypeMapping<Book> mapping = new TargetTypeMapping<>() {
+            @Override
+            public Class<Book> targetType() {
+                return Book.class;
+            }
+
+            @Override
+            public Book convert(Value value) {
+                return new Book(value.getMember("title").asString(), value.getMember("pages").asInt());
+            }
+        };
+        // the contexts of an engine share one host access, so the loops with the mapping get an engine of their own
+        try (Engine mappedEngine = Engine.newBuilder("js").option("engine.WarnInterpreterOnly", "false").build()) {
+            HostAccess hostAccess = JsEventLoop.hostAccess(List.of(mapping));
+            JsEventLoop mapped = JsEventLoop.create(mappedEngine, group.next(), modules, hostAccess);
+            JsEventLoop second = JsEventLoop.create(mappedEngine, group.next(), modules, hostAccess);
+            for (JsEventLoop loop : List.of(mapped, second)) {
+                assertEquals("Dune (612)", loop.submit(() -> loop.importModule("/app/shelf.js").getMember("describe").execute(shelf).asString()).get(10, TimeUnit.SECONDS));
+                loop.close();
+            }
+        }
+
+        // without it the object does not convert
+        JsEventLoop plain = JsEventLoop.create(engine, group.next(), modules);
+        ExecutionException failure = assertThrows(ExecutionException.class,
+            () -> plain.submit(() -> plain.importModule("/app/shelf.js").getMember("describe").execute(shelf).asString()).get(10, TimeUnit.SECONDS));
+        assertTrue(String.valueOf(failure.getCause().getMessage()).contains("describe"), failure.getCause().getMessage());
+        plain.close();
+    }
+
+    /** A Java object a JavaScript function is handed. */
+    public static final class Shelf {
+        public String describe(Book book) {
+            return book.title() + " (" + book.pages() + ")";
+        }
     }
 
     @Test
