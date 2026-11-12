@@ -23,7 +23,7 @@ Nothing should block an event loop, so work that waits returns a promise.
 |A promise: the method runs on a virtual thread and the promise settles on the calling loop
 |===
 
-A Java method counts as blocking when it is marked `@Blocking`. The build knows this for the methods of the Java objects a TypeScript class is given through its constructor, which is where blocking calls are turned into promises.
+A Java method counts as blocking when it is marked `@Blocking`. The build knows this for the methods of the Java objects a TypeScript class is given through its constructor or an injected field, which is where blocking calls are turned into promises.
 
 A controller method that returns a promise keeps the request on the event loop:
 

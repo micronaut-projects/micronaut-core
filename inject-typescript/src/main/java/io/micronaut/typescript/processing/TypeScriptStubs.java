@@ -51,15 +51,17 @@ final class TypeScriptStubs {
     private final Elements elements;
     private final Map<String, Type> types;
     private final Predicate<Type> data;
+    private final Predicate<Field> injected;
     private final Map<Element, List<Annotation>> decorators = new HashMap<>();
     private final Set<Element> nullable = new HashSet<>();
 
     private boolean indexed;
 
-    TypeScriptStubs(Elements elements, Map<String, Type> types, Predicate<Type> data) {
+    TypeScriptStubs(Elements elements, Map<String, Type> types, Predicate<Type> data, Predicate<Field> injected) {
         this.elements = elements;
         this.types = types;
         this.data = data;
+        this.injected = injected;
     }
 
     // The Java types are written in the first round of the compilation and exist from the second one on
@@ -95,6 +97,18 @@ final class TypeScriptStubs {
                 }
             }
             return;
+        }
+        if (type.isClass()) {
+            // a class with methods keeps its fields in JavaScript, but for those Micronaut injects
+            for (Field field : type.fields()) {
+                if (injected.test(field)) {
+                    VariableElement variable = field(type, field);
+                    decorators.put(variable, field.annotations());
+                    if (field.type().nullable()) {
+                        nullable.add(variable);
+                    }
+                }
+            }
         }
         for (Method method : type.methods()) {
             ExecutableElement executable = method(type, method);

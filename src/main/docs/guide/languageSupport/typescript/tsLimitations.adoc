@@ -2,7 +2,6 @@ TypeScript support is under development. This is what an application cannot do t
 
 == Language
 
-* There is no field injection: a bean is given its dependencies through its constructor.
 * A static method of a TypeScript class cannot be called from Java.
 * A TypeScript class cannot extend a Java class.
 * A decorator cannot be put on an interface, an enum, a variable of a module or a type argument.

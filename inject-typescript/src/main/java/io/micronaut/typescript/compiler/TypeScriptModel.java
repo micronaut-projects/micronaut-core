@@ -137,9 +137,11 @@ public final class TypeScriptModel {
      * @param readonly Whether it is declared {@code readonly}
      * @param isPublic Whether it is neither private nor protected, which makes it a property of the object
      * @param reassigned Whether a method assigns it, which makes it state that changes after the object is created
+     * @param parameter Whether it is declared by a parameter of the constructor, which is where its value comes from
      * @param annotations The decorators that are Java annotations
      */
-    public record Field(String name, TypeReference type, boolean isStatic, boolean readonly, boolean isPublic, boolean reassigned, List<Annotation> annotations) {
+    public record Field(String name, TypeReference type, boolean isStatic, boolean readonly, boolean isPublic, boolean reassigned, boolean parameter,
+                        List<Annotation> annotations) {
     }
 
     /**

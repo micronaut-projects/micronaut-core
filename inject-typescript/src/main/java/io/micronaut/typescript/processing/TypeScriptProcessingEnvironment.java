@@ -62,6 +62,10 @@ final class TypeScriptProcessingEnvironment {
     private static final String INTROSPECTED = "io.micronaut.core.annotation.Introspected";
     // a class the configuration is bound to keeps its values where the framework sets them, in Java
     private static final String CONFIGURATION_READER = "io.micronaut.context.annotation.ConfigurationReader";
+    private static final Set<String> DATA_STEREOTYPES = Set.of(INTROSPECTED, CONFIGURATION_READER);
+    // what makes a field of a Java class one that Micronaut injects
+    private static final Set<String> INJECTED_STEREOTYPES = Set.of("jakarta.inject.Inject", "jakarta.inject.Qualifier",
+        "io.micronaut.context.annotation.Value", "io.micronaut.context.annotation.Property");
     private static final Map<String, String> BOXED = Map.of(
         "int", "java.lang.Integer", "long", "java.lang.Long", "double", "java.lang.Double",
         "boolean", "java.lang.Boolean", "void", "java.lang.Void"
@@ -102,7 +106,7 @@ final class TypeScriptProcessingEnvironment {
             }
         }
         resolveShapes();
-        this.stubs = new TypeScriptStubs(java.getElements(), types, this::isData);
+        this.stubs = new TypeScriptStubs(java.getElements(), types, this::isData, this::isInjected);
         this.metadataBuilder = new TypeScriptAnnotationMetadataBuilder(java, stubs);
         this.metadataFactory = new TypeScriptElementAnnotationMetadataFactory(false, metadataBuilder, java.getElementAnnotationMetadataFactory());
         this.visitorContext = new TypeScriptVisitorContext(this);
@@ -316,17 +320,37 @@ final class TypeScriptProcessingEnvironment {
     }
 
     private boolean isIntrospected(List<Annotation> annotations, Set<String> seen) {
+        return hasStereotype(annotations, DATA_STEREOTYPES, seen);
+    }
+
+    /**
+     * Whether Micronaut gives a field of a bean its value: it is declared in the body of a class, and marked to be
+     * injected, to be given a value of the configuration, or with a qualifier, by the annotation itself or by one
+     * that carries it. Those are the fields Micronaut injects in a Java class. The Java type of the class has a
+     * field for each, which Micronaut sets, and the JavaScript object of each event loop is assigned what it was set
+     * to. It is decided from the decorators as they are written, since it shapes the Java type.
+     *
+     * @param field A field of a class whose objects are not data
+     * @return Whether it is injected
+     */
+    boolean isInjected(Field field) {
+        return !field.isStatic() && !field.parameter() && !field.name().startsWith("#") && !field.annotations().isEmpty()
+            && hasStereotype(field.annotations(), INJECTED_STEREOTYPES, new HashSet<>());
+    }
+
+    // Whether one of the annotations is one of the named ones, or carries one of them
+    private boolean hasStereotype(List<Annotation> annotations, Set<String> stereotypes, Set<String> seen) {
         for (Annotation annotation : annotations) {
             String name = annotation.name();
-            if (name.equals(INTROSPECTED) || name.equals(CONFIGURATION_READER)) {
+            if (stereotypes.contains(name)) {
                 return true;
             }
             if (!seen.add(name)) {
                 continue;
             }
             Type declared = types.get(name);
-            if (declared != null ? isIntrospected(declared.annotations(), seen)
-                : java.getClassElement(name).filter(type -> type.hasStereotype(INTROSPECTED) || type.hasStereotype(CONFIGURATION_READER)).isPresent()) {
+            if (declared != null ? hasStereotype(declared.annotations(), stereotypes, seen)
+                : java.getClassElement(name).filter(type -> stereotypes.stream().anyMatch(type::hasStereotype)).isPresent()) {
                 return true;
             }
         }

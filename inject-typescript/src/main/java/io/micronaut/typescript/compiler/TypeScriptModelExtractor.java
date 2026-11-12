@@ -496,7 +496,7 @@ final class TypeScriptModelExtractor {
                 int memberName = file.child(member, "name");
                 String name = file.is(member, "PropertySignature") && (file.is(memberName, "Identifier") || file.is(memberName, "StringLiteral")) ? file.text(memberName) : null;
                 if (name != null) {
-                    properties.add(new Field(name, fieldType(member), false, has(member, "ReadonlyKeyword"), true, false, List.of()));
+                    properties.add(new Field(name, fieldType(member), false, has(member, "ReadonlyKeyword"), true, false, false, List.of()));
                 }
             }
             return properties;
@@ -543,14 +543,14 @@ final class TypeScriptModelExtractor {
                     if (name != null) {
                         mark(currentClass + "." + name, file.child(member, "name"));
                         fields.add(new Field(name, fieldType(member), has(member, "StaticKeyword"), has(member, "ReadonlyKeyword"), isPublic(member) && !name.startsWith("#"),
-                            assigned.contains(name), annotations(member)));
+                            assigned.contains(name), false, annotations(member)));
                     }
                 } else if (file.is(member, "Constructor")) {
                     for (int parameter : file.list(member, "parameters")) {
                         String name = file.text(file.child(parameter, "name"));
                         boolean property = has(parameter, "PublicKeyword") || has(parameter, "PrivateKeyword") || has(parameter, "ProtectedKeyword") || has(parameter, "ReadonlyKeyword");
                         if (property && name != null) {
-                            fields.add(new Field(name, fieldType(parameter), false, has(parameter, "ReadonlyKeyword"), isPublic(parameter), assigned.contains(name), annotations(parameter)));
+                            fields.add(new Field(name, fieldType(parameter), false, has(parameter, "ReadonlyKeyword"), isPublic(parameter), assigned.contains(name), true, annotations(parameter)));
                         }
                     }
                 }

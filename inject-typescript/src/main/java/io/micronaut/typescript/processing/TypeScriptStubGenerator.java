@@ -77,6 +77,7 @@ final class TypeScriptStubGenerator {
     private static final String NOT_RUNNING = "A static method of a TypeScript class cannot be called from Java yet";
     private static final String RUNTIME_PACKAGE = "io.micronaut.context.typescript.";
     private static final ClassTypeDef JS_BEAN = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBean");
+    private static final ClassTypeDef JS_INJECTED_FIELDS = ClassTypeDef.of(RUNTIME_PACKAGE + "JsInjectedFields");
     private static final ClassTypeDef JS_BEAN_HOLDER = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBeanHolder");
     private static final ClassTypeDef JS_DATA_OBJECT = ClassTypeDef.of(RUNTIME_PACKAGE + "JsDataObject");
     private static final ClassTypeDef JS_CONVERSIONS = ClassTypeDef.of(RUNTIME_PACKAGE + "JsConversions");
@@ -222,8 +223,37 @@ final class TypeScriptStubGenerator {
                 provided.add(method.getName());
             }
         }
-        // The blocking methods of the Java objects a constructor is given, numbered across the class
+        // The blocking methods of the Java objects the class is given, numbered across the class
         List<BlockingCall> blockingCalls = new ArrayList<>();
+        // The fields Micronaut injects, of the class and of the classes it extends. The Java type has a field for each
+        // that it declares, which Micronaut sets as it sets the field of a Java class. The JavaScript object of an
+        // event loop is assigned what the fields hold when the loop creates it.
+        List<InjectedField> injectedFields = injectedFields(element);
+        Map<InjectedField, List<BlockingCall>> fieldViews = new LinkedHashMap<>();
+        for (InjectedField field : injectedFields) {
+            if (field.declaring().equals(element.getNativeType())) {
+                builder.addField(FieldDef.builder(field.javaName(), JavaSignatures.sourceSignatureType(field.type())).addModifiers(Modifier.PUBLIC).build());
+            }
+            List<BlockingCall> calls = viewCalls(field.type(), field.javaName(), blockingCalls);
+            if (!calls.isEmpty()) {
+                fieldViews.put(field, calls);
+            }
+        }
+        if (!injectedFields.isEmpty()) {
+            builder.addSuperinterface(JS_INJECTED_FIELDS);
+            builder.addMethod(MethodDef.builder("micronautJsFields").addModifiers(Modifier.PUBLIC).returns(OBJECT_ARRAY)
+                .build((aThis, parameters) -> {
+                    // the name of each field and what it holds, as JavaScript is given it
+                    List<ExpressionDef> named = new ArrayList<>();
+                    for (InjectedField field : injectedFields) {
+                        ExpressionDef value = aThis.field(field.javaName(), JavaSignatures.sourceSignatureType(field.type()));
+                        List<BlockingCall> calls = fieldViews.get(field);
+                        named.add(ExpressionDef.constant(field.name()));
+                        named.add(calls == null ? value : view(value, aThis, calls));
+                    }
+                    return OBJECT_ARRAY.instantiate(named).returning();
+                }));
+        }
         for (ConstructorElement constructor : element.getEnclosedElements(ElementQuery.of(ConstructorElement.class))) {
             MethodDef.MethodDefBuilder definition = MethodDef.constructor().addModifiers(Modifier.PUBLIC);
             addParameters(definition, constructor);
@@ -233,23 +263,9 @@ final class TypeScriptStubGenerator {
             // by the position of the parameter: the field that keeps the Java object, and its blocking methods
             Map<Integer, List<BlockingCall>> blocking = new LinkedHashMap<>();
             for (int i = 0; i < injected; i++) {
-                ClassElement dependency = constructorParameters[i].getType();
-                String field = BLOCKING_FIELD + blockingCalls.size();
-                List<MethodElement> blockingMethods = blockingMethods(dependency);
-                for (MethodElement method : blockingMethods) {
-                    BlockingCall call = new BlockingCall(blockingCalls.size(), field, JavaSignatures.sourceSignatureType(dependency), method, false);
-                    blockingCalls.add(call);
-                    blocking.computeIfAbsent(i, ignored -> new ArrayList<>()).add(call);
-                }
-                // A method that is given or returns data is called through the generated type too, on the loop: the
-                // build knows the types a generic method only declares as type variables, so a JavaScript object
-                // arrives as the Java type of its class and what is returned goes back as a JavaScript object
-                for (MethodElement method : dataMethods(dependency)) {
-                    if (!blockingMethods.contains(method)) {
-                        BlockingCall call = new BlockingCall(blockingCalls.size(), field, JavaSignatures.sourceSignatureType(dependency), method, true);
-                        blockingCalls.add(call);
-                        blocking.computeIfAbsent(i, ignored -> new ArrayList<>()).add(call);
-                    }
+                List<BlockingCall> calls = viewCalls(constructorParameters[i].getType(), BLOCKING_FIELD + blockingCalls.size(), blockingCalls);
+                if (!calls.isEmpty()) {
+                    blocking.put(i, calls);
                 }
             }
             blocking.values().forEach(calls -> builder.addField(FieldDef.builder(calls.get(0).field(), calls.get(0).fieldType()).addModifiers(Modifier.PRIVATE).build()));
@@ -262,19 +278,7 @@ final class TypeScriptStubGenerator {
                 blocking.forEach((position, calls) -> {
                     ExpressionDef dependency = parameters.get(position);
                     statements.add(aThis.field(calls.get(0).field(), calls.get(0).fieldType()).assign(dependency));
-                    // JavaScript is given a view of the object whose blocking methods return promises, and whose
-                    // methods that take or return data have it converted
-                    ExpressionDef view = JS_BLOCKING_METHODS.invokeStatic("of", JS_BLOCKING_BUILDER, dependency, aThis);
-                    for (BlockingCall call : calls) {
-                        List<ExpressionDef> description = new ArrayList<>();
-                        description.add(ExpressionDef.constant(call.method().getName()));
-                        description.add(ExpressionDef.constant(call.number()));
-                        for (ParameterElement parameter : call.method().getParameters()) {
-                            description.add(classLiteral(parameter.getGenericType()));
-                        }
-                        view = view.invoke(call.direct() ? "direct" : "method", JS_BLOCKING_BUILDER, description);
-                    }
-                    dependencies.set(position, view.invoke("build", JS_BLOCKING_METHODS));
+                    dependencies.set(position, view(dependency, aThis, calls));
                 });
                 // JUnit creates the object of a test, so it is bound here to the event loops no context will give it
                 ExpressionDef bean = test
@@ -290,6 +294,9 @@ final class TypeScriptStubGenerator {
                     named.add(aThis);
                     provided.forEach(name -> named.add(ExpressionDef.constant(name)));
                     bean = bean.invoke("provided", JS_BEAN, named);
+                }
+                if (!injectedFields.isEmpty()) {
+                    bean = bean.invoke("injected", JS_BEAN, aThis);
                 }
                 statements.add(aThis.field(BEAN, JS_BEAN).assign(bean));
                 return StatementDef.multi(statements);
@@ -606,6 +613,67 @@ final class TypeScriptStubGenerator {
         List<TypeScriptClassElement> subclasses = new ArrayList<>(depths.keySet());
         subclasses.sort((left, right) -> depths.getOrDefault(right, 0) - depths.getOrDefault(left, 0));
         return subclasses;
+    }
+
+    // The fields of a bean that Micronaut injects, those of the first class of its chain first. A class that declares
+    // a field of a class it extends again has the one field in JavaScript: its own.
+    private List<InjectedField> injectedFields(TypeScriptClassElement element) {
+        List<Type> chain = new ArrayList<>();
+        Type current = element.getNativeType();
+        for (int depth = 0; current != null && current.isClass() && !environment.isData(current) && depth < 64; depth++) {
+            chain.add(0, current);
+            TypeReference superclass = current.superclass();
+            current = superclass == null ? null : environment.types().get(superclass.name());
+        }
+        Map<String, InjectedField> fields = new LinkedHashMap<>();
+        for (Type declaring : chain) {
+            TypeScriptClassElement declaringElement = declaring.equals(element.getNativeType()) ? element : environment.classElement(declaring);
+            for (Field field : declaring.fields()) {
+                if (environment.isInjected(field)) {
+                    ClassElement type = new TypeScriptFieldElement(environment, new FieldMember(declaring, field), declaringElement, element).getType();
+                    fields.remove(field.name());
+                    fields.put(field.name(), new InjectedField(declaring, field.name(), TypeScriptStubs.javaFieldName(field), type));
+                }
+            }
+        }
+        return List.copyOf(fields.values());
+    }
+
+    // The methods of a Java object that JavaScript calls through a view of it: the blocking ones, which the view
+    // answers with a promise, and those that are given or return data. They are added to the calls of the class,
+    // which numbers them. The field is the one of the generated type that keeps the object.
+    private static List<BlockingCall> viewCalls(ClassElement dependency, String field, List<BlockingCall> blockingCalls) {
+        List<BlockingCall> calls = new ArrayList<>();
+        List<MethodElement> blockingMethods = blockingMethods(dependency);
+        for (MethodElement method : blockingMethods) {
+            calls.add(new BlockingCall(blockingCalls.size() + calls.size(), field, JavaSignatures.sourceSignatureType(dependency), method, false));
+        }
+        // A method that is given or returns data is called through the generated type too, on the loop: the
+        // build knows the types a generic method only declares as type variables, so a JavaScript object
+        // arrives as the Java type of its class and what is returned goes back as a JavaScript object
+        for (MethodElement method : dataMethods(dependency)) {
+            if (!blockingMethods.contains(method)) {
+                calls.add(new BlockingCall(blockingCalls.size() + calls.size(), field, JavaSignatures.sourceSignatureType(dependency), method, true));
+            }
+        }
+        blockingCalls.addAll(calls);
+        return calls;
+    }
+
+    // What JavaScript is given for a Java object: a view of it whose blocking methods return promises, and whose
+    // methods that take or return data have it converted
+    private static ExpressionDef view(ExpressionDef dependency, ExpressionDef holder, List<BlockingCall> calls) {
+        ExpressionDef view = JS_BLOCKING_METHODS.invokeStatic("of", JS_BLOCKING_BUILDER, dependency, holder);
+        for (BlockingCall call : calls) {
+            List<ExpressionDef> description = new ArrayList<>();
+            description.add(ExpressionDef.constant(call.method().getName()));
+            description.add(ExpressionDef.constant(call.number()));
+            for (ParameterElement parameter : call.method().getParameters()) {
+                description.add(classLiteral(parameter.getGenericType()));
+            }
+            view = view.invoke(call.direct() ? "direct" : "method", JS_BLOCKING_BUILDER, description);
+        }
+        return view.invoke("build", JS_BLOCKING_METHODS);
     }
 
     // The properties of a data class, those of the first class of its chain first. They are read from the fields as
@@ -1080,6 +1148,17 @@ final class TypeScriptStubGenerator {
      *     the generated type for the data it is given or returns
      */
     private record BlockingCall(int number, String field, TypeDef fieldType, MethodElement method, boolean direct) {
+    }
+
+    /**
+     * A field of a bean that Micronaut injects.
+     *
+     * @param declaring The class that declares it
+     * @param name Its name in TypeScript
+     * @param javaName The name of the Java field Micronaut sets
+     * @param type Its type
+     */
+    private record InjectedField(Type declaring, String name, String javaName, ClassElement type) {
     }
 
     /**

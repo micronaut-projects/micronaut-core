@@ -27,8 +27,10 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * A field of a TypeScript class whose objects are data. The Java type of such a class keeps the value in a field of
- * the same name, which Java reaches through the accessors of the property.
+ * A field of a TypeScript class that the Java type of the class has too: a property of a class whose objects are
+ * data, which Java reaches through the accessors of the property, or a field of a bean that Micronaut injects. An
+ * injected field is public in Java whatever TypeScript declares it, so that the bean definition of a class sets a
+ * field its superclass declares in another package without reflection.
  */
 @Internal
 final class TypeScriptFieldElement extends AbstractTypeScriptElement implements FieldElement {
@@ -92,15 +94,15 @@ final class TypeScriptFieldElement extends AbstractTypeScriptElement implements 
         return owningType;
     }
 
-    // the Java field is reached through the accessors alone
+    // the Java field of a property is reached through the accessors alone
     @Override
     public boolean isPublic() {
-        return false;
+        return !environment.isData(member.owner());
     }
 
     @Override
     public boolean isProtected() {
-        return true;
+        return environment.isData(member.owner());
     }
 
     @Override

@@ -375,11 +375,15 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
                 enclosed.add(new Member(classNode, constructor == null ? IMPLICIT_CONSTRUCTOR : constructor, true));
             }
             // The Java type of a data class has a field for each property. Any other class keeps its fields in JavaScript,
-            // where nothing of Java reaches them.
-            if ((elementType == FieldElement.class || elementType == MemberElement.class) && environment.isData(classNode)) {
-                for (Field field : classNode.fields()) {
-                    if (TypeScriptStubs.isProperty(field)) {
-                        enclosed.add(new FieldMember(classNode, field));
+            // where nothing of Java reaches them, but for the fields Micronaut injects: it sets a field of the Java type,
+            // and the JavaScript object of each event loop is assigned the value.
+            if (elementType == FieldElement.class || elementType == MemberElement.class) {
+                boolean data = environment.isData(classNode);
+                if (data || classNode.isClass()) {
+                    for (Field field : classNode.fields()) {
+                        if (data ? TypeScriptStubs.isProperty(field) : environment.isInjected(field)) {
+                            enclosed.add(new FieldMember(classNode, field));
+                        }
                     }
                 }
             }

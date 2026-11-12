@@ -60,6 +60,8 @@ public final class JsBean {
     // the Java object that implements the methods the framework provides, and their names
     private @Nullable Object implementation;
     private String[] providedMethods = new String[0];
+    // the Java object that holds what Micronaut injected into the fields of the class
+    private @Nullable JsInjectedFields injectedFields;
     // the one loop that runs what other threads call, for an object that is not one per loop
     private @Nullable JsEventLoop home;
     // one slot for each loop, written and read by that loop's thread alone
@@ -104,6 +106,19 @@ public final class JsBean {
     public JsBean provided(Object implementation, String... methods) {
         this.implementation = implementation;
         this.providedMethods = methods.clone();
+        return this;
+    }
+
+    /**
+     * Names the Java object that holds the fields of the class Micronaut injects. The JavaScript object of each loop
+     * is assigned what they hold when the loop creates it: after the constructor of the class has run, and before
+     * any method is called.
+     *
+     * @param fields The Java object that holds the fields: the object of the generated type itself
+     * @return This bean
+     */
+    public JsBean injected(JsInjectedFields fields) {
+        this.injectedFields = fields;
         return this;
     }
 
@@ -403,13 +418,29 @@ public final class JsBean {
             Object[] arguments = new Object[dependencies.length];
             for (int i = 0; i < arguments.length; i++) {
                 Object dependency = dependencies[i];
-                arguments[i] = dependency instanceof JsBlockingMethods blocking ? loop.blockingView(blocking) : onLoop(loop, dependency);
+                arguments[i] = given(loop, dependency);
             }
             Value type = loop.importModule(module).getMember(exportName);
             if (type == null || !type.canInstantiate()) {
                 throw new IllegalStateException("The module [" + module + "] exports no class named [" + exportName + "]");
             }
             instance = type.newInstance(arguments);
+            // Kept before the fields are assigned: where Micronaut permits two classes to hold each other, the
+            // second finds the object of the first here, and not another one in the making
+            instances[loop.index()] = instance;
+            JsInjectedFields injected = injectedFields;
+            if (injected != null) {
+                try {
+                    @Nullable Object[] fields = injected.micronautJsFields();
+                    for (int i = 0; i + 1 < fields.length; i += 2) {
+                        instance.putMember(String.valueOf(fields[i]), given(loop, fields[i + 1]));
+                    }
+                } catch (RuntimeException e) {
+                    // an object that has some of its fields is not handed to anyone
+                    instances[loop.index()] = null;
+                    throw e;
+                }
+            }
             Object implemented = implementation;
             if (implemented != null && providedMethods.length > 0) {
                 // what Java implements is called there, and the data it returns comes back as TypeScript declares it
@@ -424,9 +455,17 @@ public final class JsBean {
                     }
                 }
             }
-            instances[loop.index()] = instance;
         }
         return instance;
+    }
+
+    // What the class is given for a Java object it is injected with
+    @SuppressWarnings("ConstantValue") // a field that was not injected holds null, whatever the description declares
+    private static @Nullable Object given(JsEventLoop loop, @Nullable Object dependency) {
+        if (dependency instanceof JsBlockingMethods blocking) {
+            return blocking.target() == null ? null : loop.blockingView(blocking);
+        }
+        return onLoop(loop, dependency);
     }
 
     private JsEventLoopGroup group() {
