@@ -104,6 +104,16 @@ class BookController {
         return title;
     }
 
+    @Get(value = "/arrivals", produces = "text/event-stream")
+    org.reactivestreams.Publisher<io.micronaut.http.sse.Event<Book>> arrivals(@QueryValue @Nullable String since) {
+        return reactor.core.publisher.Flux.empty();
+    }
+
+    @Get(value = "/ticks", produces = "text/event-stream")
+    reactor.core.publisher.Flux<String> ticks() {
+        return reactor.core.publisher.Flux.empty();
+    }
+
     @io.micronaut.http.annotation.Error(IllegalStateException.class)
     HttpResponse<String> failed(IllegalStateException e) {
         return HttpResponse.serverError(e.getMessage());
@@ -217,6 +227,17 @@ export interface Book {
         client.contains('''\
     summary(title: string): Promise<string> {
         return request("GET", `/books/${encodeURIComponent(String(title))}/summary`, undefined, undefined, "text", false);
+    }''')
+
+        and: "a route that publishes server-sent events is something to iterate, with what an event carries read as JSON or as text"
+        client.contains('''\
+    /** GET /books/arrivals, as server-sent events */
+    arrivals(since: string | null): AsyncGenerator<ServerEvent<Book>, void, undefined> {
+        return events("GET", `/books/arrivals`, { since }, "json");
+    }''')
+        client.contains('''\
+    ticks(): AsyncGenerator<ServerEvent<string>, void, undefined> {
+        return events("GET", `/books/ticks`, undefined, "text");
     }''')
 
         and: "a handler of errors is no route"

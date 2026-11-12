@@ -28,8 +28,18 @@ export class HttpError extends Error {
     }
 }
 
-async function request<T>(method: string, path: string, query: Record<string, unknown> | undefined, body: unknown,
-                          result: "json" | "text" | "none", nullable: boolean): Promise<T> {
+/** One event of a stream of server-sent events. */
+export interface ServerEvent<T> {
+    /** What the event carries. */
+    data: T;
+    /** The name the server gave the event, if it gave one. */
+    event: string | null;
+    /** The id the server gave the event, if it gave one. */
+    id: string | null;
+}
+
+function send(method: string, path: string, query: Record<string, unknown> | undefined, body: unknown,
+              accept: string | undefined, signal: AbortSignal | undefined): Promise<Response> {
     let url = (clientOptions.baseUrl ?? "") + path;
     if (query !== undefined) {
         const parameters = new URLSearchParams();
@@ -47,15 +57,20 @@ async function request<T>(method: string, path: string, query: Record<string, un
         }
     }
     const headers: Record<string, string> = { ...(clientOptions.headers ?? {}) };
-    if (result === "json") {
-        headers["Accept"] = "application/json";
+    if (accept !== undefined) {
+        headers["Accept"] = accept;
     }
-    const init: RequestInit = { method, headers };
+    const init: RequestInit = { method, headers, signal };
     if (body !== undefined) {
         headers["Content-Type"] = "application/json";
         init.body = JSON.stringify(body);
     }
-    const response = await (clientOptions.fetch ?? fetch)(url, init);
+    return (clientOptions.fetch ?? fetch)(url, init);
+}
+
+async function request<T>(method: string, path: string, query: Record<string, unknown> | undefined, body: unknown,
+                          result: "json" | "text" | "none", nullable: boolean): Promise<T> {
+    const response = await send(method, path, query, body, result === "json" ? "application/json" : undefined, undefined);
     if (response.status === 404 && nullable) {
         return null as T;
     }
@@ -66,4 +81,63 @@ async function request<T>(method: string, path: string, query: Record<string, un
         return undefined as T;
     }
     return (result === "text" ? await response.text() : await response.json()) as T;
+}
+
+// Reads a stream of server-sent events as the server sends them. It is read with `fetch` and not with an
+// `EventSource`, so that the headers of the client are sent with it. Leaving the loop that reads it, by `break` or
+// by an error, ends the request.
+async function* events<T>(method: string, path: string, query: Record<string, unknown> | undefined,
+                          data: "json" | "text"): AsyncGenerator<ServerEvent<T>, void, undefined> {
+    const ended = new AbortController();
+    try {
+        const response = await send(method, path, query, undefined, "text/event-stream", ended.signal);
+        if (!response.ok) {
+            throw new HttpError(response.status, await response.text());
+        }
+        if (response.body === null) {
+            return;
+        }
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let received = "";
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) {
+                break;
+            }
+            received += decoder.decode(value, { stream: true });
+            // an empty line ends an event
+            let end = received.search(/\r?\n\r?\n/);
+            while (end >= 0) {
+                const block = received.slice(0, end);
+                received = received.slice(end).replace(/^\r?\n\r?\n/, "");
+                const lines: string[] = [];
+                let event: string | null = null;
+                let id: string | null = null;
+                for (const line of block.split(/\r?\n/)) {
+                    const colon = line.indexOf(":");
+                    // a line that starts with a colon is a comment
+                    if (colon === 0) {
+                        continue;
+                    }
+                    const field = colon < 0 ? line : line.slice(0, colon);
+                    const text = colon < 0 ? "" : line.slice(colon + 1).replace(/^ /, "");
+                    if (field === "data") {
+                        lines.push(text);
+                    } else if (field === "event") {
+                        event = text;
+                    } else if (field === "id") {
+                        id = text;
+                    }
+                }
+                if (lines.length > 0) {
+                    const text = lines.join("\n");
+                    yield { data: (data === "json" ? JSON.parse(text) : text) as T, event, id };
+                }
+                end = received.search(/\r?\n\r?\n/);
+            }
+        }
+    } finally {
+        ended.abort();
+    }
 }

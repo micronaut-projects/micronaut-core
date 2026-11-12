@@ -43,6 +43,7 @@ final class ClientTypes {
     private static final String COMPLETION_STAGE = "java.util.concurrent.CompletionStage";
     private static final String HTTP_RESPONSE = "io.micronaut.http.HttpResponse";
     private static final String HTTP_STATUS = "io.micronaut.http.HttpStatus";
+    private static final String SSE_EVENT = "io.micronaut.http.sse.Event";
 
     // the interface written for each class of the server, by the name of the class
     private final Map<String, String> names = new LinkedHashMap<>();
@@ -73,6 +74,16 @@ final class ClientTypes {
             }
         }
         return current;
+    }
+
+    /**
+     * @param type What a route that publishes server-sent events returns
+     * @return What one event carries: the item of the publisher, or what an item holds where it is an event with a
+     *     name or an id
+     */
+    static ClassElement event(ClassElement type) {
+        ClassElement item = is(type, PUBLISHER) || is(type, "java.lang.Iterable") ? type.getFirstTypeArgument().orElse(type) : type;
+        return is(item, SSE_EVENT) ? item.getFirstTypeArgument().orElse(item) : item;
     }
 
     /**
@@ -112,7 +123,7 @@ final class ClientTypes {
         if (TEXT.contains(name) || name.startsWith("java.time.")) {
             return "string";
         }
-        if (name.equals("java.lang.Object") || type.isGenericPlaceholder()) {
+        if (name.equals("java.lang.Object") || name.equals(SSE_EVENT) || type.isGenericPlaceholder()) {
             return "unknown";
         }
         if (is(type, "java.lang.Number")) {

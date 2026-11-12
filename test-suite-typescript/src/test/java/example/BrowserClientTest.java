@@ -45,7 +45,7 @@ class BrowserClientTest {
 
     // What a page would do: find a book, ask for one that is not there, read a shelf, and read text
     private static final String SCRIPT = """
-        import { book, hello, configure, HttpError, type Book, type Shelf } from "./server.ts";
+        import { book, hello, ticker, configure, HttpError, type Book, type Shelf } from "./server.ts";
 
         configure({ baseUrl: process.argv[2] });
 
@@ -60,6 +60,24 @@ class BrowserClientTest {
         const greeting: string = await hello.hello("Sam & Ada");
 
         console.log(JSON.stringify({ found, titles: shelf.books.map((each) => each.title), shelf: shelf.name, missing, greeting }));
+
+        // server-sent events: read to the end, read as objects with a name and an id, and left after two
+        const words: string[] = [];
+        for await (const event of ticker.words("a stream of words")) {
+            words.push(event.data);
+        }
+        const arrivals: string[] = [];
+        for await (const event of ticker.arrivals()) {
+            arrivals.push(`${event.event} ${event.id}: ${event.data.title} (${event.data.pages})`);
+        }
+        const ticks: string[] = [];
+        for await (const event of ticker.forever()) {
+            ticks.push(event.data);
+            if (ticks.length === 2) {
+                break;
+            }
+        }
+        console.log(JSON.stringify({ words, arrivals, ticks }));
         """;
 
     private final EmbeddedServer server;
@@ -95,8 +113,13 @@ class BrowserClientTest {
         String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
         assertTrue(process.waitFor(60, TimeUnit.SECONDS), "Node did not end");
 
+        String[] lines = output.split("\n");
+        assertTrue(lines.length >= 2, output);
         assertEquals("{\"found\":{\"title\":\"Dune\",\"pages\":412},\"titles\":[\"Dune\",\"Emma\"],\"shelf\":\"classics\","
-            + "\"missing\":\"404 no book called Ulysses\",\"greeting\":\"Hello Sam & Ada from TypeScript\"}", lastLine(output), output);
+            + "\"missing\":\"404 no book called Ulysses\",\"greeting\":\"Hello Sam & Ada from TypeScript\"}", lines[lines.length - 2], output);
+        // events arrive one by one, an object in an event is read as JSON, and leaving the loop ends an endless stream
+        assertEquals("{\"words\":[\"a\",\"stream\",\"of\",\"words\"],\"arrivals\":[\"arrived Dune: Dune (412)\",\"arrived Emma: Emma (474)\"],"
+            + "\"ticks\":[\"tick 1\",\"tick 2\"]}", lines[lines.length - 1], output);
     }
 
     // The client of the application's own controllers: the one written beside the classes of the main sources
@@ -113,9 +136,6 @@ class BrowserClientTest {
         throw new IllegalStateException("The build wrote no client for the browser");
     }
 
-    private static String lastLine(String output) {
-        return output.substring(output.lastIndexOf('\n') + 1);
-    }
 
     private static boolean hasNode() {
         try {

@@ -81,6 +81,7 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
     private static final String PATH_VARIABLE = "io.micronaut.http.annotation.PathVariable";
     private static final String PRODUCES = "io.micronaut.http.annotation.Produces";
     private static final String BINDABLE = "io.micronaut.core.bind.annotation.Bindable";
+    private static final String EVENT_STREAM = "text/event-stream";
     private static final Set<String> WITHOUT_BODY = Set.of("GET", "HEAD", "DELETE", "OPTIONS", "TRACE");
     // {name}, {+name}, {/name}, {?a,b} and {&a,b}: a variable of a URI template, with what expands it
     private static final Pattern VARIABLE = Pattern.compile("\\{([+/?&#.;]?)([^}]+)}");
@@ -231,12 +232,23 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
             body = "{ " + String.join(", ", bodyProperties) + " }";
         }
 
+        List<String> produced = List.of(element.stringValues(PRODUCES));
+        if (produced.contains(EVENT_STREAM)) {
+            // A route that publishes events is not one result but many, over a response that stays open: the page
+            // is given what it can iterate, and ends the request by leaving the loop
+            String item = types.type(ClientTypes.event(element.getGenericReturnType()));
+            return "    /** " + method + " " + template + ", as server-sent events */\n"
+                + "    " + element.getName() + "(" + String.join(", ", parameters) + "): AsyncGenerator<ServerEvent<" + item + ">, void, undefined> {\n"
+                + "        return events(\"" + method + "\", `" + path + "`, " + (query.isEmpty() ? "undefined" : "{ " + String.join(", ", query) + " }") + ", \""
+                + (item.equals("string") ? "text" : "json") + "\");\n"
+                + "    }";
+        }
         ClassElement delivered = ClientTypes.delivered(element.getGenericReturnType());
         boolean nothing = ClientTypes.isNothing(delivered);
         String returned = nothing ? "void" : types.type(delivered);
         // Micronaut writes a string as it is, whatever the content type of the route, so it is read as text
         boolean text = !nothing && (returned.equals("string")
-            || List.of(element.stringValues(PRODUCES)).stream().findFirst().map(produced -> produced.startsWith("text/")).orElse(false));
+            || produced.stream().findFirst().map(type -> type.startsWith("text/")).orElse(false));
         boolean nullable = !nothing && (element.isNullable() || returned.endsWith(" | null"));
         if (nullable && !returned.endsWith(" | null")) {
             returned += " | null";
