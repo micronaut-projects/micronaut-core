@@ -37,12 +37,17 @@ import io.micronaut.inject.processing.ProcessingException;
 import io.micronaut.inject.visitor.TypeElementQuery;
 import io.micronaut.inject.visitor.TypeElementVisitor;
 import io.micronaut.inject.visitor.VisitorContext;
+import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.ServiceLoader;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /**
  * The type element visitors of a compilation of a guest language, and the order they are run in. The classes of such
@@ -50,7 +55,9 @@ import java.util.Map;
  * and then each is told that the round, the compilation and its own work are over. What a visitor writes and the
  * beans it adds go to the visitor context of the language, which the caller reads afterwards.
  *
- * <p>Nothing here knows a language: the classes are Micronaut's elements, whichever source they were read from.</p>
+ * <p>Nothing here knows a language: the classes are Micronaut's elements, whichever source they were read from. A
+ * language that has work of its own between the steps, as Python has for the visitor that writes its Java types,
+ * calls the steps one by one; one that has none calls {@link #visit(Collection, VisitorContext)}.</p>
  */
 @Internal
 @Experimental
@@ -65,27 +72,56 @@ public final class GuestTypeElementVisitors {
     }
 
     /**
+     * Finds the isolating and the aggregating visitors on the class path of the build.
+     *
+     * @param classLoader The class loader the visitors are registered with
+     * @param context The context, which is warned of a visitor that cannot be used
+     * @return The visitors that are enabled, in the order they run in
+     */
+    public static GuestTypeElementVisitors load(ClassLoader classLoader, VisitorContext context) {
+        return load(classLoader,
+            kind -> kind == TypeElementVisitor.VisitorKind.ISOLATING || kind == TypeElementVisitor.VisitorKind.AGGREGATING,
+            warning -> context.warn(warning, null));
+    }
+
+    /**
      * Finds the visitors on the class path of the build.
      *
      * @param classLoader The class loader the visitors are registered with
-     * @param context The context, which is told about a visitor that cannot be used
+     * @param kinds Which kinds of visitor are wanted
+     * @param warnings Is told of a visitor that cannot be used, and why
      * @return The visitors that are enabled, in the order they run in
      */
     @SuppressWarnings("rawtypes")
-    public static GuestTypeElementVisitors load(ClassLoader classLoader, VisitorContext context) {
+    public static GuestTypeElementVisitors load(ClassLoader classLoader, Predicate<TypeElementVisitor.VisitorKind> kinds, Consumer<String> warnings) {
         Map<Class<?>, TypeElementVisitor> found = new LinkedHashMap<>();
         Collection<TypeElementVisitor> candidates = SoftServiceLoader.load(TypeElementVisitor.class, classLoader)
             .disableFork()
-            .collectAll(visitor -> isUsable(visitor, context));
+            .collectAll(visitor -> isUsable(visitor, warnings));
         for (TypeElementVisitor candidate : candidates) {
             if (candidate != null) {
                 found.putIfAbsent(candidate.getClass(), candidate);
             }
         }
+        if (found.isEmpty()) {
+            // a class loader the entries of Micronaut's own service files cannot be listed through
+            Iterator<ServiceLoader.Provider<TypeElementVisitor>> providers = ServiceLoader.load(TypeElementVisitor.class, classLoader).stream().iterator();
+            while (providers.hasNext()) {
+                Class<? extends TypeElementVisitor> type = null;
+                try {
+                    ServiceLoader.Provider<TypeElementVisitor> provider = providers.next();
+                    type = provider.type();
+                    found.putIfAbsent(type, provider.get());
+                } catch (VirtualMachineError e) {
+                    throw e;
+                } catch (Throwable e) {
+                    warnings.accept("Error loading TypeElementVisitor " + (type != null ? type.getName() : "") + ": " + e.getMessage());
+                }
+            }
+        }
         List<Loaded> loaded = new ArrayList<>(found.size());
         for (TypeElementVisitor<?, ?> visitor : found.values()) {
-            TypeElementVisitor.VisitorKind kind = visitor.getVisitorKind();
-            if (kind != TypeElementVisitor.VisitorKind.ISOLATING && kind != TypeElementVisitor.VisitorKind.AGGREGATING) {
+            if (!kinds.test(visitor.getVisitorKind())) {
                 continue;
             }
             try {
@@ -98,7 +134,7 @@ public final class GuestTypeElementVisitors {
         return new GuestTypeElementVisitors(loaded);
     }
 
-    private static boolean isUsable(TypeElementVisitor<?, ?> visitor, VisitorContext context) {
+    private static boolean isUsable(TypeElementVisitor<?, ?> visitor, Consumer<String> warnings) {
         if (!visitor.isEnabled()) {
             return false;
         }
@@ -106,12 +142,26 @@ public final class GuestTypeElementVisitors {
         if (requires != null && requires.sdk() == Requires.Sdk.MICRONAUT) {
             String version = requires.version();
             if (StringUtils.isNotEmpty(version) && !VersionUtils.isAtLeastMicronautVersion(version)) {
-                context.warn("The type element visitor [" + visitor.getClass().getName() + "] is ignored: it needs Micronaut " + version
-                    + ", and this is " + VersionUtils.MICRONAUT_VERSION, null);
+                warnings.accept("TypeElementVisitor [" + visitor.getClass().getName() + "] will be ignored because Micronaut version ["
+                    + VersionUtils.MICRONAUT_VERSION + "] must be at least " + version);
                 return false;
             }
         }
         return true;
+    }
+
+    /**
+     * @param type A type of visitor
+     * @param <V> The type
+     * @return The visitor of that type, or null if none was found
+     */
+    public <V> @Nullable V find(Class<V> type) {
+        for (Loaded loaded : visitors) {
+            if (type.isInstance(loaded.visitor)) {
+                return type.cast(loaded.visitor);
+            }
+        }
+        return null;
     }
 
     /**
@@ -121,38 +171,96 @@ public final class GuestTypeElementVisitors {
      * @param context The visitor context of the language
      */
     public void visit(Collection<? extends ClassElement> classes, VisitorContext context) {
+        start(context);
+        visitClasses(classes, context, element -> { });
+        finishRound(context);
+        finishCompilation(context);
+        finish(context, visitor -> true);
+    }
+
+    /**
+     * Tells every visitor that processing starts.
+     *
+     * @param context The visitor context of the language
+     */
+    public void start(VisitorContext context) {
         for (Loaded loaded : visitors) {
             run(loaded, "start", context, () -> loaded.visitor.start(context));
         }
+    }
+
+    /**
+     * Has every visitor visit the classes it asks for, and the members of each that it asks for.
+     *
+     * @param classes The classes
+     * @param context The visitor context of the language
+     * @param beforeVisit Is given a class each time a visitor is about to visit it
+     */
+    public void visitClasses(Collection<? extends ClassElement> classes, VisitorContext context, Consumer<ClassElement> beforeVisit) {
         for (Loaded loaded : visitors) {
             for (ClassElement element : classes) {
                 if (!element.hasAnnotation(Generated.class) && loaded.matchesClass(element)) {
+                    beforeVisit.accept(element);
                     run(loaded, "visitClass", context, () -> visitClass(loaded, element, context));
                 }
             }
         }
-        // the classes of a guest language are one round, and so its last
+    }
+
+    /**
+     * Tells every visitor that the round is over. The classes of a guest language are one round, and so its last.
+     *
+     * @param context The visitor context of the language
+     */
+    public void finishRound(VisitorContext context) {
         for (Loaded loaded : visitors) {
             run(loaded, "finishRound", context, () -> loaded.visitor.finishRound(context));
         }
+    }
+
+    /**
+     * Tells every visitor that the compilation is over.
+     *
+     * @param context The visitor context of the language
+     */
+    public void finishCompilation(VisitorContext context) {
         for (Loaded loaded : visitors) {
             run(loaded, "finishCompilation", context, () -> loaded.visitor.finishCompilation(context));
         }
+    }
+
+    /**
+     * Has visitors finish their work.
+     *
+     * @param context The visitor context of the language
+     * @param which The visitors to finish now: a language may have one that has to finish after the others
+     */
+    public void finish(VisitorContext context, Predicate<TypeElementVisitor<?, ?>> which) {
         for (Loaded loaded : visitors) {
-            run(loaded, "finish", context, () -> loaded.visitor.finish(context));
+            if (which.test(loaded.visitor)) {
+                run(loaded, "finish", context, () -> loaded.visitor.finish(context));
+            }
         }
     }
 
     private static void run(Loaded loaded, String phase, VisitorContext context, Runnable step) {
         try {
             step.run();
-        } catch (ProcessingException e) {
-            throw e;
-        } catch (RuntimeException | LinkageError e) {
-            String message = e.getMessage();
-            context.fail("The type element visitor [" + loaded.visitor.getClass().getName() + "] failed during " + phase + ": "
-                + (message == null ? e.toString() : message), null);
+        } catch (ProcessingException | VirtualMachineError e) {
+            if (e instanceof StackOverflowError) {
+                fail(loaded, phase, context, e);
+            } else {
+                throw e;
+            }
+        } catch (Throwable e) {
+            fail(loaded, phase, context, e);
         }
+    }
+
+    private static void fail(Loaded loaded, String phase, VisitorContext context, Throwable e) {
+        String message = e.getMessage();
+        context.fail("TypeElementVisitor [" + loaded.visitor.getClass().getName() + "] failed during " + phase + ": "
+            + (message == null ? e.toString() : message), null);
     }
 
     private static void visitClass(Loaded loaded, ClassElement element, VisitorContext context) {
