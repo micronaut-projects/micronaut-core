@@ -17,9 +17,11 @@ package io.micronaut.context.typescript;
 
 import io.micronaut.core.annotation.Internal;
 import org.graalvm.polyglot.PolyglotException;
+import org.graalvm.polyglot.SourceSection;
 import org.graalvm.polyglot.Value;
 import org.jspecify.annotations.Nullable;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 
@@ -39,12 +41,23 @@ final class JsExceptions implements Consumer<PolyglotException> {
     private static final int MAX_CAUSES = 16;
 
     private final List<JsExceptionMapping<?>> mappings;
+    private final @Nullable JsModuleFileSystem modules;
 
     /**
      * @param mappings The Java exceptions the build wrote for the error classes of the application
      */
     JsExceptions(List<JsExceptionMapping<?>> mappings) {
+        this(mappings, null);
+    }
+
+    /**
+     * @param mappings The Java exceptions the build wrote for the error classes of the application
+     * @param modules The modules of the application, which know the line of the TypeScript source every line of
+     *     JavaScript was emitted for, or {@code null} to name the lines of the JavaScript
+     */
+    JsExceptions(List<JsExceptionMapping<?>> mappings, @Nullable JsModuleFileSystem modules) {
         this.mappings = List.copyOf(mappings);
+        this.modules = modules;
     }
 
     @Override
@@ -70,8 +83,30 @@ final class JsExceptions implements Consumer<PolyglotException> {
             return;
         }
         JsError error = toJava(thrown, exception.getMessage(), 0);
-        error.setStackTrace(exception.getStackTrace());
+        error.setStackTrace(stackTrace(exception));
         throw error;
+    }
+
+    // The frames of the exception, those of JavaScript naming the TypeScript source and the line that was written
+    private StackTraceElement[] stackTrace(PolyglotException exception) {
+        if (modules == null) {
+            return exception.getStackTrace();
+        }
+        List<StackTraceElement> frames = new ArrayList<>();
+        for (PolyglotException.StackFrame frame : exception.getPolyglotStackTrace()) {
+            StackTraceElement element = frame.toHostFrame();
+            SourceSection location = frame.isGuestFrame() ? frame.getSourceLocation() : null;
+            String module = element.getFileName();
+            if (location != null && location.hasLines() && module != null) {
+                JsSourceLines lines = modules.sourceLines(module);
+                int line = lines == null ? 0 : lines.line(location.getStartLine(), location.getStartColumn());
+                if (lines != null && line > 0) {
+                    element = new StackTraceElement(element.getClassName(), element.getMethodName(), lines.source(), line);
+                }
+            }
+            frames.add(element);
+        }
+        return frames.toArray(StackTraceElement[]::new);
     }
 
     // The Java exception of something JavaScript threw, with its cause

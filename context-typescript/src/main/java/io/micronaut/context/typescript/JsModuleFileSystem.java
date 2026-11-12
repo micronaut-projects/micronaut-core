@@ -43,6 +43,7 @@ import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -81,6 +82,7 @@ public final class JsModuleFileSystem implements FileSystem {
     private final Map<String, byte[]> modules = new ConcurrentHashMap<>();
     private final Map<String, JavaModule> javaModules = new ConcurrentHashMap<>();
     private final Map<String, Source> imports = new ConcurrentHashMap<>();
+    private final Map<String, Optional<JsSourceLines>> sourceLines = new ConcurrentHashMap<>();
     // where a module that was not added is looked for
     private final @Nullable ClassLoader classLoader;
 
@@ -146,6 +148,26 @@ public final class JsModuleFileSystem implements FileSystem {
      */
     public JavaModule javaModule(String name) {
         return javaModules.computeIfAbsent(name, JavaModule::new);
+    }
+
+    /**
+     * Adds the table that says which line of the TypeScript source each line of a module was emitted for.
+     *
+     * @param path The absolute path of the module
+     * @param table The table the build wrote for it
+     * @return This file system
+     */
+    public JsModuleFileSystem sourceLines(String path, String table) {
+        sourceLines.put(key(Path.of(path)), Optional.of(JsSourceLines.parse(table)));
+        return this;
+    }
+
+    // The lines of the source of a module, from what was added or from what the build wrote beside the module
+    @Nullable JsSourceLines sourceLines(String path) {
+        return sourceLines.computeIfAbsent(key(Path.of(path)), module -> {
+            byte[] table = classLoader == null ? null : load(classLoader, module + ".lines");
+            return table == null ? Optional.empty() : Optional.of(JsSourceLines.parse(new String(table, StandardCharsets.UTF_8)));
+        }).orElse(null);
     }
 
     /**

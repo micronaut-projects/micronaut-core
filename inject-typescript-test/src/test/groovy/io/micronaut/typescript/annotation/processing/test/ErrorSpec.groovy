@@ -142,8 +142,9 @@ export class Stock {
         taken.sku == "widget"
         taken.wanted == 3
 
-        and: "and where it was thrown"
-        taken.stackTrace.any { it.className == "<js>" && it.methodName == "take" }
+        and: "and where it was created, by the line of the TypeScript that was written"
+        taken.stackTrace.findAll { it.className == "<js>" }.collect { "${it.methodName} ${it.fileName}:${it.lineNumber}".toString() } ==
+            ["OutOfStock app/source.ts:6", "take app/source.ts:25"]
 
         when: "the error is of a class that extends another"
         Throwable retired = thrownBy { stock.retire("gear") }

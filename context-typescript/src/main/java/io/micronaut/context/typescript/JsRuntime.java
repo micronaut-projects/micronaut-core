@@ -64,11 +64,12 @@ public final class JsRuntime implements AutoCloseable {
                 errors.add(error);
             }
         }
-        Engine created = Engine.newBuilder("js").option("engine.WarnInterpreterOnly", "false").exceptionHandler(new JsExceptions(errors)).build();
+        JsModuleFileSystem modules = JsModuleFileSystem.ofClassPath(beanContext.getClassLoader());
+        Engine created = Engine.newBuilder("js").option("engine.WarnInterpreterOnly", "false").exceptionHandler(new JsExceptions(errors, modules)).build();
         try {
             // another language of the application may have mappings of its own, which say nothing about JavaScript
             List<TargetTypeMapping<?>> data = mappings.stream().filter(mapping -> JsDataObject.class.isAssignableFrom(mapping.targetType())).toList();
-            this.group = JsEventLoopGroup.create(created, executors.executors(), JsModuleFileSystem.ofClassPath(beanContext.getClassLoader()),
+            this.group = JsEventLoopGroup.create(created, executors.executors(), modules,
                 JsEventLoop.hostAccess(data), blockingExecutor.isPresent() ? blockingExecutor.get() : null);
         } catch (RuntimeException e) {
             created.close();

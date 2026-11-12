@@ -86,6 +86,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
 
     private final List<Module> modules;
     private final Map<String, String> javaScript;
+    private final Map<String, String> sourceLines;
     private final @Nullable Consumer<ClassElement> classElements;
     private final Set<String> written = new HashSet<>();
     private final Map<String, String> stubSources = new LinkedHashMap<>();
@@ -115,6 +116,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     public TypeScriptBeanDefinitionProcessor(TypeScriptCompiler.Result compiled, @Nullable Consumer<ClassElement> classElements) {
         this.modules = compiled.modules();
         this.javaScript = compiled.javaScript();
+        this.sourceLines = compiled.sourceLines();
         this.classElements = classElements;
     }
 
@@ -225,6 +227,8 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             return;
         }
         javaScript.forEach((path, source) -> writeResource(MODULES + path, source));
+        // beside each module, which line of the TypeScript every line of it was emitted for
+        sourceLines.forEach((path, table) -> writeResource(MODULES + path + ".lines", table));
         Set<String> imports = new LinkedHashSet<>();
         for (Module module : modules) {
             for (JavaImport imported : module.javaImports()) {

@@ -141,12 +141,13 @@ public final class TypeScriptCompiler implements AutoCloseable {
         }
         String sourceRoot = project.resolve(SOURCE_DIRECTORY).toString();
         List<TypeScriptModel.Module> modules = new TypeScriptModelExtractor(client, snapshotId, projectId, sourceRoot).extract(parsed);
-        return new Result(modules, emit(session, sources));
+        Map<String, String> sourceLines = new LinkedHashMap<>();
+        return new Result(modules, emit(session, sources, sourceLines), sourceLines);
     }
 
     // Asks the compiler for the JavaScript of the sources. It writes the modules below the output directory of the
     // project, also for sources that are not files.
-    private Map<String, String> emit(Map<String, Object> session, Map<String, String> sources) {
+    private Map<String, String> emit(Map<String, Object> session, Map<String, String> sources, Map<String, String> sourceLines) {
         JsonNode emitted = client.request("emit", session);
         JsonNode skipped = TscResponse.optional(emitted, "emitSkipped");
         if (skipped != null && skipped.getBooleanValue()) {
@@ -161,6 +162,14 @@ public final class TypeScriptCompiler implements AutoCloseable {
             Path file = project.resolve(OUTPUT_DIRECTORY).resolve(module);
             try {
                 javaScript.put("/" + module, Files.readString(file));
+                // the compiler writes the source map beside the module
+                Path sourceMap = file.resolveSibling(file.getFileName() + ".map");
+                if (Files.exists(sourceMap)) {
+                    String table = SourceLines.table(Files.readString(sourceMap), path);
+                    if (!table.isEmpty()) {
+                        sourceLines.put("/" + module, table);
+                    }
+                }
             } catch (IOException e) {
                 throw new TypeScriptCompilationException(List.of("The compiler wrote no JavaScript for " + path + " to " + file));
             }
@@ -188,7 +197,17 @@ public final class TypeScriptCompiler implements AutoCloseable {
      * @param modules The model of every source
      * @param javaScript The module emitted for every source, by the absolute path it is imported by at run time, for
      *     example {@code /app/books.js}
+     * @param sourceLines For every module, by the same path, which line of the source each line of the JavaScript
+     *     was emitted for: the table the run time reads to name the TypeScript line in a stack trace
      */
-    public record Result(List<TypeScriptModel.Module> modules, Map<String, String> javaScript) {
+    public record Result(List<TypeScriptModel.Module> modules, Map<String, String> javaScript, Map<String, String> sourceLines) {
+
+        /**
+         * @param modules The model of every source
+         * @param javaScript The module emitted for every source
+         */
+        public Result(List<TypeScriptModel.Module> modules, Map<String, String> javaScript) {
+            this(modules, javaScript, Map.of());
+        }
     }
 }
