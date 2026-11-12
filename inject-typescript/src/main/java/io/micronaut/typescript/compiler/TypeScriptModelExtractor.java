@@ -60,6 +60,8 @@ final class TypeScriptModelExtractor {
     private static final String JAVA_SCHEME = "java:";
     private static final String HELPER_MODULE = "\"micronaut\".";
     private static final String ANNOTATION_FUNCTION = "annotation";
+    private static final String HELPER_MODULE_NAME = "micronaut";
+    private static final String PROVIDED_FUNCTION = "provided";
 
     /** The types of the helper module, as the Java types they stand for. */
     private static final Map<String, String> HELPER_TYPES = Map.ofEntries(
@@ -480,7 +482,9 @@ final class TypeScriptModelExtractor {
                     }
                 }
             }
-            TypeKind kind = isInterface ? TypeKind.INTERFACE : has(declaration, "AbstractKeyword") ? TypeKind.ABSTRACT_CLASS : TypeKind.CLASS;
+            // a class with a method the framework provides is not complete without the framework
+            boolean isAbstractClass = has(declaration, "AbstractKeyword") || methods.stream().anyMatch(method -> method.isAbstract() && !method.isStatic());
+            TypeKind kind = isInterface ? TypeKind.INTERFACE : isAbstractClass ? TypeKind.ABSTRACT_CLASS : TypeKind.CLASS;
             return new Type(packageName, name, kind, typeParameters(declaration), superclass, interfaces, annotations(declaration), constructor, methods, List.of(), Map.of(),
                 exportName(declaration, name), isInterface ? properties(declaration) : fields(declaration));
         }
@@ -707,8 +711,42 @@ final class TypeScriptModelExtractor {
             int returnNode = file.child(member, "type");
             boolean isConstructor = name.equals("constructor");
             TypeReference returnType = returnNode != 0 ? type(returnNode) : isConstructor ? TypeReference.VOID : TypeReference.OBJECT;
-            boolean isAbstract = inInterface || has(member, "AbstractKeyword");
+            // a method whose body only says that the framework provides it is abstract to Java, like one TypeScript
+            // was told to accept a decorator on
+            boolean isAbstract = inInterface || has(member, "AbstractKeyword") || isProvided(member);
             return new Method(name, has(member, "StaticKeyword"), isAbstract, typeParameters(member), parameters, returnType, annotations(member));
+        }
+
+        // Whether the body of a method is one call of the helper that says the framework provides the method
+        private boolean isProvided(int member) {
+            int body = file.child(member, "body");
+            String helper = providedHelper();
+            if (body == 0 || helper == null) {
+                return false;
+            }
+            List<Integer> statements = file.list(body, "statements");
+            if (statements.size() != 1 || !(file.is(statements.get(0), "ReturnStatement") || file.is(statements.get(0), "ExpressionStatement"))) {
+                return false;
+            }
+            int call = file.child(statements.get(0), "expression");
+            int callee = file.is(call, "CallExpression") ? file.child(call, "expression") : 0;
+            return file.is(callee, "Identifier") && helper.equals(file.text(callee)) && file.list(call, "arguments").isEmpty();
+        }
+
+        // The name the file imports the helper by, or null if it does not import it
+        private @Nullable String providedHelper() {
+            for (int statement : file.list(file.root(), "statements")) {
+                if (!file.is(statement, "ImportDeclaration") || !HELPER_MODULE_NAME.equals(file.text(file.child(statement, "moduleSpecifier")))) {
+                    continue;
+                }
+                for (int element : file.list(file.child(file.child(statement, "importClause"), "namedBindings"), "elements")) {
+                    int imported = file.child(element, "propertyName");
+                    if (PROVIDED_FUNCTION.equals(file.text(imported != 0 ? imported : file.child(element, "name")))) {
+                        return file.text(file.child(element, "name"));
+                    }
+                }
+            }
+            return null;
         }
 
         private boolean has(int declaration, String modifierKind) {

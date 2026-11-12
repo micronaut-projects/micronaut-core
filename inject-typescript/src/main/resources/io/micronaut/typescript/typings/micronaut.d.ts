@@ -134,4 +134,19 @@ declare module "micronaut" {
      * build, so it has to be the initializer of a constant at the top of a module.
      */
     export function annotation<M extends object = {}>(...stereotypes: Function[]): DeclaredAnnotation<M>;
+
+    /**
+     * The body of a method the framework implements, such as a method of a declarative HTTP client or of a
+     * repository. TypeScript takes no decorator on an abstract method, so the method is written with this one call
+     * as its body, and the build reads it as abstract:
+     *
+     * ```
+     * @Get("/{title}")
+     * find(title: string): Promise<Book | null> { return provided(); }
+     * ```
+     *
+     * A method declared `abstract` under `// @ts-expect-error` is read the same way. If the framework implements
+     * nothing for the method, calling it fails.
+     */
+    export function provided(): never;
 }

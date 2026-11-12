@@ -18,6 +18,7 @@ package io.micronaut.context.typescript;
 import io.micronaut.context.polyglot.PolyglotValueConverter;
 import io.micronaut.core.annotation.Experimental;
 import org.graalvm.polyglot.Value;
+import org.graalvm.polyglot.proxy.ProxyExecutable;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 import org.slf4j.Logger;
@@ -56,6 +57,9 @@ public final class JsBean {
     private final String module;
     private final String exportName;
     private final Object[] dependencies;
+    // the Java object that implements the methods the framework provides, and their names
+    private @Nullable Object implementation;
+    private String[] providedMethods = new String[0];
     // one slot for each loop, written and read by that loop's thread alone
     private @Nullable Value[] instances = new Value[0];
 
@@ -84,6 +88,21 @@ public final class JsBean {
     public JsBean(JsEventLoopGroup group, String module, String exportName, Object... dependencies) {
         this(module, exportName, dependencies);
         bind(group);
+    }
+
+    /**
+     * Names the methods of the class that Java implements: those the framework provides for an abstract class, such
+     * as the methods of a declarative client. The JavaScript object of each loop is given them, so that TypeScript
+     * calls its own class and reaches the Java implementation.
+     *
+     * @param implementation The Java object that implements the methods: the object of the generated type itself
+     * @param methods The names of the methods
+     * @return This bean
+     */
+    public JsBean provided(Object implementation, String... methods) {
+        this.implementation = implementation;
+        this.providedMethods = methods.clone();
+        return this;
     }
 
     /**
@@ -336,6 +355,20 @@ public final class JsBean {
                 throw new IllegalStateException("The module [" + module + "] exports no class named [" + exportName + "]");
             }
             instance = type.newInstance(arguments);
+            Object implemented = implementation;
+            if (implemented != null && providedMethods.length > 0) {
+                // what Java implements is called there, and the data it returns comes back as TypeScript declares it
+                Value host = loop.context().asValue(implemented);
+                for (String name : providedMethods) {
+                    Value method = host.getMember(name);
+                    if (method != null && method.canExecute()) {
+                        instance.putMember(name, (ProxyExecutable) given -> {
+                            Value result = method.execute((Object[]) given);
+                            return result.isHostObject() ? JsConversions.dataToJs(loop, result.asHostObject()) : result;
+                        });
+                    }
+                }
+            }
             instances[loop.index()] = instance;
         }
         return instance;

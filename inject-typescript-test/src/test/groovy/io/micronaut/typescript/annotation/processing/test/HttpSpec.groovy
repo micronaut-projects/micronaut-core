@@ -26,6 +26,8 @@ import io.micronaut.runtime.server.EmbeddedServer
 import io.micronaut.typescript.annotation.processing.test.fixture.Failing
 import io.micronaut.typescript.annotation.processing.test.fixture.Threads
 
+import java.util.concurrent.TimeUnit
+
 /**
  * A controller written in TypeScript, served by the Netty server and called over HTTP.
  */
@@ -253,6 +255,118 @@ export class ErrorController {
 
         cleanup:
         client?.close()
+        context?.close()
+    }
+
+    void "a declarative client is declared in TypeScript and implemented by the framework"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Controller, Get, Post, Body } from "java:io.micronaut.http.annotation";
+import { Client } from "java:io.micronaut.http.client.annotation";
+import { Serdeable } from "java:io.micronaut.serde.annotation";
+import { Singleton } from "java:jakarta.inject";
+import { provided } from "micronaut";
+import type { int } from "micronaut";
+
+@Serdeable
+export class Book {
+    constructor(readonly title: string, readonly pages: int) {
+    }
+
+    label(): string {
+        return `${this.title} (${this.pages})`;
+    }
+}
+
+@Controller("/books")
+export class BookController {
+    @Get("/{title}")
+    find(title: string): Book | null {
+        return title === "Dune" ? new Book(title, 412) : null;
+    }
+
+    @Post("/")
+    save(@Body book: Book): Book {
+        return new Book(book.title.toUpperCase(), book.pages);
+    }
+}
+
+@Client("/books")
+export class BookClient {
+    @Get("/{title}")
+    find(title: string): Promise<Book | null> {
+        return provided();
+    }
+
+    @Post("/")
+    save(@Body book: Book): Promise<Book> {
+        return provided();
+    }
+
+    async labelOf(title: string): Promise<string> {
+        const book = await this.find(title);
+        return book === null ? "unknown" : book.label();
+    }
+}
+
+@Client("/books")
+export abstract class StrictBookClient {
+    // @ts-expect-error: TypeScript takes no decorator on an abstract method
+    @Get("/{title}")
+    abstract find(title: string): Promise<Book | null>;
+}
+
+@Singleton
+export class Reader {
+    constructor(private readonly client: BookClient, private readonly strict: StrictBookClient) {
+    }
+
+    async describe(title: string): Promise<string> {
+        const book = await this.client.find(title);
+        return book === null ? "unknown" : `${book instanceof Book} ${book.label()}`;
+    }
+
+    async describeStrictly(title: string): Promise<string> {
+        const book = await this.strict.find(title);
+        return book === null ? "unknown" : `${book instanceof Book} ${book.label()}`;
+    }
+
+    async publish(title: string, pages: int): Promise<string> {
+        return (await this.client.save(new Book(title, pages))).label();
+    }
+
+    label(title: string): Promise<string> {
+        return this.client.labelOf(title);
+    }
+}
+''', ["micronaut.server.port": -1, "micronaut.netty.event-loops.default.num-threads": 2], true)
+        CompiledIntrospections.register(context)
+        EmbeddedServer server = context.getBean(EmbeddedServer).start()
+        def reader = getBean(context, "app.Reader")
+        Closure<Object> after = { stage -> stage.toCompletableFuture().get(5, TimeUnit.SECONDS) }
+
+        when: "Java calls the client"
+        def book = after(getBean(context, "app.BookClient").find("Dune"))
+
+        then: "the framework implemented the method, and the answer is the data class"
+        server.running
+        book.class.name == "app.Book"
+        book.title == "Dune"
+        book.pages == 412
+
+        and: "TypeScript calls the client it is given, and what comes back is an object of its class"
+        after(reader.describe("Dune")) == "true Dune (412)"
+
+        and: "with a body, which the client sends as JSON"
+        after(reader.publish("Emma", 474)) == "EMMA (474)"
+
+        and: "a method the class writes itself calls one the framework implements"
+        after(reader.label("Dune")) == "Dune (412)"
+
+        and: "a method declared abstract, with the compiler told to expect its complaint, is the same to the build"
+        after(reader.describeStrictly("Dune")) == "true Dune (412)"
+
+        cleanup:
         context?.close()
     }
 

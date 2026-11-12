@@ -196,6 +196,13 @@ final class TypeScriptStubGenerator {
             .addModifiers(Modifier.PROTECTED)
             .addParameter("internal", MARKER)
             .build((aThis, parameters) -> superCall(aThis.superRef(), stubSuperclass)));
+        // the methods of the class, and of the classes it extends, that are left to the framework to implement
+        Set<String> provided = new LinkedHashSet<>();
+        for (MethodElement method : element.getEnclosedElements(ElementQuery.ALL_METHODS)) {
+            if (method.isAbstract() && !method.isStatic() && !SourceVersion.isKeyword(method.getName())) {
+                provided.add(method.getName());
+            }
+        }
         // The blocking methods of the Java objects a constructor is given, numbered across the class
         List<BlockingCall> blockingCalls = new ArrayList<>();
         for (ConstructorElement constructor : element.getEnclosedElements(ElementQuery.of(ConstructorElement.class))) {
@@ -246,8 +253,17 @@ final class TypeScriptStubGenerator {
                     }
                     dependencies.set(position, view.invoke("build", JS_BLOCKING_METHODS));
                 });
-                statements.add(aThis.field(BEAN, JS_BEAN).assign(JS_BEAN.instantiate(
-                    ExpressionDef.constant(modulePath), ExpressionDef.constant(exportName), OBJECT_ARRAY.instantiate(dependencies))));
+                ExpressionDef bean = JS_BEAN.instantiate(
+                    ExpressionDef.constant(modulePath), ExpressionDef.constant(exportName), OBJECT_ARRAY.instantiate(dependencies));
+                if (!provided.isEmpty()) {
+                    // The methods the framework implements for the class, in a type that extends this one: the
+                    // JavaScript object is given them, so that TypeScript calls its own class and reaches Java
+                    List<ExpressionDef> named = new ArrayList<>();
+                    named.add(aThis);
+                    provided.forEach(name -> named.add(ExpressionDef.constant(name)));
+                    bean = bean.invoke("provided", JS_BEAN, named);
+                }
+                statements.add(aThis.field(BEAN, JS_BEAN).assign(bean));
                 return StatementDef.multi(statements);
             }));
         }

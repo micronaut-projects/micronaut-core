@@ -77,6 +77,9 @@ public final class JsModuleFileSystem implements FileSystem {
         const decorator = () => undefined;
         const declared = (...args) => args.length >= 2 || typeof args[0] === "function" ? undefined : decorator;
         export const annotation = () => declared;
+        export const provided = () => {
+            throw new Error("This method is provided by the framework, which has not implemented it: its class is not a bean the framework completes");
+        };
         """;
 
     private final Map<String, byte[]> modules = new ConcurrentHashMap<>();
