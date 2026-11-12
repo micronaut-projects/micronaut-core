@@ -10,6 +10,8 @@ val typescriptCompiler: Configuration by configurations.creating {
 
 dependencies {
     typescriptCompiler(projects.micronautInjectTypescript)
+    // a visitor that writes a client for the browser from the routes of the controllers
+    typescriptCompiler(projects.micronautHttpBrowserClient)
 
     implementation(projects.micronautRuntime)
     implementation(projects.micronautContextTypescript)

@@ -1,0 +1,127 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package example;
+
+import io.micronaut.runtime.server.EmbeddedServer;
+import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Enumeration;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Spike V2: the client for the browser that the build writes from the controllers written in TypeScript, and a
+ * script that calls the running application through it. Node stands in for a browser: it has the same
+ * {@code fetch}, and runs the TypeScript of the client as it is.
+ */
+@MicronautTest
+class BrowserClientTest {
+
+    private static final String CLIENT = "META-INF/micronaut/http/browser-client.ts";
+
+    // What a page would do: find a book, ask for one that is not there, read a shelf, and read text
+    private static final String SCRIPT = """
+        import { book, hello, configure, HttpError, type Book, type Shelf } from "./server.ts";
+
+        configure({ baseUrl: process.argv[2] });
+
+        const found: Book = await book.find("Dune");
+        const shelf: Shelf = await book.shelf("classics");
+        let missing = "found";
+        try {
+            await book.find("Ulysses");
+        } catch (e) {
+            missing = e instanceof HttpError ? `${e.status} ${JSON.parse(e.body).message}` : String(e);
+        }
+        const greeting: string = await hello.hello("Sam & Ada");
+
+        console.log(JSON.stringify({ found, titles: shelf.books.map((each) => each.title), shelf: shelf.name, missing, greeting }));
+        """;
+
+    private final EmbeddedServer server;
+
+    BrowserClientTest(EmbeddedServer server) {
+        this.server = server;
+    }
+
+    @Test
+    void theClientOfTheTypeScriptControllersIsWritten() throws IOException {
+        String client = client();
+
+        // a data class and an interface of the server are interfaces of their properties, without the methods
+        assertTrue(client.contains("export interface Book {\n    title: string;\n    pages: number;\n}"), client);
+        assertTrue(client.contains("export interface Shelf {\n    name: string;\n    books: Book[];\n}"), client);
+        // a route of a controller written in TypeScript, with the path of its controller
+        assertTrue(client.contains("    find(title: string): Promise<Book> {"), client);
+        assertTrue(client.contains("request(\"GET\", `/books/shelves/${encodeURIComponent(String(name))}`"), client);
+        // the handler of an error is no route
+        assertTrue(!client.contains("notFound("), client);
+    }
+
+    @Test
+    void aScriptCallsTheApplicationThroughTheClient(@TempDir Path directory) throws Exception {
+        Assumptions.assumeTrue(hasNode(), "Node is not installed");
+        Files.writeString(directory.resolve("server.ts"), client());
+        Files.writeString(directory.resolve("call.ts"), SCRIPT);
+
+        Process process = new ProcessBuilder("node", "call.ts", server.getURL().toString())
+            .directory(directory.toFile())
+            .redirectErrorStream(true)
+            .start();
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
+        assertTrue(process.waitFor(60, TimeUnit.SECONDS), "Node did not end");
+
+        assertEquals("{\"found\":{\"title\":\"Dune\",\"pages\":412},\"titles\":[\"Dune\",\"Emma\"],\"shelf\":\"classics\","
+            + "\"missing\":\"404 no book called Ulysses\",\"greeting\":\"Hello Sam & Ada from TypeScript\"}", lastLine(output), output);
+    }
+
+    // The client of the application's own controllers: the one written beside the classes of the main sources
+    private String client() throws IOException {
+        Enumeration<URL> written = getClass().getClassLoader().getResources(CLIENT);
+        while (written.hasMoreElements()) {
+            URL candidate = written.nextElement();
+            if (candidate.getPath().contains("/typescript/main/")) {
+                try (InputStream stream = candidate.openStream()) {
+                    return new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+                }
+            }
+        }
+        throw new IllegalStateException("The build wrote no client for the browser");
+    }
+
+    private static String lastLine(String output) {
+        return output.substring(output.lastIndexOf('\n') + 1);
+    }
+
+    private static boolean hasNode() {
+        try {
+            return new ProcessBuilder("node", "--version").start().waitFor(30, TimeUnit.SECONDS);
+        } catch (IOException | InterruptedException e) {
+            return false;
+        }
+    }
+}
