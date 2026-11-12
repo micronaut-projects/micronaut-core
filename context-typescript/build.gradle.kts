@@ -11,7 +11,13 @@ micronautBuild {
 val graalVersion = libs.versions.managed.graal.get()
 
 dependencies {
+    annotationProcessor(projects.micronautInjectJava)
+
     api(projects.micronautCore)
+    // the runtime is a bean, and binds the beans written in TypeScript as the context creates them
+    api(projects.micronautContext)
+    // with the Netty server the JavaScript runs on the event loops that serve requests
+    compileOnly(projects.micronautHttpNetty)
     // the run-time types every guest language shares
     api(projects.micronautContextPolyglot)
     // a Java publisher is awaited and iterated from JavaScript, and an async generator is a publisher to Java

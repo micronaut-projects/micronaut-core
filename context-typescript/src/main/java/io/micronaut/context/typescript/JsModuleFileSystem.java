@@ -21,7 +21,10 @@ import org.graalvm.polyglot.io.FileSystem;
 import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.net.URI;
+import java.net.URL;
 import java.nio.ByteBuffer;
 import java.nio.channels.ClosedChannelException;
 import java.nio.channels.NonWritableChannelException;
@@ -36,6 +39,7 @@ import java.nio.file.OpenOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.FileTime;
+import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -56,6 +60,9 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class JsModuleFileSystem implements FileSystem {
 
     private static final String JAVA_SCHEME = "java:";
+    // what the build writes: the emitted modules by their path, and a line for every name imported from Java
+    private static final String MODULES = "META-INF/micronaut/typescript/modules";
+    private static final String JAVA_IMPORTS = "META-INF/micronaut/typescript/java.imports";
     private static final Path ROOT = Path.of("/");
     private static final Path JAVA_ROOT = Path.of("/micronaut-java");
     private static final String JAVA_MODULE_SUFFIX = ".mjs";
@@ -74,6 +81,50 @@ public final class JsModuleFileSystem implements FileSystem {
     private final Map<String, byte[]> modules = new ConcurrentHashMap<>();
     private final Map<String, JavaModule> javaModules = new ConcurrentHashMap<>();
     private final Map<String, Source> imports = new ConcurrentHashMap<>();
+    // where a module that was not added is looked for
+    private final @Nullable ClassLoader classLoader;
+
+    /**
+     * Creates a file system with the modules that are added to it.
+     */
+    public JsModuleFileSystem() {
+        this.classLoader = null;
+    }
+
+    private JsModuleFileSystem(ClassLoader classLoader) {
+        this.classLoader = classLoader;
+    }
+
+    /**
+     * Creates a file system of what the build wrote to the class path: the modules the compiler emitted, which are
+     * read when they are first imported, and the names they import from Java, which are read now.
+     *
+     * @param classLoader Finds the resources
+     * @return The file system
+     */
+    public static JsModuleFileSystem ofClassPath(ClassLoader classLoader) {
+        JsModuleFileSystem fileSystem = new JsModuleFileSystem(classLoader);
+        try {
+            Enumeration<URL> manifests = classLoader.getResources(JAVA_IMPORTS);
+            while (manifests.hasMoreElements()) {
+                for (String line : new String(read(manifests.nextElement()), StandardCharsets.UTF_8).split("\n")) {
+                    String[] imported = line.strip().split(" ");
+                    if (imported.length != 3) {
+                        continue;
+                    }
+                    JavaModule module = fileSystem.javaModule(imported[1]);
+                    switch (imported[0]) {
+                        case "annotation" -> module.annotation(imported[2]);
+                        case "factory" -> module.annotationFactory(imported[2]);
+                        default -> module.type(imported[2]);
+                    }
+                }
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException("Failed to read what the TypeScript of the application imports from Java", e);
+        }
+        return fileSystem;
+    }
 
     /**
      * Adds a module the compiler emitted.
@@ -99,11 +150,12 @@ public final class JsModuleFileSystem implements FileSystem {
 
     /**
      * @param path The absolute path of a module
-     * @return A source that evaluates to the namespace of that module. One source serves every context, so the
-     *     contexts of an engine share the code compiled for it.
+     * @return A source whose default export is the namespace of that module, with the default export of the module
+     *     in it if it has one. One source serves every context, so the contexts of an engine share the code compiled
+     *     for it.
      */
     Source importSource(String path) {
-        return imports.computeIfAbsent(path, p -> Source.newBuilder("js", "export * from " + quote(p) + ";", "import " + p)
+        return imports.computeIfAbsent(path, p -> Source.newBuilder("js", "import * as namespace from " + quote(p) + "; export default namespace;", "import " + p)
             .mimeType(MODULE_MIME_TYPE)
             .buildLiteral());
     }
@@ -197,11 +249,33 @@ public final class JsModuleFileSystem implements FileSystem {
             content = module == null ? null : module.source().getBytes(StandardCharsets.UTF_8);
         } else {
             content = modules.get(key(real));
+            if (content == null && classLoader != null) {
+                content = load(classLoader, key(real));
+                if (content != null) {
+                    modules.put(key(real), content);
+                }
+            }
         }
         if (content == null) {
             throw new NoSuchFileException(path.toString());
         }
         return content;
+    }
+
+    private static byte @Nullable [] load(ClassLoader classLoader, String path) {
+        try {
+            // every resource of the name is asked for, which is what a class loader of compiled sources answers
+            Enumeration<URL> found = classLoader.getResources(MODULES + path);
+            return found.hasMoreElements() ? read(found.nextElement()) : null;
+        } catch (IOException e) {
+            throw new UncheckedIOException("Failed to read the module " + path, e);
+        }
+    }
+
+    private static byte[] read(URL resource) throws IOException {
+        try (InputStream stream = resource.openStream()) {
+            return stream.readAllBytes();
+        }
     }
 
     private static Path javaModulePath(String name) {

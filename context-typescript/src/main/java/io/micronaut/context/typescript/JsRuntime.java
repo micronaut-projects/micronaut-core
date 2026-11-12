@@ -15,61 +15,45 @@
  */
 package io.micronaut.context.typescript;
 
+import io.micronaut.context.BeanContext;
+import io.micronaut.context.BeanProvider;
 import io.micronaut.core.annotation.Experimental;
-import org.jspecify.annotations.Nullable;
+import io.micronaut.scheduling.TaskExecutors;
+import jakarta.annotation.PreDestroy;
+import jakarta.inject.Named;
+import jakarta.inject.Singleton;
+import org.graalvm.polyglot.Engine;
+
+import java.util.List;
+import java.util.concurrent.ExecutorService;
 
 /**
- * The event loops the Java types generated for TypeScript classes run on. A generated type has the constructor of the
- * TypeScript class and nothing else to be created with, so it finds the loops here, as the types generated for Python
- * find their runtime: one runtime is current for the process.
+ * The JavaScript of an application: one engine, and a context on each event loop that {@link JsEventLoopExecutors}
+ * supplies, with the modules the build wrote to the class path. It starts when the first bean written in TypeScript is
+ * created, and an application without one never starts it.
  */
+@Singleton
 @Experimental
 public final class JsRuntime implements AutoCloseable {
 
-    private static volatile @Nullable JsRuntime current;
-
+    private final Engine engine;
     private final JsEventLoopGroup group;
 
-    private JsRuntime(JsEventLoopGroup group) {
-        this.group = group;
-    }
-
     /**
-     * Makes a group of event loops the one generated types use.
-     *
-     * @param group The event loops, with the modules of the application
-     * @return The runtime. Closing it closes the loops.
+     * @param executors The threads the event loops run on
+     * @param beanContext The context, for the class loader the modules are read with
+     * @param blockingExecutor Runs the blocking calls of Java. Each gets a virtual thread when there is none.
      */
-    public static synchronized JsRuntime start(JsEventLoopGroup group) {
-        if (current != null) {
-            throw new IllegalStateException("A TypeScript runtime is already running");
+    JsRuntime(JsEventLoopExecutors executors, BeanContext beanContext, @Named(TaskExecutors.BLOCKING) BeanProvider<ExecutorService> blockingExecutor) {
+        Engine created = Engine.newBuilder("js").option("engine.WarnInterpreterOnly", "false").build();
+        try {
+            this.group = JsEventLoopGroup.create(created, executors.executors(), JsModuleFileSystem.ofClassPath(beanContext.getClassLoader()),
+                JsEventLoop.hostAccess(List.of()), blockingExecutor.isPresent() ? blockingExecutor.get() : null);
+        } catch (RuntimeException e) {
+            created.close();
+            throw e;
         }
-        JsRuntime runtime = new JsRuntime(group);
-        current = runtime;
-        return runtime;
-    }
-
-    /**
-     * @return The running runtime
-     */
-    public static JsRuntime current() {
-        JsRuntime runtime = current;
-        if (runtime == null) {
-            throw new IllegalStateException("No TypeScript runtime is running");
-        }
-        return runtime;
-    }
-
-    /**
-     * Called by the constructor of a generated type.
-     *
-     * @param module The absolute path of the module that exports the class
-     * @param exportName The name the class is exported with
-     * @param dependencies What the constructor of the class is given
-     * @return The JavaScript objects of the bean, one for each loop, none created yet
-     */
-    public static JsBean bean(String module, String exportName, Object... dependencies) {
-        return new JsBean(current().group, module, exportName, dependencies);
+        this.engine = created;
     }
 
     /**
@@ -80,12 +64,9 @@ public final class JsRuntime implements AutoCloseable {
     }
 
     @Override
+    @PreDestroy
     public void close() {
-        synchronized (JsRuntime.class) {
-            if (current == this) {
-                current = null;
-            }
-        }
         group.close();
+        engine.close();
     }
 }

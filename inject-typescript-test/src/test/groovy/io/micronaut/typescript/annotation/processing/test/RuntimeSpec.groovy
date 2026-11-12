@@ -1,10 +1,15 @@
 package io.micronaut.typescript.annotation.processing.test
 
 import io.micronaut.context.ApplicationContext
+import io.micronaut.http.netty.channel.EventLoopGroupRegistry
+import io.micronaut.typescript.annotation.processing.test.fixture.Creations
+import io.netty.util.concurrent.EventExecutor
 import io.micronaut.typescript.annotation.processing.test.fixture.RateStore
 import reactor.core.publisher.Flux
 import spock.lang.AutoCleanup
+import spock.util.concurrent.PollingConditions
 
+import java.util.concurrent.Callable
 import java.util.concurrent.TimeUnit
 
 /**
@@ -110,17 +115,17 @@ export class Welcome {
         (1..4).collect { greeter.next() }.sort() == [1, 1, 2, 2]
 
         when: "one loop is reset"
-        eventLoops().loops().get(0).submit { greeter.reset() }.get(5, TimeUnit.SECONDS)
+        eventLoops(context).loops().get(0).submit { greeter.reset() }.get(5, TimeUnit.SECONDS)
 
         then: "the other is not"
-        eventLoops().loops().collect { loop -> loop.submit { greeter.next() }.get(5, TimeUnit.SECONDS) } == [1, 3]
+        eventLoops(context).loops().collect { loop -> loop.submit { greeter.next() }.get(5, TimeUnit.SECONDS) } == [1, 3]
     }
 
     void "a TypeScript bean is created with the TypeScript and Java beans its constructor takes"() {
         given:
         def greeter = getBean(context, "app.Greeter")
         def welcome = getBean(context, "app.Welcome")
-        def loop = eventLoops().loops().get(1)
+        def loop = eventLoops(context).loops().get(1)
 
         expect: "the Java bean is the one of the context"
         welcome.welcome("Fred") == "Hello Fred, welcome. Running: true"
@@ -143,11 +148,96 @@ export class Welcome {
         def stubs = buildStubSources("app", SOURCE)
 
         then:
-        stubs["app.Greeter"].contains('JsRuntime.bean("/app/source.js", "Greeter", new Object[]{})')
+        stubs["app.Greeter"].contains('new io.micronaut.context.typescript.JsBean("/app/source.js", "Greeter", new Object[]{})')
         stubs["app.Greeter"].contains('this.micronautJsBean.call("greet", java.lang.String.class, new Object[]{name})')
         stubs["app.Greeter"].contains('this.micronautJsBean.callAsync("later", java.lang.String.class, new Object[]{name})')
         stubs["app.Greeter"].contains('this.micronautJsBean.callPublisher("spell", java.lang.String.class, new Object[]{word})')
-        stubs["app.Welcome"].contains('JsRuntime.bean("/app/source.js", "Welcome", new Object[]{greeter,context})')
+        stubs["app.Welcome"].contains('new io.micronaut.context.typescript.JsBean("/app/source.js", "Welcome", new Object[]{greeter,context})')
+    }
+
+    void "each application runs its own JavaScript"() {
+        given:
+        ApplicationContext other = buildContext(SOURCE)
+
+        expect: "nothing is shared through a static: the loops, and with them the state, belong to a context"
+        !eventLoops(other).is(eventLoops(context))
+        eventLoops(other).size() == 2
+        (1..4).collect { getBean(other, "app.Greeter").next() } == [1, 1, 2, 2]
+        (1..2).collect { getBean(context, "app.Greeter").next() } == [1, 1]
+
+        cleanup:
+        other.close()
+    }
+
+    void "an event loop creates the object of a bean when it is first called there, or ahead of that when asked to"() {
+        given:
+        String source = '''\
+import { Singleton } from "java:jakarta.inject";
+import type { Creations } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+export class Counted {
+    constructor(creations: Creations) {
+        creations.created();
+    }
+
+    ping(): string {
+        return "pong";
+    }
+}
+'''
+        Creations lazily = new Creations()
+        ApplicationContext lazy = buildContext(source)
+        lazy.registerSingleton(Creations, lazily)
+        Creations ahead = new Creations()
+        ApplicationContext warm = buildContext(source, ["micronaut.typescript.warm-up": true])
+        warm.registerSingleton(Creations, ahead)
+
+        when:
+        def counted = getBean(lazy, "app.Counted")
+
+        then: "the bean exists in Java, and in JavaScript nowhere yet"
+        lazily.count() == 0
+
+        when:
+        counted.ping()
+
+        then:
+        lazily.count() == 1
+
+        when:
+        getBean(warm, "app.Counted")
+
+        then: "both loops create theirs without a call, and nothing waits for them"
+        new PollingConditions(timeout: 5).eventually {
+            assert ahead.count() == 2
+        }
+
+        cleanup:
+        lazy.close()
+        warm.close()
+    }
+
+    void "with the Netty server TypeScript runs on the event loops that serve requests"() {
+        given:
+        ApplicationContext served = buildContext(SOURCE, ["micronaut.netty.event-loops.default.num-threads": 3], true)
+        List<EventExecutor> serverLoops = served.getBean(EventLoopGroupRegistry).defaultEventLoopGroup.collect()
+        def greeter = getBean(served, "app.Greeter")
+
+        expect: "a JavaScript context for each loop of the server, and none of its own"
+        serverLoops.size() == 3
+        eventLoops(served).size() == 3
+
+        and: "a call made on a server loop runs there, on that loop's own object"
+        serverLoops.collect { EventExecutor loop ->
+            loop.submit({ [greeter.next(), eventLoops(served).current()?.index()] } as Callable).get(5, TimeUnit.SECONDS)
+        } == [[1, 0], [1, 1], [1, 2]]
+        serverLoops.collect { EventExecutor loop ->
+            loop.submit({ greeter.next() } as Callable).get(5, TimeUnit.SECONDS)
+        } == [2, 2, 2]
+
+        cleanup:
+        served.close()
     }
 
     void "a blocking method of a Java bean is awaited and runs off the event loop"() {

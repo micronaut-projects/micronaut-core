@@ -45,12 +45,28 @@ public final class JsBean {
     @SuppressWarnings("NullAway")
     private static final PolyglotValueConverter<Object> NOTHING = value -> null;
 
-    private final JsEventLoopGroup group;
+    // set once, by whoever creates the bean, before the bean is handed to anyone
+    private @Nullable JsEventLoopGroup boundGroup;
     private final String module;
     private final String exportName;
     private final Object[] dependencies;
     // one slot for each loop, written and read by that loop's thread alone
-    private final @Nullable Value[] instances;
+    private @Nullable Value[] instances = new Value[0];
+
+    /**
+     * Creates the bean of a generated type. It cannot be called until it is bound to the event loops, which the
+     * application context does as it creates the bean.
+     *
+     * @param module The absolute path of the module that exports the class
+     * @param exportName The name the class is exported with
+     * @param dependencies The Java objects the constructor of the class is given, on every loop. A
+     *     {@link JsBlockingMethods} is given as a view of its object whose blocking methods return promises.
+     */
+    public JsBean(String module, String exportName, Object... dependencies) {
+        this.module = module;
+        this.exportName = exportName;
+        this.dependencies = dependencies.clone();
+    }
 
     /**
      * @param group The event loops
@@ -60,11 +76,24 @@ public final class JsBean {
      *     {@link JsBlockingMethods} is given as a view of its object whose blocking methods return promises.
      */
     public JsBean(JsEventLoopGroup group, String module, String exportName, Object... dependencies) {
-        this.group = group;
-        this.module = module;
-        this.exportName = exportName;
-        this.dependencies = dependencies.clone();
-        this.instances = new Value[group.size()];
+        this(module, exportName, dependencies);
+        bind(group);
+    }
+
+    /**
+     * Gives the bean its event loops. Called once, before the bean is handed to anyone.
+     *
+     * @param group The event loops
+     */
+    public void bind(JsEventLoopGroup group) {
+        if (boundGroup != null) {
+            if (boundGroup != group) {
+                throw new IllegalStateException("The TypeScript class [" + exportName + "] is already bound to other event loops");
+            }
+            return;
+        }
+        instances = new Value[group.size()];
+        boundGroup = group;
     }
 
     /**
@@ -77,11 +106,11 @@ public final class JsBean {
      * @return The converted result
      */
     public <T> T call(String method, PolyglotValueConverter<T> converter, Object... arguments) {
-        JsEventLoop loop = group.current();
+        JsEventLoop loop = group().current();
         if (loop != null) {
             return converter.convert(invoke(loop, method, arguments));
         }
-        JsEventLoop assigned = group.next();
+        JsEventLoop assigned = group().next();
         try {
             return assigned.submit(() -> converter.convert(invoke(assigned, method, arguments))).join();
         } catch (CompletionException e) {
@@ -102,7 +131,7 @@ public final class JsBean {
      * @return The converted result
      */
     public <T> @Nullable T call(String method, Class<T> type, Object[] arguments) {
-        JsEventLoop loop = group.current();
+        JsEventLoop loop = group().current();
         if (loop != null) {
             return convert(invoke(loop, method, arguments), type);
         }
@@ -156,7 +185,7 @@ public final class JsBean {
      * @return The converted result, completed on the loop's thread. The caller never waits, whichever thread it is.
      */
     public <T> CompletableFuture<T> callAsync(String method, PolyglotValueConverter<T> converter, Object... arguments) {
-        JsEventLoop loop = group.current();
+        JsEventLoop loop = group().current();
         if (loop != null) {
             try {
                 return loop.toCompletableFuture(invoke(loop, method, arguments), converter);
@@ -164,7 +193,7 @@ public final class JsBean {
                 return CompletableFuture.failedFuture(e);
             }
         }
-        JsEventLoop assigned = group.next();
+        JsEventLoop assigned = group().next();
         return assigned.submit(() -> assigned.toCompletableFuture(invoke(assigned, method, arguments), converter)).thenCompose(Function.identity());
     }
 
@@ -181,8 +210,8 @@ public final class JsBean {
      */
     public <T> Publisher<T> callPublisher(String method, PolyglotValueConverter<T> converter, Object... arguments) {
         return subscriber -> {
-            JsEventLoop current = group.current();
-            JsEventLoop loop = current != null ? current : group.next();
+            JsEventLoop current = group().current();
+            JsEventLoop loop = current != null ? current : group().next();
             loop.execute(() -> {
                 Publisher<T> publisher;
                 try {
@@ -204,7 +233,7 @@ public final class JsBean {
      * @return A stage that completes when every loop has its object
      */
     public CompletableFuture<Void> warmUp() {
-        return group.onEveryLoop(this::instance);
+        return group().onEveryLoop(this::instance);
     }
 
     /**
@@ -219,10 +248,23 @@ public final class JsBean {
                 Object dependency = dependencies[i];
                 arguments[i] = dependency instanceof JsBlockingMethods blocking ? loop.blockingView(blocking) : onLoop(loop, dependency);
             }
-            instance = loop.importModule(module).getMember(exportName).newInstance(arguments);
+            Value type = loop.importModule(module).getMember(exportName);
+            if (type == null || !type.canInstantiate()) {
+                throw new IllegalStateException("The module [" + module + "] exports no class named [" + exportName + "]");
+            }
+            instance = type.newInstance(arguments);
             instances[loop.index()] = instance;
         }
         return instance;
+    }
+
+    private JsEventLoopGroup group() {
+        JsEventLoopGroup group = boundGroup;
+        if (group == null) {
+            throw new IllegalStateException("The TypeScript class [" + exportName + "] of [" + module + "] has no event loops: an application context gives a bean its loops, "
+                + "and this object was created without one");
+        }
+        return group;
     }
 
     private Value invoke(JsEventLoop loop, String method, Object[] arguments) {

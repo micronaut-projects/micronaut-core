@@ -20,6 +20,8 @@ import io.micronaut.core.annotation.Experimental;
 import io.micronaut.core.annotation.Generated;
 import io.micronaut.core.annotation.Vetoed;
 import io.micronaut.inject.ast.ClassElement;
+import io.micronaut.inject.ast.ElementQuery;
+import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.processing.BeanDefinitionCreatorFactory;
 import io.micronaut.inject.processing.ProcessingException;
 import io.micronaut.inject.processing.definition.DefaultElementBeanDefinitionBuilderFactory;
@@ -30,7 +32,11 @@ import io.micronaut.inject.writer.GeneratedFile;
 import io.micronaut.sourcegen.generator.SourceGenerator;
 import io.micronaut.sourcegen.generator.SourceGenerators;
 import io.micronaut.sourcegen.model.ObjectDef;
+import io.micronaut.typescript.compiler.TypeScriptCompiler;
+import io.micronaut.typescript.compiler.TypeScriptModel.Field;
+import io.micronaut.typescript.compiler.TypeScriptModel.JavaImport;
 import io.micronaut.typescript.compiler.TypeScriptModel.Module;
+import io.micronaut.typescript.compiler.TypeScriptModel.Type;
 import org.jspecify.annotations.Nullable;
 
 import javax.annotation.processing.RoundEnvironment;
@@ -41,6 +47,7 @@ import java.io.StringWriter;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -56,7 +63,22 @@ import java.util.function.Consumer;
 @Experimental
 public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnotationProcessor {
 
+    /**
+     * The processor option that stops the messages about state that every event loop has its own copy of, when set to
+     * {@code false}.
+     */
+    public static final String LOOP_STATE_MESSAGES = "micronaut.typescript.loop.state.messages";
+
+    private static final String LOOP_LOCAL = "io.micronaut.context.typescript.LoopLocal";
+    // where the runtime looks for the modules and for what they import from Java, below META-INF
+    private static final String MODULES = "micronaut/typescript/modules";
+    private static final String JAVA_IMPORTS = "micronaut/typescript/java.imports";
+    private static final String SINGLETON = "jakarta.inject.Singleton";
+    private static final String DEFAULT_SCOPE = "io.micronaut.context.annotation.DefaultScope";
+    private static final String ADVICE = "Keep state that every request must see in a Java bean. The option " + LOOP_STATE_MESSAGES + "=false stops these messages";
+
     private final List<Module> modules;
+    private final Map<String, String> javaScript;
     private final @Nullable Consumer<ClassElement> classElements;
     private final Set<String> written = new HashSet<>();
     private final Map<String, String> stubSources = new LinkedHashMap<>();
@@ -75,13 +97,30 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
      * @param classElements Receives the element of every class and interface, before its bean definition is written
      */
     public TypeScriptBeanDefinitionProcessor(List<Module> modules, @Nullable Consumer<ClassElement> classElements) {
-        this.modules = modules;
+        this(new TypeScriptCompiler.Result(modules, Map.of()), classElements);
+    }
+
+    /**
+     * @param compiled The model of the TypeScript sources and the JavaScript the compiler emitted for them, which is
+     *     written to the class output for the runtime to load
+     * @param classElements Receives the element of every class and interface, before its bean definition is written
+     */
+    public TypeScriptBeanDefinitionProcessor(TypeScriptCompiler.Result compiled, @Nullable Consumer<ClassElement> classElements) {
+        this.modules = compiled.modules();
+        this.javaScript = compiled.javaScript();
         this.classElements = classElements;
     }
 
     @Override
     public Set<String> getSupportedAnnotationTypes() {
         return Set.of("*");
+    }
+
+    @Override
+    public Set<String> getSupportedOptions() {
+        Set<String> options = new HashSet<>(super.getSupportedOptions());
+        options.add(LOOP_STATE_MESSAGES);
+        return options;
     }
 
     @Override
@@ -95,6 +134,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             current = new TypeScriptProcessingEnvironment(javaVisitorContext, modules);
             environment = current;
             writeStubs(current);
+            writeModules();
             return false;
         }
         if (processed) {
@@ -102,11 +142,30 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         }
         processed = true;
         TypeScriptVisitorContext visitorContext = current.visitorContext();
+        boolean stateMessages = !"false".equalsIgnoreCase(visitorContext.getOptions().get(LOOP_STATE_MESSAGES));
         for (TypeScriptClassElement classElement : current.classElements()) {
             if (classElements != null) {
                 classElements.accept(classElement);
             }
-            process(classElement, visitorContext);
+            boolean bean = process(classElement, visitorContext);
+            Type type = current.types().get(classElement.getName());
+            if (type == null || !type.isClass()) {
+                continue;
+            }
+            if (bean && type.exportName() == null) {
+                visitorContext.fail("The class [" + classElement.getName() + "] is a bean, but its module does not export it, so it cannot be created. Declare it with export", classElement);
+            }
+            if (stateMessages) {
+                reportLoopState(classElement, type, visitorContext);
+            }
+        }
+        if (stateMessages) {
+            for (Module module : modules) {
+                for (String variable : module.reassignedVariables()) {
+                    visitorContext.warn("The variable [" + variable + "] of the module [" + module.fileName() + "] is assigned by a function, and every event loop has its own copy of the module: "
+                        + "what one loop assigns, the others do not see. " + ADVICE, null);
+                }
+            }
         }
         return false;
     }
@@ -138,13 +197,79 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         }
     }
 
-    private void process(ClassElement classElement, TypeScriptVisitorContext visitorContext) {
-        if (classElement.hasAnnotation(Generated.class) || classElement.hasAnnotation(Vetoed.class)) {
+    // Writes what the runtime loads: the JavaScript of every module, and what the modules import from Java. The
+    // module of a java: specifier is generated at run time from these names, so nothing is discovered there.
+    private void writeModules() {
+        if (javaScript.isEmpty()) {
             return;
         }
+        javaScript.forEach((path, source) -> writeResource(MODULES + path, source));
+        Set<String> imports = new LinkedHashSet<>();
+        for (Module module : modules) {
+            for (JavaImport imported : module.javaImports()) {
+                String kind = importKind(imported.packageName() + "." + imported.name());
+                if (kind != null) {
+                    imports.add(kind + " " + imported.packageName() + " " + imported.name());
+                }
+            }
+        }
+        writeResource(JAVA_IMPORTS, String.join("\n", imports) + "\n");
+    }
+
+    // What a name imported from Java is at run time: an annotation that is applied as it is or called, one that is
+    // always called because its value is a class, or a Java type
+    private @Nullable String importKind(String name) {
+        ClassElement type = javaVisitorContext.getClassElement(name).orElse(null);
+        if (type == null) {
+            return null;
+        }
+        if (!type.isAssignable(java.lang.annotation.Annotation.class)) {
+            return "type";
+        }
+        for (MethodElement member : type.getEnclosedElements(ElementQuery.ALL_METHODS.named("value"))) {
+            ClassElement value = member.getReturnType();
+            if ((value.isArray() ? value.fromArray() : value).getName().equals(Class.class.getName())) {
+                return "factory";
+            }
+        }
+        return "annotation";
+    }
+
+    private void writeResource(String path, String content) {
+        try {
+            Optional<GeneratedFile> file = javaVisitorContext.visitMetaInfFile(path, io.micronaut.inject.ast.Element.EMPTY_ELEMENT_ARRAY);
+            if (file.isPresent()) {
+                file.get().write(writer -> writer.write(content));
+            }
+        } catch (IOException e) {
+            javaVisitorContext.fail("Failed to write " + path + ": " + e.getMessage(), null);
+        }
+    }
+
+    // A field that a method assigns is state, and each event loop has its own: said once for every such field of a
+    // class that lives as long as the application, and for every such static field
+    private static void reportLoopState(TypeScriptClassElement classElement, Type type, TypeScriptVisitorContext visitorContext) {
+        boolean singleton = classElement.hasStereotype(SINGLETON) || classElement.stringValue(DEFAULT_SCOPE).filter(SINGLETON::equals).isPresent();
+        for (Field field : type.fields()) {
+            if (!field.reassigned() || !field.isStatic() && !singleton || field.annotations().stream().anyMatch(annotation -> annotation.name().equals(LOOP_LOCAL))) {
+                continue;
+            }
+            visitorContext.warn("The " + (field.isStatic() ? "static field [" : "field [") + field.name() + "] of [" + classElement.getName() + "] is assigned after "
+                + (field.isStatic() ? "the class is loaded, and every event loop loads the class for itself: " : "the bean is created, and every event loop has its own object of the bean: ")
+                + "what one loop assigns, the others do not see. Mark the field @LoopLocal if a value for each event loop is what is meant. " + ADVICE, classElement);
+        }
+    }
+
+    /** Writes the bean definitions of a class, and says whether it had any. */
+    private boolean process(ClassElement classElement, TypeScriptVisitorContext visitorContext) {
+        if (classElement.hasAnnotation(Generated.class) || classElement.hasAnnotation(Vetoed.class)) {
+            return false;
+        }
+        boolean bean = false;
         try {
             DefaultElementBeanDefinitionBuilderFactory builderFactory = new DefaultElementBeanDefinitionBuilderFactory(visitorContext);
             for (OutputObjectDef output : BeanDefinitionCreatorFactory.produce(classElement, builderFactory, visitorContext)) {
+                bean = true;
                 if (written.add(output.objectDef().getName())) {
                     write(output, visitorContext);
                 }
@@ -154,6 +279,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             visitorContext.fail(message == null ? "Unknown error processing " + classElement.getName() : message,
                 e.getOriginatingElement() instanceof io.micronaut.inject.ast.Element element ? element : classElement);
         }
+        return bean;
     }
 
     private void write(OutputObjectDef output, TypeScriptVisitorContext visitorContext) {

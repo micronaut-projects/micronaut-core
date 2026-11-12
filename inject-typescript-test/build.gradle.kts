@@ -24,6 +24,8 @@ dependencies {
     testImplementation(libs.managed.jakarta.annotation.api)
     // subscribes to what an async generator publishes
     testImplementation(libs.managed.reactor)
+    // with the Netty server the JavaScript runs on the event loops that serve requests
+    testImplementation(projects.micronautHttpServerNetty)
 }
 
 tasks {

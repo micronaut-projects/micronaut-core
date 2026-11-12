@@ -168,6 +168,37 @@ class TscApiSpikeTest {
     }
 
     @Test
+    void readsTheOperatorOfAUnaryExpression(@TempDir Path temp) throws IOException {
+        Path project = temp.toRealPath();
+        write(project.resolve("tsconfig.json"), TSCONFIG);
+        write(project.resolve("src/unary.ts"), """
+            let a = 0;
+            export function change(): number {
+                ++a;
+                a--;
+                --a;
+                a++;
+                return -a + (!a ? 1 : 0) + +a + ~a;
+            }
+            """);
+
+        try (TscApiClient client = TscApiClient.start(tsc(), project)) {
+            Session session = Session.open(client, project.resolve("tsconfig.json"), null);
+            TscSourceFile file = session.sourceFile(project.resolve("src/unary.ts"));
+            List<String> operators = new ArrayList<>();
+            for (int node = 1; node < file.nodeCount(); node++) {
+                if (file.is(node, "PrefixUnaryExpression") || file.is(node, "PostfixUnaryExpression")) {
+                    operators.add(file.kindName(node) + " " + file.operatorName(node));
+                }
+            }
+            assertEquals(List.of("PrefixUnaryExpression PlusPlusToken", "PostfixUnaryExpression MinusMinusToken",
+                "PrefixUnaryExpression MinusMinusToken", "PostfixUnaryExpression PlusPlusToken",
+                "PrefixUnaryExpression MinusToken", "PrefixUnaryExpression ExclamationToken",
+                "PrefixUnaryExpression PlusToken", "PrefixUnaryExpression TildeToken"), operators);
+        }
+    }
+
+    @Test
     void reportsTypeErrorsOfSourcesHeldInMemory(@TempDir Path temp) throws IOException {
         Path project = temp.toRealPath();
         // Nothing is written to disk: the snapshot request carries the files

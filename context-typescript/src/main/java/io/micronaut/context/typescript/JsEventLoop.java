@@ -317,7 +317,7 @@ public final class JsEventLoop implements AutoCloseable {
      */
     public Value importModule(String path) {
         requireEventLoop();
-        return context.eval(modules.importSource(path));
+        return context.eval(modules.importSource(path)).getMember("default");
     }
 
     /**

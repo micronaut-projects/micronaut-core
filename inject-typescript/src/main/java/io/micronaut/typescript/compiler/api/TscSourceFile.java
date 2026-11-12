@@ -59,6 +59,8 @@ public final class TscSourceFile {
     private static final int NODE_NEXT = 12;
     private static final int NODE_PARENT = 16;
     private static final int NODE_DATA = 20;
+    private static final String[] PREFIX_OPERATORS = {"PlusToken", "MinusToken", "TildeToken", "ExclamationToken", "PlusPlusToken", "MinusMinusToken"};
+    private static final String[] POSTFIX_OPERATORS = {"PlusPlusToken", "MinusMinusToken"};
     private static final int NODE_FLAGS = 24;
 
     private static final int DATA_TYPE_MASK = 0xC0000000;
@@ -205,10 +207,21 @@ public final class TscSourceFile {
     /**
      * @param node A node index
      * @return The six bits a few kinds keep beside their data: whether a heritage clause is an implements clause in
-     *     bit 0, the operator of a unary expression in all six
+     *     bit 0, the position of the operator of a unary expression among the operators of its kind in all six
      */
     public int bits(int node) {
         return data(node) >>> 24 & 0x3F;
+    }
+
+    /**
+     * @param node The index of a prefix or postfix unary expression
+     * @return The name of the syntax kind of its operator, for example {@code PlusPlusToken}
+     */
+    public @Nullable String operatorName(int node) {
+        // the compiler numbers the operators of each kind from 0, and does not encode their syntax kind
+        String[] operators = is(node, "PostfixUnaryExpression") ? POSTFIX_OPERATORS : PREFIX_OPERATORS;
+        int operator = bits(node);
+        return operator < operators.length ? operators[operator] : null;
     }
 
     /**

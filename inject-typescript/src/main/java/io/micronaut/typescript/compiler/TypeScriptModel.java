@@ -64,8 +64,20 @@ public final class TypeScriptModel {
      * @param fileName The file
      * @param packageName The Java package of the types it declares
      * @param types The classes, interfaces and enums it declares
+     * @param reassignedVariables The names of the variables of the module that a function assigns again. Every
+     *     event loop has its own copy of them.
+     * @param javaImports What the module imports from Java, other than what it imports as a type only
      */
-    public record Module(String fileName, String packageName, List<Type> types) {
+    public record Module(String fileName, String packageName, List<Type> types, List<String> reassignedVariables, List<JavaImport> javaImports) {
+    }
+
+    /**
+     * A name a module imports from a {@code java:} module.
+     *
+     * @param packageName The Java package the module stands for
+     * @param name The simple name of the Java type
+     */
+    public record JavaImport(String packageName, String name) {
     }
 
     /**
@@ -82,11 +94,14 @@ public final class TypeScriptModel {
      * @param methods The methods that are not private. The members of an annotation are methods without parameters.
      * @param enumConstants The names of the members of an enum
      * @param memberDefaults The default values of the members of an annotation, by the name of the member
+     * @param exportName The name the module exports the type with, {@code default} for the default export, or null
+     *     if the module keeps it to itself
+     * @param fields The fields of a class, private ones included, and the properties its constructor declares
      */
     public record Type(String packageName, String name, TypeKind kind, List<TypeParameter> typeParameters,
                        @Nullable TypeReference superclass, List<TypeReference> interfaces, List<Annotation> annotations,
                        @Nullable Method constructor, List<Method> methods, List<String> enumConstants,
-                       Map<String, Object> memberDefaults) {
+                       Map<String, Object> memberDefaults, @Nullable String exportName, List<Field> fields) {
 
         /**
          * @return Whether this is a class, abstract or not
@@ -108,6 +123,18 @@ public final class TypeScriptModel {
         public String qualifiedName() {
             return packageName.isEmpty() ? name : packageName + "." + name;
         }
+    }
+
+    /**
+     * A field of a class.
+     *
+     * @param name The name, with its {@code #} if it is a private name
+     * @param isStatic Whether it is static
+     * @param readonly Whether it is declared {@code readonly}
+     * @param reassigned Whether a method assigns it, which makes it state that changes after the object is created
+     * @param annotations The decorators that are Java annotations
+     */
+    public record Field(String name, boolean isStatic, boolean readonly, boolean reassigned, List<Annotation> annotations) {
     }
 
     /**

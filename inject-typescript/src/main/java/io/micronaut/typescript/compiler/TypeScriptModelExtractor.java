@@ -20,6 +20,8 @@ import io.micronaut.json.tree.JsonNode;
 import io.micronaut.typescript.compiler.TypeScriptModel.Annotation;
 import io.micronaut.typescript.compiler.TypeScriptModel.ClassValue;
 import io.micronaut.typescript.compiler.TypeScriptModel.EnumValue;
+import io.micronaut.typescript.compiler.TypeScriptModel.Field;
+import io.micronaut.typescript.compiler.TypeScriptModel.JavaImport;
 import io.micronaut.typescript.compiler.TypeScriptModel.Method;
 import io.micronaut.typescript.compiler.TypeScriptModel.Module;
 import io.micronaut.typescript.compiler.TypeScriptModel.Parameter;
@@ -36,6 +38,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -54,6 +57,7 @@ final class TypeScriptModelExtractor {
     private static final long SYMBOL_TYPE_PARAMETER = 1L << 18;
     private static final long SYMBOL_ALIAS = 1L << 21;
     private static final String JAVA_MODULE = "\"java:";
+    private static final String JAVA_SCHEME = "java:";
     private static final String HELPER_MODULE = "\"micronaut\".";
     private static final String ANNOTATION_FUNCTION = "annotation";
 
@@ -74,6 +78,10 @@ final class TypeScriptModelExtractor {
 
     /** The types TypeScript and JavaScript define themselves, as the Java types they stand for. */
     private static final Set<String> ASYNC_ITERABLES = Set.of("AsyncGenerator", "AsyncIterable", "AsyncIterableIterator");
+    private static final Set<String> FUNCTIONS = Set.of("FunctionDeclaration", "FunctionExpression", "ArrowFunction", "MethodDeclaration", "Constructor",
+        "GetAccessor", "SetAccessor");
+    private static final Set<String> COMPARISONS = Set.of("EqualsEqualsToken", "EqualsEqualsEqualsToken", "ExclamationEqualsToken",
+        "ExclamationEqualsEqualsToken", "LessThanEqualsToken", "GreaterThanEqualsToken");
     private static final Map<String, String> GLOBAL_TYPES = Map.ofEntries(
         Map.entry("Array", "java.util.List"),
         Map.entry("ReadonlyArray", "java.util.List"),
@@ -302,6 +310,8 @@ final class TypeScriptModelExtractor {
         private final Map<String, Integer> annotationDeclarations = new LinkedHashMap<>();
         // the classes whose properties are the members of an annotation, by the name of the annotation
         private final Map<String, Integer> memberClasses = new HashMap<>();
+        // the class whose fields are being read
+        private @Nullable String currentClass;
 
         FileReader(TscSourceFile file) {
             this.file = file;
@@ -370,7 +380,7 @@ final class TypeScriptModelExtractor {
                     types.add(file.is(declaration, "EnumDeclaration") ? enumType(declaration, name) : type(declaration, name));
                 }
             }
-            return new Module(file.fileName(), packageName, types);
+            return new Module(file.fileName(), packageName, types, reassignedVariables(), javaImports());
         }
 
         private Type enumType(int declaration, String name) {
@@ -381,7 +391,7 @@ final class TypeScriptModelExtractor {
                     constants.add(constant);
                 }
             }
-            return new Type(packageName, name, TypeKind.ENUM, List.of(), null, List.of(), List.of(), null, List.of(), constants, Map.of());
+            return new Type(packageName, name, TypeKind.ENUM, List.of(), null, List.of(), List.of(), null, List.of(), constants, Map.of(), exportName(declaration, name), List.of());
         }
 
         private Type type(int declaration, String name) {
@@ -421,7 +431,175 @@ final class TypeScriptModelExtractor {
                 }
             }
             TypeKind kind = isInterface ? TypeKind.INTERFACE : has(declaration, "AbstractKeyword") ? TypeKind.ABSTRACT_CLASS : TypeKind.CLASS;
-            return new Type(packageName, name, kind, typeParameters(declaration), superclass, interfaces, annotations(declaration), constructor, methods, List.of(), Map.of());
+            return new Type(packageName, name, kind, typeParameters(declaration), superclass, interfaces, annotations(declaration), constructor, methods, List.of(), Map.of(),
+                exportName(declaration, name), isInterface ? List.of() : fields(declaration));
+        }
+
+        /** The name a declaration is exported with: by its own modifiers, or by an export statement of the file. */
+        private @Nullable String exportName(int declaration, String name) {
+            if (has(declaration, "ExportKeyword")) {
+                return has(declaration, "DefaultKeyword") ? "default" : name;
+            }
+            for (int statement : file.list(file.root(), "statements")) {
+                if (file.is(statement, "ExportAssignment")) {
+                    int expression = file.child(statement, "expression");
+                    if (file.is(expression, "Identifier") && name.equals(file.text(expression))) {
+                        return "default";
+                    }
+                } else if (file.is(statement, "ExportDeclaration") && file.child(statement, "moduleSpecifier") == 0) {
+                    for (int specifier : file.list(file.child(statement, "exportClause"), "elements")) {
+                        int local = file.child(specifier, "propertyName");
+                        int exported = file.child(specifier, "name");
+                        if (name.equals(file.text(local != 0 ? local : exported))) {
+                            return file.text(exported);
+                        }
+                    }
+                }
+            }
+            return null;
+        }
+
+        /** The fields of a class and the properties its constructor declares, with whether a method assigns them. */
+        private List<Field> fields(int declaration) {
+            Set<String> assigned = new HashSet<>();
+            currentClass = file.text(file.child(declaration, "name"));
+            for (int member : file.list(declaration, "members")) {
+                // what the constructor assigns is how the object starts, not a change to it
+                if (!file.is(member, "Constructor")) {
+                    assignments(member, assigned, true, true, Set.of());
+                }
+            }
+            List<Field> fields = new ArrayList<>();
+            for (int member : file.list(declaration, "members")) {
+                if (file.is(member, "PropertyDeclaration")) {
+                    String name = file.text(file.child(member, "name"));
+                    if (name != null) {
+                        fields.add(new Field(name, has(member, "StaticKeyword"), has(member, "ReadonlyKeyword"), assigned.contains(name), annotations(member)));
+                    }
+                } else if (file.is(member, "Constructor")) {
+                    for (int parameter : file.list(member, "parameters")) {
+                        String name = file.text(file.child(parameter, "name"));
+                        boolean property = has(parameter, "PublicKeyword") || has(parameter, "PrivateKeyword") || has(parameter, "ProtectedKeyword") || has(parameter, "ReadonlyKeyword");
+                        if (property && name != null) {
+                            fields.add(new Field(name, false, has(parameter, "ReadonlyKeyword"), assigned.contains(name), annotations(parameter)));
+                        }
+                    }
+                }
+            }
+            return fields;
+        }
+
+        /**
+         * The names the file imports from Java. An import that says it is of a type only is left out, as the compiler
+         * leaves it out of the JavaScript; one that is only used as a type is kept, since only the checker can tell.
+         */
+        private List<JavaImport> javaImports() {
+            List<JavaImport> imports = new ArrayList<>();
+            for (int statement : file.list(file.root(), "statements")) {
+                String specifier = file.is(statement, "ImportDeclaration") ? file.text(file.child(statement, "moduleSpecifier")) : null;
+                int clause = file.child(statement, "importClause");
+                if (specifier == null || !specifier.startsWith(JAVA_SCHEME) || clause == 0 || isTypeOnly(clause)) {
+                    continue;
+                }
+                for (int element : file.list(file.child(clause, "namedBindings"), "elements")) {
+                    int imported = file.child(element, "propertyName");
+                    String name = file.text(imported != 0 ? imported : file.child(element, "name"));
+                    if (name != null && !isTypeOnly(element)) {
+                        imports.add(new JavaImport(specifier.substring(JAVA_SCHEME.length()), name));
+                    }
+                }
+            }
+            return imports;
+        }
+
+        // an import clause or an import specifier that starts with the type keyword
+        private boolean isTypeOnly(int node) {
+            String text = file.sourceText(node).strip();
+            return text.startsWith("type ") && !text.startsWith("type as ") && !text.startsWith("type,") && !text.startsWith("type from");
+        }
+
+        /** The variables of the module that a function assigns, other than the ones a function declares again. */
+        private List<String> reassignedVariables() {
+            Set<String> declared = new LinkedHashSet<>();
+            for (int statement : file.list(file.root(), "statements")) {
+                if (file.is(statement, "VariableStatement")) {
+                    for (int declaration : file.list(file.child(statement, "declarationList"), "declarations")) {
+                        String name = file.is(file.child(declaration, "name"), "Identifier") ? file.text(file.child(declaration, "name")) : null;
+                        if (name != null && !annotationDeclarations.containsKey(name)) {
+                            declared.add(name);
+                        }
+                    }
+                }
+            }
+            if (declared.isEmpty()) {
+                return List.of();
+            }
+            Set<String> assigned = new HashSet<>();
+            assignments(file.root(), assigned, false, false, Set.of());
+            declared.retainAll(assigned);
+            return List.copyOf(declared);
+        }
+
+        /**
+         * Collects what is assigned under a node: the names of the fields of {@code this}, or the names of variables
+         * that no enclosing function declares. Only an assignment inside a function counts for a variable, since what
+         * a module assigns as it is loaded is how the variable starts.
+         */
+        private void assignments(int node, Set<String> assigned, boolean ofThis, boolean inFunction, Set<String> shadowed) {
+            Set<String> hidden = shadowed;
+            boolean inside = inFunction;
+            if (!ofThis && FUNCTIONS.contains(file.kindName(node))) {
+                hidden = new HashSet<>(shadowed);
+                declaredNames(node, hidden, true);
+                inside = true;
+            }
+            int target = 0;
+            if (file.is(node, "BinaryExpression")) {
+                String operator = file.kindName(file.child(node, "operatorToken"));
+                if (operator.endsWith("EqualsToken") && !COMPARISONS.contains(operator)) {
+                    target = file.child(node, "left");
+                }
+            } else if (file.is(node, "PrefixUnaryExpression") || file.is(node, "PostfixUnaryExpression")) {
+                String operator = file.operatorName(node);
+                if ("PlusPlusToken".equals(operator) || "MinusMinusToken".equals(operator)) {
+                    target = file.child(node, "operand");
+                }
+            }
+            String name = null;
+            if (ofThis && file.is(target, "PropertyAccessExpression") && isSelf(file.child(target, "expression"))) {
+                name = file.text(file.child(target, "name"));
+            } else if (!ofThis && inside && file.is(target, "Identifier")) {
+                name = file.text(target);
+            }
+            if (name != null && !hidden.contains(name)) {
+                assigned.add(name);
+            }
+            for (int child : file.children(node)) {
+                assignments(child, assigned, ofThis, inside, hidden);
+            }
+        }
+
+        // this, or the class by its name, through which a static field is assigned
+        private boolean isSelf(int expression) {
+            return file.is(expression, "ThisKeyword") || file.is(expression, "Identifier") && currentClass != null && currentClass.equals(file.text(expression));
+        }
+
+        /** The names a function declares: its parameters, and the variables anywhere in its body. */
+        private void declaredNames(int node, Set<String> names, boolean top) {
+            if (file.is(node, "Parameter") || file.is(node, "VariableDeclaration")) {
+                int name = file.child(node, "name");
+                String text = file.is(name, "Identifier") ? file.text(name) : null;
+                if (text != null) {
+                    names.add(text);
+                }
+            }
+            if (!top && FUNCTIONS.contains(file.kindName(node))) {
+                // what a nested function declares is hidden only inside it
+                return;
+            }
+            for (int child : file.children(node)) {
+                declaredNames(child, names, false);
+            }
         }
 
         private Method method(int member, String name, boolean inInterface) {
@@ -561,7 +739,7 @@ final class TypeScriptModelExtractor {
                 }
                 members.add(new Method(member, false, true, List.of(), List.of(), type, List.of()));
             }
-            return new Type(packageName, name, TypeKind.ANNOTATION, List.of(), null, List.of(), stereotypes, null, members, List.of(), defaults);
+            return new Type(packageName, name, TypeKind.ANNOTATION, List.of(), null, List.of(), stereotypes, null, members, List.of(), defaults, null, List.of());
         }
 
         /**
@@ -593,7 +771,7 @@ final class TypeScriptModelExtractor {
                 }
                 members.add(new Method(member, false, true, List.of(), List.of(), type, annotations(property)));
             }
-            return new Type(packageName, name, TypeKind.ANNOTATION, List.of(), null, List.of(), stereotypes, null, members, List.of(), defaults);
+            return new Type(packageName, name, TypeKind.ANNOTATION, List.of(), null, List.of(), stereotypes, null, members, List.of(), defaults, null, List.of());
         }
 
         private static TypeReference literalType(@Nullable Object value) {

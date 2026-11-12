@@ -19,14 +19,9 @@ import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
 import io.micronaut.annotation.processing.test.JavaFileObjectClassLoader
 import io.micronaut.annotation.processing.test.JavaFileObjects
 import io.micronaut.context.ApplicationContext
-import io.micronaut.context.typescript.JsEventLoop
+import io.micronaut.context.ApplicationContextBuilder
 import io.micronaut.context.typescript.JsEventLoopGroup
-import io.micronaut.context.typescript.JsModuleFileSystem
 import io.micronaut.context.typescript.JsRuntime
-import org.graalvm.polyglot.Engine
-import org.graalvm.polyglot.HostAccess
-import java.util.concurrent.Executors
-import java.util.concurrent.ScheduledExecutorService
 import io.micronaut.inject.BeanDefinition
 import io.micronaut.inject.ast.ClassElement
 import java.util.function.Consumer
@@ -34,13 +29,13 @@ import io.micronaut.inject.BeanDefinitionReference
 import io.micronaut.inject.annotation.AbstractAnnotationMetadataBuilder
 import io.micronaut.inject.writer.BeanDefinitionWriter
 import io.micronaut.typescript.compiler.TypeScriptCompiler
-import io.micronaut.typescript.compiler.TypeScriptModel
 import io.micronaut.typescript.processing.TypeScriptBeanDefinitionProcessor
 import io.micronaut.annotation.processing.test.JavaParser
 import javax.annotation.processing.Processor
 import io.micronaut.typescript.typings.JavaApiTypings
 import spock.lang.Requires
 
+import javax.tools.Diagnostic
 import javax.tools.JavaFileObject
 import java.nio.file.Files
 import java.nio.file.Path
@@ -66,24 +61,25 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
     private static final String TRIGGER = "typescript.Sources"
     private static final String TRIGGER_SOURCE = "package typescript; final class Sources { }"
 
+    // the beans of the runtime module that a context of TypeScript beans needs
+    private static final List<String> RUNTIME_BEANS = ["JsRuntime", "JsBeanBinder", "JsConfiguration", "DefaultJsEventLoopExecutors"]
+
     private static TypeScriptCompiler compiler
 
-    // the engine and the host access of every runtime a specification starts: the contexts of an engine share both
-    private static Engine engine
-    private static HostAccess hostAccess
-
-    // the runtime of the context that was built last, and the threads its two event loops run on
-    private JsRuntime runtime
-    private List<ScheduledExecutorService> executors = []
-
-    // the sources of the compilation that is running
-    private List<TypeScriptModel.Module> modules = []
+    // what the TypeScript compiler made of the sources of the compilation that is running
+    private TypeScriptCompiler.Result compiled = new TypeScriptCompiler.Result([], [:])
 
     // receives the element of every TypeScript class of the compilation that is running
     private Consumer<ClassElement> classElements
 
     // the processing of the compilation that ran last
     private TypeScriptBeanDefinitionProcessor processor
+
+    // the options the processors of the next compilation are given, by their name
+    private Map<String, String> processorOptions = [:]
+
+    // what the compilation that ran last warned about
+    private List<String> warnings = []
 
     /**
      * @return The compiler all specifications of a JVM share, in a project whose declarations describe the Micronaut
@@ -159,6 +155,24 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
     }
 
     /**
+     * Compiles a TypeScript source and returns what the build warned about.
+     *
+     * @param packageName The Java package of the types the source declares
+     * @param typeScript The source
+     * @param options The options the processors are given, by their name
+     * @return The warnings
+     */
+    protected List<String> buildWarnings(String packageName, String typeScript, Map<String, String> options = [:]) {
+        processorOptions = options
+        try {
+            compile(packageName, typeScript)
+        } finally {
+            processorOptions = [:]
+        }
+        return warnings
+    }
+
+    /**
      * Compiles a TypeScript source and hands the element of one of its classes to a closure, while the compilation
      * is running.
      *
@@ -191,68 +205,52 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
      */
     @Override
     ApplicationContext buildContext(String typeScript) {
+        return buildContext(typeScript, [:])
+    }
+
+    /**
+     * Builds a configured context of the beans a TypeScript source declares, in the package {@code app}.
+     *
+     * @param typeScript The source
+     * @param properties The configuration
+     * @param includeAllBeans Whether the context also has every bean of the class path, a server among them
+     * @return The context. Should be shutdown after use
+     */
+    ApplicationContext buildContext(String typeScript, Map<String, Object> properties, boolean includeAllBeans = false) {
         JavaFiles files = new JavaFiles()
         TypeScriptCompiler.Result result = compiler().compile(["app/source.ts": typeScript])
         files.add(TRIGGER, TRIGGER_SOURCE)
-        modules = result.modules()
-        startRuntime(result.javaScript())
-        return buildContext(files)
+        compiled = result
+        return buildContext(files, includeAllBeans, properties)
     }
 
     /**
-     * Starts two event loops with the JavaScript the compiler emitted, for the Java types of the sources to call.
-     * A {@code java:} module exports what the JavaScript imports from it: an annotation as a decorator that does
-     * nothing, any other type as the Java class.
-     *
-     * @param javaScript The emitted modules by the path they are imported by
+     * The context of a specification has the beans the sources declare, and the ones that run TypeScript: the
+     * runtime, which reads the modules the compilation wrote, and what binds a bean to its event loops.
      */
-    protected void startRuntime(Map<String, String> javaScript) {
-        stopRuntime()
-        JsModuleFileSystem fileSystem = new JsModuleFileSystem()
-        javaScript.each { String path, String source ->
-            fileSystem.module(path, source)
-            (source =~ /import\s*\{([^}]*)\}\s*from\s*"java:([^"]+)"/).each { List<String> match ->
-                JsModuleFileSystem.JavaModule module = fileSystem.javaModule(match[2])
-                match[1].split(",").collect { it.trim().split(/\s+as\s+/)[0].trim() }.findAll { it }.each { String name ->
-                    Class<?> type = Class.forName(match[2] + "." + name)
-                    if (!type.isAnnotation()) {
-                        module.type(name)
-                    } else if (type.declaredMethods.any { it.name == "value" && (it.returnType == Class || it.returnType == Class[]) }) {
-                        module.annotationFactory(name)
-                    } else {
-                        module.annotation(name)
-                    }
-                }
-            }
+    @Override
+    List<BeanDefinitionReference<?>> getBuiltInBeanReferences() {
+        List<BeanDefinitionReference<?>> references = new ArrayList<>(super.getBuiltInBeanReferences())
+        RUNTIME_BEANS.each { String name ->
+            references.add((BeanDefinitionReference) Class.forName(definitionName(JsRuntime.packageName, name)).newInstance())
         }
-        synchronized (AbstractTypeScriptTypeElementSpec) {
-            if (engine == null) {
-                engine = Engine.newBuilder("js").option("engine.WarnInterpreterOnly", "false").build()
-                hostAccess = JsEventLoop.hostAccess([])
-            }
-        }
-        executors = (1..2).collect { Executors.newSingleThreadScheduledExecutor() }
-        runtime = JsRuntime.start(JsEventLoopGroup.create(engine, executors, fileSystem, hostAccess, null))
+        return references
     }
 
     /**
-     * @return The event loops of the context that was built last
+     * A context runs its TypeScript on two event loops of its own.
      */
-    protected JsEventLoopGroup eventLoops() {
-        return runtime.group()
+    @Override
+    protected void configureContext(ApplicationContextBuilder contextBuilder) {
+        contextBuilder.properties(["micronaut.typescript.event-loops": 2])
     }
 
-    void cleanup() {
-        stopRuntime()
-    }
-
-    private void stopRuntime() {
-        if (runtime != null) {
-            runtime.close()
-            runtime = null
-        }
-        executors.each { it.shutdownNow() }
-        executors = []
+    /**
+     * @param context A context built from TypeScript sources
+     * @return Its event loops
+     */
+    protected JsEventLoopGroup eventLoops(ApplicationContext context) {
+        return context.getBean(JsRuntime).group()
     }
 
     /**
@@ -260,9 +258,17 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
      */
     @Override
     protected JavaParser newJavaParser() {
-        List<TypeScriptModel.Module> current = modules
+        TypeScriptCompiler.Result current = compiled
         Consumer<ClassElement> callback = classElements
+        Map<String, String> options = processorOptions
         return new JavaParser() {
+            @Override
+            protected Set<String> getCompilerOptions() {
+                Set<String> compilerOptions = new LinkedHashSet<>(super.getCompilerOptions())
+                options.each { String name, String value -> compilerOptions.add("-A" + name + "=" + value) }
+                return compilerOptions
+            }
+
             @Override
             protected List<Processor> getAnnotationProcessors() {
                 List<Processor> processors = super.getAnnotationProcessors()
@@ -275,10 +281,16 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
 
     private Iterable<? extends JavaFileObject> compile(String packageName, String typeScript) {
         TypeScriptCompiler.Result result = compiler().compile([(packageName.replace('.', '/') + "/source.ts"): typeScript])
-        modules = result.modules()
+        compiled = result
         AbstractAnnotationMetadataBuilder.clearMutated()
         try (def parser = newJavaParser()) {
-            return parser.generate(JavaFileObjects.forSourceString(TRIGGER, TRIGGER_SOURCE))
+            try {
+                return parser.generate(JavaFileObjects.forSourceString(TRIGGER, TRIGGER_SOURCE))
+            } finally {
+                warnings = parser.diagnosticCollector.diagnostics
+                    .findAll { it.kind == Diagnostic.Kind.WARNING || it.kind == Diagnostic.Kind.MANDATORY_WARNING }
+                    .collect { it.getMessage(Locale.ENGLISH) }
+            }
         }
     }
 

@@ -61,9 +61,9 @@ import java.util.Optional;
  * classes refer to, while the bean definitions are built from the TypeScript elements. An annotation declared in
  * TypeScript becomes a Java annotation type, with the annotations that make it a stereotype.
  *
- * <p>A class holds no JavaScript object. Its constructor asks the runtime for the JavaScript objects of the bean, of
- * which each event loop creates its own when it is first called, and each method asks the runtime to call the method
- * of the same name. What is given and returned is converted there. Static methods only throw for now.</p>
+ * <p>A class holds no JavaScript object. Its constructor names the module and the class, the application context gives
+ * it the event loops as it creates the bean, each loop creates its JavaScript object when it is first called, and
+ * each method asks for the method of the same name to be called. What is given and returned is converted there. Static methods only throw for now.</p>
  */
 @Internal
 final class TypeScriptStubGenerator {
@@ -72,7 +72,6 @@ final class TypeScriptStubGenerator {
     private static final String RUNTIME_PACKAGE = "io.micronaut.context.typescript.";
     private static final ClassTypeDef JS_BEAN = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBean");
     private static final ClassTypeDef JS_BEAN_HOLDER = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBeanHolder");
-    private static final ClassTypeDef JS_RUNTIME = ClassTypeDef.of(RUNTIME_PACKAGE + "JsRuntime");
     private static final String BEAN = "micronautJsBean";
     private static final TypeDef.Array OBJECT_ARRAY = TypeDef.OBJECT.array();
     private static final ClassTypeDef CLASS = ClassTypeDef.of(Class.class);
@@ -161,7 +160,9 @@ final class TypeScriptStubGenerator {
                 .build((aThis, parameters) -> aThis.field(BEAN, JS_BEAN).returning()));
         }
         String modulePath = environment.modulePath(element.getName());
-        String exportName = element.getSimpleName();
+        // a class the module keeps to itself is asked for by its name, which the runtime refuses with a message
+        Type declared = environment.types().get(element.getName());
+        String exportName = declared != null && declared.exportName() != null ? declared.exportName() : element.getSimpleName();
         builder.addMethod(MethodDef.constructor()
             .addModifiers(Modifier.PROTECTED)
             .addParameter("internal", MARKER)
@@ -204,7 +205,7 @@ final class TypeScriptStubGenerator {
                     }
                     dependencies.set(position, view.invoke("build", JS_BLOCKING_METHODS));
                 });
-                statements.add(aThis.field(BEAN, JS_BEAN).assign(JS_RUNTIME.invokeStatic("bean", JS_BEAN,
+                statements.add(aThis.field(BEAN, JS_BEAN).assign(JS_BEAN.instantiate(
                     ExpressionDef.constant(modulePath), ExpressionDef.constant(exportName), OBJECT_ARRAY.instantiate(dependencies))));
                 return StatementDef.multi(statements);
             }));

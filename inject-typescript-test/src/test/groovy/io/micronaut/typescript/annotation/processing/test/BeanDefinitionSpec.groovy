@@ -43,7 +43,7 @@ class BeanDefinitionSpec extends AbstractTypeScriptTypeElementSpec {
 import { Singleton } from "java:jakarta.inject";
 
 @Singleton
-class TypeStringService {
+export class TypeStringService {
 }
 ''')
 
@@ -66,7 +66,7 @@ class TypeStringService {
 import { Singleton } from "java:jakarta.inject";
 
 @Singleton
-class GenericService<K, V> {
+export class GenericService<K, V> {
 }
 ''')
 
@@ -80,7 +80,7 @@ class GenericService<K, V> {
 import { Singleton } from "java:jakarta.inject";
 
 @Singleton
-class GenericService<K, V> {
+export class GenericService<K, V> {
 }
 ''')
 
@@ -94,18 +94,18 @@ class GenericService<K, V> {
 import { Singleton } from "java:jakarta.inject";
 import { Requires } from "java:io.micronaut.context.annotation";
 
-class KafkaDefaultConfiguration {
+export class KafkaDefaultConfiguration {
 }
 
-class AbstractKafkaConfiguration<K, V> {
+export class AbstractKafkaConfiguration<K, V> {
 }
 
-class AbstractKafkaConsumerConfiguration<K, V> extends AbstractKafkaConfiguration<K, V> {
+export class AbstractKafkaConsumerConfiguration<K, V> extends AbstractKafkaConfiguration<K, V> {
 }
 
 @Singleton
 @Requires({ beans: [KafkaDefaultConfiguration] })
-class DefaultKafkaConsumerConfiguration<K, V> extends AbstractKafkaConsumerConfiguration<K, V> {
+export class DefaultKafkaConsumerConfiguration<K, V> extends AbstractKafkaConsumerConfiguration<K, V> {
 }
 ''')
 
@@ -122,7 +122,7 @@ import { Runnable } from "java:java.lang";
 
 @Singleton
 @Bean({ typed: [Runnable] })
-class RunnableService implements Runnable {
+export class RunnableService implements Runnable {
     run(): void {
     }
 }
@@ -141,7 +141,7 @@ import { Runnable } from "java:java.lang";
 
 @Singleton
 @Bean({ typed: [Runnable] })
-class RunnableService implements Runnable {
+export class RunnableService implements Runnable {
     run(): void {
     }
 }
@@ -160,7 +160,7 @@ import { Runnable } from "java:java.lang";
 
 @Singleton
 @Bean({ typed: [Runnable] })
-class NotRunnableService {
+export class NotRunnableService {
 }
 ''')
 
@@ -175,7 +175,7 @@ class NotRunnableService {
 import { Singleton } from "java:jakarta.inject";
 
 @Singleton
-class Broken {
+export class Broken {
     count: number = "three";
 }
 ''')
@@ -193,7 +193,7 @@ import { Order } from "java:io.micronaut.core.annotation";
 
 @Singleton
 @Order(10)
-class OrderedService {
+export class OrderedService {
 }
 ''')
 
@@ -210,7 +210,7 @@ import { Singleton } from "java:jakarta.inject";
 
 @Singleton
 @Priority(${priority})
-class PriorityService {
+export class PriorityService {
 }
 """)
 
@@ -227,7 +227,7 @@ class PriorityService {
 import { Named } from "java:jakarta.inject";
 
 @Named("foo")
-class NamedService {
+export class NamedService {
 }
 ''')
 
@@ -244,7 +244,7 @@ const NAME = "testing123";
 
 @Named(NAME)
 @Singleton
-class NamedConstantService {
+export class NamedConstantService {
 }
 ''')
 
@@ -260,7 +260,7 @@ import { Named, Singleton } from "java:jakarta.inject";
 
 @Named("test")
 @Singleton
-class NamedService {
+export class NamedService {
 }
 ''')
 
@@ -281,7 +281,7 @@ class NamedService {
 import { Named } from "java:jakarta.inject";
 
 @Named
-class FooBar {
+export class FooBar {
 }
 ''')
 
@@ -299,7 +299,7 @@ const Meta = annotation(Qualifier, Named);
 
 @Meta
 @Singleton
-class FooBar {
+export class FooBar {
 }
 ''')
 
@@ -313,7 +313,7 @@ class FooBar {
 import { Singleton } from "java:jakarta.inject";
 
 @Singleton
-class ScopedService {
+export class ScopedService {
 }
 ''')
 
@@ -329,7 +329,7 @@ import { Primary } from "java:io.micronaut.context.annotation";
 
 @Singleton
 @Primary
-class PrimaryService {
+export class PrimaryService {
 }
 ''')
 
@@ -350,7 +350,7 @@ import { annotation } from "micronaut";
 const MyQualifier = annotation(Qualifier);
 
 @MyQualifier
-class QualifiedService {
+export class QualifiedService {
 }
 ''')
 
@@ -369,7 +369,7 @@ import type { int } from "micronaut";
 const Cylinders = annotation<{ value: int; description?: string }>(Qualifier);
 
 @Cylinders({ value: 8 })
-class QualifiedService {
+export class QualifiedService {
 }
 ''')
 
@@ -389,7 +389,7 @@ import type { int } from "micronaut";
 const Cylinders = annotation<{ value: int; description?: string }>(Qualifier);
 
 @Cylinders
-class QualifiedService {
+export class QualifiedService {
 }
 ''')
 
@@ -406,7 +406,7 @@ import type { int } from "micronaut";
 const Cylinders = annotation<{ value: int; description?: string }>(Qualifier);
 
 @Cylinders({ value: "eight" })
-class QualifiedService {
+export class QualifiedService {
 }
 ''')
 
@@ -422,7 +422,7 @@ import { annotation } from "micronaut";
 const Cylinders = annotation<{ description?: string }>(Qualifier, { description: { default: "none" } });
 
 @Cylinders
-class QualifiedService {
+export class QualifiedService {
 }
 ''')
 
@@ -440,13 +440,13 @@ import { annotation } from "micronaut";
 
 @Qualifier
 @Named
-class MetaMembers {
+export class MetaMembers {
 }
 const Meta = annotation(MetaMembers);
 
 @Meta
 @Singleton
-class FooBar {
+export class FooBar {
 }
 ''')
 
@@ -462,12 +462,12 @@ import { annotation } from "micronaut";
 
 @Qualifier
 @Singleton
-class MyQualifierMembers {
+export class MyQualifierMembers {
 }
 const MyQualifier = annotation(MyQualifierMembers);
 
 @MyQualifier()
-class QualifiedService {
+export class QualifiedService {
 }
 ''')
         def definition = reference.load()
@@ -491,7 +491,7 @@ import { annotation } from "micronaut";
 import type { int } from "micronaut";
 
 @Qualifier
-class CylindersMembers {
+export class CylindersMembers {
     declare value: int;
     @NonBinding description?: string;
     turbo?: boolean = true;
@@ -500,7 +500,7 @@ class CylindersMembers {
 const Cylinders = annotation(CylindersMembers);
 
 @Cylinders({ value: 8, description: "test" })
-class QualifiedService {
+export class QualifiedService {
 }
 '''
         def definition = buildBeanDefinition("app", "QualifiedService", typeScript)
@@ -539,14 +539,14 @@ import { annotation } from "micronaut";
 import type { int } from "micronaut";
 
 @Qualifier
-class CylindersMembers {
+export class CylindersMembers {
     declare value: int;
     description?: string;
 }
 const Cylinders = annotation(CylindersMembers);
 
 @Cylinders({ description: "none" })
-class QualifiedService {
+export class QualifiedService {
 }
 ''')
 
@@ -562,13 +562,13 @@ import { annotation } from "micronaut";
 import type { int } from "micronaut";
 
 @Qualifier
-class CylindersMembers {
+export class CylindersMembers {
     declare value: int;
 }
 const Cylinders = annotation(CylindersMembers);
 
 @Cylinders({ value: "eight" })
-class QualifiedService {
+export class QualifiedService {
 }
 ''')
 
@@ -583,11 +583,11 @@ class QualifiedService {
 import { Named, Singleton } from "java:jakarta.inject";
 
 @Singleton
-class Engine {
+export class Engine {
 }
 
 @Singleton
-class Car {
+export class Car {
     constructor(@Named("v8") private readonly engine: Engine, private readonly plate: string | null) {
     }
 
@@ -644,7 +644,7 @@ interface Titled<T> {
 
 @Singleton
 @Named("books")
-class BookService<T extends Titled<string>> implements Titled<string> {
+export class BookService<T extends Titled<string>> implements Titled<string> {
     constructor(@Named("title") private readonly name: string) {
     }
 
@@ -680,7 +680,7 @@ class BookService<T extends Titled<string>> implements Titled<string> {
         service.contains("public String title()")
         service.contains("public List<T> list(String filter, double limit)")
         service.contains("public static <S extends Titled<String>> BookService<S> create(S first)")
-        service.contains("JsRuntime.bean(\"/app/source.js\", \"BookService\", new Object[]{name})")
+        service.contains("new io.micronaut.context.typescript.JsBean(\"/app/source.js\", \"BookService\", new Object[]{name})")
         service.contains("this.micronautJsBean.call(\"title\", java.lang.String.class, new Object[]{})")
         service.contains("UnsupportedOperationException(\"A static method of a TypeScript class cannot be called from Java yet\")")
     }
@@ -694,7 +694,7 @@ class BookService<T extends Titled<string>> implements Titled<string> {
 ${importStatement}
 
 @${annotation}
-abstract class MyProtocol {
+export abstract class MyProtocol {
 }
 """)
 
@@ -713,7 +713,7 @@ abstract class MyProtocol {
 import { Singleton } from "java:jakarta.inject";
 
 @Singleton
-class DeepGenericService {
+export class DeepGenericService {
     constructor(private readonly deepList: string[][][]) {
     }
 }
@@ -741,7 +741,7 @@ import { Function } from "java:java.util.function";
 import { Singleton } from "java:jakarta.inject";
 
 @Singleton
-class MyFunction implements Function<string, string> {
+export class MyFunction implements Function<string, string> {
     apply(value: string): string {
         return value;
     }
@@ -762,11 +762,11 @@ class MyFunction implements Function<string, string> {
         def definition = buildBeanDefinition("app", "RecursiveService", '''
 import { Singleton } from "java:jakarta.inject";
 
-class RecursiveGeneric<T extends RecursiveGeneric<T>> {
+export class RecursiveGeneric<T extends RecursiveGeneric<T>> {
 }
 
 @Singleton
-class RecursiveService extends RecursiveGeneric<RecursiveService> {
+export class RecursiveService extends RecursiveGeneric<RecursiveService> {
 }
 ''')
 
@@ -782,14 +782,14 @@ class RecursiveService extends RecursiveGeneric<RecursiveService> {
 import { Bean, Factory } from "java:io.micronaut.context.annotation";
 import { Singleton } from "java:jakarta.inject";
 
-class X<T> {
+export class X<T> {
 }
 
-class Y extends X<Y> {
+export class Y extends X<Y> {
 }
 
 @Factory
-class TestFactory {
+export class TestFactory {
     @Bean
     @Singleton
     method(): X<Y> {
@@ -825,7 +825,7 @@ interface Serde<T> extends Serializer<T>, Deserializer<T> {
 }
 
 @Singleton
-class TestSerde implements Serde<object> {
+export class TestSerde implements Serde<object> {
 }
 ''')
 
@@ -864,7 +864,7 @@ interface BookRepository {
 }
 
 @Singleton
-class BookService {
+export class BookService {
     constructor(private readonly books: BookRepository, @Named("audit") private readonly audit: string[]) {
     }
 

@@ -1,0 +1,230 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.typescript.annotation.processing.test
+
+import io.micronaut.context.ApplicationContext
+import io.micronaut.typescript.processing.TypeScriptBeanDefinitionProcessor
+
+/**
+ * What the build says about a source that compiles and would not do at run time what it reads like: a bean the
+ * runtime cannot reach, and state that every event loop has its own copy of.
+ */
+class BuildMessagesSpec extends AbstractTypeScriptTypeElementSpec {
+
+    void "a bean that its module does not export fails the build"() {
+        when:
+        buildBeanDefinition("app", "Hidden", '''
+import { Singleton } from "java:jakarta.inject";
+
+@Singleton
+class Hidden {
+}
+''')
+
+        then:
+        RuntimeException e = thrown()
+        e.message.contains("The class [app.Hidden] is a bean, but its module does not export it")
+    }
+
+    void "a class that is no bean needs no export"() {
+        expect:
+        buildBeanDefinition("app", "Shown", '''
+import { Singleton } from "java:jakarta.inject";
+
+class Helper {
+    help(): string {
+        return "help";
+    }
+}
+
+@Singleton
+export class Shown {
+    private readonly helper = new Helper();
+}
+''') != null
+    }
+
+    void "a bean is created by the name its module exports it with"() {
+        given:
+        ApplicationContext context = buildContext('''
+import { Singleton } from "java:jakarta.inject";
+
+@Singleton
+class Renamed {
+    name(): string {
+        return "renamed";
+    }
+}
+
+@Singleton
+class Chosen {
+    name(): string {
+        return "default";
+    }
+}
+
+export { Renamed as Other };
+export default Chosen;
+''')
+
+        expect:
+        getBean(context, "app.Renamed").name() == "renamed"
+        getBean(context, "app.Chosen").name() == "default"
+
+        cleanup:
+        context.close()
+    }
+
+    void "a field of a singleton that a method assigns is pointed out"() {
+        when:
+        List<String> warnings = buildWarnings("app", '''
+import { Singleton } from "java:jakarta.inject";
+import { Prototype } from "java:io.micronaut.context.annotation";
+
+@Singleton
+export class Visits {
+    private count = 0;
+    private last: string | null = null;
+    private readonly names = new Map<string, number>();
+    private started: number;
+    static total = 0;
+    #secret = 1;
+
+    constructor(private limit: number, private readonly origin: string) {
+        this.started = 1;
+    }
+
+    visit(name: string): number {
+        this.last = name;
+        this.names.set(name, 1);
+        Visits.total++;
+        this.#secret *= 2;
+        if (this.limit === 0) {
+            this.limit -= 1;
+        }
+        return ++this.count;
+    }
+}
+
+@Prototype
+export class Draft {
+    private text = "";
+    static drafts = 0;
+
+    append(more: string): void {
+        this.text += more;
+    }
+}
+''')
+
+        then: "the fields a method assigns, and not the ones only the constructor does or whose contents change"
+        fieldsOf(warnings, "app.Visits") == ["#secret", "count", "last", "limit", "total"]
+
+        and: "an object that lives as long as its owner is the owner's business"
+        fieldsOf(warnings, "app.Draft") == []
+
+        and:
+        warnings.find { it.contains("[count]") }.contains("every event loop has its own object of the bean")
+        warnings.find { it.contains("[count]") }.contains("@LoopLocal")
+        warnings.find { it.contains("[count]") }.contains(TypeScriptBeanDefinitionProcessor.LOOP_STATE_MESSAGES + "=false")
+    }
+
+    void "a field marked as local to the loop is not pointed out"() {
+        expect:
+        buildWarnings("app", '''
+import { Singleton } from "java:jakarta.inject";
+import { LoopLocal } from "java:io.micronaut.context.typescript";
+
+@Singleton
+export class Templates {
+    @LoopLocal
+    private compiled: string | null = null;
+
+    render(): string {
+        this.compiled ??= "compiled";
+        return this.compiled;
+    }
+}
+''').findAll { it.contains("event loop") } == []
+    }
+
+    void "a variable of a module that a function assigns is pointed out"() {
+        when:
+        List<String> warnings = buildWarnings("app", '''
+import { Singleton } from "java:jakarta.inject";
+
+let hits = 0;
+let started = 0;
+let label = "none";
+const limits = new Map<string, number>();
+started = 1;
+
+function rename(label: string): string {
+    label = label.trim();
+    return label;
+}
+
+@Singleton
+export class Counter {
+    hit(): number {
+        let hits2 = 0;
+        hits2++;
+        limits.set("a", hits2);
+        const local = () => {
+            let started = 5;
+            started += 1;
+            return started;
+        };
+        local();
+        return ++hits;
+    }
+
+    name(): string {
+        return rename(label);
+    }
+}
+''')
+
+        then: "what a module assigns as it loads, and what a function declares again, are left alone"
+        warnings.findAll { it.contains("of the module") }.collect { it.substring(it.indexOf('[') + 1, it.indexOf(']')) } == ["hits"]
+        warnings.find { it.contains("[hits]") }.contains("every event loop has its own copy of the module")
+    }
+
+    void "the messages about the state of a loop can be switched off"() {
+        expect:
+        buildWarnings("app", '''
+import { Singleton } from "java:jakarta.inject";
+
+let hits = 0;
+
+@Singleton
+export class Counter {
+    private count = 0;
+
+    hit(): number {
+        hits++;
+        return ++this.count;
+    }
+}
+''', [(TypeScriptBeanDefinitionProcessor.LOOP_STATE_MESSAGES): "false"]).findAll { it.contains("event loop") } == []
+    }
+
+    private static List<String> fieldsOf(List<String> warnings, String type) {
+        return warnings.findAll { it.contains("] of [" + type + "]") }
+            .collect { it.substring(it.indexOf('[') + 1, it.indexOf(']')) }
+            .sort()
+    }
+}
