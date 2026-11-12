@@ -240,6 +240,23 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
     }
 
     /**
+     * Builds a context of the beans several TypeScript sources declare.
+     *
+     * @param sources The sources by their path, such as {@code app/books.ts}: the directory is the Java package
+     * @param library Sources that are only read for what they declare, such as the declarations of a package
+     * @param properties The configuration
+     * @param includeAllBeans Whether the context also has every bean of the class path, a server among them
+     * @return The context. Should be shutdown after use
+     */
+    ApplicationContext buildContext(Map<String, String> sources, Map<String, String> library, Map<String, Object> properties, boolean includeAllBeans = false) {
+        JavaFiles files = new JavaFiles()
+        TypeScriptCompiler.Result result = compiler().compile(sources, library)
+        files.add(TRIGGER, TRIGGER_SOURCE)
+        compiled = result
+        return buildContext(files, includeAllBeans, properties)
+    }
+
+    /**
      * The context of a specification has the beans the sources declare, and the ones that run TypeScript: the
      * runtime, which reads the modules the compilation wrote, and what binds a bean to its event loops.
      */

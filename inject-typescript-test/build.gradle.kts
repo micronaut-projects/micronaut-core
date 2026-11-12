@@ -44,6 +44,25 @@ dependencies {
     testImplementation("io.micronaut.serde:micronaut-serde-support:${libs.versions.micronaut.serde.get()}")
 }
 
+// -Pmicronaut.typescript.node-modules names a node_modules directory that has @vitest/runner and @vitest/expect. The
+// specification that runs tests with Vitest's own runner needs them where the run time finds modules.
+val nodeModules = providers.gradleProperty("micronaut.typescript.node-modules")
+val vitestModules = layout.buildDirectory.dir("vitest-modules")
+val packageVitest = tasks.register<JavaExec>("packageVitest") {
+    description = "Writes the modules of Vitest's runner where the TypeScript run time finds them."
+    onlyIf { nodeModules.isPresent }
+    classpath = sourceSets.main.get().runtimeClasspath
+    mainClass.set("io.micronaut.typescript.tool.NpmPackages")
+    outputs.dir(vitestModules)
+    argumentProviders.add(CommandLineArgumentProvider {
+        listOf(nodeModules.get(), vitestModules.get().asFile.path, "@vitest/runner", "@vitest/expect")
+    })
+}
+
+dependencies {
+    testRuntimeOnly(files(vitestModules).builtBy(packageVitest))
+}
+
 tasks {
     sourcesJar {
         from("$projectDir/src/main/groovy")
@@ -57,5 +76,8 @@ tasks.withType<Test>().configureEach {
         .orElse(providers.environmentVariable("MICRONAUT_TYPESCRIPT_TSC"))
     if (tsc.isPresent) {
         systemProperty("micronaut.typescript.tsc", tsc.get())
+    }
+    if (nodeModules.isPresent) {
+        systemProperty("micronaut.typescript.vitest", "true")
     }
 }
