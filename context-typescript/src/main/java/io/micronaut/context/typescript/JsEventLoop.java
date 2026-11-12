@@ -145,6 +145,7 @@ public final class JsEventLoop implements AutoCloseable {
     private final Executor blockingExecutor;
     private final Value promiseFactory;
     private final Value asyncIterator;
+    private final Value instanceOf;
     private final Value arrayFactory;
     private final Value objectFactory;
     // the classes the generated types create objects of, by the module and the name they are exported with
@@ -168,6 +169,7 @@ public final class JsEventLoop implements AutoCloseable {
             .build();
         this.promiseFactory = context.eval("js", "(register) => new Promise((resolve, reject) => { register(resolve, reject); })");
         this.asyncIterator = context.eval("js", "(value) => value != null && typeof value[Symbol.asyncIterator] === 'function' ? value[Symbol.asyncIterator]() : null");
+        this.instanceOf = context.eval("js", "(value, type) => value instanceof type");
         this.arrayFactory = context.eval("js", "() => []");
         this.objectFactory = context.eval("js", "() => ({})");
         Value installed = context.eval("js", JAVA_INTEROP).execute(
@@ -356,6 +358,16 @@ public final class JsEventLoop implements AutoCloseable {
             }
             return type;
         });
+    }
+
+    /**
+     * @param value A value of this loop. To be called on the loop's thread.
+     * @param path The absolute path of a module
+     * @param name The name a class is exported with
+     * @return Whether the value is an object of that class, or of a class that extends it
+     */
+    public boolean isInstance(Value value, String path, String name) {
+        return instanceOf.execute(value, exported(path, name)).asBoolean();
     }
 
     /**

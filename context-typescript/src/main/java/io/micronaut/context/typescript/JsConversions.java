@@ -95,6 +95,17 @@ public final class JsConversions {
     }
 
     /**
+     * @param value A value of the loop the calling thread runs
+     * @param module The absolute path of a module
+     * @param exportName The name a class is exported with
+     * @return Whether the value is an object of that class, or of a class that extends it
+     */
+    public static boolean isInstance(Value value, String module, String exportName) {
+        JsEventLoop loop = JsEventLoop.current();
+        return loop != null && loop.isInstance(value, module, exportName);
+    }
+
+    /**
      * @param value A number, or nothing
      * @return The number, zero for nothing
      */

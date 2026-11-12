@@ -43,14 +43,45 @@ import { Singleton } from "java:jakarta.inject";
 import type { int } from "micronaut";
 
 @Introspected
-export class Book {
+export abstract class Medium {
+    constructor(readonly title: string) {
+    }
+
+    abstract length(): number;
+}
+
+@Introspected
+export class Film extends Medium {
+    constructor(title: string, readonly minutes: int) {
+        super(title);
+    }
+
+    length(): number {
+        return this.minutes;
+    }
+}
+
+@Introspected
+export class Short extends Film {
+    constructor(title: string, minutes: int, readonly kind: string) {
+        super(title, minutes);
+    }
+}
+
+@Introspected
+export class Book extends Medium {
     tags: string[] = [];
     note: string | null = null;
     readonly slug: string;
     private opened = 0;
 
-    constructor(readonly title: string, public pages: int) {
+    constructor(title: string, public pages: int) {
+        super(title);
         this.slug = title.toLowerCase().replaceAll(" ", "-");
+    }
+
+    length(): number {
+        return this.pages;
     }
 
     describe(): string {
@@ -101,6 +132,14 @@ export class Library {
     shelf(shelf: Shelf | null): Shelf {
         return new Shelf((shelf?.name ?? "new") + "!", [...(shelf?.books ?? []), new Book("Persuasion", 249)]);
     }
+
+    media(): Medium[] {
+        return [new Book("Dune", 412), new Film("Dune", 155), new Short("Dune", 9, "trailer")];
+    }
+
+    longest(media: Medium[]): Medium {
+        return media.reduce((longest, medium) => medium.length() > longest.length() ? medium : longest);
+    }
 }
 '''
 
@@ -109,7 +148,7 @@ export class Library {
         BeanIntrospection introspection = buildBeanIntrospection("app", "Book", BOOKS)
 
         then: "the properties are the fields that are neither private nor static"
-        introspection.propertyNames as List == ["tags", "note", "slug", "title", "pages"]
+        introspection.propertyNames as List == ["title", "tags", "note", "slug", "pages"]
         introspection.constructorArguments*.name == ["title", "pages"]
         introspection.getRequiredProperty("pages", int).type == int
         introspection.getRequiredProperty("note", String).isNullable()
@@ -178,9 +217,11 @@ export class Crate extends Parcel {
         String source = sources["app.Book"]
 
         then: "a getter for each property, and a setter for each that is not readonly"
-        source.contains("public class Book implements JsDataObject")
+        source.contains("public class Book extends Medium")
+        sources["app.Medium"].contains("public abstract class Medium implements JsDataObject")
+        sources["app.Medium"].contains("public String getTitle()")
         source.contains("public Book(String title, int pages)")
-        source.contains("public String getTitle()")
+        source.contains("public String getSlug()")
         source.contains("public void setPages(int pages)")
         !source.contains("setTitle")
         !source.contains("setSlug")
@@ -254,6 +295,17 @@ export class Crate extends Parcel {
         shelf.name == "classics!"
         shelf.books*.title == ["Wolf Hall", "Persuasion"]
         library.shelf(null).books*.title == ["Persuasion"]
+
+        when: "a class is declared, and an object of a class that extends it is what crosses"
+        List media = library.media()
+
+        then: "each is copied as the class it is, the most derived first"
+        media*.class.simpleName == ["Book", "Film", "Short"]
+        media[2].kind == "trailer"
+        media[2].minutes == 9
+        library.longest(media).class.simpleName == "Book"
+        library.longest(media.drop(1)).title == "Dune"
+        library.longest(media.drop(1)).minutes == 155
 
         when: "an object of JavaScript is given where Java expects the type"
         JsEventLoop loop = eventLoops(context).loops()[0]

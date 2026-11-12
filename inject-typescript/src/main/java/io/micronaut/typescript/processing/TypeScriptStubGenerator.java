@@ -127,7 +127,7 @@ final class TypeScriptStubGenerator {
                 case INTERFACE -> interfaceType(element);
                 default -> environment.isData(type) ? dataType(element) : classType(element);
             });
-            if (environment.isData(type) && !element.isAbstract()) {
+            if (environment.isData(type)) {
                 definitions.add(mappingType(element));
             }
         }
@@ -355,8 +355,16 @@ final class TypeScriptStubGenerator {
                 return StatementDef.multi(statements);
             }));
         }
+        List<TypeScriptClassElement> subclasses = dataSubclasses(type);
         if (element.isAbstract()) {
-            // nothing creates an object of it: a class that extends it is what is copied
+            // nothing creates an object of it: an object of a class that extends it is what is copied
+            builder.addMethod(MethodDef.builder(FROM_POLYGLOT_VALUE).addModifiers(Modifier.PUBLIC, Modifier.STATIC).addParameter("value", VALUE).returns(thisType)
+                .buildStatic(parameters -> {
+                    List<StatementDef> statements = new ArrayList<>(received(parameters.get(0), thisType, subclasses));
+                    statements.add(ClassTypeDef.of(ClassCastException.class)
+                        .instantiate(ExpressionDef.constant("Not an object of a class that extends the abstract class " + element.getName())).doThrow());
+                    return StatementDef.multi(statements);
+                }));
             return builder.build();
         }
         // How each value of JavaScript becomes Java, decided from the declared type and kept once for the class
@@ -380,11 +388,8 @@ final class TypeScriptStubGenerator {
                 for (ParameterElement parameter : constructorParameters) {
                     arguments.add(read(value, parameter.getName(), parameter.getType(), converters));
                 }
-                return StatementDef.multi(
-                    JS_CONVERSIONS.invokeStatic("isNull", TypeDef.Primitive.BOOLEAN, value).isTrue().doIf(ExpressionDef.nullValue().returning()),
-                    // a Java object of the class that went to JavaScript and comes back is the object it was
-                    JS_CONVERSIONS.invokeStatic("hostObject", TypeDef.OBJECT, value, new ExpressionDef.Constant(CLASS, thisType))
-                        .newLocal("host", host -> host.isNonNull().doIf(host.cast(thisType).returning())),
+                List<StatementDef> body = new ArrayList<>(received(value, thisType, subclasses));
+                body.add(
                     thisType.instantiate(arguments).newLocal("copy", copy -> {
                         List<StatementDef> statements = new ArrayList<>();
                         for (DataProperty property : properties) {
@@ -397,6 +402,7 @@ final class TypeScriptStubGenerator {
                         return StatementDef.multi(statements);
                     })
                 );
+                return StatementDef.multi(body);
             }));
         builder.addMethod(MethodDef.builder(AS_POLYGLOT_VALUE).addModifiers(Modifier.PUBLIC).addParameter("loop", JS_EVENT_LOOP).returns(VALUE)
             .build((aThis, parameters) -> {
@@ -443,6 +449,47 @@ final class TypeScriptStubGenerator {
             .addMethod(MethodDef.builder("convert").addModifiers(Modifier.PUBLIC).addParameter(ParameterDef.of("value", VALUE)).returns(dataType)
                 .build((aThis, parameters) -> dataType.invokeStatic(FROM_POLYGLOT_VALUE, dataType, parameters.get(0)).returning()))
             .build();
+    }
+
+    // How a conversion starts, whatever the class: nothing is nothing, a Java object of the class that went to
+    // JavaScript and comes back is the object it was, and an object of a class that extends this one is copied as
+    // that class, the most derived first
+    private List<StatementDef> received(ExpressionDef value, ClassTypeDef thisType, List<TypeScriptClassElement> subclasses) {
+        List<StatementDef> statements = new ArrayList<>();
+        statements.add(JS_CONVERSIONS.invokeStatic("isNull", TypeDef.Primitive.BOOLEAN, value).isTrue().doIf(ExpressionDef.nullValue().returning()));
+        statements.add(JS_CONVERSIONS.invokeStatic("hostObject", TypeDef.OBJECT, value, new ExpressionDef.Constant(CLASS, thisType))
+            .newLocal("host", host -> host.isNonNull().doIf(host.cast(thisType).returning())));
+        for (TypeScriptClassElement subclass : subclasses) {
+            Type declared = subclass.getNativeType();
+            ClassTypeDef subclassType = ClassTypeDef.of(subclass.getName());
+            statements.add(JS_CONVERSIONS.invokeStatic("isInstance", TypeDef.Primitive.BOOLEAN, value,
+                    ExpressionDef.constant(environment.modulePath(subclass.getName())),
+                    ExpressionDef.constant(declared.exportName() != null ? declared.exportName() : subclass.getSimpleName()))
+                .isTrue().doIf(subclassType.invokeStatic(FROM_POLYGLOT_VALUE, subclassType, value).returning()));
+        }
+        return statements;
+    }
+
+    // The data classes that extend a class and can be created, the most derived first
+    private List<TypeScriptClassElement> dataSubclasses(Type type) {
+        Map<TypeScriptClassElement, Integer> depths = new LinkedHashMap<>();
+        for (Type candidate : environment.types().values()) {
+            if (!candidate.isClass() || candidate.kind() == io.micronaut.typescript.compiler.TypeScriptModel.TypeKind.ABSTRACT_CLASS || candidate.equals(type)) {
+                continue;
+            }
+            Type current = candidate;
+            for (int depth = 0; current != null && depth < 64; depth++) {
+                if (current.equals(type)) {
+                    depths.put(environment.classElement(candidate), depth);
+                    break;
+                }
+                TypeReference superclass = current.superclass();
+                current = superclass == null ? null : environment.types().get(superclass.name());
+            }
+        }
+        List<TypeScriptClassElement> subclasses = new ArrayList<>(depths.keySet());
+        subclasses.sort((left, right) -> depths.getOrDefault(right, 0) - depths.getOrDefault(left, 0));
+        return subclasses;
     }
 
     // The properties of a data class, those of the first class of its chain first. They are read from the fields as
@@ -514,7 +561,7 @@ final class TypeScriptStubGenerator {
      */
     private ExpressionDef converter(ClassElement type, int depth) {
         if (type instanceof TypeScriptClassElement declared) {
-            if (declared.isData() && !declared.isAbstract() && !declared.isArray()) {
+            if (declared.isData() && !declared.isArray()) {
                 ClassTypeDef dataType = ClassTypeDef.of(declared.getName());
                 MethodDef convert = MethodDef.builder("convert").addModifiers(Modifier.PUBLIC, Modifier.ABSTRACT)
                     .addParameter(ParameterDef.of("value", VALUE)).returns(TypeDef.OBJECT).build();
