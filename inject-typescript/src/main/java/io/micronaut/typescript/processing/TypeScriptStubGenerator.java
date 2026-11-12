@@ -149,10 +149,12 @@ final class TypeScriptStubGenerator {
             builder.superclass(superclass);
         }
         for (ClassElement implemented : element.getInterfaces()) {
-            builder.addSuperinterface(JavaSignatures.parameterizedType(implemented));
+            if (!implemented.getName().equals(TypeScriptClassElement.JS_BEAN_HOLDER)) {
+                builder.addSuperinterface(JavaSignatures.parameterizedType(implemented));
+            }
         }
         // A subclass passes the marker constructor on, so that only the constructor Micronaut calls creates the object
-        boolean stubSuperclass = superType.isPresent() && superType.get() instanceof TypeScriptClassElement;
+        boolean stubSuperclass = !element.holdsJavaScriptObject();
         if (!stubSuperclass) {
             // the first class of a chain holds the JavaScript objects, of whichever class of the chain was created
             builder.addSuperinterface(JS_BEAN_HOLDER);

@@ -51,6 +51,8 @@ import java.util.Optional;
 @Internal
 final class TypeScriptClassElement extends AbstractTypeScriptElement implements ArrayableClassElement, GuestClassElement {
 
+    static final String JS_BEAN_HOLDER = "io.micronaut.context.typescript.JsBeanHolder";
+
     private static final Method IMPLICIT_CONSTRUCTOR = new Method("constructor", false, false, List.of(), List.of(), TypeReference.VOID, List.of());
 
     private final Type type;
@@ -176,6 +178,10 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
     @Override
     public Collection<ClassElement> getInterfaces() {
         List<ClassElement> interfaces = new ArrayList<>();
+        if (holdsJavaScriptObject()) {
+            // what the Java type of the class adds, so that the beans written in TypeScript can be asked for as such
+            environment.java().getClassElement(JS_BEAN_HOLDER).ifPresent(interfaces::add);
+        }
         for (TypeReference reference : type.interfaces()) {
             // a class of the application can be named in an implements clause, where it only contributes its shape
             Type declared = environment.types().get(reference.name());
@@ -184,6 +190,15 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
             }
         }
         return interfaces;
+    }
+
+    /**
+     * @return Whether the Java type of this class is the one of its chain that holds the JavaScript objects: a class
+     *     that extends no other class of the application
+     */
+    boolean holdsJavaScriptObject() {
+        TypeReference superclass = type.superclass();
+        return type.isClass() && arrayDimensions == 0 && (superclass == null || !environment.types().containsKey(superclass.name()));
     }
 
     @Override

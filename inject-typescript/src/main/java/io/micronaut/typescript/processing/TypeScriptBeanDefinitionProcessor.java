@@ -26,9 +26,11 @@ import io.micronaut.inject.processing.BeanDefinitionCreatorFactory;
 import io.micronaut.inject.processing.ProcessingException;
 import io.micronaut.inject.processing.definition.DefaultElementBeanDefinitionBuilderFactory;
 import io.micronaut.inject.processing.definition.OutputObjectDef;
+import io.micronaut.inject.writer.AbstractBeanDefinitionBuilder;
 import io.micronaut.inject.writer.ByteCodeWriterUtils;
 import io.micronaut.inject.visitor.VisitorContext;
 import io.micronaut.inject.writer.GeneratedFile;
+import io.micronaut.polyglot.processing.GuestTypeElementVisitors;
 import io.micronaut.sourcegen.generator.SourceGenerator;
 import io.micronaut.sourcegen.generator.SourceGenerators;
 import io.micronaut.sourcegen.model.ObjectDef;
@@ -142,6 +144,10 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         }
         processed = true;
         TypeScriptVisitorContext visitorContext = current.visitorContext();
+        // The visitors see every class before a bean definition is written, as they do for a Java source: what one
+        // adds to an element is part of the definition, and the beans it registers are written with the others
+        GuestTypeElementVisitors.load(getClass().getClassLoader(), visitorContext).visit(current.classElements(), visitorContext);
+        writeAssociatedBeans(visitorContext);
         boolean stateMessages = !"false".equalsIgnoreCase(visitorContext.getOptions().get(LOOP_STATE_MESSAGES));
         for (TypeScriptClassElement classElement : current.classElements()) {
             if (classElements != null) {
@@ -257,6 +263,23 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             visitorContext.warn("The " + (field.isStatic() ? "static field [" : "field [") + field.name() + "] of [" + classElement.getName() + "] is assigned after "
                 + (field.isStatic() ? "the class is loaded, and every event loop loads the class for itself: " : "the bean is created, and every event loop has its own object of the bean: ")
                 + "what one loop assigns, the others do not see. Mark the field @LoopLocal if a value for each event loop is what is meant. " + ADVICE, classElement);
+        }
+    }
+
+    // The beans a visitor registered beside the classes it visited
+    private void writeAssociatedBeans(TypeScriptVisitorContext visitorContext) {
+        List<AbstractBeanDefinitionBuilder> builders = javaVisitorContext.getBeanElementBuilders();
+        if (builders.isEmpty()) {
+            return;
+        }
+        try {
+            for (OutputObjectDef output : AbstractBeanDefinitionBuilder.build(builders, new DefaultElementBeanDefinitionBuilderFactory(visitorContext))) {
+                if (written.add(output.objectDef().getName())) {
+                    write(output, visitorContext);
+                }
+            }
+        } catch (IOException e) {
+            visitorContext.fail("Failed to write the beans a visitor registered: " + e.getMessage(), null);
         }
     }
 

@@ -26,6 +26,9 @@ dependencies {
     testImplementation(libs.managed.reactor)
     // with the Netty server the JavaScript runs on the event loops that serve requests
     testImplementation(projects.micronautHttpServerNetty)
+    // a controller written in TypeScript is called over HTTP, and its routes are checked as a Java controller's are
+    testImplementation(projects.micronautHttpClient)
+    testImplementation(projects.micronautHttpValidation)
 }
 
 tasks {

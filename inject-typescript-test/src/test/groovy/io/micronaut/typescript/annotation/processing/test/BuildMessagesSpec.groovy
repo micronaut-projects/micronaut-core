@@ -108,6 +108,25 @@ export class Rates {
         e.message.contains("The method [forget] of [app.Rates] runs on every event loop, so it has no one value to return")
     }
 
+    void "the type element visitors check a TypeScript class as they check a Java one"() {
+        when: "the visitor that validates routes sees a route with a variable no parameter takes"
+        buildBeanDefinition("app", "Books", '''
+import { Controller, Get } from "java:io.micronaut.http.annotation";
+
+@Controller("/books")
+export class Books {
+    @Get("/{id}")
+    find(name: string): string {
+        return name;
+    }
+}
+''')
+
+        then:
+        RuntimeException e = thrown()
+        e.message.contains("The route declares a uri variable named [id], but no corresponding method argument is present")
+    }
+
     void "a field of a singleton that a method assigns is pointed out"() {
         when:
         List<String> warnings = buildWarnings("app", '''

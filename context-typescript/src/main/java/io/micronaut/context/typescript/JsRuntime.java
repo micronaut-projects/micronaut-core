@@ -17,11 +17,12 @@ package io.micronaut.context.typescript;
 
 import io.micronaut.context.BeanContext;
 import io.micronaut.context.BeanProvider;
+import io.micronaut.context.annotation.Context;
+import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.scheduling.TaskExecutors;
 import jakarta.annotation.PreDestroy;
 import jakarta.inject.Named;
-import jakarta.inject.Singleton;
 import org.graalvm.polyglot.Engine;
 
 import java.util.List;
@@ -29,10 +30,13 @@ import java.util.concurrent.ExecutorService;
 
 /**
  * The JavaScript of an application: one engine, and a context on each event loop that {@link JsEventLoopExecutors}
- * supplies, with the modules the build wrote to the class path. It starts when the first bean written in TypeScript is
- * created, and an application without one never starts it.
+ * supplies, with the modules the build wrote to the class path. It starts with an application that has a bean written in
+ * TypeScript, and an application without one never starts it. Starting waits for every event loop to create its
+ * context, which an event loop cannot do: the first request would otherwise create the bean it is routed to, and the
+ * runtime with it, on the loop that serves it.
  */
-@Singleton
+@Context
+@Requires(beans = JsBeanHolder.class)
 @Experimental
 public final class JsRuntime implements AutoCloseable {
 
