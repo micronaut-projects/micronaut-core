@@ -52,6 +52,8 @@ public final class JsBean {
     @SuppressWarnings("NullAway")
     private static final PolyglotValueConverter<Object> NOTHING = value -> null;
 
+    // whether the calls go to the class itself, which are those of its static methods, and no object is created
+    private boolean classOnly;
     // set once, by whoever creates the bean, before the bean is handed to anyone
     private @Nullable JsEventLoopGroup boundGroup;
     private final String module;
@@ -97,6 +99,14 @@ public final class JsBean {
         bind(group);
     }
 
+    // What calls the static methods of a class: the class of each loop stands where the object of a bean does
+    static JsBean ofClass(JsEventLoopGroup group, String module, String exportName) {
+        JsBean statics = new JsBean(module, exportName);
+        statics.classOnly = true;
+        statics.bind(group);
+        return statics;
+    }
+
     /**
      * Names the methods of the class that Java implements: those the framework provides for an abstract class, such
      * as the methods of a declarative client. The JavaScript object of each loop is given them, so that TypeScript
@@ -133,7 +143,7 @@ public final class JsBean {
      * @return This bean
      */
     public JsBean onOneLoop() {
-        this.home = group().next();
+        this.home = group().first();
         return this;
     }
 
@@ -482,6 +492,10 @@ public final class JsBean {
      */
     public Value instance(JsEventLoop loop) {
         Value instance = instances[loop.index()];
+        if (instance == null && classOnly) {
+            instance = loop.exported(module, exportName);
+            instances[loop.index()] = instance;
+        }
         if (instance == null) {
             Object[] arguments = new Object[dependencies.length];
             for (int i = 0; i < arguments.length; i++) {

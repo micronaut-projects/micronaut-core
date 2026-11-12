@@ -22,6 +22,8 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledExecutorService;
@@ -39,6 +41,8 @@ public final class JsEventLoopGroup implements AutoCloseable {
 
     private final List<JsEventLoop> loops;
     private final AtomicInteger next = new AtomicInteger();
+    // what calls the static methods of a class, by the module and the name of the class
+    private final Map<String, JsBean> statics = new ConcurrentHashMap<>();
 
     private JsEventLoopGroup(List<JsEventLoop> loops) {
         this.loops = List.copyOf(loops);
@@ -109,6 +113,27 @@ public final class JsEventLoopGroup implements AutoCloseable {
      */
     public JsEventLoop next() {
         return loops.get(Math.floorMod(next.getAndIncrement(), loops.size()));
+    }
+
+    /**
+     * @return The loop that runs the tests of an application: the first one. A test is one object and what it leaves
+     *     in a static field its class finds again, so everything of a test runs on the same loop.
+     */
+    public JsEventLoop first() {
+        return loops.get(0);
+    }
+
+    /**
+     * Gives what calls the static methods of a class. A class exists once on every loop, as an object of a bean
+     * does, so a static method is called the way a method of a bean is: at once on the loop of the calling thread,
+     * and from any other thread on a loop in turn. What a static field holds is the state of one loop.
+     *
+     * @param module The absolute path of the module that exports the class
+     * @param exportName The name the class is exported with
+     * @return The class, to call its static methods on
+     */
+    public JsBean statics(String module, String exportName) {
+        return statics.computeIfAbsent(module + "#" + exportName, ignored -> JsBean.ofClass(this, module, exportName));
     }
 
     /**

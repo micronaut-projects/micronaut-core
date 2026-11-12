@@ -41,6 +41,12 @@ export class Prices {
 
 Such a method returns `void` or `Promise<void>`, since each loop would give its own answer. It acts on calls from Java only: a call from another TypeScript object is a JavaScript call on the loop it is made on.
 
+== Static methods
+
+A static method of a TypeScript class is a static method of its Java type. A class exists once on each event loop, as the object of a bean does, so a static method is called the same way: at once on the loop of the calling thread, and from any other thread on a loop in turn. A static field holds the state of one loop. `@EveryLoop` can mark a static method too.
+
+A static method has no bean to tell it which application it belongs to. On an event loop it is the application of that loop. On any other thread it is the one application of the JVM that runs TypeScript, and the call is refused where there are several, as there can be among tests that run at the same time.
+
 == An object never leaves its loop
 
 What crosses between Java and TypeScript is a Java object, or data that is copied at the boundary. An object of a class that is neither a bean nor data cannot be handed to Java, and the framework refuses to hand a JavaScript object to another loop.

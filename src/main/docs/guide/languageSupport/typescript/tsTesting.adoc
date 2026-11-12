@@ -28,4 +28,4 @@ A test can also be a class with the annotations of JUnit and Micronaut Test as d
 include::test-suite-typescript/src/test/typescript/example/GreeterTest.ts[tags=test, indent=0]
 ----
 
-The dependencies of such a test come through its constructor or in <<tsDecorators, injected fields>>. A test method that returns a promise is waited for. `@BeforeAll` and `@AfterAll` cannot be used, since they are static methods.
+The dependencies of such a test come through its constructor or in <<tsDecorators, injected fields>>. A test method that returns a promise is waited for. `@BeforeAll` and `@AfterAll` go on static methods, as in Java, and may be `async` too. Every test of an application runs on the same event loop, so what such a method leaves in a static field the tests find there.

@@ -197,11 +197,19 @@ final class TypeScriptStubs {
 
     @Nullable ExecutableElement method(Type type, Method method) {
         // a TypeScript class has one implementation of a name, however many signatures it declares for it
+        ExecutableElement handedRuntime = null;
         for (ExecutableElement candidate : ElementFilter.methodsIn(type(type).getEnclosedElements())) {
-            if (candidate.getSimpleName().contentEquals(method.name()) && candidate.getParameters().size() == method.parameters().size()) {
-                return candidate;
+            if (candidate.getSimpleName().contentEquals(method.name())) {
+                int parameters = candidate.getParameters().size();
+                if (parameters == method.parameters().size()) {
+                    return candidate;
+                }
+                // a static method JUnit calls on a test is handed the run time after its own parameters
+                if (method.isStatic() && parameters == method.parameters().size() + 1) {
+                    handedRuntime = candidate;
+                }
             }
         }
-        return null;
+        return handedRuntime;
     }
 }

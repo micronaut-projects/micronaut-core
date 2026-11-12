@@ -682,7 +682,7 @@ export class BookService<T extends Titled<string>> implements Titled<string> {
         service.contains("public static <S extends Titled<String>> BookService<S> create(S first)")
         service.contains("new io.micronaut.context.typescript.JsBean(\"/app/source.js\", \"BookService\", new Object[]{name})")
         service.contains("this.micronautJsBean.call(\"title\", java.lang.String.class, new Object[]{})")
-        service.contains("UnsupportedOperationException(\"A static method of a TypeScript class cannot be called from Java yet\")")
+        service.contains("JsRuntime.statics(\"/app/source.js\", \"BookService\").call(\"create\", ")
     }
 
     @Unroll

@@ -28,6 +28,7 @@ import org.graalvm.polyglot.Engine;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 
 /**
@@ -41,6 +42,9 @@ import java.util.concurrent.ExecutorService;
 @Requires(beans = JsBeanHolder.class)
 @Experimental
 public final class JsRuntime implements AutoCloseable {
+
+    // The applications of this JVM that run JavaScript. A static method has no bean to tell it which one it belongs to.
+    private static final List<JsRuntime> RUNNING = new CopyOnWriteArrayList<>();
 
     private final Engine engine;
     private final JsModuleFileSystem modules;
@@ -78,6 +82,37 @@ public final class JsRuntime implements AutoCloseable {
         }
         this.engine = created;
         this.modules = modules;
+        RUNNING.add(this);
+    }
+
+    /**
+     * Gives what calls the static methods of a TypeScript class, for the Java type the build generates. A method of
+     * a bean reaches the event loops through its bean. A static method has none, so the application is found here:
+     * the one whose event loop the calling thread is, or else the only one of this JVM that runs TypeScript.
+     *
+     * @param module The absolute path of the module that exports the class
+     * @param exportName The name the class is exported with
+     * @return The class, to call its static methods on
+     * @throws IllegalStateException If no application runs TypeScript, or several do and the calling thread is an
+     *     event loop of none of them
+     */
+    public static JsBean statics(String module, String exportName) {
+        JsRuntime only = null;
+        int running = 0;
+        for (JsRuntime runtime : RUNNING) {
+            if (runtime.group.current() != null) {
+                return runtime.group.statics(module, exportName);
+            }
+            only = runtime;
+            running++;
+        }
+        if (only != null && running == 1) {
+            return only.group.statics(module, exportName);
+        }
+        throw new IllegalStateException("A static method of the TypeScript class [" + exportName + "] of [" + module + "] cannot run: "
+            + (running == 0 ? "no application that has beans written in TypeScript is running"
+            : running + " applications in this JVM run TypeScript, and the calling thread is an event loop of none of them. "
+            + "Call the method from a TypeScript bean, or on an event loop of the application that is meant"));
     }
 
     /**
@@ -101,6 +136,7 @@ public final class JsRuntime implements AutoCloseable {
     @Override
     @PreDestroy
     public void close() {
+        RUNNING.remove(this);
         group.close();
         engine.close();
     }

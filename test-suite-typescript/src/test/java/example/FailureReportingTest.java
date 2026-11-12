@@ -53,6 +53,19 @@ class FailureReportingTest {
             () -> "No frame of the TypeScript source in " + Arrays.toString(thrown.getStackTrace()));
     }
 
+    @Test
+    void aStaticMethodOfATypeScriptTestRunsAfterItsTests() throws ClassNotFoundException {
+        Class<?> failing = Class.forName("example.failing.FailingAfterAll");
+        Events containers = EngineTestKit.engine("junit-jupiter").selectors(selectClass(failing)).execute().containerEvents();
+        // the method ran on the loop of the test, where the static field holds what the test left in it
+        Throwable thrown = containers.failed().stream()
+            .map(Event::getPayload)
+            .map(payload -> payload.map(result -> ((org.junit.platform.engine.TestExecutionResult) result).getThrowable().orElseThrow()).orElseThrow())
+            .findFirst()
+            .orElseThrow(() -> new AssertionError("The class did not fail"));
+        assertEquals("Error: thrown after 1 test", thrown.getMessage());
+    }
+
     private static Throwable failure(Events tests, String method) {
         return tests.failed().stream()
             .filter(event -> event.getTestDescriptor().getDisplayName().startsWith(method))

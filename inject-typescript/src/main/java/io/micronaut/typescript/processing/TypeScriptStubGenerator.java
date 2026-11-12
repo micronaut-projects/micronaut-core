@@ -74,7 +74,6 @@ import java.util.Set;
 @Internal
 final class TypeScriptStubGenerator {
 
-    private static final String NOT_RUNNING = "A static method of a TypeScript class cannot be called from Java yet";
     private static final String RUNTIME_PACKAGE = "io.micronaut.context.typescript.";
     private static final ClassTypeDef JS_BEAN = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBean");
     private static final ClassTypeDef JS_INJECTED_FIELDS = ClassTypeDef.of(RUNTIME_PACKAGE + "JsInjectedFields");
@@ -82,6 +81,7 @@ final class TypeScriptStubGenerator {
     private static final ClassTypeDef JS_DATA_OBJECT = ClassTypeDef.of(RUNTIME_PACKAGE + "JsDataObject");
     private static final ClassTypeDef JS_CONVERSIONS = ClassTypeDef.of(RUNTIME_PACKAGE + "JsConversions");
     private static final ClassTypeDef JS_EVENT_LOOP = ClassTypeDef.of(RUNTIME_PACKAGE + "JsEventLoop");
+    private static final ClassTypeDef JS_RUNTIME = ClassTypeDef.of(RUNTIME_PACKAGE + "JsRuntime");
     private static final ClassTypeDef JS_EVENT_LOOP_GROUP = ClassTypeDef.of(RUNTIME_PACKAGE + "JsEventLoopGroup");
     private static final ClassTypeDef VALUE = ClassTypeDef.of("org.graalvm.polyglot.Value");
     private static final ClassTypeDef CONVERTER = ClassTypeDef.of("io.micronaut.context.polyglot.PolyglotValueConverter");
@@ -330,13 +330,13 @@ final class TypeScriptStubGenerator {
         }
         int converterFields = 0;
         for (MethodElement method : declaredMethods(element)) {
-            if (method.isStatic()) {
-                builder.addMethod(signature(method, Modifier.PUBLIC, Modifier.STATIC).buildStatic(parameters -> notRunning()));
-            } else if (method.isAbstract()) {
+            if (method.isAbstract()) {
                 builder.addMethod(signature(method, Modifier.PUBLIC, Modifier.ABSTRACT).build());
             } else {
+                // A static method is called on the class each loop has, as a method is on the object each loop has
+                boolean isStatic = method.isStatic();
                 boolean everyLoop = isEveryLoop(method);
-                boolean everyObject = !everyLoop && isBeforeDestruction(method);
+                boolean everyObject = !isStatic && !everyLoop && isBeforeDestruction(method);
                 // What is returned is copied to Java on the event loop, with everything it holds, so that the caller is
                 // never left with a view of a JavaScript object. How is decided here, from the declared type, and
                 // kept once for the class.
@@ -349,7 +349,7 @@ final class TypeScriptStubGenerator {
                 } else {
                     described = null;
                 }
-                MethodDef.MethodDefBuilder definition = signature(method, Modifier.PUBLIC);
+                MethodDef.MethodDefBuilder definition = isStatic ? signature(method, Modifier.PUBLIC, Modifier.STATIC) : signature(method, Modifier.PUBLIC);
                 if (test && method.getNativeType() instanceof Method written) {
                     for (Annotation annotation : written.annotations()) {
                         if (TypeScriptProcessingEnvironment.isReadFromTestClass(annotation.name())) {
@@ -357,18 +357,39 @@ final class TypeScriptStubGenerator {
                         }
                     }
                 }
+                // JUnit calls a static method of a test, such as one that runs before all tests, when there is no
+                // object of the test. It is handed the run time of the application the tests run in, as the
+                // constructor of the test is, which Micronaut Test resolves as it resolves any bean.
+                boolean testStatic = isStatic && test && method.getNativeType() instanceof Method written && TypeScriptProcessingEnvironment.isTestMethod(written);
+                if (testStatic) {
+                    definition.addParameter(TypeScriptProcessingEnvironment.TEST_RUNTIME.name(), JS_RUNTIME);
+                }
+                int declaredParameters = method.getParameters().length;
                 // a test that returns a promise ends when the promise settles: JUnit takes nothing back
                 boolean awaited = method instanceof TypeScriptMethodElement declaredMethod && declaredMethod.isAwaited();
-                builder.addMethod(definition.build((aThis, parameters) -> {
+                java.util.function.BiFunction<ExpressionDef, List<? extends ExpressionDef>, StatementDef> body = (bean, parameters) -> {
                     if (awaited) {
-                        return aThis.field(BEAN, JS_BEAN).invoke("callAwaited", TypeDef.VOID,
+                        return bean.invoke("callAwaited", TypeDef.VOID,
                             ExpressionDef.constant(method.getName()), OBJECT_ARRAY.instantiate(given(method, parameters)));
                     }
                     if (everyLoop || everyObject) {
-                        return callOnEveryLoop(method, aThis.field(BEAN, JS_BEAN), parameters, everyLoop ? "Loop" : "Object");
+                        return callOnEveryLoop(method, bean, parameters, everyLoop ? "Loop" : "Object");
                     }
-                    return call(method, aThis.field(BEAN, JS_BEAN), parameters, described);
-                }));
+                    return call(method, bean, parameters, described);
+                };
+                if (testStatic) {
+                    // on the loop the objects of the test are on, so that both see the static fields of the class
+                    builder.addMethod(definition.buildStatic(parameters -> body.apply(
+                        parameters.get(declaredParameters).invoke("group", JS_EVENT_LOOP_GROUP)
+                            .invoke("statics", JS_BEAN, ExpressionDef.constant(modulePath), ExpressionDef.constant(exportName))
+                            .invoke("onOneLoop", JS_BEAN),
+                        parameters.subList(0, declaredParameters))));
+                } else if (isStatic) {
+                    builder.addMethod(definition.buildStatic(parameters -> body.apply(
+                        JS_RUNTIME.invokeStatic("statics", JS_BEAN, ExpressionDef.constant(modulePath), ExpressionDef.constant(exportName)), parameters)));
+                } else {
+                    builder.addMethod(definition.build((aThis, parameters) -> body.apply(aThis.field(BEAN, JS_BEAN), parameters)));
+                }
             }
         }
         return builder.build();
@@ -832,17 +853,19 @@ final class TypeScriptStubGenerator {
         if (returnType.isVoid()) {
             return bean.invoke("callVoid", TypeDef.VOID, name, arguments);
         }
+        // a type variable of the method is written by its name: a cast is rendered without the method in scope
+        TypeDef cast = method.getDeclaredTypeVariables().isEmpty() ? declared : JavaSignatures.typeVariableReferencesAsClassNames(declared);
         String returnName = returnType.getName();
         if (returnName.equals(COMPLETION_STAGE) || returnName.equals(COMPLETABLE_FUTURE)) {
             // a promise: the caller is handed a stage and never waits
-            return bean.invoke("callAsync", described != null ? TypeDef.OBJECT : declared, name, described != null ? described : classLiteral(itemType(returnType)), arguments).cast(declared).returning();
+            return bean.invoke("callAsync", described != null ? TypeDef.OBJECT : declared, name, described != null ? described : classLiteral(itemType(returnType)), arguments).cast(cast).returning();
         }
         if (returnName.equals(PUBLISHER)) {
             // an async generator: it starts when Java subscribes
-            return bean.invoke("callPublisher", described != null ? TypeDef.OBJECT : declared, name, described != null ? described : classLiteral(itemType(returnType)), arguments).cast(declared).returning();
+            return bean.invoke("callPublisher", described != null ? TypeDef.OBJECT : declared, name, described != null ? described : classLiteral(itemType(returnType)), arguments).cast(cast).returning();
         }
         // a converter kept without its type argument returns an object, which is what the declared type says it is
-        return bean.invoke("call", described != null ? TypeDef.OBJECT : declared, name, described != null ? described : classLiteral(returnType), arguments).cast(declared).returning();
+        return bean.invoke("call", described != null ? TypeDef.OBJECT : declared, name, described != null ? described : classLiteral(returnType), arguments).cast(cast).returning();
     }
 
     // Whether a method is marked to run on every event loop. It has nothing to return then: each loop would give its
@@ -1004,10 +1027,6 @@ final class TypeScriptStubGenerator {
             }
         }
         return false;
-    }
-
-    private static StatementDef notRunning() {
-        return ClassTypeDef.of(UnsupportedOperationException.class).instantiate(ExpressionDef.constant(NOT_RUNNING)).doThrow();
     }
 
     private static List<MethodElement> declaredMethods(TypeScriptClassElement element) {
