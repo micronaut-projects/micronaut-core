@@ -24,19 +24,23 @@ import org.jspecify.annotations.NonNull;
  * Implementations are discovered as beans and registered with HostAccess so that
  * Value.as(TargetType) can convert guest values to the desired host type.
  *
+ * <p>It is the Python name of the mapping every guest language shares, and adds nothing to it.</p>
+ *
  * @param <T> The target type
  * @since 5.2.0
  */
 @Experimental
-public interface TargetTypeMapping<T> {
+public interface TargetTypeMapping<T> extends io.micronaut.context.polyglot.TargetTypeMapping<T> {
     /**
      * @return The exact target class this mapping supports
      */
+    @Override
     @NonNull Class<T> targetType();
 
     /**
      * @return Additional erased Java target classes this mapping can satisfy.
      */
+    @Override
     @NonNull
     default Class<?>[] assignableTargetTypes() {
         return new Class<?>[0];
@@ -49,5 +53,6 @@ public interface TargetTypeMapping<T> {
      * @param value The guest value to convert
      * @return The converted host value
      */
+    @Override
     @NonNull T convert(@NonNull Value value);
 }

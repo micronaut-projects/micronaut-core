@@ -54,7 +54,6 @@ import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.Vetoed;
 import io.micronaut.core.naming.NameUtils;
-import io.micronaut.expressions.parser.ast.util.TypeDescriptors;
 import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.EnumElement;
 import io.micronaut.inject.ast.FieldElement;
@@ -94,6 +93,7 @@ import io.micronaut.inject.ast.WildcardElement;
 import io.micronaut.inject.visitor.TypeElementQuery;
 import io.micronaut.inject.visitor.TypeElementVisitor;
 import io.micronaut.inject.visitor.VisitorContext;
+import io.micronaut.polyglot.processing.JavaSignatures;
 import io.micronaut.python.processing.element.AbstractPythonClassElement;
 import io.micronaut.python.processing.element.PythonClassElement;
 import io.micronaut.python.processing.element.PythonMethodElement;
@@ -119,6 +119,23 @@ import io.micronaut.sourcegen.model.VariableDef;
 import io.micronaut.python.processing.util.ObjectHelper;
 import io.micronaut.python.processing.util.PythonAnnotationTypes;
 import io.micronaut.python.processing.util.PythonJavaTypes;
+
+import static io.micronaut.polyglot.processing.JavaSignatures.bridgeSignatureType;
+import static io.micronaut.polyglot.processing.JavaSignatures.erasedType;
+import static io.micronaut.polyglot.processing.JavaSignatures.firstBound;
+import static io.micronaut.polyglot.processing.JavaSignatures.inferMethodTypeBounds;
+import static io.micronaut.polyglot.processing.JavaSignatures.isMethodTypeVariable;
+import static io.micronaut.polyglot.processing.JavaSignatures.isObjectType;
+import static io.micronaut.polyglot.processing.JavaSignatures.isResolvedPlaceholder;
+import static io.micronaut.polyglot.processing.JavaSignatures.javaClassType;
+import static io.micronaut.polyglot.processing.JavaSignatures.methodKey;
+import static io.micronaut.polyglot.processing.JavaSignatures.methodTypeVariables;
+import static io.micronaut.polyglot.processing.JavaSignatures.parameterizedType;
+import static io.micronaut.polyglot.processing.JavaSignatures.resolvedInterfaceMethodTypeArguments;
+import static io.micronaut.polyglot.processing.JavaSignatures.resolvedOrFirstBound;
+import static io.micronaut.polyglot.processing.JavaSignatures.sameRawTypeName;
+import static io.micronaut.polyglot.processing.JavaSignatures.sourceSignatureType;
+import static io.micronaut.polyglot.processing.JavaSignatures.withoutDeclaredMethodTypeVariables;
 
 /**
  * Generates Java stubs for Python classes, scripts, enums, interfaces, and annotations.
@@ -854,7 +871,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                 || method.getName().indexOf('$') >= 0
                 || Object.class.getName().equals(method.getDeclaringType().getName())
                 || !Arrays.stream(method.getThrownTypes()).allMatch(thrown -> thrown.isAssignable(Exception.class))
-                || !signatures.add(bridgeMethodKey(method))) {
+                || !signatures.add(methodKey(method))) {
                 continue;
             }
             baseMethods.computeIfAbsent(method.getName(), name -> new ArrayList<>()).add(method);
@@ -1506,7 +1523,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                 .filter(method -> !methodsToBridge.contains(method)
                     && shouldBridgeDeclaredPythonMethod(method, beanProperties)
                     && isDeclarableJavaMethod(method)
-                    && !inheritedSignatures.contains(bridgeMethodNameAndArity(bridgeMethodKey(method)))
+                    && !inheritedSignatures.contains(bridgeMethodNameAndArity(methodKey(method)))
                     && !overridesBridgedPythonMethodWithAnotherReturnType(method, superType))
         );
         List<MethodElement> allBridgedMethods = new ArrayList<>(methodsToBridge);
@@ -2656,19 +2673,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     }
 
     static TypeDef parameterizedTypeDef(ClassElement anInterface) {
-        Map<String, ClassElement> typeArguments = resolvedTypeArguments(anInterface);
-        TypeDef interfaceTypeDef = javaClassType(anInterface);
-        List<? extends GenericPlaceholderElement> declaredPlaceholders = anInterface.getDeclaredGenericPlaceholders();
-        if (!typeArguments.isEmpty() && !rendersRaw(anInterface, typeArguments, declaredPlaceholders)) {
-            List<TypeDef> resolvedTypeArguments = new ArrayList<>(typeArguments.size());
-            int index = 0;
-            for (Map.Entry<String, ClassElement> entry : typeArguments.entrySet()) {
-                GenericPlaceholderElement placeholder = placeholderFor(declaredPlaceholders, entry.getKey(), index++);
-                resolvedTypeArguments.add(sourceTypeArgument(entry.getValue(), placeholder));
-            }
-            interfaceTypeDef = TypeDef.parameterized(javaClassType(anInterface), resolvedTypeArguments);
-        }
-        return withTypeAnnotations(interfaceTypeDef, anInterface);
+        return withTypeAnnotations(parameterizedType(anInterface), anInterface);
     }
 
     private static MethodElement resolvedInterfaceMethod(MethodElement rawMethod, List<MethodElement> resolvedMethods, int index) {
@@ -2776,148 +2781,6 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             .collect(Collectors.joining(", ", hostMethod.getName() + "(", ")"));
     }
 
-    private static Map<String, ClassElement> resolvedTypeArguments(ClassElement classElement) {
-        Map<String, ClassElement> typeArguments = classElement.getTypeArguments();
-        if (!typeArguments.isEmpty()) {
-            return typeArguments;
-        }
-        List<? extends ClassElement> boundTypes = classElement.getBoundGenericTypes();
-        if (boundTypes.isEmpty()) {
-            return Map.of();
-        }
-        List<? extends GenericPlaceholderElement> placeholders = classElement.getDeclaredGenericPlaceholders();
-        if (placeholders.isEmpty()) {
-            placeholders = classElement.getRawClassElement().getDeclaredGenericPlaceholders();
-        }
-        if (placeholders.size() != boundTypes.size()) {
-            return Map.of();
-        }
-        Map<String, ClassElement> resolved = new LinkedHashMap<>(boundTypes.size());
-        for (int i = 0; i < placeholders.size(); i++) {
-            resolved.put(placeholders.get(i).getVariableName(), boundTypes.get(i));
-        }
-        return resolved;
-    }
-
-    static Map<String, ClassElement> resolvedInterfaceMethodTypeArguments(ClassElement anInterface, MethodElement method) {
-        ClassElement declaringType = method.getDeclaringType();
-        Map<String, ClassElement> inheritedTypeArguments = resolveInheritedInterfaceTypeArguments(anInterface, declaringType.getName(), new HashSet<>());
-        if (!inheritedTypeArguments.isEmpty()) {
-            return inheritedTypeArguments;
-        }
-        Map<String, ClassElement> directTypeArguments = resolvedTypeArguments(anInterface);
-        Map<String, ClassElement> declaringTypeArguments = anInterface.getTypeArguments(declaringType.getName());
-        if (declaringTypeArguments.isEmpty()) {
-            declaringTypeArguments = anInterface.getAllTypeArguments().getOrDefault(declaringType.getName(), Map.of());
-        }
-        if (declaringTypeArguments.isEmpty()) {
-            declaringTypeArguments = anInterface.getTypeArguments(declaringType.getRawClassElement().getName());
-        }
-        if (declaringTypeArguments.isEmpty()) {
-            declaringTypeArguments = anInterface.getAllTypeArguments().getOrDefault(declaringType.getRawClassElement().getName(), Map.of());
-        }
-        if (directTypeArguments.isEmpty()) {
-            return declaringTypeArguments;
-        }
-        if (declaringTypeArguments.isEmpty()) {
-            return directTypeArguments;
-        }
-        Map<String, ClassElement> resolved = new LinkedHashMap<>(directTypeArguments);
-        resolved.putAll(declaringTypeArguments);
-        return resolved;
-    }
-
-    private static Map<String, ClassElement> resolveInheritedInterfaceTypeArguments(
-        ClassElement type,
-        String targetTypeName,
-        Set<String> visitedTypes
-    ) {
-        String visitedKey = type.getName() + resolvedTypeArguments(type);
-        if (!visitedTypes.add(visitedKey)) {
-            return Map.of();
-        }
-        Map<String, ClassElement> typeArguments = resolvedTypeArguments(type);
-        if (sameRawTypeName(type, targetTypeName)) {
-            return typeArguments;
-        }
-        for (ClassElement anInterface : type.getInterfaces()) {
-            ClassElement resolvedInterface = withSubstitutedTypeArguments(anInterface, typeArguments);
-            Map<String, ClassElement> resolvedTypeArguments = resolveInheritedInterfaceTypeArguments(resolvedInterface, targetTypeName, visitedTypes);
-            if (!resolvedTypeArguments.isEmpty()) {
-                return resolvedTypeArguments;
-            }
-        }
-        return Map.of();
-    }
-
-    private static ClassElement withSubstitutedTypeArguments(
-        ClassElement type,
-        Map<String, ClassElement> replacements
-    ) {
-        Map<String, ClassElement> typeArguments = substituteTypeArguments(resolvedTypeArguments(type), replacements);
-        if (typeArguments.isEmpty()) {
-            return type;
-        }
-        try {
-            return type.withTypeArguments(typeArguments);
-        } catch (UnsupportedOperationException e) {
-            return type;
-        }
-    }
-
-    private static Map<String, ClassElement> substituteTypeArguments(
-        Map<String, ClassElement> typeArguments,
-        Map<String, ClassElement> replacements
-    ) {
-        if (typeArguments.isEmpty() || replacements.isEmpty()) {
-            return typeArguments;
-        }
-        Map<String, ClassElement> substituted = new LinkedHashMap<>(typeArguments.size());
-        for (Map.Entry<String, ClassElement> entry : typeArguments.entrySet()) {
-            substituted.put(entry.getKey(), substituteTypeArgument(entry.getValue(), replacements));
-        }
-        return substituted;
-    }
-
-    private static ClassElement substituteTypeArgument(
-        ClassElement type,
-        Map<String, ClassElement> replacements
-    ) {
-        if (type instanceof GenericPlaceholderElement placeholder) {
-            ClassElement replacement = replacements.get(placeholder.getVariableName());
-            if (replacement != null) {
-                return replacement;
-            }
-        }
-        if (type instanceof WildcardElement) {
-            return type;
-        }
-        Map<String, ClassElement> typeArguments = type.getTypeArguments();
-        if (typeArguments.isEmpty()) {
-            return type;
-        }
-        Map<String, ClassElement> substituted = substituteTypeArguments(typeArguments, replacements);
-        if (substituted.equals(typeArguments)) {
-            return type;
-        }
-        try {
-            return type.withTypeArguments(substituted);
-        } catch (UnsupportedOperationException e) {
-            return type;
-        }
-    }
-
-    private static boolean sameRawTypeName(ClassElement type, String targetTypeName) {
-        if (type.getName().equals(targetTypeName)) {
-            return true;
-        }
-        try {
-            return type.getRawClassElement().getName().equals(targetTypeName);
-        } catch (UnsupportedOperationException e) {
-            return false;
-        }
-    }
-
     private static TypeDef withTypeAnnotations(TypeDef typeDef, ClassElement classElement) {
         AnnotationMetadata annotationMetadata = classElement.getTypeAnnotationMetadata();
         if (annotationMetadata.isEmpty()) {
@@ -2971,184 +2834,8 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         return TypeDef.of(beanProperty.getType());
     }
 
-    static TypeDef sourceSignatureType(ClassElement anInterface) {
-        return sourceSignatureType(anInterface, false, Map.of());
-    }
-
-    static TypeDef sourceSignatureType(
-        ClassElement anInterface,
-        boolean typeArgument,
-        Map<String, ClassElement> signatureTypeArguments
-    ) {
-        if (anInterface.isArray() && (anInterface instanceof GenericPlaceholderElement || anInterface instanceof WildcardElement)) {
-            // E[] / E... keeps its array shape around the resolved type variable
-            return sourceSignatureType(anInterface.fromArray(), typeArgument, signatureTypeArguments).array(anInterface.getArrayDimensions());
-        }
-        if (anInterface instanceof WildcardElement wildcardElement) {
-            if (!wildcardElement.getLowerBounds().isEmpty()) {
-                return TypeDef.wildcardSupertypeOf(sourceSignatureType(wildcardElement.getLowerBounds().getFirst(), true, signatureTypeArguments));
-            }
-            if (!wildcardElement.getUpperBounds().isEmpty()) {
-                ClassElement upperBound = wildcardElement.getUpperBounds().getFirst();
-                if (!Object.class.getName().equals(upperBound.getName())) {
-                    return TypeDef.wildcardSubtypeOf(sourceSignatureType(upperBound, true, signatureTypeArguments));
-                }
-            }
-            return TypeDef.wildcard();
-        }
-        if (anInterface instanceof GenericPlaceholderElement placeholder) {
-            ClassElement resolvedTypeArgument = resolveMappedTypeArgument(signatureTypeArguments.get(placeholder.getVariableName()));
-            if (resolvedTypeArgument != null && !samePlaceholderType(placeholder, resolvedTypeArgument)) {
-                return sourceSignatureType(resolvedTypeArgument, typeArgument, signatureTypeArguments);
-            }
-            if (isMethodTypeVariable(placeholder)) {
-                return TypeDef.variable(placeholder.getVariableName());
-            }
-            Optional<ClassElement> resolved = placeholder.getResolved();
-            if (resolved.isPresent() && !samePlaceholderType(placeholder, resolved.get())) {
-                return sourceSignatureType(resolved.get(), typeArgument, signatureTypeArguments);
-            }
-            if (placeholder.isRawType()) {
-                return boundSignatureType(placeholder, typeArgument, signatureTypeArguments);
-            }
-            return TypeDef.variable(placeholder.getVariableName());
-        }
-        if (anInterface.isArray()) {
-            return TypeDef.of(anInterface);
-        }
-        if (anInterface.isPrimitive()) {
-            TypeDef primitiveType = TypeDef.of(anInterface);
-            if (typeArgument && TypeDef.Primitive.VOID.equals(primitiveType)) {
-                return ClassTypeDef.of(Void.class);
-            }
-            return typeArgument ? TypeDescriptors.toBoxedIfNecessary(primitiveType) : primitiveType;
-        }
-        if (anInterface.isRawType()) {
-            return javaClassType(anInterface);
-        }
-        Map<String, ClassElement> typeArguments = resolvedTypeArguments(anInterface);
-        TypeDef interfaceTypeDef = javaClassType(anInterface);
-        List<? extends GenericPlaceholderElement> declaredPlaceholders = anInterface.getDeclaredGenericPlaceholders();
-        if (!typeArguments.isEmpty() && !rendersRaw(anInterface, typeArguments, declaredPlaceholders)) {
-            List<TypeDef> resolvedTypeArguments = new ArrayList<>(typeArguments.size());
-            int index = 0;
-            for (Map.Entry<String, ClassElement> entry : typeArguments.entrySet()) {
-                GenericPlaceholderElement placeholder = placeholderFor(declaredPlaceholders, entry.getKey(), index++);
-                resolvedTypeArguments.add(sourceTypeArgument(entry.getValue(), placeholder, signatureTypeArguments));
-            }
-            interfaceTypeDef = TypeDef.parameterized(javaClassType(anInterface), resolvedTypeArguments);
-        }
-        return interfaceTypeDef;
-    }
-
-    private static TypeDef bridgeSignatureType(
-        ClassElement signatureType,
-        @Nullable ClassElement resolvedType,
-        Map<String, ClassElement> signatureTypeArguments
-    ) {
-        if (signatureType.isArray() && (signatureType instanceof GenericPlaceholderElement || signatureType instanceof WildcardElement)) {
-            // E[] / E... keeps its array shape around the resolved type variable
-            ClassElement resolvedComponentType = resolvedType != null && resolvedType.isArray() ? resolvedType.fromArray() : resolvedType;
-            return bridgeSignatureType(signatureType.fromArray(), resolvedComponentType, signatureTypeArguments).array(signatureType.getArrayDimensions());
-        }
-        if (signatureType instanceof WildcardElement wildcardElement) {
-            // The resolved counterpart of a wildcard is usually a wildcard too: its bound, not the
-            // wildcard itself, resolves the signature bound (otherwise `? super T` resolved against
-            // `? super Book` would render as `? super ? super Book`).
-            WildcardElement resolvedWildcard = resolvedType instanceof WildcardElement wildcard ? wildcard : null;
-            if (!wildcardElement.getLowerBounds().isEmpty()) {
-                ClassElement resolvedBound = resolvedWildcard == null ? resolvedType : firstOrNull(resolvedWildcard.getLowerBounds());
-                return TypeDef.wildcardSupertypeOf(bridgeSignatureType(wildcardElement.getLowerBounds().getFirst(), resolvedBound, signatureTypeArguments));
-            }
-            if (!wildcardElement.getUpperBounds().isEmpty()) {
-                ClassElement upperBound = wildcardElement.getUpperBounds().getFirst();
-                if (!Object.class.getName().equals(upperBound.getName())) {
-                    ClassElement resolvedBound = resolvedWildcard == null ? resolvedType : firstOrNull(resolvedWildcard.getUpperBounds());
-                    return TypeDef.wildcardSubtypeOf(bridgeSignatureType(upperBound, resolvedBound, signatureTypeArguments));
-                }
-            }
-            if (resolvedWildcard != null) {
-                return sourceSignatureType(resolvedWildcard, true, signatureTypeArguments);
-            }
-            if (resolvedType != null && !isObjectType(resolvedType)) {
-                return TypeDef.wildcardSubtypeOf(sourceSignatureType(resolvedType, true, signatureTypeArguments));
-            }
-            return TypeDef.wildcard();
-        }
-        if (signatureType instanceof GenericPlaceholderElement placeholder) {
-            ClassElement resolvedTypeArgument = resolveMappedTypeArgument(signatureTypeArguments.get(placeholder.getVariableName()));
-            if (resolvedTypeArgument != null && !samePlaceholderType(placeholder, resolvedTypeArgument)) {
-                return sourceSignatureType(resolvedTypeArgument, false, signatureTypeArguments);
-            }
-            if (isMethodTypeVariable(placeholder)) {
-                return TypeDef.variable(placeholder.getVariableName());
-            }
-            if (resolvedType != null && !isObjectType(resolvedType)) {
-                return sourceSignatureType(resolvedType, false, signatureTypeArguments);
-            }
-            Optional<ClassElement> resolved = placeholder.getResolved();
-            if (resolved.isPresent() && !samePlaceholderType(placeholder, resolved.get())) {
-                return sourceSignatureType(resolved.get(), false, signatureTypeArguments);
-            }
-            if (placeholder.isRawType()) {
-                return boundBridgeSignatureType(placeholder, null, signatureTypeArguments);
-            }
-            return TypeDef.variable(placeholder.getVariableName());
-        }
-        if (signatureType.isRawType()) {
-            return javaClassType(signatureType);
-        }
-        Map<String, ClassElement> typeArguments = signatureType.getTypeArguments();
-        if (!typeArguments.isEmpty()) {
-            if (Class.class.getName().equals(signatureType.getName())) {
-                ClassElement resolvedClassType = firstNonObjectTypeArgument(resolvedType)
-                    .orElseGet(() -> signatureTypeArguments.get("T"));
-                if (resolvedClassType != null && !isObjectType(resolvedClassType)) {
-                    return TypeDef.parameterized(
-                        ClassTypeDef.of(Class.class),
-                        List.of(sourceSignatureType(resolvedClassType, true, signatureTypeArguments))
-                    );
-                }
-            }
-            List<? extends GenericPlaceholderElement> declaredPlaceholders = signatureType.getDeclaredGenericPlaceholders();
-            if (rendersRaw(signatureType, typeArguments, declaredPlaceholders)) {
-                return javaClassType(signatureType);
-            }
-            Map<String, ClassElement> resolvedTypeArguments = resolvedType == null ? Map.of() : resolvedType.getTypeArguments();
-            List<TypeDef> resolvedTypeDefs = new ArrayList<>(typeArguments.size());
-            int index = 0;
-            for (Map.Entry<String, ClassElement> entry : typeArguments.entrySet()) {
-                GenericPlaceholderElement placeholder = placeholderFor(declaredPlaceholders, entry.getKey(), index++);
-                ClassElement resolvedTypeArgument = resolvedTypeArguments.get(entry.getKey());
-                if (resolvedTypeArgument == null && index <= resolvedTypeArguments.size()) {
-                    resolvedTypeArgument = resolvedTypeArguments.values().stream().skip(index - 1L).findFirst().orElse(null);
-                }
-                if (resolvedTypeArgument == null && isObjectType(entry.getValue())) {
-                    resolvedTypeArgument = signatureTypeArguments.get(entry.getKey());
-                }
-                if (resolvedTypeArgument == null
-                    && isObjectType(entry.getValue())
-                    && typeArguments.size() == 1
-                    && signatureTypeArguments.size() == 1) {
-                    resolvedTypeArgument = signatureTypeArguments.values().iterator().next();
-                }
-                resolvedTypeDefs.add(bridgeTypeArgument(entry.getValue(), resolvedTypeArgument, placeholder, signatureTypeArguments));
-            }
-            return TypeDef.parameterized(javaClassType(signatureType), resolvedTypeDefs);
-        }
-        if (isObjectType(signatureType) && resolvedType != null && !isObjectType(resolvedType)) {
-            return sourceSignatureType(resolvedType, false, signatureTypeArguments);
-        }
-        if (resolvedType != null
-            && !signatureType.getName().equals(resolvedType.getName())
-            && isResolvedInterfaceTypeArgument(resolvedType, signatureTypeArguments)) {
-            return sourceSignatureType(resolvedType, false, signatureTypeArguments);
-        }
-        return sourceSignatureType(signatureType, false, signatureTypeArguments);
-    }
-
     private static boolean objectTypeArguments(Map<String, ClassElement> typeArguments) {
-        return !typeArguments.isEmpty() && typeArguments.values().stream().allMatch(PythonStubGenerator::isObjectType);
+        return !typeArguments.isEmpty() && typeArguments.values().stream().allMatch(JavaSignatures::isObjectType);
     }
 
     private static boolean requiresValidationIntrospection(ClassElement element, List<PropertyElement> beanProperties) {
@@ -3351,118 +3038,6 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             }
         }
         return false;
-    }
-
-    private static Optional<ClassElement> firstNonObjectTypeArgument(@Nullable ClassElement type) {
-        if (type == null) {
-            return Optional.empty();
-        }
-        return type.getTypeArguments().values()
-            .stream()
-            .filter(typeArgument -> !isObjectType(typeArgument))
-            .findFirst();
-    }
-
-    private static @Nullable ClassElement resolveMappedTypeArgument(@Nullable ClassElement typeArgument) {
-        if (typeArgument instanceof GenericPlaceholderElement placeholder) {
-            Optional<ClassElement> resolved = placeholder.getResolved();
-            if (resolved.isPresent() && !placeholder.equals(resolved.get())) {
-                return resolved.get();
-            }
-            if (placeholder.isRawType()) {
-                return firstBound(placeholder);
-            }
-        }
-        return typeArgument;
-    }
-
-    private static boolean isResolvedInterfaceTypeArgument(
-        ClassElement resolvedType,
-        Map<String, ClassElement> signatureTypeArguments
-    ) {
-        return signatureTypeArguments.values()
-            .stream()
-            .anyMatch(typeArgument -> typeArgument.getName().equals(resolvedType.getName()));
-    }
-
-    private static TypeDef bridgeTypeArgument(
-        ClassElement signatureTypeArgument,
-        @Nullable ClassElement resolvedTypeArgument,
-        @Nullable GenericPlaceholderElement placeholder,
-        Map<String, ClassElement> signatureTypeArguments
-    ) {
-        if (placeholder != null && isDeclaredPlaceholderArgument(signatureTypeArgument, placeholder)) {
-            return boundBridgeSignatureType(placeholder, resolvedTypeArgument, signatureTypeArguments);
-        }
-        return bridgeSignatureType(signatureTypeArgument, resolvedTypeArgument, signatureTypeArguments);
-    }
-
-    private static boolean isDeclaredPlaceholderArgument(
-        ClassElement typeArgument,
-        @Nullable GenericPlaceholderElement placeholder
-    ) {
-        if (placeholder == null || !(typeArgument instanceof GenericPlaceholderElement argumentPlaceholder)) {
-            return false;
-        }
-        return samePlaceholder(argumentPlaceholder, placeholder);
-    }
-
-    private static TypeDef sourceTypeArgument(ClassElement typeArgument, @Nullable GenericPlaceholderElement placeholder) {
-        return sourceTypeArgument(typeArgument, placeholder, Map.of());
-    }
-
-    private static TypeDef sourceTypeArgument(
-        ClassElement typeArgument,
-        @Nullable GenericPlaceholderElement placeholder,
-        Map<String, ClassElement> resolvedTypeArguments
-    ) {
-        if (typeArgument instanceof WildcardElement) {
-            return sourceSignatureType(typeArgument, true, resolvedTypeArguments);
-        }
-        if (typeArgument instanceof GenericPlaceholderElement
-            && (placeholder == null || !isDeclaredPlaceholderArgument(typeArgument, placeholder))) {
-            return sourceSignatureType(typeArgument, true, resolvedTypeArguments);
-        }
-        if (placeholder != null) {
-            if (isDeclaredPlaceholderArgument(typeArgument, placeholder)) {
-                return boundSignatureType(placeholder, true, resolvedTypeArguments);
-            }
-            if (isObjectType(typeArgument)) {
-                Optional<ClassElement> bound = firstNonObjectBound(placeholder);
-                if (bound.isPresent() && !referencesPlaceholder(bound.get(), placeholder, new HashSet<>())) {
-                    return sourceSignatureType(bound.get(), true, resolvedTypeArguments);
-                }
-            }
-        }
-        return sourceSignatureType(typeArgument, true, resolvedTypeArguments);
-    }
-
-    private static @Nullable GenericPlaceholderElement placeholderFor(
-        List<? extends GenericPlaceholderElement> placeholders,
-        String variableName,
-        int index
-    ) {
-        for (GenericPlaceholderElement placeholder : placeholders) {
-            if (placeholder.getVariableName().equals(variableName)) {
-                return placeholder;
-            }
-        }
-        return index < placeholders.size() ? placeholders.get(index) : null;
-    }
-
-    private static Optional<ClassElement> firstNonObjectBound(GenericPlaceholderElement placeholder) {
-        for (ClassElement bound : placeholder.getBounds()) {
-            if (!isObjectType(bound)) {
-                return Optional.of(bound);
-            }
-        }
-        return Optional.empty();
-    }
-
-    private static boolean isObjectType(ClassElement classElement) {
-        return Object.class.getName().equals(classElement.getName())
-            && classElement.getTypeArguments().isEmpty()
-            && !classElement.isArray();
     }
 
     private static TypeDef propertySourceType(PropertyElement beanProperty) {
@@ -3695,23 +3270,6 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         }
     }
 
-    static TypeDef erasedType(ClassElement t) {
-        if (t instanceof GenericPlaceholderElement placeholder) {
-            return erasedType(resolvedOrFirstBound(placeholder));
-        }
-        if (t instanceof WildcardElement wildcard) {
-            return erasedType(wildcardErasure(wildcard));
-        }
-        if (t.isPrimitive() || t.isArray()) {
-            return TypeDef.of(t);
-        }
-        String javaTypeName = javaTypeName(t);
-        if (!t.getTypeArguments().isEmpty() || !javaTypeName.equals(t.getName())) {
-            return ClassTypeDef.of(javaTypeName);
-        }
-        return TypeDef.of(t);
-    }
-
     static TypeDef constructorParameterType(ParameterElement parameter) {
         ClassElement genericType = parameter.getGenericType();
         if (genericType instanceof GenericPlaceholderElement) {
@@ -3740,374 +3298,6 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             return parameterizedTypeDef(genericReturnType);
         }
         return sourceSignatureType(genericReturnType);
-    }
-
-    static void addMethodTypeVariables(MethodElement methodElement, MethodDef.MethodDefBuilder methodBuilder) {
-        addMethodTypeVariables(methodElement, methodBuilder, Map.of());
-    }
-
-    private static void addMethodTypeVariables(
-        MethodElement methodElement,
-        MethodDef.MethodDefBuilder methodBuilder,
-        Map<String, ClassElement> resolvedTypeArguments
-    ) {
-        addMethodTypeVariables(methodElement, methodBuilder, resolvedTypeArguments, Map.of());
-    }
-
-    private static void addMethodTypeVariables(
-        MethodElement methodElement,
-        MethodDef.MethodDefBuilder methodBuilder,
-        Map<String, ClassElement> resolvedTypeArguments,
-        Map<String, ClassElement> inferredMethodBounds
-    ) {
-        methodTypeVariables(methodElement, resolvedTypeArguments, inferredMethodBounds).forEach(methodBuilder::addTypeVariable);
-    }
-
-    private static List<TypeDef.TypeVariable> methodTypeVariables(
-        MethodElement methodElement,
-        Map<String, ClassElement> resolvedTypeArguments,
-        Map<String, ClassElement> inferredMethodBounds
-    ) {
-        List<TypeDef.TypeVariable> typeVariables = new ArrayList<>();
-        for (GenericPlaceholderElement placeholder : methodElement.getDeclaredTypeVariables()) {
-            List<TypeDef> bounds = placeholder.getBounds().stream()
-                .filter(bound -> !Object.class.getName().equals(bound.getName()))
-                .map(bound -> typeVariableReferencesAsClassNames(sourceSignatureType(bound, true, resolvedTypeArguments)))
-                .toList();
-            ClassElement inferredBound = inferredMethodBounds.get(placeholder.getVariableName());
-            if (bounds.isEmpty() && inferredBound != null && !isObjectType(inferredBound)) {
-                bounds = List.of(sourceSignatureType(inferredBound, true, resolvedTypeArguments));
-            }
-            typeVariables.add(TypeDef.variable(placeholder.getVariableName(), bounds));
-        }
-        return typeVariables;
-    }
-
-    /**
-     * The source generator renders the bounds of a method type variable without the method in
-     * scope, so a bound that references another variable of the same method (a variable
-     * {@code L} bounded by a list of the variable {@code A}) would print as that variable's
-     * bound. A plain class type named like the variable prints as the variable.
-     */
-    static TypeDef typeVariableReferencesAsClassNames(TypeDef typeDef) {
-        return switch (typeDef) {
-            case TypeDef.TypeVariable typeVariable -> ClassTypeDef.of(typeVariable.name());
-            case ClassTypeDef.Parameterized parameterized -> TypeDef.parameterized(
-                parameterized.rawType(),
-                parameterized.typeArguments().stream().map(PythonStubGenerator::typeVariableReferencesAsClassNames).toList()
-            );
-            case TypeDef.Wildcard wildcard -> new TypeDef.Wildcard(
-                wildcard.upperBounds().stream().map(PythonStubGenerator::typeVariableReferencesAsClassNames).toList(),
-                wildcard.lowerBounds().stream().map(PythonStubGenerator::typeVariableReferencesAsClassNames).toList()
-            );
-            case TypeDef.Array array -> TypeDef.array(typeVariableReferencesAsClassNames(array.componentType()), array.dimensions());
-            default -> typeDef;
-        };
-    }
-
-    private static @Nullable ClassElement firstOrNull(List<? extends ClassElement> elements) {
-        return elements.isEmpty() ? null : elements.getFirst();
-    }
-
-    static Map<String, ClassElement> withoutDeclaredMethodTypeVariables(
-        Map<String, ClassElement> signatureTypeArguments,
-        MethodElement signatureMethod
-    ) {
-        List<? extends GenericPlaceholderElement> methodTypeVariables = signatureMethod.getDeclaredTypeVariables();
-        if (signatureTypeArguments.isEmpty() || methodTypeVariables.isEmpty()) {
-            return signatureTypeArguments;
-        }
-        Map<String, ClassElement> resolved = new LinkedHashMap<>(signatureTypeArguments);
-        for (GenericPlaceholderElement methodTypeVariable : methodTypeVariables) {
-            resolved.remove(methodTypeVariable.getVariableName());
-        }
-        return resolved;
-    }
-
-    private static Map<String, ClassElement> inferMethodTypeBounds(
-        MethodElement signatureMethod,
-        MethodElement resolvedMethod
-    ) {
-        if (signatureMethod.getDeclaredTypeVariables().isEmpty()) {
-            return Map.of();
-        }
-        Map<String, ClassElement> bounds = new LinkedHashMap<>();
-        inferMethodTypeBounds(signatureMethod.getGenericReturnType(), resolvedMethod.getGenericReturnType(), bounds);
-        ParameterElement[] signatureParameters = signatureMethod.getParameters();
-        ParameterElement[] resolvedParameters = resolvedMethod.getParameters();
-        for (int i = 0; i < signatureParameters.length && i < resolvedParameters.length; i++) {
-            inferMethodTypeBounds(signatureParameters[i].getGenericType(), resolvedParameters[i].getGenericType(), bounds);
-        }
-        return bounds;
-    }
-
-    private static void inferMethodTypeBounds(
-        ClassElement signatureType,
-        ClassElement resolvedType,
-        Map<String, ClassElement> bounds
-    ) {
-        if (signatureType instanceof GenericPlaceholderElement placeholder
-            && placeholder.getDeclaringElement().filter(MethodElement.class::isInstance).isPresent()) {
-            ClassElement bound = resolvedType instanceof GenericPlaceholderElement resolvedPlaceholder
-                ? resolvedOrFirstBound(resolvedPlaceholder)
-                : resolvedType;
-            if (!isObjectType(bound)) {
-                bounds.putIfAbsent(placeholder.getVariableName(), bound);
-            }
-            return;
-        }
-        Map<String, ClassElement> signatureTypeArguments = signatureType.getTypeArguments();
-        Map<String, ClassElement> resolvedTypeArguments = resolvedType.getTypeArguments();
-        if (!signatureTypeArguments.isEmpty() && !resolvedTypeArguments.isEmpty()) {
-            int index = 0;
-            for (Map.Entry<String, ClassElement> entry : signatureTypeArguments.entrySet()) {
-                ClassElement resolvedTypeArgument = resolvedTypeArguments.get(entry.getKey());
-                if (resolvedTypeArgument == null && index < resolvedTypeArguments.size()) {
-                    resolvedTypeArgument = resolvedTypeArguments.values().stream().skip(index).findFirst().orElse(null);
-                }
-                if (resolvedTypeArgument != null) {
-                    inferMethodTypeBounds(entry.getValue(), resolvedTypeArgument, bounds);
-                }
-                index++;
-            }
-        }
-    }
-
-    static String javaTypeName(ClassElement t) {
-        if (t instanceof AbstractPythonClassElement) {
-            // the member type of an enclosing stub is referenced by its canonical name (Outer.Inner);
-            // other nested Python classes are top-level types named Outer$Inner
-            return t.getCanonicalName();
-        }
-        return t.getName().replace('$', '.');
-    }
-
-    private static ClassTypeDef javaClassType(ClassElement t) {
-        if (t instanceof GenericPlaceholderElement placeholder) {
-            return javaClassType(resolvedOrFirstBound(placeholder));
-        }
-        return ClassTypeDef.of(javaTypeName(t));
-    }
-
-    private static ClassElement resolvedOrFirstBound(GenericPlaceholderElement placeholder) {
-        if (placeholder.isRawType()) {
-            return firstBound(placeholder);
-        }
-        return placeholder.getResolved().orElseGet(() -> firstBound(placeholder));
-    }
-
-    private static ClassElement firstBound(GenericPlaceholderElement placeholder) {
-        List<? extends ClassElement> bounds = placeholder.getBounds();
-        if (bounds.isEmpty()) {
-            return ClassElement.of(Object.class);
-        }
-        return bounds.getFirst();
-    }
-
-    /**
-     * The erasure of a wildcard: its upper bound ({@code ? extends X} erases to {@code X},
-     * {@code ?} and {@code ? super X} to {@code Object}).
-     */
-    private static ClassElement wildcardErasure(WildcardElement wildcard) {
-        List<? extends ClassElement> upperBounds = wildcard.getUpperBounds();
-        if (upperBounds.isEmpty()) {
-            return ClassElement.of(Object.class);
-        }
-        return upperBounds.getFirst();
-    }
-
-    /**
-     * Whether two placeholders are the same type variable. Placeholders cannot be compared with
-     * {@code equals}: a Java placeholder is represented by its bound, so every unbounded type
-     * variable equals every other one.
-     */
-    private static boolean samePlaceholder(GenericPlaceholderElement left, GenericPlaceholderElement right) {
-        if (left == right) {
-            return true;
-        }
-        if (!left.getVariableName().equals(right.getVariableName())) {
-            return false;
-        }
-        Optional<Element> leftDeclaring = left.getDeclaringElement();
-        Optional<Element> rightDeclaring = right.getDeclaringElement();
-        if (leftDeclaring.isEmpty() || rightDeclaring.isEmpty()) {
-            return left.equals(right);
-        }
-        return leftDeclaring.get().equals(rightDeclaring.get());
-    }
-
-    private static boolean isMethodTypeVariable(GenericPlaceholderElement placeholder) {
-        return placeholder.getDeclaringElement().filter(MethodElement.class::isInstance).isPresent();
-    }
-
-    /**
-     * Whether a placeholder already carries the type it resolves to in the signature it was read
-     * from, so it must not be re-resolved by name against the type arguments of another declaration.
-     */
-    private static boolean isResolvedPlaceholder(GenericPlaceholderElement placeholder) {
-        return !placeholder.isRawType() && placeholder.getResolved().filter(resolved -> !samePlaceholderType(placeholder, resolved)).isPresent();
-    }
-
-    private static boolean samePlaceholderType(GenericPlaceholderElement placeholder, ClassElement resolved) {
-        return resolved instanceof GenericPlaceholderElement resolvedPlaceholder && samePlaceholder(placeholder, resolvedPlaceholder);
-    }
-
-    /**
-     * Whether a type mentions the given placeholder in its type arguments or, through other
-     * placeholders, in their bounds: expanding such a bound into a signature would never end
-     * ({@code B extends Builder<T, B>}, {@code E extends Enum<E>}).
-     */
-    private static boolean referencesPlaceholder(ClassElement type, GenericPlaceholderElement placeholder, Set<String> visitedPlaceholders) {
-        if (type instanceof GenericPlaceholderElement candidate) {
-            if (samePlaceholder(candidate, placeholder)) {
-                return true;
-            }
-            if (!visitedPlaceholders.add(placeholderKey(candidate))) {
-                return false;
-            }
-            for (ClassElement bound : candidate.getBounds()) {
-                if (referencesPlaceholder(bound, placeholder, visitedPlaceholders)) {
-                    return true;
-                }
-            }
-            return false;
-        }
-        if (type instanceof WildcardElement wildcard) {
-            for (ClassElement bound : wildcard.getUpperBounds()) {
-                if (referencesPlaceholder(bound, placeholder, visitedPlaceholders)) {
-                    return true;
-                }
-            }
-            for (ClassElement bound : wildcard.getLowerBounds()) {
-                if (referencesPlaceholder(bound, placeholder, visitedPlaceholders)) {
-                    return true;
-                }
-            }
-            return false;
-        }
-        for (ClassElement typeArgument : type.getTypeArguments().values()) {
-            if (referencesPlaceholder(typeArgument, placeholder, visitedPlaceholders)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
-     * Whether a type mentions the given raw type in its type arguments or, through placeholders,
-     * in their bounds.
-     */
-    private static boolean referencesRawType(ClassElement type, String rawTypeName, Set<String> visitedPlaceholders) {
-        if (type instanceof GenericPlaceholderElement placeholder) {
-            if (!visitedPlaceholders.add(placeholderKey(placeholder))) {
-                return false;
-            }
-            for (ClassElement bound : placeholder.getBounds()) {
-                if (referencesRawType(bound, rawTypeName, visitedPlaceholders)) {
-                    return true;
-                }
-            }
-            return false;
-        }
-        if (type instanceof WildcardElement wildcard) {
-            for (ClassElement bound : wildcard.getUpperBounds()) {
-                if (referencesRawType(bound, rawTypeName, visitedPlaceholders)) {
-                    return true;
-                }
-            }
-            for (ClassElement bound : wildcard.getLowerBounds()) {
-                if (referencesRawType(bound, rawTypeName, visitedPlaceholders)) {
-                    return true;
-                }
-            }
-            return false;
-        }
-        if (sameRawTypeName(type, rawTypeName)) {
-            return true;
-        }
-        for (ClassElement typeArgument : type.getTypeArguments().values()) {
-            if (referencesRawType(typeArgument, rawTypeName, visitedPlaceholders)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
-     * Whether a reference to a generic type has to stay raw: one of its type arguments is a
-     * variable of the type itself (an unparameterized reference), or the {@code Object} the element
-     * model substitutes for a cyclic argument, and that variable's bound refers back to the type
-     * ({@code AgentBuilder<T, B extends AgentBuilder<T, ?>>}). Expanding such a bound never ends,
-     * and neither its erasure nor {@code Object} is within the bound; the raw type is.
-     */
-    private static boolean rendersRaw(
-        ClassElement type,
-        Map<String, ClassElement> typeArguments,
-        List<? extends GenericPlaceholderElement> declaredPlaceholders
-    ) {
-        String rawTypeName = type.getName();
-        int index = 0;
-        for (Map.Entry<String, ClassElement> entry : typeArguments.entrySet()) {
-            GenericPlaceholderElement placeholder = placeholderFor(declaredPlaceholders, entry.getKey(), index++);
-            if (placeholder == null) {
-                continue;
-            }
-            ClassElement typeArgument = entry.getValue();
-            if (!isDeclaredPlaceholderArgument(typeArgument, placeholder) && !isObjectType(typeArgument)) {
-                continue;
-            }
-            ClassElement bound = firstBound(placeholder);
-            if (referencesRawType(bound, rawTypeName, new HashSet<>()) || referencesPlaceholder(bound, placeholder, new HashSet<>())) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
-     * Identifies a placeholder by its declaring element and variable name. A method is identified by
-     * its owner and parameter types, not only its simple name, so the {@code T} of {@code <T> foo(a)}
-     * and the {@code T} of {@code <T> foo(a, b)} are distinct keys.
-     */
-    private static String placeholderKey(GenericPlaceholderElement placeholder) {
-        String declaringElement = placeholder.getDeclaringElement().map(element -> {
-            if (element instanceof MethodElement methodElement) {
-                return methodElement.getOwningType().getName() + "." + bridgeMethodKey(methodElement);
-            }
-            return element.getName();
-        }).orElse("");
-        return declaringElement + "#" + placeholder.getVariableName();
-    }
-
-    /**
-     * The first bound of a placeholder as a source type. A bound that refers back to the
-     * placeholder is rendered as its erasure.
-     */
-    private static TypeDef boundSignatureType(
-        GenericPlaceholderElement placeholder,
-        boolean typeArgument,
-        Map<String, ClassElement> signatureTypeArguments
-    ) {
-        ClassElement bound = firstBound(placeholder);
-        if (referencesPlaceholder(bound, placeholder, new HashSet<>())) {
-            return javaClassType(bound);
-        }
-        return sourceSignatureType(bound, typeArgument, signatureTypeArguments);
-    }
-
-    /**
-     * The first bound of a placeholder as a bridge signature type, see {@link #boundSignatureType}.
-     */
-    private static TypeDef boundBridgeSignatureType(
-        GenericPlaceholderElement placeholder,
-        @Nullable ClassElement resolvedType,
-        Map<String, ClassElement> signatureTypeArguments
-    ) {
-        ClassElement bound = firstBound(placeholder);
-        if (referencesPlaceholder(bound, placeholder, new HashSet<>())) {
-            return javaClassType(bound);
-        }
-        return bridgeSignatureType(bound, resolvedType, signatureTypeArguments);
     }
 
     private static String pythonSimpleName(ClassElement element) {
@@ -5969,7 +5159,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         // method key is recorded too so the later declared-method pass does not bridge a method
         // again under its Python signature.
         String key = bridgeMethodKey(pythonFunctionName, parameterDefs, methodTypeVariables);
-        String pythonKey = PYTHON_METHOD_KEY_PREFIX + bridgeMethodKey(methodElement);
+        String pythonKey = PYTHON_METHOD_KEY_PREFIX + methodKey(methodElement);
         boolean declaredSignature = signatureMethod == methodElement;
         if (addedMethodNames.contains(key) || declaredSignature && addedMethodNames.contains(pythonKey)) {
             return;
@@ -6373,17 +5563,6 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         return returnType;
     }
 
-    static String bridgeMethodKey(MethodElement methodElement) {
-        StringBuilder key = new StringBuilder(methodElement.getName()).append('(');
-        for (ParameterElement parameter : methodElement.getParameters()) {
-            ClassElement type = parameter.getType();
-            key.append(type.getName());
-            key.append("[]".repeat(type.getArrayDimensions()));
-            key.append(';');
-        }
-        return key.append(')').toString();
-    }
-
     /**
      * The parameters of a bridge method as the stub emits them: the Python parameters typed with the
      * (resolved) Java signature the bridge implements.
@@ -6655,7 +5834,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
      * @return Whether the bridge of the method is inherited
      */
     private boolean overridesBridgedPythonMethodWithAnotherReturnType(MethodElement methodElement, @Nullable ClassElement superType) {
-        String key = bridgeMethodKey(methodElement);
+        String key = methodKey(methodElement);
         Set<String> visited = new HashSet<>();
         ClassElement type = superType;
         while (type instanceof AbstractPythonClassElement && !type.isInterface() && visited.add(type.getName())) {
@@ -6663,7 +5842,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             // type variable, not the type argument the subclass binds it to
             ClassElement declared = allClasses.getOrDefault(type.getName(), type);
             for (MethodElement inherited : declared.getEnclosedElements(ElementQuery.ALL_METHODS.onlyAccessible().onlyDeclared())) {
-                if (!key.equals(bridgeMethodKey(inherited)) || inherited.isStatic() != methodElement.isStatic()) {
+                if (!key.equals(methodKey(inherited)) || inherited.isStatic() != methodElement.isStatic()) {
                     continue;
                 }
                 boolean inheritedBridged = !inherited.isAbstract() || inherited.hasStereotype(Executable.class);

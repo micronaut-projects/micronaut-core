@@ -29,6 +29,7 @@ include "dev-test-report"
 include "dev-tck"
 include "core-processor"
 include "context"
+include 'context-polyglot'
 include 'context-python'
 include 'context-python-netty'
 include 'context-typescript'
@@ -59,6 +60,7 @@ include "inject-java-helper"
 include "inject-java-helper2"
 include 'inject-kotlin'
 include 'inject-kotlin-test'
+include 'inject-polyglot'
 include 'inject-python'
 include 'inject-python-test'
 include 'inject-typescript'
