@@ -45,12 +45,28 @@ final class JsBlockingView implements ProxyObject {
         Object member = resolved.get(key);
         if (member == null) {
             JsBlockingMethods.Method method = methods.methods().get(key);
-            member = method != null
-                ? (ProxyExecutable) arguments -> loop.blocking(method.prepare(arguments))
-                : host().getMember(key);
+            JsBlockingMethods.Method direct = methods.directMethods().get(key);
+            if (method != null) {
+                member = (ProxyExecutable) arguments -> loop.blocking(method.prepare(arguments));
+            } else if (direct != null) {
+                // called here and now: the data it returns becomes what TypeScript declares it to be
+                member = (ProxyExecutable) arguments -> JsConversions.dataToJs(loop, call(direct.prepare(arguments)));
+            } else {
+                member = host().getMember(key);
+            }
             resolved.put(key, member);
         }
         return member;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <E extends Throwable> @Nullable Object call(java.util.concurrent.Callable<?> call) throws E {
+        try {
+            return call.call();
+        } catch (Exception e) {
+            // as the method threw it, a checked exception included: TypeScript catches what Java threw
+            throw (E) e;
+        }
     }
 
     @Override
@@ -60,7 +76,7 @@ final class JsBlockingView implements ProxyObject {
 
     @Override
     public boolean hasMember(String key) {
-        return methods.methods().containsKey(key) || host().hasMember(key);
+        return methods.methods().containsKey(key) || methods.directMethods().containsKey(key) || host().hasMember(key);
     }
 
     @Override

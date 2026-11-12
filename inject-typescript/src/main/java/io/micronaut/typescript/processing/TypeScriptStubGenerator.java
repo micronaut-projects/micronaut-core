@@ -203,10 +203,21 @@ final class TypeScriptStubGenerator {
             for (int i = 0; i < constructorParameters.length; i++) {
                 ClassElement dependency = constructorParameters[i].getType();
                 String field = BLOCKING_FIELD + blockingCalls.size();
-                for (MethodElement method : blockingMethods(dependency)) {
-                    BlockingCall call = new BlockingCall(blockingCalls.size(), field, JavaSignatures.sourceSignatureType(dependency), method);
+                List<MethodElement> blockingMethods = blockingMethods(dependency);
+                for (MethodElement method : blockingMethods) {
+                    BlockingCall call = new BlockingCall(blockingCalls.size(), field, JavaSignatures.sourceSignatureType(dependency), method, false);
                     blockingCalls.add(call);
                     blocking.computeIfAbsent(i, ignored -> new ArrayList<>()).add(call);
+                }
+                // A method that is given or returns data is called through the generated type too, on the loop: the
+                // build knows the types a generic method only declares as type variables, so a JavaScript object
+                // arrives as the Java type of its class and what is returned goes back as a JavaScript object
+                for (MethodElement method : dataMethods(dependency)) {
+                    if (!blockingMethods.contains(method)) {
+                        BlockingCall call = new BlockingCall(blockingCalls.size(), field, JavaSignatures.sourceSignatureType(dependency), method, true);
+                        blockingCalls.add(call);
+                        blocking.computeIfAbsent(i, ignored -> new ArrayList<>()).add(call);
+                    }
                 }
             }
             blocking.values().forEach(calls -> builder.addField(FieldDef.builder(calls.get(0).field(), calls.get(0).fieldType()).addModifiers(Modifier.PRIVATE).build()));
@@ -217,16 +228,17 @@ final class TypeScriptStubGenerator {
                 blocking.forEach((position, calls) -> {
                     ExpressionDef dependency = parameters.get(position);
                     statements.add(aThis.field(calls.get(0).field(), calls.get(0).fieldType()).assign(dependency));
-                    // JavaScript is given a view of the object whose blocking methods return promises
+                    // JavaScript is given a view of the object whose blocking methods return promises, and whose
+                    // methods that take or return data have it converted
                     ExpressionDef view = JS_BLOCKING_METHODS.invokeStatic("of", JS_BLOCKING_BUILDER, dependency, aThis);
                     for (BlockingCall call : calls) {
                         List<ExpressionDef> description = new ArrayList<>();
                         description.add(ExpressionDef.constant(call.method().getName()));
                         description.add(ExpressionDef.constant(call.number()));
                         for (ParameterElement parameter : call.method().getParameters()) {
-                            description.add(classLiteral(parameter.getType()));
+                            description.add(classLiteral(parameter.getGenericType()));
                         }
-                        view = view.invoke("method", JS_BLOCKING_BUILDER, description);
+                        view = view.invoke(call.direct() ? "direct" : "method", JS_BLOCKING_BUILDER, description);
                     }
                     dependencies.set(position, view.invoke("build", JS_BLOCKING_METHODS));
                 });
@@ -247,7 +259,7 @@ final class TypeScriptStubGenerator {
                         List<ExpressionDef> arguments = new ArrayList<>();
                         ParameterElement[] methodParameters = call.method().getParameters();
                         for (int i = 0; i < methodParameters.length; i++) {
-                            arguments.add(parameters.get(1).invoke("get", TypeDef.OBJECT, ExpressionDef.constant(i)).cast(literalType(methodParameters[i].getType())));
+                            arguments.add(parameters.get(1).invoke("get", TypeDef.OBJECT, ExpressionDef.constant(i)).cast(literalType(methodParameters[i].getGenericType())));
                         }
                         ExpressionDef.InvokeInstanceMethod invocation = aThis.field(call.field(), call.fieldType())
                             .invoke(call.method().getName(), JavaSignatures.sourceSignatureType(call.method().getReturnType()), arguments);
@@ -773,6 +785,30 @@ final class TypeScriptStubGenerator {
         return methods;
     }
 
+    /**
+     * The methods of a Java type that are given data or return it, with the type arguments the type is named with:
+     * a parameter or a result that is an object of a data class, or holds one.
+     */
+    private static List<MethodElement> dataMethods(ClassElement type) {
+        if (type instanceof TypeScriptClassElement || type instanceof GenericPlaceholderElement || type.isPrimitive() || type.isArray()) {
+            return List.of();
+        }
+        List<MethodElement> methods = new ArrayList<>();
+        for (MethodElement method : type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance())) {
+            if (!method.isPublic()) {
+                continue;
+            }
+            boolean data = mentionsData(method.getGenericReturnType(), 0);
+            for (ParameterElement parameter : method.getParameters()) {
+                data |= mentionsData(parameter.getGenericType(), 0);
+            }
+            if (data) {
+                methods.add(method);
+            }
+        }
+        return methods;
+    }
+
     // A method that overrides one that does not block is declared to TypeScript with the return type it overrides, so
     // it is called as it is
     private static boolean overridesPlainMethod(MethodElement method) {
@@ -941,8 +977,10 @@ final class TypeScriptStubGenerator {
      * @param field The field of the generated type that keeps the Java object
      * @param fieldType The type of the field
      * @param method The method
+     * @param direct Whether the method runs on the event loop, because it does not block and is only called through
+     *     the generated type for the data it is given or returns
      */
-    private record BlockingCall(int number, String field, TypeDef fieldType, MethodElement method) {
+    private record BlockingCall(int number, String field, TypeDef fieldType, MethodElement method, boolean direct) {
     }
 
     /**

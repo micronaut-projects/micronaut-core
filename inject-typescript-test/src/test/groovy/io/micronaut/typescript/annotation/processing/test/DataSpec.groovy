@@ -16,6 +16,7 @@
 package io.micronaut.typescript.annotation.processing.test
 
 import io.micronaut.context.ApplicationContext
+import io.micronaut.context.RuntimeBeanDefinition
 import io.micronaut.context.typescript.JsDataObject
 import io.micronaut.context.typescript.JsEventLoop
 import io.micronaut.core.beans.BeanIntrospection
@@ -28,8 +29,10 @@ import io.micronaut.runtime.server.EmbeddedServer
 import io.micronaut.serde.SerdeIntrospections
 import io.micronaut.serde.config.SerdeConfiguration
 import io.micronaut.serde.support.DefaultSerdeIntrospections
+import io.micronaut.typescript.annotation.processing.test.fixture.Store
 
 import java.util.concurrent.TimeUnit
+import java.util.function.Supplier
 
 /**
  * TypeScript classes whose objects are data: the Java type the build writes for one, its introspection, and how an
@@ -317,6 +320,96 @@ export class Crate extends Parcel {
         bookType.isInstance(given)
         given.title == "Given"
         given.tags == ["a"]
+
+        cleanup:
+        context?.close()
+    }
+
+    void "data is given to a Java object and taken from it as the type arguments say"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Singleton } from "java:jakarta.inject";
+import type { Store } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import type { int } from "micronaut";
+
+@Introspected
+export class Book {
+    constructor(readonly title: string, public pages: int) {
+    }
+
+    label(): string {
+        return `${this.title} (${this.pages})`;
+    }
+}
+
+@Singleton
+export class Shop {
+    constructor(private readonly store: Store<Book>) {
+    }
+
+    stock(title: string, pages: int): string {
+        const saved = this.store.save(new Book(title, pages));
+        return `${saved instanceof Book} ${saved.label()}`;
+    }
+
+    first(): string {
+        const first = this.store.first();
+        return `${first instanceof Book} ${first.label()}`;
+    }
+
+    labels(): string[] {
+        const labels: string[] = [];
+        for (const book of this.store.all()) {
+            labels.push(book.label());
+        }
+        return labels;
+    }
+
+    find(index: int): string {
+        const found = this.store.find(index);
+        return found.isPresent() ? found.get().label() : "none";
+    }
+
+    async later(index: int): Promise<string> {
+        return (await this.store.later(index)).label();
+    }
+
+    async load(index: int): Promise<string> {
+        return (await this.store.load(index)).label();
+    }
+
+    count(): int {
+        return this.store.size();
+    }
+}
+''')
+        // the bean is asked for with its type argument, as a repository of the class would be
+        Store store = new Store()
+        context.registerBeanDefinition(RuntimeBeanDefinition.builder(Argument.of(Store, context.classLoader.loadClass("app.Book")), { store } as Supplier)
+            .singleton(true).build())
+        def shop = getBean(context, "app.Shop")
+
+        expect: "a JavaScript object given to a Java method that takes a type variable arrives as the Java type of its class"
+        shop.stock("Dune", 412) == "true Dune (412)"
+        shop.stock("Emma", 474) == "true Emma (474)"
+        store.all()*.class.name == ["app.Book", "app.Book"]
+        store.first().title == "Dune"
+
+        and: "what Java returns is an object of the TypeScript class again, with its methods"
+        shop.first() == "true Dune (412)"
+
+        and: "in a list and in an optional too, which stay the Java types TypeScript was told of"
+        shop.labels() == ["Dune (412)", "Emma (474)"]
+        shop.find(1) == "Emma (474)"
+        shop.find(7) == "none"
+
+        and: "from a stage that is awaited, and from a blocking method"
+        shop.later(1).toCompletableFuture().get(5, TimeUnit.SECONDS) == "Emma (474)"
+        shop.load(0).toCompletableFuture().get(5, TimeUnit.SECONDS) == "Dune (412)"
+
+        and: "a method that neither takes nor returns data is called as it is"
+        shop.count() == 2
 
         cleanup:
         context?.close()

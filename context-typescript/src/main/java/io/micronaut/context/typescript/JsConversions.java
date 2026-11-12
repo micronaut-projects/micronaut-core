@@ -291,6 +291,51 @@ public final class JsConversions {
     }
 
     /**
+     * Gives JavaScript what a Java method returned, where the method is declared with Java's own types: data becomes
+     * a JavaScript object, and a collection, a map or an optional that holds data becomes one of the same kind that
+     * holds the JavaScript objects, so that TypeScript finds in it what the type arguments promise. Anything that
+     * holds no data is handed on as it is. To be called on the loop's thread.
+     *
+     * @param loop The loop
+     * @param value What Java returned
+     * @return The value for JavaScript
+     */
+    public static @Nullable Object dataToJs(JsEventLoop loop, @Nullable Object value) {
+        if (value instanceof JsDataObject || value instanceof JsError) {
+            return toJs(loop, value);
+        }
+        if (value instanceof Optional<?> optional) {
+            return optional.isPresent() && isData(optional.get()) ? Optional.ofNullable(toJs(loop, optional.get())) : value;
+        }
+        if (value instanceof Collection<?> collection && holdsData(collection)) {
+            Collection<Object> copy = value instanceof Set<?> ? new LinkedHashSet<>() : new ArrayList<>(collection.size());
+            for (Object element : collection) {
+                copy.add(toJs(loop, element));
+            }
+            return copy;
+        }
+        if (value instanceof Map<?, ?> map && holdsData(map.values())) {
+            Map<Object, Object> copy = new LinkedHashMap<>();
+            map.forEach((key, element) -> copy.put(key, toJs(loop, element)));
+            return copy;
+        }
+        return value;
+    }
+
+    private static boolean isData(@Nullable Object value) {
+        return value instanceof JsDataObject;
+    }
+
+    private static boolean holdsData(Collection<?> values) {
+        for (Object value : values) {
+            if (isData(value)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Copies a Java value and what it holds for JavaScript. To be called on the loop's thread.
      *
      * @param loop The loop

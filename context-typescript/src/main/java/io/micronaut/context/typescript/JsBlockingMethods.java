@@ -35,16 +35,28 @@ import java.util.concurrent.Callable;
  *
  * @param target The Java object
  * @param methods The blocking methods by name
+ * @param directMethods The methods that do not block and are given data or return it, by name
  */
 @Experimental
-public record JsBlockingMethods(Object target, Map<String, Method> methods) {
+public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<String, Method> directMethods) {
+
+    /**
+     * @param target The Java object
+     * @param methods The blocking methods by name
+     * @param directMethods The methods that do not block and are given data or return it, by name. They run on the
+     *     event loop, with the arguments converted to the types the build knows and what they return converted back.
+     */
+    public JsBlockingMethods {
+        methods = Map.copyOf(methods);
+        directMethods = Map.copyOf(directMethods);
+    }
 
     /**
      * @param target The Java object
      * @param methods The blocking methods by name
      */
-    public JsBlockingMethods {
-        methods = Map.copyOf(methods);
+    public JsBlockingMethods(Object target, Map<String, Method> methods) {
+        this(target, methods, Map.of());
     }
 
     /**
@@ -88,6 +100,7 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods) {
         private final Object target;
         private final JsBlockingCalls calls;
         private final Map<String, List<Overload>> overloads = new LinkedHashMap<>();
+        private final Map<String, List<Overload>> direct = new LinkedHashMap<>();
 
         private Builder(Object target, JsBlockingCalls calls) {
             this.target = target;
@@ -106,15 +119,30 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods) {
         }
 
         /**
+         * Adds a method that does not block and is given data or returns it.
+         *
+         * @param name The name of the method
+         * @param number The number {@link JsBlockingCalls#blockingCall} knows the method by
+         * @param parameterTypes The types of the parameters, with the type arguments the object is declared with
+         * @return This builder
+         */
+        public Builder direct(String name, int number, Class<?>... parameterTypes) {
+            direct.computeIfAbsent(name, ignored -> new ArrayList<>()).add(new Overload(number, List.of(parameterTypes)));
+            return this;
+        }
+
+        /**
          * @return The Java object with its blocking methods
          */
         public JsBlockingMethods build() {
             Map<String, Method> methods = new LinkedHashMap<>();
-            overloads.forEach((name, candidates) -> methods.put(name, arguments -> prepare(name, List.copyOf(candidates), arguments)));
-            return new JsBlockingMethods(target, methods);
+            overloads.forEach((name, candidates) -> methods.put(name, arguments -> prepare(name, List.copyOf(candidates), arguments, true)));
+            Map<String, Method> directMethods = new LinkedHashMap<>();
+            direct.forEach((name, candidates) -> directMethods.put(name, arguments -> prepare(name, List.copyOf(candidates), arguments, false)));
+            return new JsBlockingMethods(target, methods, directMethods);
         }
 
-        private Callable<?> prepare(String name, List<Overload> candidates, Value[] arguments) {
+        private Callable<?> prepare(String name, List<Overload> candidates, Value[] arguments, boolean leavesLoop) {
             RuntimeException refused = null;
             for (Overload candidate : candidates) {
                 if (candidate.parameterTypes.size() != arguments.length) {
@@ -123,7 +151,8 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods) {
                 try {
                     Object[] converted = new Object[arguments.length];
                     for (int i = 0; i < converted.length; i++) {
-                        converted[i] = argument(arguments[i], candidate.parameterTypes.get(i));
+                        // what stays on the loop may be anything GraalJS converts, a view of a JavaScript object included
+                        converted[i] = leavesLoop ? argument(arguments[i], candidate.parameterTypes.get(i)) : arguments[i].as(candidate.parameterTypes.get(i));
                     }
                     int number = candidate.number;
                     // a list that may hold null
@@ -133,7 +162,7 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods) {
                     refused = refused == null ? e : refused;
                 }
             }
-            throw new IllegalArgumentException("No blocking method [" + name + "] of [" + target.getClass().getName() + "] takes the "
+            throw new IllegalArgumentException("No method [" + name + "] of [" + target.getClass().getName() + "] takes the "
                 + arguments.length + " argument(s) given" + (refused == null ? "" : ": " + refused.getMessage()), refused);
         }
 

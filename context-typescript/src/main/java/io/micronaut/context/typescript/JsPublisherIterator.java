@@ -117,7 +117,7 @@ final class JsPublisherIterator implements Subscriber<Object> {
         loop.execute(() -> {
             Demand demand = pending.poll();
             if (demand != null) {
-                demand.onItem.executeVoid(item);
+                demand.onItem.executeVoid(JsConversions.dataToJs(loop, item));
             }
         });
     }

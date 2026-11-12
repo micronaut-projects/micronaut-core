@@ -383,7 +383,7 @@ public final class JsEventLoop implements AutoCloseable {
             Value reject = arguments[1];
             stage.whenComplete((value, failure) -> execute(() -> {
                 if (failure == null) {
-                    resolve.executeVoid(JsConversions.toJs(this, value));
+                    resolve.executeVoid(JsConversions.dataToJs(this, value));
                 } else {
                     // The Java exception itself, as a call that fails without a stage in between throws it
                     reject.executeVoid(JsConversions.toJs(this, unwrap(failure)));
@@ -429,7 +429,7 @@ public final class JsEventLoop implements AutoCloseable {
                     execute(() -> reject.executeVoid(JsConversions.toJs(this, failure)));
                     return;
                 }
-                execute(() -> resolve.executeVoid(JsConversions.toJs(this, result)));
+                execute(() -> resolve.executeVoid(JsConversions.dataToJs(this, result)));
             });
             return null;
         });
