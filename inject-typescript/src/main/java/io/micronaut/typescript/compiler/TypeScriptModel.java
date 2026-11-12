@@ -67,8 +67,11 @@ public final class TypeScriptModel {
      * @param reassignedVariables The names of the variables of the module that a function assigns again. Every
      *     event loop has its own copy of them.
      * @param javaImports What the module imports from Java, other than what it imports as a type only
+     * @param lines The line of the source a declaration is written on, counted from one: by the name of a type, or by
+     *     the name of a type and of its member with a dot between them, {@code constructor} for the constructor
      */
-    public record Module(String fileName, String packageName, List<Type> types, List<String> reassignedVariables, List<JavaImport> javaImports) {
+    public record Module(String fileName, String packageName, List<Type> types, List<String> reassignedVariables, List<JavaImport> javaImports,
+                         Map<String, Integer> lines) {
     }
 
     /**

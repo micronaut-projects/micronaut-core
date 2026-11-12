@@ -324,6 +324,8 @@ final class TypeScriptModelExtractor {
         private final Map<String, Integer> memberClasses = new HashMap<>();
         // the class whose fields are being read
         private @Nullable String currentClass;
+        // where each declaration is written, for the messages of the build
+        private final Map<String, Integer> lines = new LinkedHashMap<>();
 
         FileReader(TscSourceFile file) {
             this.file = file;
@@ -365,6 +367,25 @@ final class TypeScriptModelExtractor {
             return 0;
         }
 
+        // Notes the line a declaration starts on: the first line after what comes before it that is not blank
+        private void mark(String key, int node) {
+            if (node == 0) {
+                return;
+            }
+            String text = file.text();
+            int offset = Math.min(file.pos(node), text.length());
+            while (offset < text.length() && Character.isWhitespace(text.charAt(offset))) {
+                offset++;
+            }
+            int line = 1;
+            for (int i = 0; i < offset; i++) {
+                if (text.charAt(i) == '\n') {
+                    line++;
+                }
+            }
+            lines.putIfAbsent(key, line);
+        }
+
         private String qualify(String name) {
             return packageName.isEmpty() ? name : packageName + "." + name;
         }
@@ -391,6 +412,7 @@ final class TypeScriptModelExtractor {
             for (int declaration : declarations) {
                 String name = file.text(file.child(declaration, "name"));
                 if (name != null) {
+                    mark(name, file.child(declaration, "name"));
                     if (file.is(declaration, "TypeAliasDeclaration")) {
                         types.add(new Type(packageName, name, TypeKind.INTERFACE, typeParameters(declaration), null, List.of(), List.of(), null, List.of(), List.of(), Map.of(),
                             exportName(declaration, name), properties(file.child(declaration, "type"))));
@@ -399,7 +421,7 @@ final class TypeScriptModelExtractor {
                     }
                 }
             }
-            return new Module(file.fileName(), packageName, types, reassignedVariables(), javaImports());
+            return new Module(file.fileName(), packageName, types, reassignedVariables(), javaImports(), lines);
         }
 
         private Type enumType(int declaration, String name) {
@@ -442,11 +464,13 @@ final class TypeScriptModelExtractor {
                 }
                 if (file.is(member, "Constructor")) {
                     constructor = method(member, "constructor", false);
+                    mark(name + ".constructor", member);
                 } else if (file.is(member, "MethodDeclaration") || file.is(member, "MethodSignature")) {
                     int methodName = file.child(member, "name");
                     String text = file.is(methodName, "Identifier") ? file.text(methodName) : null;
                     if (text != null) {
                         methods.add(method(member, text, isInterface));
+                        mark(name + "." + text, methodName);
                     }
                 }
             }
@@ -507,6 +531,7 @@ final class TypeScriptModelExtractor {
                 if (file.is(member, "PropertyDeclaration")) {
                     String name = file.text(file.child(member, "name"));
                     if (name != null) {
+                        mark(currentClass + "." + name, file.child(member, "name"));
                         fields.add(new Field(name, fieldType(member), has(member, "StaticKeyword"), has(member, "ReadonlyKeyword"), isPublic(member) && !name.startsWith("#"),
                             assigned.contains(name), annotations(member)));
                     }

@@ -37,6 +37,9 @@ class Hidden {
         then:
         RuntimeException e = thrown()
         e.message.contains("The class [app.Hidden] is a bean, but its module does not export it")
+
+        and: "the message names the TypeScript source and the line the class is written on"
+        e.message.contains("app/source.ts:5: The class [app.Hidden] is a bean")
     }
 
     void "a class that is no bean needs no export"() {
@@ -125,6 +128,9 @@ export class Books {
         then:
         RuntimeException e = thrown()
         e.message.contains("The route declares a uri variable named [id], but no corresponding method argument is present")
+
+        and: "and says where the method is written, as the visitor would for a Java source"
+        e.message.contains("app/source.ts:7: The route declares")
     }
 
     void "a class whose objects are data can be created from the Java type that stands for it"() {

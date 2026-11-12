@@ -112,7 +112,7 @@ export class Stock {
     void "a class that extends Error and is not exported is pointed out"() {
         expect:
         buildWarnings("app", STOCK).findAll { it.contains("extends Error") } ==
-            ["The class [app.Hidden] extends Error, but its module does not export it, so Java sees an error of the class as any other error of TypeScript. " +
+            ["app/source.ts:17: The class [app.Hidden] extends Error, but its module does not export it, so Java sees an error of the class as any other error of TypeScript. " +
                  "Declare it with export to have Java catch and handle it by its type"]
     }
 

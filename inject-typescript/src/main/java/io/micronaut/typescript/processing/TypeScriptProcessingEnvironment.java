@@ -61,6 +61,8 @@ final class TypeScriptProcessingEnvironment {
     private final JavaVisitorContext java;
     private final Map<String, Type> types = new LinkedHashMap<>();
     private final Map<String, String> modulePaths = new HashMap<>();
+    private final Map<String, String> sources = new HashMap<>();
+    private final Map<String, Integer> lines = new HashMap<>();
     private final Map<String, TypeScriptClassElement> classes = new HashMap<>();
     private final Map<String, Boolean> data = new HashMap<>();
     // the interfaces and object type aliases that are data by their shape
@@ -76,9 +78,18 @@ final class TypeScriptProcessingEnvironment {
             String file = module.fileName().substring(module.fileName().lastIndexOf('/') + 1);
             String path = "/" + (module.packageName().isEmpty() ? "" : module.packageName().replace('.', '/') + "/")
                 + (file.contains(".") ? file.substring(0, file.lastIndexOf('.')) : file) + ".js";
+            // the source as a message names it: its path below the source directory
+            String source = (module.packageName().isEmpty() ? "" : module.packageName().replace('.', '/') + "/") + file;
             for (Type type : module.types()) {
                 types.put(type.qualifiedName(), type);
                 modulePaths.put(type.qualifiedName(), path);
+                sources.put(type.qualifiedName(), source);
+                String prefix = type.name() + ".";
+                module.lines().forEach((key, line) -> {
+                    if (key.equals(type.name()) || key.startsWith(prefix)) {
+                        lines.put(type.qualifiedName() + key.substring(type.name().length()), line);
+                    }
+                });
             }
         }
         resolveShapes();
@@ -94,6 +105,26 @@ final class TypeScriptProcessingEnvironment {
 
     Map<String, Type> types() {
         return types;
+    }
+
+    /**
+     * Where a declaration is written, for a message of the build to name.
+     *
+     * @param qualifiedName The name of a type of the sources
+     * @param member The name of a member of the type, {@code constructor} for its constructor, or null for the type
+     * @return The source and the line, as {@code app/books.ts:12}, the line of the type where the member's is not
+     *     known, or null for a type that is not of the sources
+     */
+    @Nullable String position(String qualifiedName, @Nullable String member) {
+        String source = sources.get(qualifiedName);
+        if (source == null) {
+            return null;
+        }
+        Integer line = member == null ? null : lines.get(qualifiedName + "." + member);
+        if (line == null) {
+            line = lines.get(qualifiedName);
+        }
+        return line == null ? source : source + ":" + line;
     }
 
     /**

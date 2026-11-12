@@ -140,11 +140,12 @@ public final class TypeScriptVisitorContext implements VisitorContext {
     }
 
     private void print(Diagnostic.Kind kind, String message, @Nullable Element element) {
-        // the message is reported on the Java element that stands for the declaration, until a position in the
-        // TypeScript source is carried by the model
+        // The message is reported on the Java element that stands for the declaration, which is what the Java
+        // compiler knows, and says itself where the declaration is written in the TypeScript source
         javax.lang.model.element.Element reported = element instanceof AbstractTypeScriptElement && element instanceof ElementProvider provider ? provider.element() : null;
         if (reported != null) {
-            java.getMessager().printMessage(kind, message, reported);
+            String position = position(element);
+            java.getMessager().printMessage(kind, position == null ? message : position + ": " + message, reported);
         } else if (kind == Diagnostic.Kind.ERROR) {
             java.fail(message, element);
         } else if (kind == Diagnostic.Kind.WARNING) {
@@ -152,6 +153,20 @@ public final class TypeScriptVisitorContext implements VisitorContext {
         } else {
             java.info(message, element);
         }
+    }
+
+    // The source and the line of the declaration an element stands for
+    private @Nullable String position(@Nullable Element element) {
+        if (element instanceof io.micronaut.inject.ast.ParameterElement parameter) {
+            return position(parameter.getMethodElement());
+        }
+        if (element instanceof io.micronaut.inject.ast.ConstructorElement constructor) {
+            return environment.position(constructor.getDeclaringType().getName(), "constructor");
+        }
+        if (element instanceof io.micronaut.inject.ast.MemberElement member) {
+            return environment.position(member.getDeclaringType().getName(), member.getName());
+        }
+        return element instanceof ClassElement type ? environment.position(type.getName(), null) : null;
     }
 
     @Override
