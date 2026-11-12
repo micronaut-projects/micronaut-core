@@ -34,6 +34,7 @@ include 'context-python'
 include 'context-python-netty'
 include 'context-typescript'
 include 'context-typescript-vitest'
+include 'http-browser-client'
 include "context-propagation"
 include "discovery-core"
 include "function"
