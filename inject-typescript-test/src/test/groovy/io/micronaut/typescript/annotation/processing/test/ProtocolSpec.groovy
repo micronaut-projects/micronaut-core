@@ -20,6 +20,7 @@ import io.micronaut.http.client.BlockingHttpClient
 import io.micronaut.http.client.HttpClient
 import io.micronaut.http.client.sse.SseClient
 import io.micronaut.runtime.server.EmbeddedServer
+import io.micronaut.typescript.annotation.processing.test.fixture.Recorder
 import io.micronaut.typescript.annotation.processing.test.fixture.Threads
 import reactor.core.publisher.Flux
 import spock.lang.Unroll
@@ -36,13 +37,27 @@ class ProtocolSpec extends AbstractTypeScriptTypeElementSpec {
     private static final String CONTROLLER = '''\
 import { Controller, Get, Produces } from "java:io.micronaut.http.annotation";
 import { Event } from "java:io.micronaut.http.sse";
-import type { Threads } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import type { Recorder, Threads } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
 
 @Controller("/protocol")
 export class ProtocolController {
     private served = 0;
 
-    constructor(private readonly threads: Threads) {
+    constructor(private readonly threads: Threads, private readonly recorder: Recorder) {
+    }
+
+    @Get("/forever")
+    @Produces("text/event-stream")
+    async *forever(): AsyncIterable<Event<string>> {
+        try {
+            for (let tick = 1; ; tick++) {
+                await new Promise<void>((resolve) => setTimeout(resolve, 5));
+                this.recorder.record(`tick ${tick}`);
+                yield Event.of(`tick ${tick}`);
+            }
+        } finally {
+            this.recorder.record("stopped");
+        }
     }
 
     @Get("/hit")
@@ -135,10 +150,82 @@ export class ProtocolController {
         protocol << ["HTTP/1.1", "HTTP/2"]
     }
 
+    @Unroll
+    void "over #protocol a stream without an end stops on the server when the client leaves it"() {
+        given:
+        ApplicationContext context = start(protocol)
+        EmbeddedServer server = context.getBean(EmbeddedServer)
+        Recorder recorder = context.getBean(Recorder)
+        SseClient client = context.createBean(SseClient, server.URL)
+
+        when: "the client takes two events and cancels"
+        List<String> events = Flux.from(client.eventStream("/protocol/forever", String)).map { it.data }.take(2).collectList().block(Duration.ofSeconds(20))
+        // the server learns of it when it next writes: give it a moment
+        long deadline = System.currentTimeMillis() + 10_000
+        while (!recorder.recorded().any { it.startsWith("stopped") } && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20)
+        }
+        List<String> recorded = recorder.recorded()*.replaceAll(/ on .*$/, "")
+        Thread.sleep(200)
+
+        then:
+        events == ["tick 1", "tick 2"]
+
+        and: "the generator was ended where it stood, so what it holds is released, and it made no tick after that"
+        recorded.last() == "stopped"
+        recorder.recorded()*.replaceAll(/ on .*$/, "") == recorded
+        println "[protocol] ${protocol} forever: ${recorded}"
+
+        cleanup:
+        client?.close()
+        context?.close()
+
+        where:
+        protocol << ["HTTP/1.1", "HTTP/2"]
+    }
+
+    void "a stream stops soon after a client closes its connection"() {
+        given:
+        ApplicationContext context = start("HTTP/1.1")
+        EmbeddedServer server = context.getBean(EmbeddedServer)
+        Recorder recorder = context.getBean(Recorder)
+
+        when: "a client reads two events and closes the connection, as a browser does when a page ends a request"
+        Socket socket = new Socket(server.host, server.port)
+        socket.outputStream.write("GET /protocol/forever HTTP/1.1\r\nHost: ${server.host}\r\nAccept: text/event-stream\r\n\r\n".getBytes("UTF-8"))
+        socket.outputStream.flush()
+        BufferedReader reader = new BufferedReader(new InputStreamReader(socket.inputStream, "UTF-8"))
+        List<String> events = []
+        while (events.size() < 2) {
+            String line = reader.readLine()
+            if (line.startsWith("data:")) {
+                events << line.substring(5).trim()
+            }
+        }
+        socket.close()
+        long deadline = System.currentTimeMillis() + 10_000
+        while (!recorder.recorded().any { it.startsWith("stopped") } && System.currentTimeMillis() < deadline) {
+            Thread.sleep(5)
+        }
+        List<String> recorded = recorder.recorded()*.replaceAll(/ on .*$/, "")
+        println "[protocol] closed connection: ${recorded.size() - 1} ticks before the generator stopped"
+
+        then:
+        events == ["tick 1", "tick 2"]
+        recorded.last() == "stopped"
+
+        and: "within a few events of the close, not after seconds"
+        recorded.size() < 40
+
+        cleanup:
+        context?.close()
+    }
+
     private ApplicationContext start(String protocol) {
         ApplicationContext context = buildContext(CONTROLLER,
             ["micronaut.server.port": -1, "micronaut.netty.event-loops.default.num-threads": 3] + PROTOCOLS[protocol], true)
         context.registerSingleton(Threads, new Threads())
+        context.registerSingleton(Recorder, new Recorder())
         context.getBean(EmbeddedServer).start()
         return context
     }
