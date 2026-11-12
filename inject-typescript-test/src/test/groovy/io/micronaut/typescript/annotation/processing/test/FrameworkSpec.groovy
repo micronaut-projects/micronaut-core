@@ -74,6 +74,60 @@ export class Flaky {
 }
 '''
 
+    void "advice written in TypeScript runs around a method written in TypeScript"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Around, InterceptorBean } from "java:io.micronaut.aop";
+import type { MethodInterceptor, MethodInvocationContext } from "java:io.micronaut.aop";
+import type { Recorder } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import { annotation } from "micronaut";
+
+export const Logged = annotation(Around);
+
+@Singleton
+@InterceptorBean(Logged)
+// @ts-ignore: the declarations ask a class to write the default methods of a Java interface too
+export class LoggedInterceptor implements MethodInterceptor<any, any> {
+    constructor(private readonly recorder: Recorder) {
+    }
+
+    intercept(context: MethodInvocationContext<any, any>): any {
+        this.recorder.record(`before ${context.getMethodName()}`);
+        const result = context.proceed();
+        this.recorder.record(`after ${context.getMethodName()}`);
+        return `[${result}]`;
+    }
+}
+
+@Singleton
+export class Greeter {
+    @Logged
+    greet(name: string): string {
+        return `Hello ${name}`;
+    }
+
+    plain(name: string): string {
+        return `Hi ${name}`;
+    }
+}
+''')
+        def greeter = getBean(context, "app.Greeter")
+
+        expect: "the interceptor ran around the method, and changed what it returned"
+        greeter.greet("Fred") == "[Hello Fred]"
+        recorder.recorded().collect { it.substring(0, it.indexOf(" on ")) } == ["before greet", "after greet"]
+
+        and: "on one event loop: what the interceptor proceeds to does not change threads"
+        recorder.recorded().collect { it.substring(it.indexOf(" on ")) }.toSet().size() == 1
+
+        and: "a method without the annotation is called as it is"
+        greeter.plain("Fred") == "Hi Fred"
+
+        cleanup:
+        context?.close()
+    }
+
     void "configuration reaches a bean written in TypeScript"() {
         given:
         ApplicationContext context = buildContext('''\
