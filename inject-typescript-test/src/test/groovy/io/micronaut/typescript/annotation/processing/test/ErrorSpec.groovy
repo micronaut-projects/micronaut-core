@@ -1,0 +1,204 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.typescript.annotation.processing.test
+
+import io.micronaut.context.ApplicationContext
+import io.micronaut.context.typescript.JsDataObject
+import io.micronaut.context.typescript.JsError
+import io.micronaut.context.typescript.JsEventLoop
+
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.TimeUnit
+
+/**
+ * Errors of TypeScript as Java exceptions: the Java type the build writes for a class that extends {@code Error},
+ * what Java receives when one is thrown, and what TypeScript receives when Java hands one back.
+ */
+class ErrorSpec extends AbstractTypeScriptTypeElementSpec {
+
+    private static final String STOCK = '''\
+import { Singleton } from "java:jakarta.inject";
+import type { int } from "micronaut";
+
+export class OutOfStock extends Error {
+    constructor(readonly sku: string, readonly wanted: int) {
+        super(`no ${sku} left`);
+        this.name = "OutOfStock";
+    }
+}
+
+export class Discontinued extends OutOfStock {
+    constructor(sku: string, readonly since: string) {
+        super(sku, 0);
+    }
+}
+
+class Hidden extends Error {
+}
+
+@Singleton
+export class Stock {
+    private last: Error | null = null;
+
+    take(sku: string, wanted: int): string {
+        this.last = new OutOfStock(sku, wanted);
+        throw this.last;
+    }
+
+    retire(sku: string): string {
+        throw new Discontinued(sku, "2024");
+    }
+
+    plain(): string {
+        throw new RangeError("out of range");
+    }
+
+    hidden(): string {
+        throw new Hidden("hidden away");
+    }
+
+    wrapped(): string {
+        try {
+            return this.take("axle", 1);
+        } catch (e) {
+            throw new Error("wrapped", { cause: e });
+        }
+    }
+
+    async later(sku: string): Promise<string> {
+        await Promise.resolve();
+        throw new OutOfStock(sku, 2);
+    }
+
+    same(e: OutOfStock): string {
+        return `${e instanceof OutOfStock} ${e === this.last} ${e.sku} ${e.wanted} ${e.message}`;
+    }
+}
+'''
+
+    void "an exported class that extends Error has a Java exception"() {
+        when:
+        Map<String, String> sources = buildStubSources("app", STOCK)
+
+        then: "written like a data class, on top of the exception every error of TypeScript is"
+        sources["app.OutOfStock"].contains("public class OutOfStock extends JsError implements JsDataObject")
+        sources["app.OutOfStock"].contains("public OutOfStock(String sku, int wanted)")
+        sources["app.OutOfStock"].contains("public String getSku()")
+        sources["app.OutOfStock"].contains("copy.micronautThrown(value);")
+        sources["app.Discontinued"].contains("public class Discontinued extends OutOfStock")
+
+        and: "with a bean that tells the run time an error of the class when one is thrown"
+        sources["app.OutOfStockTargetTypeMapping"].contains("implements JsExceptionMapping<OutOfStock>")
+        sources["app.OutOfStockTargetTypeMapping"].contains('JsConversions.isInstance(error, "/app/source.js", "OutOfStock")')
+
+        and: "a class its module keeps to itself has none"
+        !sources["app.Hidden"].contains("JsError")
+        !sources.containsKey("app.HiddenTargetTypeMapping")
+    }
+
+    void "a class that extends Error and is not exported is pointed out"() {
+        expect:
+        buildWarnings("app", STOCK).findAll { it.contains("extends Error") } ==
+            ["The class [app.Hidden] extends Error, but its module does not export it, so Java sees an error of the class as any other error of TypeScript. " +
+                 "Declare it with export to have Java catch and handle it by its type"]
+    }
+
+    void "an error thrown in TypeScript is the Java exception of its class"() {
+        given:
+        ApplicationContext context = buildContext(STOCK)
+        def stock = getBean(context, "app.Stock")
+        Class<?> outOfStock = stock.class.classLoader.loadClass("app.OutOfStock")
+        Closure<Throwable> thrownBy = { Closure call ->
+            try {
+                call()
+                return null
+            } catch (Throwable e) {
+                return e
+            }
+        }
+
+        when: "the caller is a thread that is no event loop"
+        Throwable taken = thrownBy { stock.take("widget", 3) }
+
+        then: "it catches the generated type, with the properties, the message and the name of the error"
+        taken.class == outOfStock
+        taken instanceof JsError
+        taken instanceof JsDataObject
+        taken.message == "no widget left"
+        taken.name == "OutOfStock"
+        taken.sku == "widget"
+        taken.wanted == 3
+
+        and: "and where it was thrown"
+        taken.stackTrace.any { it.className == "<js>" && it.methodName == "take" }
+
+        when: "the error is of a class that extends another"
+        Throwable retired = thrownBy { stock.retire("gear") }
+
+        then: "it is the type of its own class, and one of the class it extends"
+        retired.class.name == "app.Discontinued"
+        outOfStock.isInstance(retired)
+        retired.since == "2024"
+        retired.sku == "gear"
+
+        when: "the error is of no class the build wrote a type for"
+        Throwable plain = thrownBy { stock.plain() }
+        Throwable hidden = thrownBy { stock.hidden() }
+
+        then: "it is the exception every error of TypeScript is, and reads as JavaScript writes it"
+        plain.class == JsError
+        plain.message == "RangeError: out of range"
+        plain.name == "RangeError"
+        hidden.class == JsError
+        hidden.message == "Hidden: hidden away"
+
+        when: "an error names its cause"
+        Throwable wrapped = thrownBy { stock.wrapped() }
+
+        then: "the cause is the cause of the Java exception"
+        wrapped.class == JsError
+        wrapped.message == "Error: wrapped"
+        wrapped.cause.class == outOfStock
+        wrapped.cause.sku == "axle"
+
+        when: "an async method throws"
+        stock.later("bolt").toCompletableFuture().get(5, TimeUnit.SECONDS)
+
+        then: "the stage fails with the same exception"
+        ExecutionException later = thrown()
+        later.cause.class == outOfStock
+        later.cause.sku == "bolt"
+
+        when: "Java hands the exception back on the loop it was thrown on"
+        JsEventLoop loop = eventLoops(context).loops()[0]
+        String same = loop.submit {
+            try {
+                stock.take("widget", 3)
+            } catch (Throwable e) {
+                return stock.same(e)
+            }
+        }.get(5, TimeUnit.SECONDS)
+
+        then: "TypeScript receives the error that was thrown"
+        same == "true true widget 3 no widget left"
+
+        and: "one that Java created is a new error of the class, made by its constructor"
+        stock.same(outOfStock.newInstance("bolt", 1)) == "true false bolt 1 no bolt left"
+
+        cleanup:
+        context?.close()
+    }
+}

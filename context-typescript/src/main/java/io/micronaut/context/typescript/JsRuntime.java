@@ -26,6 +26,7 @@ import jakarta.annotation.PreDestroy;
 import jakarta.inject.Named;
 import org.graalvm.polyglot.Engine;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 
@@ -55,8 +56,15 @@ public final class JsRuntime implements AutoCloseable {
               BeanContext beanContext,
               @Named(TaskExecutors.BLOCKING) BeanProvider<ExecutorService> blockingExecutor,
               List<TargetTypeMapping<?>> mappings) {
-        // a Java exception that only passed through JavaScript arrives as the exception it is
-        Engine created = Engine.newBuilder("js").option("engine.WarnInterpreterOnly", "false").exceptionHandler(JsExceptions.RETHROW_HOST_EXCEPTION).build();
+        // A Java exception that only passed through JavaScript arrives as the exception it is, and an error of
+        // JavaScript as the Java exception the build wrote for its class
+        List<JsExceptionMapping<?>> errors = new ArrayList<>();
+        for (TargetTypeMapping<?> mapping : mappings) {
+            if (mapping instanceof JsExceptionMapping<?> error) {
+                errors.add(error);
+            }
+        }
+        Engine created = Engine.newBuilder("js").option("engine.WarnInterpreterOnly", "false").exceptionHandler(new JsExceptions(errors)).build();
         try {
             // another language of the application may have mappings of its own, which say nothing about JavaScript
             List<TargetTypeMapping<?>> data = mappings.stream().filter(mapping -> JsDataObject.class.isAssignableFrom(mapping.targetType())).toList();

@@ -20,30 +20,35 @@ import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.Value;
 import org.jspecify.annotations.Nullable;
 
+import java.util.List;
 import java.util.function.Consumer;
 
 /**
- * What the run time does with an exception as it leaves JavaScript for Java.
+ * What the run time does with an exception as it leaves JavaScript for Java. It is the exception handler of the
+ * engine, as the Python run time gives its engine one.
  *
- * <p>GraalJS hands Java every exception of a call into JavaScript as a {@link PolyglotException}, the Java exception
- * that only passed through JavaScript included: one a Java method threw and no JavaScript caught, and one JavaScript
- * created and threw itself. The engine is therefore given {@link #RETHROW_HOST_EXCEPTION}, as the Python run time
- * gives its engine the same, so that such an exception arrives as the exception it is and the handlers of the
- * application recognise it.</p>
+ * <p>GraalJS hands Java every exception of a call into JavaScript as a {@link PolyglotException}. A Java exception
+ * that only passed through JavaScript, because no JavaScript caught it or because JavaScript created and threw it,
+ * is rethrown as the exception it is, so that the handlers of the application recognise it. An error of JavaScript
+ * becomes a {@link JsError} on the loop it was thrown on: the generated type of its class where the build wrote
+ * one, with the properties of the error, and a plain one otherwise. Its cause is carried over.</p>
  */
 @Internal
-final class JsExceptions {
+final class JsExceptions implements Consumer<PolyglotException> {
+
+    private static final int MAX_CAUSES = 16;
+
+    private final List<JsExceptionMapping<?>> mappings;
 
     /**
-     * Rethrows a Java exception that passed through JavaScript as itself. A checked exception stays wrapped, since
-     * the call into JavaScript declares none; an error of JavaScript is left as it is.
+     * @param mappings The Java exceptions the build wrote for the error classes of the application
      */
-    static final Consumer<PolyglotException> RETHROW_HOST_EXCEPTION = JsExceptions::rethrowHostException;
-
-    private JsExceptions() {
+    JsExceptions(List<JsExceptionMapping<?>> mappings) {
+        this.mappings = List.copyOf(mappings);
     }
 
-    private static void rethrowHostException(PolyglotException exception) {
+    @Override
+    public void accept(PolyglotException exception) {
         if (exception.isHostException()) {
             Throwable host = exception.asHostException();
             if (host instanceof RuntimeException runtime) {
@@ -52,13 +57,57 @@ final class JsExceptions {
             if (host instanceof Error error) {
                 throw error;
             }
+            // a checked exception stays wrapped, since the call into JavaScript declares none
+            return;
         }
+        if (!exception.isGuestException() || exception.isCancelled() || exception.isExit() || exception.isInterrupted()
+            || exception.isInternalError() || exception.isResourceExhausted() || exception.isSyntaxError() || exception.isIncompleteSource()) {
+            // not something the application threw
+            return;
+        }
+        Value thrown = exception.getGuestObject();
+        if (thrown == null) {
+            return;
+        }
+        JsError error = toJava(thrown, exception.getMessage(), 0);
+        error.setStackTrace(exception.getStackTrace());
+        throw error;
+    }
+
+    // The Java exception of something JavaScript threw, with its cause
+    private JsError toJava(Value thrown, @Nullable String description, int depth) {
+        JsError error = null;
+        if (JsEventLoop.current() != null && JsEventLoop.isObject(thrown)) {
+            for (JsExceptionMapping<?> mapping : mappings) {
+                if (mapping.isInstance(thrown)) {
+                    // the conversion of a class hands an error of a class that extends it to that class
+                    error = mapping.convert(thrown);
+                    break;
+                }
+            }
+        }
+        if (error == null) {
+            // as JavaScript writes the error: its name and its message
+            error = new JsError(description != null ? description : thrown.toString());
+            error.micronautThrown(thrown);
+            error.micronautDescribed(description != null ? description : thrown.toString());
+        }
+        if (thrown.hasMembers() && depth < MAX_CAUSES) {
+            Value cause = thrown.getMember("cause");
+            if (cause != null && !cause.isNull()) {
+                Throwable javaCause = cause.isHostObject() && cause.asHostObject() instanceof Throwable host ? host
+                    : cause.isException() ? toJava(cause, null, depth + 1) : null;
+                if (javaCause != null && javaCause != error) {
+                    error.initCause(javaCause);
+                }
+            }
+        }
+        return error;
     }
 
     /**
      * What a promise was rejected with, as Java is told of it: the Java exception JavaScript let through or threw on
-     * as it is, and an error of JavaScript as the exception a call that threw it would have ended with, which keeps
-     * the error, its message and where it was thrown.
+     * as it is, and an error of JavaScript as the exception a call that threw it would have ended with.
      *
      * @param reason The reason, or {@code null} for none
      * @return The failure

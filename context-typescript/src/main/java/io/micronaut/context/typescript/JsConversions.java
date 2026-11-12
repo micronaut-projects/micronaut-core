@@ -280,6 +280,13 @@ public final class JsConversions {
      * @return For an object of a data class a new JavaScript object of the class, and any other value as it is
      */
     public static @Nullable Object toJs(JsEventLoop loop, @Nullable Object value) {
+        if (value instanceof JsError error) {
+            // an error that was thrown on this loop is that error again
+            Value thrown = error.micronautThrown(loop);
+            if (thrown != null) {
+                return thrown;
+            }
+        }
         return value instanceof JsDataObject data ? data.asPolyglotValue(loop) : value;
     }
 

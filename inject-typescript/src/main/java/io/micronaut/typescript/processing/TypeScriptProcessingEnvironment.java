@@ -41,6 +41,7 @@ import java.util.Set;
 @Internal
 final class TypeScriptProcessingEnvironment {
 
+    static final String JS_ERROR = "io.micronaut.context.typescript.JsError";
     private static final String INTROSPECTED = "io.micronaut.core.annotation.Introspected";
     private static final Map<String, String> BOXED = Map.of(
         "int", "java.lang.Integer", "long", "java.lang.Long", "double", "java.lang.Double",
@@ -113,10 +114,34 @@ final class TypeScriptProcessingEnvironment {
             data.put(type.qualifiedName(), false);
             TypeReference superclass = type.superclass();
             Type extended = superclass == null ? null : types.get(superclass.name());
-            known = isIntrospected(type.annotations(), new HashSet<>()) || extended != null && isData(extended);
+            known = isIntrospected(type.annotations(), new HashSet<>()) || extended != null && isData(extended) || isException(type);
             data.put(type.qualifiedName(), known);
         }
         return known;
+    }
+
+    /**
+     * Whether a class is an exception to Java: it extends {@code Error}, itself or through the classes it extends,
+     * and its module exports it. Its Java type is written like that of a data class, on top of the Java exception
+     * every error of TypeScript is, so an error is copied to Java with its properties and caught there by its type.
+     * A class the module keeps to itself has no such type, since the run time could not tell its errors from others.
+     *
+     * @param type A type of the sources
+     * @return Whether its objects are exceptions Java knows by their type
+     */
+    boolean isException(Type type) {
+        Type current = type;
+        for (int depth = 0; current != null && current.isClass() && current.exportName() != null && depth < 64; depth++) {
+            TypeReference superclass = current.superclass();
+            if (superclass == null) {
+                return false;
+            }
+            if (superclass.name().equals(JS_ERROR)) {
+                return true;
+            }
+            current = types.get(superclass.name());
+        }
+        return false;
     }
 
     private boolean isIntrospected(List<Annotation> annotations, Set<String> seen) {

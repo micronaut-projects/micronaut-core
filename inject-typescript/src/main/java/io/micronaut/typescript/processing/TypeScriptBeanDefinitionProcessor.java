@@ -43,6 +43,7 @@ import io.micronaut.typescript.compiler.TypeScriptModel.Method;
 import io.micronaut.typescript.compiler.TypeScriptModel.Module;
 import io.micronaut.typescript.compiler.TypeScriptModel.Parameter;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
+import io.micronaut.typescript.compiler.TypeScriptModel.TypeReference;
 import org.jspecify.annotations.Nullable;
 
 import javax.annotation.processing.RoundEnvironment;
@@ -166,6 +167,11 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             Type type = current.types().get(classElement.getName());
             if (type == null || !type.isClass()) {
                 continue;
+            }
+            TypeReference superclass = type.superclass();
+            if (superclass != null && superclass.name().equals(TypeScriptProcessingEnvironment.JS_ERROR) && type.exportName() == null) {
+                visitorContext.warn("The class [" + classElement.getName() + "] extends Error, but its module does not export it, so Java sees an error of the class as any "
+                    + "other error of TypeScript. Declare it with export to have Java catch and handle it by its type", classElement);
             }
             if (bean && !classElement.isData() && type.exportName() == null) {
                 visitorContext.fail("The class [" + classElement.getName() + "] is a bean, but its module does not export it, so it cannot be created. Declare it with export", classElement);
@@ -293,7 +299,8 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             }
         }
         Method constructor = TypeScriptModel.constructor(type, current.types());
-        if (constructor != null) {
+        // the constructor of an error is given what it passes on to Error, which no property keeps
+        if (constructor != null && !current.isException(type)) {
             for (Parameter parameter : constructor.parameters()) {
                 if (!properties.contains(parameter.name())) {
                     visitorContext.fail("The objects of [" + classElement.getName() + "] are data, which is copied into a new object of the class as it is handed to TypeScript, "

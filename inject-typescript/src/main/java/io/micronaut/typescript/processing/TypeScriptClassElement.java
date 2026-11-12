@@ -179,6 +179,10 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
     @Override
     public Optional<ClassElement> getSuperType() {
         TypeReference superclass = type.superclass();
+        if (superclass != null && superclass.name().equals(TypeScriptProcessingEnvironment.JS_ERROR) && !isData()) {
+            // an error class its module keeps to itself is no exception to Java
+            return Optional.empty();
+        }
         return superclass == null ? Optional.empty() : Optional.of(environment.resolve(superclass, getTypeArguments(), true));
     }
 

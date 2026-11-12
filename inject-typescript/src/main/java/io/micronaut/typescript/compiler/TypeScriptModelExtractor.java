@@ -82,6 +82,9 @@ final class TypeScriptModelExtractor {
         "GetAccessor", "SetAccessor");
     private static final Set<String> COMPARISONS = Set.of("EqualsEqualsToken", "EqualsEqualsEqualsToken", "ExclamationEqualsToken",
         "ExclamationEqualsEqualsToken", "LessThanEqualsToken", "GreaterThanEqualsToken");
+    private static final String THROWABLE = "java.lang.Throwable";
+    // the Java class the generated type of a TypeScript class that extends Error extends
+    private static final String JS_ERROR = "io.micronaut.context.typescript.JsError";
     private static final Map<String, String> GLOBAL_TYPES = Map.ofEntries(
         Map.entry("Array", "java.util.List"),
         Map.entry("ReadonlyArray", "java.util.List"),
@@ -94,7 +97,16 @@ final class TypeScriptModelExtractor {
         Map.entry("String", "java.lang.String"),
         Map.entry("Number", "java.lang.Double"),
         Map.entry("Boolean", "java.lang.Boolean"),
-        Map.entry("Object", "java.lang.Object")
+        Map.entry("Object", "java.lang.Object"),
+        // a Java exception is an Error to JavaScript, so that is what the type says of a value
+        Map.entry("Error", THROWABLE),
+        Map.entry("TypeError", THROWABLE),
+        Map.entry("RangeError", THROWABLE),
+        Map.entry("SyntaxError", THROWABLE),
+        Map.entry("ReferenceError", THROWABLE),
+        Map.entry("EvalError", THROWABLE),
+        Map.entry("URIError", THROWABLE),
+        Map.entry("AggregateError", THROWABLE)
     );
 
     private final TscApiClient client;
@@ -410,7 +422,8 @@ final class TypeScriptModelExtractor {
                     if (isInterface || implementsClause) {
                         interfaces.add(reference);
                     } else {
-                        superclass = reference;
+                        // a class that extends Error is an exception to Java, which has a base class for them
+                        superclass = reference.name().equals(THROWABLE) ? TypeReference.of(JS_ERROR) : reference;
                     }
                 }
             }

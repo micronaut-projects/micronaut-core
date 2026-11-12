@@ -184,7 +184,7 @@ class ExceptionInteropProbeTest {
     @Test
     void whatAnEventLoopHandsOn() throws Exception {
         // the calls a generated type makes today, on a loop and from another thread
-        try (Engine engine = Engine.newBuilder("js").option("engine.WarnInterpreterOnly", "false").exceptionHandler(JsExceptions.RETHROW_HOST_EXCEPTION).build()) {
+        try (Engine engine = Engine.newBuilder("js").option("engine.WarnInterpreterOnly", "false").exceptionHandler(new JsExceptions(List.of())).build()) {
             java.util.concurrent.ScheduledExecutorService executor = java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
             try {
                 JsModuleFileSystem modules = new JsModuleFileSystem();
@@ -219,12 +219,11 @@ class ExceptionInteropProbeTest {
                 for (String caller : List.of("off-loop ", "on-loop ")) {
                     assertTrue(outcomes.get(caller + "host").startsWith("java.lang.IllegalStateException message=[bad state]"));
                     assertTrue(outcomes.get(caller + "thrown").startsWith("java.lang.IllegalArgumentException message=[bad argument]"));
-                    assertTrue(outcomes.get(caller + "guest").contains("guest=true"));
-                    assertTrue(outcomes.get(caller + "guest").contains("meta=RangeError"));
+                    // and an error of JavaScript is a Java exception made on the loop, which carries nothing of JavaScript away
+                    assertTrue(outcomes.get(caller + "guest").startsWith("io.micronaut.context.typescript.JsError message=[RangeError: out of range]"));
                 }
                 // a rejected promise fails the stage with what a call that threw would have ended with
-                assertTrue(outcomes.get("async later").contains("guest=true"));
-                assertTrue(outcomes.get("async later").contains("message=[RangeError: late]"));
+                assertTrue(outcomes.get("async later").startsWith("io.micronaut.context.typescript.JsError message=[RangeError: late]"));
                 assertTrue(outcomes.get("async laterHost").startsWith("java.lang.IllegalStateException message=[late state]"));
                 group.close();
             } finally {

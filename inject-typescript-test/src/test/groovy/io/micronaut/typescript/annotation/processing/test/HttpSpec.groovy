@@ -133,7 +133,7 @@ import { HttpStatusException } from "java:io.micronaut.http.exceptions";
 import { IllegalStateException } from "java:java.lang";
 import type { Failing } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
 
-class OutOfStock extends Error {
+export class OutOfStock extends Error {
     constructor(readonly sku: string) {
         super(`no ${sku} left`);
     }
@@ -189,6 +189,26 @@ export class ErrorController {
         throw new OutOfStock("widget");
     }
 
+    @Get("/typescript-later")
+    @Produces("text/plain")
+    async typescriptLater(): Promise<string> {
+        await Promise.resolve();
+        throw new OutOfStock("gadget");
+    }
+
+    @Get("/plain")
+    @Produces("text/plain")
+    plain(): string {
+        throw new Error("no handler knows this one");
+    }
+
+    @OnError(OutOfStock)
+    @Status(HttpStatus.SERVICE_UNAVAILABLE)
+    @Produces("text/plain")
+    onOutOfStock(e: OutOfStock): string {
+        return `${e instanceof OutOfStock} ${e.sku}: ${e.message}`;
+    }
+
     @OnError(IllegalStateException)
     @Status(HttpStatus.CONFLICT)
     @Produces("text/plain")
@@ -223,8 +243,13 @@ export class ErrorController {
         failure("/errors/java").status == HttpStatus.CONFLICT
         failure("/errors/java").response.getBody(String).get() == "handled conflict"
 
-        and: "an error of TypeScript is an error of the server"
-        failure("/errors/typescript").status == HttpStatus.INTERNAL_SERVER_ERROR
+        and: "an error of a TypeScript class reaches the handler for its class, as the error that was thrown"
+        failure("/errors/typescript").status == HttpStatus.SERVICE_UNAVAILABLE
+        failure("/errors/typescript").response.getBody(String).get() == "true widget: no widget left"
+        failure("/errors/typescript-later").response.getBody(String).get() == "true gadget: no gadget left"
+
+        and: "any other error of TypeScript is an error of the server"
+        failure("/errors/plain").status == HttpStatus.INTERNAL_SERVER_ERROR
 
         cleanup:
         client?.close()

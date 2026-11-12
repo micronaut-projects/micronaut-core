@@ -83,6 +83,8 @@ final class TypeScriptStubGenerator {
     private static final ClassTypeDef VALUE = ClassTypeDef.of("org.graalvm.polyglot.Value");
     private static final ClassTypeDef CONVERTER = ClassTypeDef.of("io.micronaut.context.polyglot.PolyglotValueConverter");
     private static final ClassTypeDef TARGET_TYPE_MAPPING = ClassTypeDef.of("io.micronaut.context.polyglot.TargetTypeMapping");
+    private static final ClassTypeDef JS_ERROR = ClassTypeDef.of(RUNTIME_PACKAGE + "JsError");
+    private static final ClassTypeDef JS_EXCEPTION_MAPPING = ClassTypeDef.of(RUNTIME_PACKAGE + "JsExceptionMapping");
     // the names the Python generator gives the same two conversions
     private static final String FROM_POLYGLOT_VALUE = "fromPolyglotValue";
     private static final String AS_POLYGLOT_VALUE = "asPolyglotValue";
@@ -313,6 +315,12 @@ final class TypeScriptStubGenerator {
         } else {
             builder.addSuperinterface(JS_DATA_OBJECT);
         }
+        // An exported class that extends Error is an exception to Java. It is copied like data, on top of the Java
+        // exception that every error of TypeScript is, which keeps the message and the error that was thrown.
+        boolean exception = environment.isException(type);
+        if (exception && !dataSuperclass) {
+            builder.superclass(JS_ERROR);
+        }
         List<DataProperty> properties = dataProperties(element);
         for (DataProperty property : properties) {
             if (!property.owner().equals(type)) {
@@ -350,6 +358,9 @@ final class TypeScriptStubGenerator {
                     DataProperty property = byName.get(constructorParameters[i].getName());
                     if (property != null) {
                         statements.add(aThis.field(property.javaName(), JavaSignatures.sourceSignatureType(constructorParameters[i].getType())).assign(parameters.get(i)));
+                    } else if (exception && isMessage(constructorParameters[i])) {
+                        // what the constructor of an error passes on to Error
+                        statements.add(aThis.invoke("micronautMessage", TypeDef.VOID, parameters.get(i)));
                     }
                 }
                 return StatementDef.multi(statements);
@@ -398,6 +409,10 @@ final class TypeScriptStubGenerator {
                                     .assign(read(value, property.field().name(), property.type(), converters)));
                             }
                         }
+                        if (exception) {
+                            // the message and the name of the error, and the error itself for the way back
+                            statements.add(copy.invoke("micronautThrown", TypeDef.VOID, value));
+                        }
                         statements.add(copy.returning());
                         return StatementDef.multi(statements);
                     })
@@ -410,9 +425,13 @@ final class TypeScriptStubGenerator {
                 List<ExpressionDef> arguments = new ArrayList<>();
                 for (ParameterElement parameter : constructorParameters) {
                     DataProperty property = byName.get(parameter.getName());
-                    arguments.add(property == null ? ExpressionDef.nullValue() : written(loop, aThis.field(property.javaName(), JavaSignatures.sourceSignatureType(property.type())), property.type()));
+                    if (property != null) {
+                        arguments.add(written(loop, aThis.field(property.javaName(), JavaSignatures.sourceSignatureType(property.type())), property.type()));
+                    } else {
+                        arguments.add(exception && isMessage(parameter) ? aThis.invoke("getMessage", TypeDef.STRING) : ExpressionDef.nullValue());
+                    }
                 }
-                return loop.invoke("exported", VALUE, ExpressionDef.constant(modulePath), ExpressionDef.constant(exportName))
+                StatementDef newObject = loop.invoke("exported", VALUE, ExpressionDef.constant(modulePath), ExpressionDef.constant(exportName))
                     .invoke("newInstance", VALUE, OBJECT_ARRAY.instantiate(arguments))
                     .newLocal("object", object -> {
                         List<StatementDef> statements = new ArrayList<>();
@@ -429,8 +448,19 @@ final class TypeScriptStubGenerator {
                         statements.add(object.returning());
                         return StatementDef.multi(statements);
                     });
+                if (!exception) {
+                    return newObject;
+                }
+                // an error that was thrown on this loop is handed back as the error it is
+                return StatementDef.multi(
+                    aThis.invoke("micronautThrown", VALUE, loop).newLocal("thrown", thrown -> thrown.isNonNull().doIf(thrown.returning())),
+                    newObject);
             }));
         return builder.build();
+    }
+
+    private static boolean isMessage(ParameterElement parameter) {
+        return parameter.getName().equals("message") && parameter.getType().getName().equals(String.class.getName());
     }
 
     /**
@@ -440,10 +470,20 @@ final class TypeScriptStubGenerator {
      */
     private ClassDef mappingType(TypeScriptClassElement element) {
         ClassTypeDef dataType = ClassTypeDef.of(element.getName());
-        return ClassDef.builder(element.getName() + "TargetTypeMapping")
+        Type declared = element.getNativeType();
+        boolean exception = environment.isException(declared);
+        ClassDef.ClassDefBuilder mapping = ClassDef.builder(element.getName() + "TargetTypeMapping")
             .addModifiers(Modifier.PUBLIC, Modifier.FINAL)
             .addAnnotation(ClassTypeDef.of("jakarta.inject.Singleton"))
-            .addSuperinterface(TypeDef.parameterized(TARGET_TYPE_MAPPING, dataType))
+            .addSuperinterface(TypeDef.parameterized(exception ? JS_EXCEPTION_MAPPING : TARGET_TYPE_MAPPING, dataType));
+        if (exception) {
+            // how the run time knows an error of the class when one is thrown
+            mapping.addMethod(MethodDef.builder("isInstance").addModifiers(Modifier.PUBLIC).addParameter(ParameterDef.of("error", VALUE)).returns(TypeDef.Primitive.BOOLEAN)
+                .build((aThis, parameters) -> JS_CONVERSIONS.invokeStatic("isInstance", TypeDef.Primitive.BOOLEAN, parameters.get(0),
+                    ExpressionDef.constant(environment.modulePath(element.getName())),
+                    ExpressionDef.constant(declared.exportName() != null ? declared.exportName() : element.getSimpleName())).returning()));
+        }
+        return mapping
             .addMethod(MethodDef.builder("targetType").addModifiers(Modifier.PUBLIC).returns(TypeDef.parameterized(Class.class, dataType))
                 .build((aThis, parameters) -> new ExpressionDef.Constant(CLASS, dataType).returning()))
             .addMethod(MethodDef.builder("convert").addModifiers(Modifier.PUBLIC).addParameter(ParameterDef.of("value", VALUE)).returns(dataType)
