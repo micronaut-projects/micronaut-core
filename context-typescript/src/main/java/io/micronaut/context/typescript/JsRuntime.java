@@ -55,7 +55,8 @@ public final class JsRuntime implements AutoCloseable {
               BeanContext beanContext,
               @Named(TaskExecutors.BLOCKING) BeanProvider<ExecutorService> blockingExecutor,
               List<TargetTypeMapping<?>> mappings) {
-        Engine created = Engine.newBuilder("js").option("engine.WarnInterpreterOnly", "false").build();
+        // a Java exception that only passed through JavaScript arrives as the exception it is
+        Engine created = Engine.newBuilder("js").option("engine.WarnInterpreterOnly", "false").exceptionHandler(JsExceptions.RETHROW_HOST_EXCEPTION).build();
         try {
             // another language of the application may have mappings of its own, which say nothing about JavaScript
             List<TargetTypeMapping<?>> data = mappings.stream().filter(mapping -> JsDataObject.class.isAssignableFrom(mapping.targetType())).toList();

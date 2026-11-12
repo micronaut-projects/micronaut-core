@@ -23,6 +23,7 @@ import io.micronaut.http.client.BlockingHttpClient
 import io.micronaut.http.client.HttpClient
 import io.micronaut.http.client.exceptions.HttpClientResponseException
 import io.micronaut.runtime.server.EmbeddedServer
+import io.micronaut.typescript.annotation.processing.test.fixture.Failing
 import io.micronaut.typescript.annotation.processing.test.fixture.Threads
 
 /**
@@ -117,6 +118,113 @@ export class GreetingController {
         then:
         HttpClientResponseException e = thrown()
         e.status == HttpStatus.INTERNAL_SERVER_ERROR
+
+        cleanup:
+        client?.close()
+        context?.close()
+    }
+
+    void "exceptions cross between Java and TypeScript as the exceptions they are"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Controller, Error as OnError, Get, Produces, Status } from "java:io.micronaut.http.annotation";
+import { HttpStatus } from "java:io.micronaut.http";
+import { HttpStatusException } from "java:io.micronaut.http.exceptions";
+import { IllegalStateException } from "java:java.lang";
+import type { Failing } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+class OutOfStock extends Error {
+    constructor(readonly sku: string) {
+        super(`no ${sku} left`);
+    }
+}
+
+@Controller("/errors")
+export class ErrorController {
+    constructor(private readonly failing: Failing) {
+    }
+
+    @Get("/status")
+    @Produces("text/plain")
+    status(): string {
+        throw new HttpStatusException(HttpStatus.NOT_FOUND, "no such thing");
+    }
+
+    @Get("/status-later")
+    @Produces("text/plain")
+    async statusLater(): Promise<string> {
+        await Promise.resolve();
+        throw new HttpStatusException(HttpStatus.GONE, "it was here");
+    }
+
+    @Get("/caught")
+    @Produces("text/plain")
+    caught(): string {
+        try {
+            return this.failing.fail("broken");
+        } catch (e) {
+            return `${e instanceof Error} ${e instanceof IllegalStateException} ${(e as Error).message}`;
+        }
+    }
+
+    @Get("/caught-later")
+    @Produces("text/plain")
+    async caughtLater(): Promise<string> {
+        try {
+            return await this.failing.failLater("broken later");
+        } catch (e) {
+            return `${e instanceof Error} ${e instanceof IllegalStateException} ${(e as Error).message}`;
+        }
+    }
+
+    @Get("/java")
+    @Produces("text/plain")
+    java(): string {
+        return this.failing.fail("conflict");
+    }
+
+    @Get("/typescript")
+    @Produces("text/plain")
+    typescript(): string {
+        throw new OutOfStock("widget");
+    }
+
+    @OnError(IllegalStateException)
+    @Status(HttpStatus.CONFLICT)
+    @Produces("text/plain")
+    onIllegalState(e: IllegalStateException): string {
+        return `handled ${e.getMessage()}`;
+    }
+}
+''', ["micronaut.server.port": -1, "micronaut.netty.event-loops.default.num-threads": 1], true)
+        context.registerSingleton(Failing, new Failing())
+        EmbeddedServer server = context.getBean(EmbeddedServer).start()
+        BlockingHttpClient client = context.createBean(HttpClient, server.URL).toBlocking()
+        Closure<HttpClientResponseException> failure = { String path ->
+            try {
+                client.retrieve(path)
+                return null
+            } catch (HttpClientResponseException e) {
+                return e
+            }
+        }
+
+        expect: "a Java exception TypeScript creates and throws is that exception to the server"
+        failure("/errors/status").status == HttpStatus.NOT_FOUND
+
+        and: "so is one thrown after an await"
+        failure("/errors/status-later").status == HttpStatus.GONE
+
+        and: "a Java exception is an Error to TypeScript, and an object of its Java class"
+        client.retrieve("/errors/caught") == "true true broken"
+        client.retrieve("/errors/caught-later") == "true true broken later"
+
+        and: "one that TypeScript does not catch reaches the handler of the controller, which is TypeScript too"
+        failure("/errors/java").status == HttpStatus.CONFLICT
+        failure("/errors/java").response.getBody(String).get() == "handled conflict"
+
+        and: "an error of TypeScript is an error of the server"
+        failure("/errors/typescript").status == HttpStatus.INTERNAL_SERVER_ERROR
 
         cleanup:
         client?.close()

@@ -25,6 +25,8 @@ import io.micronaut.context.typescript.JsRuntime
 import io.micronaut.core.beans.BeanIntrospection
 import io.micronaut.inject.BeanDefinition
 import io.micronaut.inject.ast.ClassElement
+import org.intellij.lang.annotations.Language
+
 import java.util.function.Consumer
 import io.micronaut.inject.BeanDefinitionReference
 import io.micronaut.inject.annotation.AbstractAnnotationMetadataBuilder
@@ -56,7 +58,8 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
     /**
      * The classes of the JDK that the declarations of the Java API include, beside the jars of the class path.
      */
-    private static final List<String> JDK_CLASSES = ["java.lang.Runnable", "java.util.function.Function"]
+    private static final List<String> JDK_CLASSES = ["java.lang.Runnable", "java.util.function.Function",
+        "java.lang.Throwable", "java.lang.Exception", "java.lang.RuntimeException", "java.lang.IllegalStateException"]
 
     // The Java compiler needs a source to start on: the Java types of the TypeScript ones are written while it runs
     private static final String TRIGGER = "typescript.Sources"
@@ -228,7 +231,7 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
      * @param includeAllBeans Whether the context also has every bean of the class path, a server among them
      * @return The context. Should be shutdown after use
      */
-    ApplicationContext buildContext(String typeScript, Map<String, Object> properties, boolean includeAllBeans = false) {
+    ApplicationContext buildContext(@Language("typescript") String typeScript, Map<String, Object> properties, boolean includeAllBeans = false) {
         JavaFiles files = new JavaFiles()
         TypeScriptCompiler.Result result = compiler().compile(["app/source.ts": typeScript])
         files.add(TRIGGER, TRIGGER_SOURCE)

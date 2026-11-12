@@ -530,15 +530,9 @@ public final class JsEventLoop implements AutoCloseable {
         }
     }
 
-    // What a rejected promise failed with: the Java exception JavaScript let through or threw on, as it is
+    // What a rejected promise failed with
     static Throwable rejection(@Nullable Value reason) {
-        if (reason == null) {
-            return new JsRejectionException("undefined");
-        }
-        if (reason.isHostObject() && reason.asHostObject() instanceof Throwable failure) {
-            return failure;
-        }
-        return new JsRejectionException(reason.toString());
+        return JsExceptions.rejection(reason);
     }
 
     static Throwable unwrap(Throwable failure) {
