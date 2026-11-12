@@ -53,7 +53,8 @@ import java.util.function.Supplier;
  * <p>GraalJS refuses a context to two threads at once, so a context belongs to one event loop for its whole life:
  * the executor given to {@link #create} must run every task on the same thread, as a Netty {@code EventLoop} does.
  * The engine supplies promises and drains their jobs whenever a call from Java returns. Everything else an event
- * loop offers is installed here on top of the executor: timers, {@code setImmediate} and {@code queueMicrotask}, and
+ * loop offers is installed here on top of the executor: timers, {@code setImmediate} and {@code queueMicrotask}, the
+ * web APIs of {@link JsWebApis}, and
  * the conversion between promises and {@link CompletionStage}s, which hops back to the loop when a stage completes
  * on another thread.</p>
  */
@@ -190,6 +191,9 @@ public final class JsEventLoop implements AutoCloseable {
         global.putMember("clearInterval", (ProxyExecutable) this::clearTimer);
         global.putMember("setImmediate", (ProxyExecutable) this::setImmediate);
         context.eval("js", "globalThis.queueMicrotask = (callback) => { Promise.resolve().then(callback); };");
+        // the web APIs the engine leaves to whoever embeds it: events, abort signals and the clock of performance
+        long created = System.nanoTime();
+        context.eval("js", JsWebApis.SOURCE).executeVoid((ProxyExecutable) arguments -> (System.nanoTime() - created) / 1_000_000d);
     }
 
     /**

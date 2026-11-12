@@ -1,0 +1,183 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.context.typescript;
+
+import io.micronaut.core.annotation.Internal;
+
+/**
+ * The web APIs an event loop defines because GraalJS, an engine without a browser around it, does not: events, the
+ * signal that tells of an abort, and the clock of {@code performance}. Packages written for any JavaScript run time
+ * expect them as they load; an assertion library announces its plugins with events, and a test runner tells a test
+ * of its timeout through a signal.
+ *
+ * <p>Each is defined only where it is missing, so an engine that gains one keeps its own. They follow the standards
+ * as far as code that runs outside a document needs: an event has no path to travel, and a listener is a function or
+ * an object with {@code handleEvent}.</p>
+ */
+@Internal
+final class JsWebApis {
+
+    /**
+     * A function that defines the APIs on the global object. It takes what returns the milliseconds since the
+     * context was created, with fractions.
+     */
+    static final String SOURCE = """
+        (function (elapsed) {
+            if (typeof globalThis.DOMException === "undefined") {
+                globalThis.DOMException = class DOMException extends Error {
+                    constructor(message = "", name = "Error") {
+                        super(message);
+                        this.name = name;
+                    }
+                };
+            }
+
+            if (typeof globalThis.Event === "undefined") {
+                globalThis.Event = class Event {
+                    #stopped = false;
+
+                    constructor(type, init = {}) {
+                        this.type = String(type);
+                        this.bubbles = Boolean(init.bubbles);
+                        this.cancelable = Boolean(init.cancelable);
+                        this.defaultPrevented = false;
+                        this.target = null;
+                        this.currentTarget = null;
+                        this.timeStamp = elapsed();
+                    }
+
+                    preventDefault() {
+                        if (this.cancelable) {
+                            this.defaultPrevented = true;
+                        }
+                    }
+
+                    stopPropagation() {
+                    }
+
+                    stopImmediatePropagation() {
+                        this.#stopped = true;
+                    }
+
+                    get cancelBubble() {
+                        return this.#stopped;
+                    }
+                };
+            }
+
+            if (typeof globalThis.EventTarget === "undefined") {
+                globalThis.EventTarget = class EventTarget {
+                    #listeners = new Map();
+
+                    addEventListener(type, listener, options) {
+                        if (!listener) {
+                            return;
+                        }
+                        const registered = this.#listeners.get(type) || [];
+                        if (!registered.some((entry) => entry.listener === listener)) {
+                            const once = typeof options === "object" && options !== null && Boolean(options.once);
+                            registered.push({ listener, once });
+                            this.#listeners.set(type, registered);
+                            const signal = typeof options === "object" && options !== null ? options.signal : undefined;
+                            if (signal) {
+                                signal.addEventListener("abort", () => this.removeEventListener(type, listener), { once: true });
+                            }
+                        }
+                    }
+
+                    removeEventListener(type, listener) {
+                        const registered = this.#listeners.get(type) || [];
+                        this.#listeners.set(type, registered.filter((entry) => entry.listener !== listener));
+                    }
+
+                    dispatchEvent(event) {
+                        event.target = this;
+                        event.currentTarget = this;
+                        for (const entry of [...(this.#listeners.get(event.type) || [])]) {
+                            if (entry.once) {
+                                this.removeEventListener(event.type, entry.listener);
+                            }
+                            if (typeof entry.listener === "function") {
+                                entry.listener.call(this, event);
+                            } else {
+                                entry.listener.handleEvent(event);
+                            }
+                            if (event.cancelBubble) {
+                                break;
+                            }
+                        }
+                        event.currentTarget = null;
+                        return !event.defaultPrevented;
+                    }
+                };
+            }
+
+            if (typeof globalThis.AbortController === "undefined") {
+                const abort = (signal, reason) => {
+                    if (signal.aborted) {
+                        return;
+                    }
+                    signal.aborted = true;
+                    signal.reason = reason === undefined ? new DOMException("This operation was aborted", "AbortError") : reason;
+                    const event = new Event("abort");
+                    if (typeof signal.onabort === "function") {
+                        signal.onabort(event);
+                    }
+                    signal.dispatchEvent(event);
+                };
+
+                globalThis.AbortSignal = class AbortSignal extends EventTarget {
+                    aborted = false;
+                    reason = undefined;
+                    onabort = null;
+
+                    throwIfAborted() {
+                        if (this.aborted) {
+                            throw this.reason;
+                        }
+                    }
+
+                    static abort(reason) {
+                        const signal = new AbortSignal();
+                        abort(signal, reason);
+                        return signal;
+                    }
+
+                    static timeout(milliseconds) {
+                        const signal = new AbortSignal();
+                        setTimeout(() => abort(signal, new DOMException("The operation timed out", "TimeoutError")), milliseconds);
+                        return signal;
+                    }
+                };
+
+                globalThis.AbortController = class AbortController {
+                    signal = new AbortSignal();
+
+                    abort(reason) {
+                        abort(this.signal, reason);
+                    }
+                };
+            }
+
+            if (typeof globalThis.performance === "undefined") {
+                globalThis.performance = { timeOrigin: Date.now() - elapsed(), now: () => elapsed() };
+            }
+        })
+        """;
+
+    private JsWebApis() {
+    }
+}
