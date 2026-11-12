@@ -210,10 +210,20 @@ public final class NpmPackages {
         }
     }
 
-    // What an export stands for: a file, or the first of the conditions that selects one
+    // What an export stands for: a file, the first of the conditions that selects one, or the first of a list of
+    // alternatives that does
     private static @Nullable String target(JsonNode export) {
         if (export.isString()) {
             return export.getStringValue();
+        }
+        if (export.isArray()) {
+            for (JsonNode alternative : export.values()) {
+                String target = target(alternative);
+                if (target != null) {
+                    return target;
+                }
+            }
+            return null;
         }
         if (export.isObject()) {
             for (String condition : CONDITIONS) {

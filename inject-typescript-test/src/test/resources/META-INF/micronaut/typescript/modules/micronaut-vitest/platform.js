@@ -116,3 +116,13 @@ if (typeof globalThis.AbortController === "undefined") {
         }
     };
 }
+
+// Vitest 4 falls back to the clock where there is no `performance`; a library the vitest module of version 5 loads
+// does not. The time is the clock's, in whole milliseconds.
+if (typeof globalThis.performance === "undefined") {
+    const origin = Date.now();
+    globalThis.performance = {
+        timeOrigin: origin,
+        now: () => Date.now() - origin
+    };
+}

@@ -31,12 +31,14 @@ import java.util.function.Function
 import java.util.function.Supplier
 
 /**
- * Spike S7: tests written against Vitest's API run in the JVM, on Vitest's own runner and assertions. The packages
- * {@code @vitest/runner} and {@code @vitest/expect} are loaded by the module loader of the run time, with no Node,
- * and a test is given beans of the application it runs in.
+ * Spike S7: tests written against Vitest's API run in the JVM, on Vitest's own runner and assertions, loaded by the
+ * module loader of the run time with no Node, and a test is given beans of the application it runs in.
  *
- * <p>It runs where {@code -Pmicronaut.typescript.node-modules} names a {@code node_modules} directory with the two
- * packages, which the build then writes to the class path of the tests.</p>
+ * <p>It runs where {@code -Pmicronaut.typescript.node-modules} names a {@code node_modules} directory with Vitest's
+ * packages, which the build then writes to the class path of the tests. For version 4 those are
+ * {@code @vitest/runner} and {@code @vitest/expect}, and a few lines stand in for the {@code vitest} module. With
+ * {@code -Pmicronaut.typescript.vitest-version=5} it is the {@code vitest} package itself: the test files import
+ * the real module, and the run is driven by its own {@code TestRunner}.</p>
  */
 @Requires({ System.getProperty("micronaut.typescript.vitest") })
 class VitestRunnerSpikeSpec extends AbstractTypeScriptTypeElementSpec {
@@ -62,10 +64,18 @@ declare module "vitest" {
     export const vi: {
         fn<T extends (...values: any[]) => unknown>(implementation?: T): T & { mock: { calls: unknown[][] } };
         spyOn<T extends object>(target: T, method: keyof T): unknown;
+        // what only the vitest module itself has
+        useFakeTimers(): void;
+        useRealTimers(): void;
+        advanceTimersByTime(milliseconds: number): void;
+        mock(path: string): void;
     };
     export namespace expect {
         function objectContaining(value: object): unknown;
         function any(type: unknown): unknown;
+        function soft(value: unknown): any;
+        function poll(read: () => unknown, options?: { interval?: number; timeout?: number }): any;
+        function assertions(count: number): void;
     }
 }
 
@@ -182,6 +192,97 @@ describe("greeter", () => {
     });
 });
 '''
+
+    // What the vitest module of version 5 has that the two packages of version 4 do not
+    private static final String WHOLE_MODULE_TESTS = '''\
+import { describe, expect, it, vi } from "vitest";
+
+describe("the vitest module", () => {
+    it("has fake timers", () => {
+        vi.useFakeTimers();
+        let fired = false;
+        setTimeout(() => {
+            fired = true;
+        }, 1000);
+        vi.advanceTimersByTime(1000);
+        vi.useRealTimers();
+        expect(fired).toBe(true);
+    });
+
+    it("polls", async () => {
+        let reads = 0;
+        await expect.poll(() => ++reads, { interval: 5 }).toBeGreaterThan(2);
+    });
+
+    it("collects soft failures", () => {
+        expect.soft(1).toBe(2);
+        expect.soft(2).toBe(3);
+    });
+
+    it("counts assertions", () => {
+        expect.assertions(2);
+        expect(1).toBe(1);
+    });
+
+    it("matches a snapshot", () => {
+        expect({ title: "Dune" }).toMatchSnapshot();
+    });
+
+
+    it("mocks a module", () => {
+        vi.mock("./greeter");
+    });
+});
+'''
+
+    @Requires({ System.getProperty("micronaut.typescript.vitest") == "5" })
+    void "the vitest module of version 5 runs on its own TestRunner, with what the two packages of version 4 lack"() {
+        given:
+        ApplicationContext context = buildContext(
+            ["app/greeter.ts": GREETER, "app/whole.test.ts": WHOLE_MODULE_TESTS],
+            ["types/modules.d.ts": DECLARATIONS],
+            [:])
+        JsRuntime runtime = context.getBean(JsRuntime)
+        JsEventLoop loop = runtime.group().loops().get(0)
+
+        when:
+        ProxyExecutable beans = { Value[] arguments -> null } as ProxyExecutable
+        String report = loop.submit({
+            Value driver = loop.exported("/micronaut-vitest/driver.js", "Driver")
+            return loop.toCompletableFuture(driver.invokeMember("run", '["/app/whole.test.js"]', beans), { Value value -> value.asString() } as PolyglotValueConverter<String>)
+        } as Supplier).thenCompose(Function.identity()).get(60, TimeUnit.SECONDS)
+        List<Map> tests = JsonMapper.createDefault().readValue(report, Argument.listOf(Argument.mapOf(String, Object)))
+        println tests.collect { "${it.name}: ${it.state} ${it.errors.collect { e -> e.message }}" }.join("\n")
+
+        String snapshots = loop.submit({ loop.exported("/micronaut-vitest/driver.js", "Driver").invokeMember("snapshots").asString() } as Supplier).get(10, TimeUnit.SECONDS)
+        Map<String, String> written = JsonMapper.createDefault().readValue(snapshots, Argument.mapOf(String, String))
+        Map<String, Map> byName = tests.collectEntries { [(it.name): it] }
+
+        then: "timers the test moves, and an assertion that is tried again until it holds"
+        byName["has fake timers"].state == "pass"
+        byName["polls"].state == "pass"
+
+        and: "every soft assertion that failed is reported, not only the first"
+        byName["collects soft failures"].state == "fail"
+        byName["collects soft failures"].errors*.message == ["expected 1 to be 2 // Object.is equality", "expected 2 to be 3 // Object.is equality"]
+
+        and: "the number of assertions a test announced is checked when it ends, which Vitest's TestRunner does"
+        byName["counts assertions"].state == "fail"
+        byName["counts assertions"].errors[0].message == "expected number of assertions to be 2, but got 1"
+
+        and: "a snapshot is written through the environment the run supplies, where Java can keep it as a file"
+        byName["matches a snapshot"].state == "pass"
+        written.keySet() == ["/app/__snapshots__/whole.test.js.snap"] as Set
+        written.values().first().contains('exports[`the vitest module > matches a snapshot 1`]')
+        written.values().first().contains('"title": "Dune"')
+
+        and: "a module cannot be mocked: that is done by a transform of Vite"
+        byName["mocks a module"].state == "fail"
+        byName["mocks a module"].errors[0].message.contains("Vitest mocker was not initialized")
+
+        cleanup:
+        context?.close()
+    }
 
     void "a test file written against Vitest runs on Vitest's runner, with beans of the application"() {
         given:

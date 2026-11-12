@@ -48,10 +48,11 @@ class NpmPackagesTest {
         write(nodeModules, "@scope/runner/dist/index.d.ts", "export {};");
         write(nodeModules, "@scope/runner/dist/utils.js", "export {};");
         write(nodeModules, "@scope/runner/dist/utils.cjs", "module.exports = {};");
-        // conditions select the module format, and a file ending in .mjs is a module whatever the package says
+        // conditions select the module format, among alternatives where an export lists them, and a file ending in
+        // .mjs is a module whatever the package says
         write(nodeModules, "paths/package.json", """
             {"name": "paths", "main": "./dist/index.cjs",
-             "exports": {".": {"import": {"types": "./dist/index.d.mts", "default": "./dist/index.mjs"}, "require": "./dist/index.cjs"}}}""");
+             "exports": {".": [{"import": {"types": "./dist/index.d.mts", "default": "./dist/index.mjs"}, "require": "./dist/index.cjs"}, "./dist/index.cjs"]}}""");
         write(nodeModules, "paths/dist/index.mjs", "export {};");
         write(nodeModules, "paths/dist/index.cjs", "module.exports = {};");
         // a package in the CommonJS format has nothing the run time can import

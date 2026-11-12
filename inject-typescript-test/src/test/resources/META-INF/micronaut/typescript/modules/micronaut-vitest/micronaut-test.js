@@ -1,7 +1,7 @@
 // What a test asks the application for. `inject` hands over a bean by its class; `test` is Vitest's own, extended
 // with the same function as a fixture. The module is first imported by a test file, while Vitest collects it: a
 // test cannot be extended before the runner has a file to collect.
-import { test as base } from "@vitest/runner";
+import { test as base } from "vitest";
 
 export function inject(type) {
     const beans = globalThis.__micronautTestBeans;
