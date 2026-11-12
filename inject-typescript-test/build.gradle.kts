@@ -29,6 +29,8 @@ dependencies {
     // a controller written in TypeScript is called over HTTP, and its routes are checked as a Java controller's are
     testImplementation(projects.micronautHttpClient)
     testImplementation(projects.micronautHttpValidation)
+    // advice of the framework around a method written in TypeScript
+    testImplementation(projects.micronautRetry)
     // a data class is written and read as JSON by Micronaut Serialization
     testImplementation("io.micronaut.serde:micronaut-serde-jackson:${libs.versions.micronaut.serde.get()}")
     testImplementation("io.micronaut.serde:micronaut-serde-support:${libs.versions.micronaut.serde.get()}")

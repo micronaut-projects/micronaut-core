@@ -103,7 +103,10 @@ public final class TypeScriptVisitorContext implements VisitorContext {
     @Override
     public Optional<ClassElement> getClassElement(String name, ElementAnnotationMetadataFactory annotationMetadataFactory) {
         ClassElement declared = environment.findClassElement(name);
-        return declared != null ? Optional.of(declared) : java.getClassElement(name);
+        // The factory is the caller's to choose: one that reads only keeps what the caller adds to the element to
+        // itself. The interface a listener method is adapted to is asked for that way, once for every method, and
+        // each adds the method it adapts.
+        return declared != null ? Optional.of(declared) : java.getClassElement(name, annotationMetadataFactory);
     }
 
     @Override
