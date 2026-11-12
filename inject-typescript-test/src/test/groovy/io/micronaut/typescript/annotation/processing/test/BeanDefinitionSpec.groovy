@@ -733,7 +733,6 @@ export class DeepGenericService {
         param3.getType() == String.class
     }
 
-    @PendingFeature(reason = "A TypeScript class that implements a Java interface has to implement its default methods too")
     void "test type arguments for java function interface"() {
         given:
         def definition = buildBeanDefinition("app", "MyFunction", '''
@@ -741,7 +740,7 @@ import { Function } from "java:java.util.function";
 import { Singleton } from "java:jakarta.inject";
 
 @Singleton
-export class MyFunction implements Function<string, string> {
+export class MyFunction implements Function.Required<string, string> {
     apply(value: string): string {
         return value;
     }

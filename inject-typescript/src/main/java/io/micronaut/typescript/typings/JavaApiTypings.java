@@ -80,11 +80,15 @@ public final class JavaApiTypings {
      */
     public static final String HELPER_MODULE = "micronaut";
 
+    /** The name of the type, declared beside a Java interface, that holds only the methods a class has to write. */
+    public static final String REQUIRED = "Required";
+
     private static final String NULLABLE = "Nullable;";
     private static final String INTERNAL = "Lio/micronaut/core/annotation/Internal;";
     private static final String TARGET = "Ljava/lang/annotation/Target;";
     private static final String BLOCKING = "Lio/micronaut/core/annotation/Blocking;";
     private static final String ANY = "any";
+    private static final Set<String> OBJECT_METHODS = Set.of("equals(Ljava/lang/Object;)", "hashCode()", "toString()");
     // The annotations that are written on the members of an annotation
     private static final Set<String> MEMBER_ANNOTATIONS = Set.of(
         "io/micronaut/context/annotation/NonBinding", "io/micronaut/context/annotation/AliasFor",
@@ -421,9 +425,9 @@ public final class JavaApiTypings {
 
     // One overload: what distinguishes it, where it was declared and what it returns.
     private record Member(String declaringType, String name, boolean isStatic, String typeParameters, String parameters, String returns,
-                          @Nullable String returnClass, @Nullable String documentation, boolean blocking) {
+                          @Nullable String returnClass, @Nullable String documentation, boolean blocking, boolean isAbstract, String overrideKey) {
         Member notBlocking() {
-            return new Member(declaringType, name, isStatic, typeParameters, parameters, returns, returnClass, documentation, false);
+            return new Member(declaringType, name, isStatic, typeParameters, parameters, returns, returnClass, documentation, false, isAbstract, overrideKey);
         }
 
         String key() {
@@ -726,6 +730,9 @@ public final class JavaApiTypings {
                 body.append(indent).append("export interface ").append(simpleName).append(typeParameters)
                     .append(" extends ").append(String.join(", ", heritage)).append(" {}\n");
             }
+            if (isInterface) {
+                writeRequired(model, name, simpleName, typeParameters, membersOf(model, name, scope), inherited, indent);
+            }
         }
 
         private List<Signature.ClassTypeSig> supertypes(ClassModel model) {
@@ -766,6 +773,62 @@ public final class JavaApiTypings {
             }
         }
 
+        // What a method overrides by: its name and the erased types of its parameters
+        private static String overrideKey(MethodModel method) {
+            String descriptor = method.methodTypeSymbol().descriptorString();
+            return method.methodName().stringValue() + descriptor.substring(0, descriptor.indexOf(')') + 1);
+        }
+
+        // The instance methods an interface or one it extends gives a body, a bridge the compiler wrote included
+        private void implementedBy(ClassModel model, Set<String> visited, Set<String> implemented) {
+            if (!visited.add(model.thisClass().asInternalName())) {
+                return;
+            }
+            for (MethodModel method : model.methods()) {
+                if (!method.flags().has(AccessFlag.ABSTRACT) && !method.flags().has(AccessFlag.STATIC) && !method.methodName().stringValue().startsWith("<")) {
+                    implemented.add(overrideKey(method));
+                }
+            }
+            for (Signature.ClassTypeSig supertype : supertypes(model)) {
+                ClassModel extended = classes.get(binaryName(supertype));
+                if (extended != null) {
+                    implementedBy(extended, visited, implemented);
+                }
+            }
+        }
+
+        /**
+         * Writes the type a TypeScript class implements in place of a Java interface that has default methods: the
+         * methods the class has to write, and none of those the interface or one it extends gives a body. It is
+         * declared beside the interface as {@code Interface.Required}. An interface without default methods has
+         * none, since a class implements it as it is.
+         */
+        private void writeRequired(ClassModel model, String name, String simpleName, String typeParameters, List<Member> own, List<Member> inherited, String indent) {
+            Set<String> implemented = new TreeSet<>();
+            implementedBy(model, new TreeSet<>(), implemented);
+            if (implemented.isEmpty() || classes.containsKey(name + "$" + REQUIRED)) {
+                return;
+            }
+            // what every object has, which an interface may declare again without a body
+            implemented.addAll(OBJECT_METHODS);
+            Map<String, Member> required = new LinkedHashMap<>();
+            for (List<Member> members : List.of(own, inherited)) {
+                for (Member member : members) {
+                    if (!member.isStatic() && member.isAbstract() && !implemented.contains(member.overrideKey())) {
+                        required.putIfAbsent(member.overrideKey(), member);
+                    }
+                }
+            }
+            String inner = indent + "    ";
+            body.append(indent).append("export namespace ").append(simpleName).append(" {\n");
+            body.append(inner).append("/** What a class that implements ").append(simpleName).append(" has to write: the methods without a default. */\n");
+            body.append(inner).append("export interface ").append(REQUIRED).append(typeParameters).append(" {\n");
+            for (Member member : required.values()) {
+                body.append(inner).append("    ").append(member.render()).append('\n');
+            }
+            body.append(inner).append("}\n").append(indent).append("}\n");
+        }
+
         private List<Member> membersOf(ClassModel model, String name, Scope scope) {
             List<MethodModel> methods = new ArrayList<>();
             for (MethodModel method : model.methods()) {
@@ -798,7 +861,8 @@ public final class JavaApiTypings {
                     narrowed.add(overload);
                 }
                 result.add(new Member(name, methodName, isStatic, typeParameters(signature.typeParameters(), methodScope),
-                    parameters, returns, returnClass, documentation(name, methodName), !isStatic && (blockingType || isBlocking(method))));
+                    parameters, returns, returnClass, documentation(name, methodName), !isStatic && (blockingType || isBlocking(method)),
+                    method.flags().has(AccessFlag.ABSTRACT), overrideKey(method)));
             }
             return result;
         }

@@ -83,6 +83,7 @@ final class TypeScriptModelExtractor {
     private static final Set<String> COMPARISONS = Set.of("EqualsEqualsToken", "EqualsEqualsEqualsToken", "ExclamationEqualsToken",
         "ExclamationEqualsEqualsToken", "LessThanEqualsToken", "GreaterThanEqualsToken");
     private static final String THROWABLE = "java.lang.Throwable";
+    private static final String REQUIRED_SUFFIX = "." + io.micronaut.typescript.typings.JavaApiTypings.REQUIRED;
     // the Java class the generated type of a TypeScript class that extends Error extends
     private static final String JS_ERROR = "io.micronaut.context.typescript.JsError";
     private static final Map<String, String> GLOBAL_TYPES = Map.ofEntries(
@@ -215,6 +216,11 @@ final class TypeScriptModelExtractor {
     }
 
     private void lookup(TscSourceFile file, int node, boolean value) {
+        if (file.is(node, "QualifiedName")) {
+            // a type named through another, as Outer.Inner: the checker resolves it at its last name
+            lookup(file, file.child(node, "right"), value);
+            return;
+        }
         if (!file.is(node, "Identifier")) {
             return;
         }
@@ -950,6 +956,9 @@ final class TypeScriptModelExtractor {
         }
 
         private @Nullable Resolved resolved(int node) {
+            if (file.is(node, "QualifiedName")) {
+                return resolved(file.child(node, "right"));
+            }
             Integer index = file.is(node, "Identifier") ? lookups.get(file.handle(node)) : null;
             return index == null ? null : resolved.get(index);
         }
@@ -978,6 +987,11 @@ final class TypeScriptModelExtractor {
             String java;
             if (qualified.startsWith(JAVA_MODULE)) {
                 java = javaName(qualified);
+                // Beside a Java interface with default methods the declarations have a type with only the methods
+                // a class has to write. A class that implements it implements the interface.
+                if (java.endsWith(REQUIRED_SUFFIX)) {
+                    java = java.substring(0, java.length() - REQUIRED_SUFFIX.length());
+                }
             } else if (qualified.startsWith(HELPER_MODULE)) {
                 java = HELPER_TYPES.get(qualified.substring(HELPER_MODULE.length()));
             } else if (qualified.startsWith("\"")) {

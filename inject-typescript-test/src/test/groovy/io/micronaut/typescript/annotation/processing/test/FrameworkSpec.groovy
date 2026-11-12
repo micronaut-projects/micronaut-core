@@ -87,8 +87,7 @@ export const Logged = annotation(Around);
 
 @Singleton
 @InterceptorBean(Logged)
-// @ts-ignore: the declarations ask a class to write the default methods of a Java interface too
-export class LoggedInterceptor implements MethodInterceptor<any, any> {
+export class LoggedInterceptor implements MethodInterceptor.Required<any, any> {
     constructor(private readonly recorder: Recorder) {
     }
 
