@@ -30,6 +30,7 @@ import org.graalvm.polyglot.proxy.ProxyExecutable;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
@@ -141,6 +142,10 @@ public final class JsEventLoop implements AutoCloseable {
     private final ScheduledExecutorService executor;
     private final JsModuleFileSystem modules;
     private final Context context;
+    private final Engine engine;
+    private final HostAccess hostAccess;
+    // the contexts created beside the one of the application, closed with the loop
+    private final List<Context> ownedContexts = new ArrayList<>();
     private final Thread thread;
     private final int index;
     private final Executor blockingExecutor;
@@ -161,6 +166,8 @@ public final class JsEventLoop implements AutoCloseable {
         this.index = index;
         this.blockingExecutor = blockingExecutor;
         this.thread = Thread.currentThread();
+        this.engine = engine;
+        this.hostAccess = hostAccess;
         this.context = Context.newBuilder("js")
             .engine(engine)
             .allowIO(IOAccess.newBuilder().fileSystem(modules).build())
@@ -184,16 +191,49 @@ public final class JsEventLoop implements AutoCloseable {
             throw new IllegalStateException("GraalJS gives a Java object no prototype of its own: the option js.foreign-object-prototype must not be disabled");
         }
         CURRENT.set(this);
-        Value global = context.getBindings("js");
+        installPlatform(context);
+    }
+
+    // What an event loop offers a context beyond the language: its timers, and the web APIs the engine leaves to
+    // whoever embeds it. A timer runs its callback on the loop's thread, in the context the callback belongs to.
+    private void installPlatform(Context target) {
+        Value global = target.getBindings("js");
         global.putMember("setTimeout", (ProxyExecutable) arguments -> startTimer(arguments, false));
         global.putMember("setInterval", (ProxyExecutable) arguments -> startTimer(arguments, true));
         global.putMember("clearTimeout", (ProxyExecutable) this::clearTimer);
         global.putMember("clearInterval", (ProxyExecutable) this::clearTimer);
         global.putMember("setImmediate", (ProxyExecutable) this::setImmediate);
-        context.eval("js", "globalThis.queueMicrotask = (callback) => { Promise.resolve().then(callback); };");
-        // the web APIs the engine leaves to whoever embeds it: events, abort signals and the clock of performance
+        target.eval("js", "globalThis.queueMicrotask = (callback) => { Promise.resolve().then(callback); };");
         long created = System.nanoTime();
-        context.eval("js", JsWebApis.SOURCE).executeVoid((ProxyExecutable) arguments -> (System.nanoTime() - created) / 1_000_000d);
+        target.eval("js", JsWebApis.SOURCE).executeVoid((ProxyExecutable) arguments -> (System.nanoTime() - created) / 1_000_000d);
+    }
+
+    /**
+     * Creates a second context that this loop owns, beside the one that holds the application. It shares the engine,
+     * so code that both run is compiled once, and it has the timers and the web APIs of the loop, so what runs in it
+     * can wait for a promise. It has nothing of the application: none of its modules and none of its objects. It
+     * suits code that is kept apart from the beans, such as the components a page is rendered from.
+     *
+     * <p>Its access to Java objects is the one the application's context has: GraalVM takes one host access for all
+     * contexts of an engine. Code that must be kept from Java objects altogether needs an engine of its own.</p>
+     *
+     * <p>The context is used on the loop's thread and closed with the loop. To be called on the loop's thread.</p>
+     *
+     * @param configure Sets what else the context may do, such as looking up Java classes. The engine and the host
+     *     access are set, and that a module evaluates to its exports.
+     * @return The context
+     */
+    public Context newContext(Consumer<Context.Builder> configure) {
+        requireEventLoop();
+        Context.Builder builder = Context.newBuilder("js")
+            .engine(engine)
+            .allowHostAccess(hostAccess)
+            .option("js.esm-eval-returns-exports", "true");
+        configure.accept(builder);
+        Context created = builder.build();
+        installPlatform(created);
+        ownedContexts.add(created);
+        return created;
     }
 
     /**
@@ -525,6 +565,8 @@ public final class JsEventLoop implements AutoCloseable {
             timers.values().forEach(timer -> timer.cancel(false));
             timers.clear();
             CURRENT.remove();
+            ownedContexts.forEach(owned -> owned.close(true));
+            ownedContexts.clear();
             context.close();
         };
         if (inEventLoop()) {

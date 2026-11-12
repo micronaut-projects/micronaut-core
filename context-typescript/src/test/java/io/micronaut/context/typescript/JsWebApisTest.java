@@ -130,6 +130,30 @@ class JsWebApisTest {
     }
 
     @Test
+    void aSecondContextOfALoopHasItsTimersAndNothingOfTheApplication() throws Exception {
+        JsEventLoop loop = group.loops().get(0);
+        // the application's context has a variable; the second context is created beside it, on the loop
+        String seen = loop.submit(() -> {
+            loop.importModule("/app/platform.js");
+            org.graalvm.polyglot.Context second = loop.newContext(builder -> { });
+            Value later = second.eval("js", """
+                (async () => {
+                    globalThis.mine = "second";
+                    await new Promise((resolve) => setTimeout(resolve, 10));
+                    const signal = AbortSignal.timeout(5);
+                    await new Promise((resolve) => signal.addEventListener("abort", resolve));
+                    return typeof Platform + " " + signal.reason.name + " " + (performance.now() > 0);
+                })()
+                """);
+            return loop.toCompletableFuture(later, STRING);
+        }).thenCompose(java.util.function.Function.identity()).get(10, TimeUnit.SECONDS);
+
+        // a promise of the second context is awaited on the loop's timers, and the two contexts share no global
+        assertEquals("undefined TimeoutError true", seen);
+        assertEquals("undefined", loop.submit(() -> loop.importModule("/app/platform.js").getContext().eval("js", "typeof mine").asString()).get(10, TimeUnit.SECONDS));
+    }
+
+    @Test
     void theClockOfPerformanceRunsWithFractions() throws Exception {
         String clock = bean.callAsync("clock", STRING).get(10, TimeUnit.SECONDS);
         assertTrue(clock.contains("\"passed\":true"), clock);

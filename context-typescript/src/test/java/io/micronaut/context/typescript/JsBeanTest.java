@@ -229,7 +229,10 @@ class JsBeanTest {
         // from a thread that is no event loop: the call is carried to a loop, and nothing waits
         assertEquals("DUNE", bean.callAsync("title", STRING, 7).whenComplete((title, failure) -> completedOn.add(Thread.currentThread())).get());
         assertEquals("none", bean.callAsync("title", STRING, 8).get());
-        assertTrue(completedOn.get(0).getName().contains("EventLoop") || completedOn.get(0).getName().contains("nio"), completedOn.get(0).getName());
+        // The stage completes on the loop's thread. A callback that is added after it has completed runs on the
+        // thread that adds it, which a busy machine makes possible here.
+        Thread completed = completedOn.get(0);
+        assertTrue(completed == Thread.currentThread() || completed.getName().contains("EventLoop") || completed.getName().contains("nio"), completed.getName());
 
         // a failed stage throws the Java exception itself at the await
         assertEquals("failed: book 13 is cursed", bean.callAsync("titleOrReason", STRING, 13).get());
