@@ -29,6 +29,8 @@ dependencies {
     // a controller written in TypeScript is called over HTTP, and its routes are checked as a Java controller's are
     testImplementation(projects.micronautHttpClient)
     testImplementation(projects.micronautHttpValidation)
+    // a route written in TypeScript is also asked for over HTTP/3
+    testImplementation(projects.micronautHttpNettyHttp3)
     // advice of the framework around a method written in TypeScript
     testImplementation(projects.micronautRetry)
     // constraints on a data class and on the parameters of a method, and the visitors that read them
