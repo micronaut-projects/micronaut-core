@@ -19,13 +19,16 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.EnumElement;
 import io.micronaut.inject.ast.PropertyElement;
+import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -44,6 +47,13 @@ final class ClientTypes {
     private static final String HTTP_RESPONSE = "io.micronaut.http.HttpResponse";
     private static final String HTTP_STATUS = "io.micronaut.http.HttpStatus";
     private static final String SSE_EVENT = "io.micronaut.http.sse.Event";
+    // The annotations that decide the names of JSON, read by their names: this module depends on neither library
+    private static final String JSON_PROPERTY = "com.fasterxml.jackson.annotation.JsonProperty";
+    private static final String JSON_IGNORE = "com.fasterxml.jackson.annotation.JsonIgnore";
+    private static final String SERDE_CONFIG = "io.micronaut.serde.config.annotation.SerdeConfig";
+    private static final List<String> NAMING_ANNOTATIONS = List.of(SERDE_CONFIG,
+        "com.fasterxml.jackson.databind.annotation.JsonNaming", "tools.jackson.databind.annotation.JsonNaming");
+    private static final Pattern IDENTIFIER = Pattern.compile("[A-Za-z_$][A-Za-z0-9_$]*");
 
     // the interface written for each class of the server, by the name of the class
     private final Map<String, String> names = new LinkedHashMap<>();
@@ -165,18 +175,80 @@ final class ClientTypes {
         // named before its properties are read, so that a class that refers to itself ends
         names.put(type.getName(), name);
         StringBuilder declaration = new StringBuilder("export interface ").append(name).append(" {\n");
+        String naming = naming(type);
         for (PropertyElement property : type.getBeanProperties()) {
-            if (property.isWriteOnly()) {
+            if (property.isWriteOnly() || isIgnored(property)) {
                 continue;
             }
             ClassElement propertyType = property.getGenericType();
             String written = type(propertyType);
             boolean nullable = property.isNullable() && !written.endsWith(" | null");
-            declaration.append("    ").append(property.getName()).append(": ").append(written).append(nullable ? " | null" : "").append(";\n");
+            // a page reads JSON, so a property has the name JSON gives it, which need not be the name in the class
+            String jsonName = jsonName(property, naming);
+            declaration.append("    ").append(IDENTIFIER.matcher(jsonName).matches() ? jsonName : "\"" + jsonName.replace("\"", "\\\"") + "\"")
+                .append(": ").append(written).append(nullable ? " | null" : "").append(";\n");
         }
         declaration.append("}\n");
         declarations.put(type.getName(), declaration.toString());
         return name;
+    }
+
+    // The name a property has in JSON: the one an annotation gives it, or its own name as the naming of its class
+    // writes it
+    private static String jsonName(PropertyElement property, @Nullable String naming) {
+        for (String annotation : List.of(JSON_PROPERTY, SERDE_CONFIG)) {
+            Optional<String> named = annotation.equals(JSON_PROPERTY) ? property.stringValue(annotation) : property.stringValue(annotation, "property");
+            if (named.isPresent() && !named.get().isEmpty()) {
+                return named.get();
+            }
+        }
+        String name = property.getName();
+        if (naming == null) {
+            return name;
+        }
+        // the strategies of Jackson and of Micronaut Serialization have the same names for the same forms
+        return switch (naming.substring(Math.max(naming.lastIndexOf('.'), naming.lastIndexOf('$')) + 1)) {
+            case "SnakeCaseStrategy" -> separated(name, '_');
+            case "KebabCaseStrategy" -> separated(name, '-');
+            case "LowerDotCaseStrategy" -> separated(name, '.');
+            case "LowerCaseStrategy" -> name.toLowerCase(Locale.ROOT);
+            case "UpperCamelCaseStrategy" -> Character.toUpperCase(name.charAt(0)) + name.substring(1);
+            case "UpperSnakeCaseStrategy" -> separated(name, '_').toUpperCase(Locale.ROOT);
+            default -> name;
+        };
+    }
+
+    private static boolean isIgnored(PropertyElement property) {
+        return property.booleanValue(JSON_IGNORE).orElse(property.hasAnnotation(JSON_IGNORE))
+            || property.booleanValue(SERDE_CONFIG, "ignored").orElse(false);
+    }
+
+    // How the properties of a class are named in JSON, where the class says so
+    private static @Nullable String naming(ClassElement type) {
+        for (String annotation : NAMING_ANNOTATIONS) {
+            Optional<String> strategy = annotation.equals(SERDE_CONFIG) ? type.stringValue(annotation, "naming") : type.stringValue(annotation);
+            if (strategy.isPresent()) {
+                return strategy.get();
+            }
+        }
+        return null;
+    }
+
+    // pageCount as page_count, page-count or page.count
+    private static String separated(String name, char separator) {
+        StringBuilder separatedName = new StringBuilder();
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (Character.isUpperCase(c)) {
+                if (i > 0) {
+                    separatedName.append(separator);
+                }
+                separatedName.append(Character.toLowerCase(c));
+            } else {
+                separatedName.append(c);
+            }
+        }
+        return separatedName.toString();
     }
 
     private static String array(String item) {

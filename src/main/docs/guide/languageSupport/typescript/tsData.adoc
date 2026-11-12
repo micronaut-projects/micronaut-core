@@ -24,6 +24,8 @@ export class ShopConfiguration {
 }
 ----
 
+An annotation that names a property in JSON is put on the property, or on the constructor parameter that declares it: `constructor(@JsonProperty("display_name") readonly displayName: string)`.
+
 == What to know
 
 * A copy is a copy. A change that Java makes to the bean does not reach the JavaScript object it was read from.

@@ -17,6 +17,9 @@ dependencies {
     testImplementation(projects.micronautHttp)
     testImplementation(libs.managed.reactor)
     testImplementation(libs.managed.jakarta.annotation.api)
+    // the annotations that name a property in JSON, which the visitor reads by their names
+    testImplementation(libs.managed.jackson.annotations)
+    testImplementation(libs.managed.jackson.databind)
 }
 
 tasks.withType<Test>().configureEach {

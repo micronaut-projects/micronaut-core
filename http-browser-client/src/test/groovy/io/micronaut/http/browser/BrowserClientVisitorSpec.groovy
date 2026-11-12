@@ -258,6 +258,61 @@ export interface Book {
         client.contains("export class HttpError extends Error {")
     }
 
+    void "a property has the name it has in JSON"() {
+        when:
+        String client = client('''
+package books;
+
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonProperty;
+import io.micronaut.core.annotation.Introspected;
+import io.micronaut.http.annotation.*;
+import tools.jackson.databind.PropertyNamingStrategies;
+import tools.jackson.databind.annotation.JsonNaming;
+
+@Introspected
+record Book(String title,
+            @JsonProperty("page-count") int pageCount,
+            @JsonIgnore String shelfMark) {
+}
+
+@Introspected
+@JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
+record Loan(String bookTitle, String dueOn, @JsonProperty("by") String borrowerName) {
+}
+
+@Controller("/books")
+class BookController {
+    @Get("/{title}")
+    Book find(String title) {
+        return null;
+    }
+
+    @Get("/{title}/loan")
+    Loan loan(String title) {
+        return null;
+    }
+}
+''')
+
+        then: "a name an annotation gives, quoted where it is no identifier, and a property that JSON leaves out"
+        client.contains('''\
+export interface Book {
+    title: string;
+    "page-count": number;
+}
+''')
+
+        and: "the naming of a class, which a name given to one property goes before"
+        client.contains('''\
+export interface Loan {
+    book_title: string;
+    due_on: string;
+    by: string;
+}
+''')
+    }
+
     void "the client is also written to the directory an option names"() {
         when:
         client(CONTROLLER, ["-A" + BrowserClientVisitor.DIRECTORY_OPTION + "=" + directory.resolve("frontend/src")])
