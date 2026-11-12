@@ -256,6 +256,39 @@ export class ErrorController {
         context?.close()
     }
 
+    void "with a worker group of its own the server still serves TypeScript on the loops of its requests"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Controller, Get, Produces } from "java:io.micronaut.http.annotation";
+import type { Threads } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Controller("/workers")
+export class WorkerController {
+    constructor(private readonly threads: Threads) {
+    }
+
+    @Get("/thread")
+    @Produces("text/plain")
+    thread(): string {
+        return this.threads.current();
+    }
+}
+''', ["micronaut.server.port": -1,
+      "micronaut.netty.event-loops.requests.num-threads": 3,
+      "micronaut.server.netty.worker.event-loop-group": "requests"], true)
+        context.registerSingleton(Threads, new Threads())
+        EmbeddedServer server = context.getBean(EmbeddedServer).start()
+        BlockingHttpClient client = context.createBean(HttpClient, server.URL).toBlocking()
+
+        expect: "a JavaScript context for each loop of that group, and the route runs on one of them"
+        eventLoops(context).size() == 3
+        client.retrieve("/workers/thread").startsWith("requests-")
+
+        cleanup:
+        client?.close()
+        context?.close()
+    }
+
     void "a request is answered by the JavaScript of the event loop it arrived on"() {
         given:
         ApplicationContext context = buildContext('''\
