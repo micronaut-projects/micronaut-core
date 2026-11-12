@@ -39,7 +39,8 @@ dependencies {
     testImplementation(libs.managed.reactor)
     // the HTTP comparison serves the same route from Java and from TypeScript
     testImplementation(projects.micronautHttpServerNetty)
-    testImplementation(projects.micronautJacksonDatabind)
+    // JSON is Micronaut Serialization, which reads introspections and needs no reflection
+    testImplementation("io.micronaut.serde:micronaut-serde-jackson:${libs.versions.micronaut.serde.get()}")
     // the declarations of the Java API are checked against what GraalJS does with the same API
     testImplementation(projects.micronautInjectTypescript)
 }
