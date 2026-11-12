@@ -1,0 +1,294 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.typescript.tool;
+
+import io.micronaut.core.annotation.Experimental;
+import io.micronaut.typescript.compiler.TypeScriptCompilationException;
+import io.micronaut.typescript.compiler.TypeScriptCompiler;
+import io.micronaut.typescript.processing.TypeScriptBeanDefinitionProcessor;
+import io.micronaut.typescript.typings.JavaApiTypings;
+
+import javax.annotation.processing.Processor;
+import javax.tools.Diagnostic;
+import javax.tools.DiagnosticCollector;
+import javax.tools.JavaCompiler;
+import javax.tools.JavaFileObject;
+import javax.tools.SimpleJavaFileObject;
+import javax.tools.StandardJavaFileManager;
+import javax.tools.ToolProvider;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.PrintStream;
+import java.io.UncheckedIOException;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.ServiceLoader;
+import java.util.function.Predicate;
+import java.util.stream.Stream;
+
+/**
+ * Compiles the TypeScript sources of one or more directories into a directory of classes: the Java types that stand
+ * for the TypeScript ones, their bean definitions, and the JavaScript the run time loads. It is what a task of a
+ * build runs for a source set, after the Java classes of that source set are compiled.
+ *
+ * <p>A source is named by its path below the directory it is in, and that path is its Java package: the classes of
+ * {@code example/hello.ts} are in the package {@code example}.</p>
+ *
+ * <p>The work happens in three steps. Declarations of the Java API of the class path are written for the TypeScript
+ * compiler. The TypeScript compiler checks the sources and emits their JavaScript. The Java compiler then runs with
+ * the processors of the class path and the one that turns the model of the TypeScript sources into Java.</p>
+ */
+@Experimental
+public final class TypeScriptCompile {
+
+    /**
+     * The packages whose Java types are declared for TypeScript when none are named.
+     */
+    public static final List<String> DEFAULT_PACKAGES = List.of("io.micronaut.", "jakarta.", "java.");
+
+    // The classes of the JDK that are declared beside those of the class path, which cannot be listed for the JDK
+    private static final List<String> JDK_CLASSES = List.of("java.lang.Runnable", "java.util.function.Function",
+        "java.lang.Throwable", "java.lang.Exception", "java.lang.RuntimeException", "java.lang.IllegalStateException");
+
+    // The Java compiler needs a source to start on: the Java types of the TypeScript ones are written while it runs
+    private static final String TRIGGER_PACKAGE = "micronaut_typescript_build";
+    private static final String TRIGGER = "Sources";
+
+    private final Path tsc;
+    private final List<Path> sourceDirectories;
+    private final List<Path> classpath;
+    private final Path output;
+    private final Path work;
+    private final List<String> packages;
+    private final List<String> options;
+
+    /**
+     * @param tsc The executable of the TypeScript compiler
+     * @param sourceDirectories The directories of the sources
+     * @param classpath What the sources are compiled against: jars and directories of classes
+     * @param output The directory the classes and resources are written to
+     * @param work A directory the compilation keeps to itself, for the declarations and the emitted JavaScript
+     * @param packages The prefixes of the Java packages whose types TypeScript can import
+     * @param options The options of the processors, each as {@code -Aname=value}
+     */
+    public TypeScriptCompile(Path tsc, List<Path> sourceDirectories, List<Path> classpath, Path output, Path work,
+                             List<String> packages, List<String> options) {
+        this.tsc = tsc;
+        this.sourceDirectories = List.copyOf(sourceDirectories);
+        this.classpath = List.copyOf(classpath);
+        this.output = output;
+        this.work = work;
+        this.packages = List.copyOf(packages);
+        this.options = List.copyOf(options);
+    }
+
+    /**
+     * Runs a compilation from the command line. The arguments are {@code --tsc}, {@code --sources},
+     * {@code --classpath}, {@code --output} and {@code --work}, each followed by its value, lists in the form of a
+     * class path. {@code --packages} takes the prefixes of the Java packages to declare, separated by commas. An
+     * argument that starts with {@code -A} is an option of the processors.
+     *
+     * @param args The arguments
+     */
+    public static void main(String[] args) {
+        Map<String, String> named = new LinkedHashMap<>();
+        List<String> options = new ArrayList<>();
+        for (int i = 0; i < args.length; i++) {
+            if (args[i].startsWith("-A")) {
+                options.add(args[i]);
+            } else if (args[i].startsWith("--") && i + 1 < args.length) {
+                named.put(args[i].substring(2), args[++i]);
+            } else {
+                fail("Unexpected argument: " + args[i]);
+            }
+        }
+        String packages = named.get("packages");
+        TypeScriptCompile compile = new TypeScriptCompile(
+            Path.of(required(named, "tsc")),
+            paths(required(named, "sources")),
+            paths(required(named, "classpath")),
+            Path.of(required(named, "output")),
+            Path.of(required(named, "work")),
+            packages == null ? DEFAULT_PACKAGES : entries(packages, ","),
+            options
+        );
+        if (!compile.run(System.err)) {
+            System.exit(1);
+        }
+    }
+
+    /**
+     * Compiles the sources.
+     *
+     * @param messages Receives the errors and warnings
+     * @return Whether the sources compiled
+     */
+    public boolean run(PrintStream messages) {
+        try {
+            Map<String, String> sources = sources();
+            if (sources.isEmpty()) {
+                return true;
+            }
+            Path project = Files.createDirectories(work).toRealPath();
+            declareJavaApi(project);
+            TypeScriptCompiler.Result compiled;
+            try (TypeScriptCompiler compiler = TypeScriptCompiler.start(tsc, project)) {
+                compiled = compiler.compile(sources);
+            } catch (TypeScriptCompilationException e) {
+                e.getErrors().forEach(messages::println);
+                return false;
+            }
+            return process(compiled, messages);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    // The sources of every directory, by their path below it
+    private Map<String, String> sources() throws IOException {
+        Map<String, String> sources = new LinkedHashMap<>();
+        for (Path directory : sourceDirectories) {
+            if (!Files.isDirectory(directory)) {
+                continue;
+            }
+            try (Stream<Path> files = Files.walk(directory)) {
+                for (Path file : files.filter(candidate -> candidate.toString().endsWith(".ts")).sorted().toList()) {
+                    sources.put(directory.relativize(file).toString().replace(File.separatorChar, '/'), Files.readString(file));
+                }
+            }
+        }
+        return sources;
+    }
+
+    // Writes the declarations of the Java types TypeScript can import, where the configuration of the project
+    // includes them
+    private void declareJavaApi(Path project) throws IOException {
+        List<byte[]> jdk = new ArrayList<>();
+        for (String name : JDK_CLASSES) {
+            try (InputStream stream = ClassLoader.getSystemResourceAsStream(name.replace('.', '/') + ".class")) {
+                if (stream != null) {
+                    jdk.add(stream.readAllBytes());
+                }
+            }
+        }
+        // a prefix selects the package it names and the ones below it
+        Predicate<String> selected = name -> packages.stream().anyMatch(prefix -> (name + ".").startsWith(prefix.endsWith(".") ? prefix : prefix + "."));
+        List<Path> present = classpath.stream().filter(Files::exists).toList();
+        JavaApiTypings.generate(present, jdk, selected, Map.of()).writeTo(project.resolve(".micronaut/types"));
+    }
+
+    // Runs the Java compiler on nothing but a source to start on, with the processors of the class path and the one
+    // that writes the Java types of the TypeScript sources
+    private boolean process(TypeScriptCompiler.Result compiled, PrintStream messages) throws IOException {
+        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+        if (compiler == null) {
+            messages.println("The TypeScript sources are compiled with the Java compiler, which this Java runtime does not have");
+            return false;
+        }
+        Files.createDirectories(output);
+        // the Java sources of the generated types are kept beside the other work, out of what is packaged
+        Path generated = Files.createDirectories(work.resolve("java"));
+        List<Processor> processors = new ArrayList<>();
+        ServiceLoader.load(Processor.class, TypeScriptCompile.class.getClassLoader()).forEach(processors::add);
+        processors.add(new TypeScriptBeanDefinitionProcessor(compiled, null));
+        List<String> arguments = new ArrayList<>(List.of("-d", output.toString(), "-s", generated.toString(), "-parameters", "-nowarn"));
+        if (!classpath.isEmpty()) {
+            arguments.add("-classpath");
+            arguments.add(String.join(File.pathSeparator, classpath.stream().map(Path::toString).toList()));
+        }
+        arguments.addAll(options);
+        DiagnosticCollector<JavaFileObject> diagnostics = new DiagnosticCollector<>();
+        boolean compiledJava;
+        try (StandardJavaFileManager files = compiler.getStandardFileManager(diagnostics, Locale.ENGLISH, StandardCharsets.UTF_8)) {
+            JavaCompiler.CompilationTask task = compiler.getTask(null, files, diagnostics, arguments, null, List.of(new Trigger()));
+            task.setProcessors(processors);
+            compiledJava = task.call();
+        }
+        for (Diagnostic<? extends JavaFileObject> diagnostic : diagnostics.getDiagnostics()) {
+            if (diagnostic.getKind() == Diagnostic.Kind.ERROR || diagnostic.getKind() == Diagnostic.Kind.WARNING
+                || diagnostic.getKind() == Diagnostic.Kind.MANDATORY_WARNING) {
+                messages.println(diagnostic.getKind().name().toLowerCase(Locale.ENGLISH) + ": " + diagnostic.getMessage(Locale.ENGLISH));
+            }
+        }
+        // the class of the source the compiler started on is not part of what was compiled
+        Path trigger = output.resolve(TRIGGER_PACKAGE);
+        Files.deleteIfExists(trigger.resolve(TRIGGER + ".class"));
+        try (Stream<Path> left = Files.isDirectory(trigger) ? Files.list(trigger) : Stream.empty()) {
+            if (left.findAny().isEmpty()) {
+                Files.deleteIfExists(trigger);
+            }
+        }
+        return compiledJava;
+    }
+
+    private static List<Path> paths(String list) {
+        return entries(list, File.pathSeparator).stream().map(Path::of).toList();
+    }
+
+    // The entries of a list, without the empty ones
+    private static List<String> entries(String list, String separator) {
+        List<String> entries = new ArrayList<>();
+        int start = 0;
+        while (start <= list.length()) {
+            int end = list.indexOf(separator, start);
+            String entry = (end < 0 ? list.substring(start) : list.substring(start, end)).trim();
+            if (!entry.isEmpty()) {
+                entries.add(entry);
+            }
+            if (end < 0) {
+                break;
+            }
+            start = end + separator.length();
+        }
+        return entries;
+    }
+
+    private static String required(Map<String, String> named, String name) {
+        String value = named.get(name);
+        if (value == null) {
+            System.err.println("Missing argument: --" + name);
+            System.exit(2);
+            return "";
+        }
+        return value;
+    }
+
+    private static void fail(String message) {
+        System.err.println(message);
+        System.exit(2);
+    }
+
+    // The one Java source of a compilation
+    private static final class Trigger extends SimpleJavaFileObject {
+
+        Trigger() {
+            super(URI.create("string:///" + TRIGGER_PACKAGE + "/" + TRIGGER + ".java"), Kind.SOURCE);
+        }
+
+        @Override
+        public CharSequence getCharContent(boolean ignoreEncodingErrors) {
+            return "package " + TRIGGER_PACKAGE + "; final class " + TRIGGER + " { }";
+        }
+    }
+}
