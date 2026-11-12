@@ -22,6 +22,12 @@ dependencies {
     testImplementation(libs.micronaut.test.junit5) {
         exclude(group = "io.micronaut")
     }
+    // the test beans written in Java: what a page is given as props, and where a page is rendered
+    testAnnotationProcessor(projects.micronautInjectJava)
+    // server-side rendering of React, whose rendering contexts a test replaces with those of the event loops
+    testImplementation("io.micronaut.views:micronaut-views-react:6.3.1") {
+        exclude(group = "io.micronaut")
+    }
     testImplementation(libs.junit.jupiter.api)
     // runs a TypeScript test class whose tests fail, to see what JUnit is told
     testImplementation(libs.junit.platform.testkit)
@@ -50,6 +56,22 @@ val packageNpmModules = tasks.register<JavaExec>("packageNpmModules") {
 
 dependencies {
     testRuntimeOnly(files(npmModules).builtBy(packageNpmModules))
+}
+
+// The tests that render a React page need a bundle of React and its components for the server, as a bundler writes
+// it. -Pmicronaut.typescript.react-bundle names the file; without it those tests are skipped.
+val reactBundle = providers.gradleProperty("micronaut.typescript.react-bundle")
+val reactResources = layout.buildDirectory.dir("react-bundle")
+val copyReactBundle = tasks.register<Copy>("copyReactBundle") {
+    description = "Puts the React server bundle where the React module of Micronaut Views looks for it."
+    onlyIf { reactBundle.isPresent }
+    from(reactBundle.map { file(it) })
+    into(reactResources.map { it.dir("views") })
+    rename { "ssr-components.mjs" }
+}
+
+dependencies {
+    testRuntimeOnly(files(reactResources).builtBy(copyReactBundle))
 }
 
 // Every source set has TypeScript sources in src/<name>/typescript. They are compiled after the Java classes of the
@@ -84,7 +106,7 @@ sourceSets.all {
                 "--classpath", against.asPath,
                 "--output", classes.get().asFile.path,
                 "--work", work.get().asFile.path,
-                "--packages", "io.micronaut.,jakarta.,java.,org.junit.jupiter.api."
+                "--packages", "io.micronaut.,jakarta.,java.,org.junit.jupiter.api.,example.react."
             )
         })
         doFirst {
@@ -102,6 +124,10 @@ tasks.withType<Test>().configureEach {
         excludeTags("fails")
     }
     onlyIf { tsc.isPresent }
+    // -Pmicronaut.typescript.react-benchmark runs the comparison of where a React page is rendered
+    if (providers.gradleProperty("micronaut.typescript.react-benchmark").isPresent) {
+        systemProperty("micronaut.typescript.react-benchmark", "true")
+    }
     filter {
         // test files that fail on purpose are run by a test that checks how they fail
         excludeTestsMatching("example.failing.*")
