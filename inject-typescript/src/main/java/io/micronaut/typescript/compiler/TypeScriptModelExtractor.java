@@ -435,8 +435,10 @@ final class TypeScriptModelExtractor {
 
         /**
          * Merges an interface into the class of the same name, as the compiler does. It is how a class says that it
-         * has the members of an interface without writing them: what the interface extends, the class implements,
-         * and a method the interface declares that the class does not write is one the class leaves abstract.
+         * has the members of an interface without writing them: what the interface extends, the class implements.
+         * A method the interface declares itself, and the class does not write, is one an abstract class leaves to
+         * the framework. A class that is not abstract stays as it is: the method is declared and nothing more, as it
+         * is to the compiler.
          */
         private static List<Type> merged(List<Type> types) {
             Map<String, Type> classes = new LinkedHashMap<>();
@@ -463,9 +465,8 @@ final class TypeScriptModelExtractor {
                 List<Method> methods = new ArrayList<>(merges.methods());
                 boolean isAbstract = merges.kind() == TypeKind.ABSTRACT_CLASS;
                 for (Method declared : type.methods()) {
-                    if (methods.stream().noneMatch(method -> method.name().equals(declared.name()))) {
+                    if (isAbstract && methods.stream().noneMatch(method -> method.name().equals(declared.name()))) {
                         methods.add(declared);
-                        isAbstract = true;
                     }
                 }
                 classes.put(type.name(), new Type(merges.packageName(), merges.name(), isAbstract ? TypeKind.ABSTRACT_CLASS : TypeKind.CLASS, merges.typeParameters(),

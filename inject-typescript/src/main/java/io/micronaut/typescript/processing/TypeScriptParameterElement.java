@@ -21,6 +21,7 @@ import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.typescript.compiler.TypeScriptModel.Parameter;
+import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.element.Element;
 
@@ -33,12 +34,15 @@ final class TypeScriptParameterElement extends AbstractTypeScriptElement impleme
     private final TypeScriptMethodElement method;
     private final Parameter parameter;
     private final int index;
+    // the type of the parameter of the Java method the method implements, which is what Java takes for an override
+    private final @Nullable ClassElement javaType;
 
-    TypeScriptParameterElement(TypeScriptProcessingEnvironment environment, TypeScriptMethodElement method, Parameter parameter, int index) {
+    TypeScriptParameterElement(TypeScriptProcessingEnvironment environment, TypeScriptMethodElement method, Parameter parameter, int index, @Nullable ClassElement javaType) {
         super(environment);
         this.method = method;
         this.parameter = parameter;
         this.index = index;
+        this.javaType = javaType;
     }
 
     @Override
@@ -48,7 +52,7 @@ final class TypeScriptParameterElement extends AbstractTypeScriptElement impleme
 
     @Override
     public ClassElement getType() {
-        return environment.resolve(parameter.type(), method.variables(), false);
+        return javaType != null ? javaType : environment.resolve(parameter.type(), method.variables(), false);
     }
 
     @Override
@@ -73,7 +77,7 @@ final class TypeScriptParameterElement extends AbstractTypeScriptElement impleme
 
     @Override
     protected TypeScriptParameterElement copyThis() {
-        return new TypeScriptParameterElement(environment, method, parameter, index);
+        return new TypeScriptParameterElement(environment, method, parameter, index, javaType);
     }
 
     @Override

@@ -45,6 +45,71 @@ export class GreetingController implements GreetingApi.Required {
         context?.close()
     }
 
+    void "a method that implements a Java method has the signature of the Java method"() {
+        given:
+        String source = '''\
+import { Singleton } from "java:jakarta.inject";
+import { Measured } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+export class Shelf implements Measured.Required<string> {
+    private readonly keys: string[] = [];
+
+    size(): number {
+        return 3;
+    }
+
+    total(start: number): number {
+        return start + this.keys.length;
+    }
+
+    boxed(value: number): number {
+        return value + 1;
+    }
+
+    ratio(part: number, whole: number): number {
+        return part / whole;
+    }
+
+    first(): string {
+        return "books";
+    }
+
+    keep<S extends string>(item: S): S {
+        return item;
+    }
+
+    put(key: string, count?: number): void {
+        this.keys.push(count === undefined ? key : `${key} x${count}`);
+    }
+
+    kept(): string {
+        return this.keys.join(", ");
+    }
+}
+'''
+        ApplicationContext context = buildContext(source)
+        def shelf = getBean(context, "app.Shelf")
+        def loop = eventLoops(context).loops().get(0)
+        String stub = buildStubSources("app", source)["app.Shelf"]
+
+        expect: "Java calls every method of the interface, also the two of one name"
+        loop.submit { [shelf.describe(), shelf.kept()] }.get(5, java.util.concurrent.TimeUnit.SECONDS) ==
+            ["3 of books, total 12, boxed 5, ratio 0.25, kept books", "described, counted x2"]
+
+        and: "the Java type declares what the interface declares"
+        stub.contains("public int size()")
+        stub.contains("public long total(long start)")
+        stub.contains("public Integer boxed(Integer value)")
+        stub.contains("public float ratio(short part, byte whole)")
+        stub.contains("public String first()")
+        stub.contains("public void put(String key)")
+        stub.contains("public void put(String key, int count)")
+
+        cleanup:
+        context?.close()
+    }
+
     void "a Java interface reaches a class through a TypeScript interface and a TypeScript superclass"() {
         given:
         String source = '''\

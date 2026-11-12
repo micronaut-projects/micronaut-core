@@ -44,6 +44,7 @@ import io.micronaut.typescript.compiler.TypeScriptModel.Field;
 import io.micronaut.typescript.compiler.TypeScriptModel.Method;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
 import io.micronaut.typescript.compiler.TypeScriptModel.TypeReference;
+import io.micronaut.typescript.processing.TypeScriptClassElement.JavaMethod;
 import io.micronaut.typescript.processing.TypeScriptFieldElement.FieldMember;
 import org.jspecify.annotations.Nullable;
 
@@ -235,7 +236,7 @@ final class TypeScriptStubGenerator {
                 }
                 javaMethods.add(method.getName());
                 if (element.directJavaBase() != null && bridged.add(erasedSignature(method))) {
-                    builder.addMethod(superBridge(method));
+                    builder.addMethod(superBridge(new JavaMethod(method, TypeScriptClassElement.typeArguments(javaBase, method))));
                 }
             }
         }
@@ -420,6 +421,34 @@ final class TypeScriptStubGenerator {
                         JS_RUNTIME.invokeStatic("statics", JS_BEAN, ExpressionDef.constant(modulePath), ExpressionDef.constant(exportName)), parameters)));
                 } else {
                     builder.addMethod(definition.build((aThis, parameters) -> body.apply(aThis.field(BEAN, JS_BEAN), parameters)));
+                }
+                if (!isStatic && method instanceof TypeScriptMethodElement written) {
+                    // A TypeScript class has one implementation of a name, where Java may have several methods of
+                    // it. The one stands for each of them that the class has to implement: the Java type implements
+                    // every one, and each calls the method of the class with the arguments it was given.
+                    MethodElement implemented = written.javaMethod();
+                    for (JavaMethod overload : element.javaMethods(method.getName())) {
+                        MethodElement javaMethod = overload.method();
+                        if (!javaMethod.isAbstract() || implemented != null && erasedSignature(javaMethod).equals(erasedSignature(implemented))) {
+                            continue;
+                        }
+                        ClassElement returnType = overload.bound(javaMethod.getGenericReturnType());
+                        List<ClassElement> parameterTypes = new ArrayList<>();
+                        for (ParameterElement parameter : javaMethod.getParameters()) {
+                            parameterTypes.add(overload.bound(parameter.getGenericType()));
+                        }
+                        ExpressionDef converts;
+                        if (isCopied(resultType(returnType))) {
+                            String field = CONVERTER_FIELD + converterFields++;
+                            builder.addField(FieldDef.builder(field, CONVERTER).addModifiers(Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL)
+                                .initializer(converter(resultType(returnType), 0)).build());
+                            converts = ClassTypeDef.of(element.getName()).getStaticField(field, CONVERTER);
+                        } else {
+                            converts = null;
+                        }
+                        builder.addMethod(javaSignature(overload).build((aThis, parameters) -> call(javaMethod.getName(), returnType,
+                            !javaMethod.getDeclaredTypeVariables().isEmpty(), given(parameterTypes, parameters), aThis.field(BEAN, JS_BEAN), converts)));
+                    }
                 }
             }
         }
@@ -695,13 +724,14 @@ final class TypeScriptStubGenerator {
     }
 
     // Calls a method of the Java class the generated type extends, as the Java class implements it
-    private static MethodDef superBridge(MethodElement method) {
-        TypeDef returns = JavaSignatures.sourceSignatureType(method.getGenericReturnType());
+    private static MethodDef superBridge(JavaMethod inherited) {
+        MethodElement method = inherited.method();
+        TypeDef returns = JavaSignatures.sourceSignatureType(inherited.bound(method.getGenericReturnType()));
         MethodDef.MethodDefBuilder definition = MethodDef.builder(SUPER_PREFIX + method.getName()).addModifiers(Modifier.PUBLIC).returns(returns);
-        JavaSignatures.addMethodTypeVariables(method, definition);
+        typeVariables(inherited).forEach(definition::addTypeVariable);
         ParameterElement[] declared = method.getParameters();
         for (int i = 0; i < declared.length; i++) {
-            definition.addParameter("argument" + i, JavaSignatures.sourceSignatureType(declared[i].getGenericType()));
+            definition.addParameter("argument" + i, JavaSignatures.sourceSignatureType(inherited.bound(declared[i].getGenericType())));
         }
         for (ClassElement thrown : method.getThrownTypes()) {
             definition.addThrows(ClassTypeDef.of(thrown.getName()));
@@ -903,15 +933,20 @@ final class TypeScriptStubGenerator {
 
     /** The body of a method: the call of the method of the same name on the JavaScript object of the loop. */
     private static StatementDef call(MethodElement method, ExpressionDef bean, List<? extends ExpressionDef> parameters, @Nullable ExpressionDef described) {
-        ExpressionDef name = ExpressionDef.constant(method.getName());
-        ExpressionDef arguments = OBJECT_ARRAY.instantiate(given(method, parameters));
-        ClassElement returnType = method.getReturnType();
+        MethodElement implemented = method instanceof TypeScriptMethodElement written ? written.javaMethod() : null;
+        boolean typeVariables = !method.getDeclaredTypeVariables().isEmpty() || implemented != null && !implemented.getDeclaredTypeVariables().isEmpty();
+        return call(method.getName(), method.getGenericReturnType(), typeVariables, given(method, parameters), bean, described);
+    }
+
+    private static StatementDef call(String method, ClassElement returnType, boolean typeVariables, List<ExpressionDef> given, ExpressionDef bean, @Nullable ExpressionDef described) {
+        ExpressionDef name = ExpressionDef.constant(method);
+        ExpressionDef arguments = OBJECT_ARRAY.instantiate(given);
         TypeDef declared = JavaSignatures.sourceSignatureType(returnType);
         if (returnType.isVoid()) {
             return bean.invoke("callVoid", TypeDef.VOID, name, arguments);
         }
         // a type variable of the method is written by its name: a cast is rendered without the method in scope
-        TypeDef cast = method.getDeclaredTypeVariables().isEmpty() ? declared : JavaSignatures.typeVariableReferencesAsClassNames(declared);
+        TypeDef cast = typeVariables ? JavaSignatures.typeVariableReferencesAsClassNames(declared) : declared;
         String returnName = returnType.getName();
         if (returnName.equals(COMPLETION_STAGE) || returnName.equals(COMPLETABLE_FUTURE)) {
             // a promise: the caller is handed a stage and never waits
@@ -980,9 +1015,17 @@ final class TypeScriptStubGenerator {
     // argument itself; a list, a map or an optional that holds data is marked, so that it is copied with what it holds
     private static List<ExpressionDef> given(MethodElement method, List<? extends ExpressionDef> parameters) {
         ParameterElement[] declared = method.getParameters();
+        List<ClassElement> types = new ArrayList<>(parameters.size());
+        for (int i = 0; i < parameters.size(); i++) {
+            types.add(declared[i].getGenericType());
+        }
+        return given(types, parameters);
+    }
+
+    private static List<ExpressionDef> given(List<ClassElement> types, List<? extends ExpressionDef> parameters) {
         List<ExpressionDef> given = new ArrayList<>(parameters.size());
         for (int i = 0; i < parameters.size(); i++) {
-            ClassElement type = declared[i].getType();
+            ClassElement type = types.get(i);
             boolean holdsData = !(type instanceof TypeScriptClassElement) && mentionsData(type, 0);
             given.add(holdsData ? JS_BEAN.invokeStatic("copied", TypeDef.OBJECT, parameters.get(i)) : parameters.get(i));
         }
@@ -1099,16 +1142,51 @@ final class TypeScriptStubGenerator {
 
     private MethodDef.MethodDefBuilder signature(MethodElement method, Modifier... modifiers) {
         MethodDef.MethodDefBuilder definition = MethodDef.builder(method.getName()).addModifiers(modifiers)
-            .returns(JavaSignatures.sourceSignatureType(method.getReturnType()));
-        JavaSignatures.addMethodTypeVariables(method, definition);
+            .returns(JavaSignatures.sourceSignatureType(method.getGenericReturnType()));
+        // a method that implements a Java method has the types of that one, and so its type variables
+        JavaMethod implemented = method instanceof TypeScriptMethodElement written ? written.javaBinding() : null;
+        if (implemented != null) {
+            typeVariables(implemented).forEach(definition::addTypeVariable);
+        } else {
+            JavaSignatures.addMethodTypeVariables(method, definition);
+        }
         addParameters(definition, method);
+        return definition;
+    }
+
+    // The type variables of a Java method as the class has it: a variable bounded by a type variable of the declaring
+    // type, as in <S extends E>, is bounded by what the class says that one stands for
+    private static List<TypeDef.TypeVariable> typeVariables(JavaMethod implemented) {
+        Map<String, ClassElement> bounds = new LinkedHashMap<>();
+        for (GenericPlaceholderElement variable : implemented.method().getDeclaredTypeVariables()) {
+            for (ClassElement bound : variable.getBounds()) {
+                ClassElement replaced = implemented.bound(bound);
+                if (replaced != bound) {
+                    bounds.put(variable.getVariableName(), replaced);
+                    break;
+                }
+            }
+        }
+        return JavaSignatures.methodTypeVariables(implemented.method(), implemented.typeArguments(), bounds);
+    }
+
+    // The signature of a Java method as the class has it, for the method of the generated type that implements it
+    private static MethodDef.MethodDefBuilder javaSignature(JavaMethod implemented) {
+        MethodElement method = implemented.method();
+        MethodDef.MethodDefBuilder definition = MethodDef.builder(method.getName()).addModifiers(Modifier.PUBLIC)
+            .returns(JavaSignatures.sourceSignatureType(implemented.bound(method.getGenericReturnType())));
+        typeVariables(implemented).forEach(definition::addTypeVariable);
+        for (ParameterElement parameter : method.getParameters()) {
+            String name = parameter.getName();
+            definition.addParameter(SourceVersion.isKeyword(name) ? name + "_" : name, JavaSignatures.sourceSignatureType(implemented.bound(parameter.getGenericType())));
+        }
         return definition;
     }
 
     private void addParameters(MethodDef.MethodDefBuilder definition, MethodElement method) {
         for (ParameterElement parameter : method.getParameters()) {
             String name = parameter.getName();
-            definition.addParameter(SourceVersion.isKeyword(name) ? name + "_" : name, JavaSignatures.sourceSignatureType(parameter.getType()));
+            definition.addParameter(SourceVersion.isKeyword(name) ? name + "_" : name, JavaSignatures.sourceSignatureType(parameter.getGenericType()));
         }
     }
 

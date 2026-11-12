@@ -22,6 +22,15 @@ The same form is used for the interfaces of the framework, for example `MethodIn
 
 A method the class writes has the annotations of the Java method it implements. A controller can therefore take its routes from a Java interface that a declarative client shares, and write no `@Get` of its own.
 
+To Java the method has the signature of the Java method, whatever TypeScript calls the types: a parameter written as `number` is an `int` where the interface says `int`, and a result is converted to the type the interface returns. A class writes one method of a name. Where the interface has several methods of that name, Java reaches the one method through each of them, with the arguments it was given:
+
+[source,typescript]
+----
+put(key: string, count?: number): void { // implements put(String) and put(String, int)
+    this.keys.push(count === undefined ? key : `${key} x${count}`);
+}
+----
+
 A default method belongs to the bean as it does in Java: it is a route where it carries `@Get`, it is intercepted where the class is, and Java calls it on the bean. It runs in Java and calls the TypeScript methods it needs.
 
 TypeScript does not know that the class has the default methods, since `Required` leaves them out. A class that calls one on itself says so with an interface of its own name, which the compiler merges into the class:

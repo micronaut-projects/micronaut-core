@@ -25,6 +25,7 @@ import io.micronaut.inject.ast.annotation.MethodElementAnnotationsHelper;
 import io.micronaut.inject.ast.annotation.MutableAnnotationMetadataDelegate;
 import io.micronaut.typescript.compiler.TypeScriptModel.Method;
 import io.micronaut.typescript.compiler.TypeScriptModel.Parameter;
+import io.micronaut.typescript.processing.TypeScriptClassElement.JavaMethod;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
 import io.micronaut.typescript.compiler.TypeScriptModel.TypeParameter;
 import org.jspecify.annotations.Nullable;
@@ -34,6 +35,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * A method of a TypeScript class or interface.
@@ -48,6 +50,7 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
     private ParameterElement @Nullable [] parameters;
     private @Nullable Map<String, ClassElement> variables;
     private @Nullable List<TypeScriptGenericPlaceholderElement> typeVariables;
+    private @Nullable Optional<JavaMethod> javaMethod;
 
     TypeScriptMethodElement(TypeScriptProcessingEnvironment environment, Member member, TypeScriptClassElement declaringType, ClassElement owningType) {
         super(environment);
@@ -130,7 +133,51 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
         if (isAwaited()) {
             return PrimitiveElement.VOID;
         }
-        return environment.resolve(member.method().returnType(), variables(), false);
+        ClassElement written = environment.resolve(member.method().returnType(), variables(), false);
+        JavaMethod implemented = javaBinding();
+        if (implemented == null) {
+            return written;
+        }
+        // The Java type of the class has to declare what Java takes for an override: the return type of the Java
+        // method, or a class that is narrower. TypeScript has one type for the numbers Java tells apart, and the
+        // compiler has already checked the method against the declarations of the Java type.
+        ClassElement declared = implemented.bound(implemented.method().getGenericReturnType());
+        boolean narrower = !written.isPrimitive() && !declared.isPrimitive() && written.getArrayDimensions() == declared.getArrayDimensions()
+            && !written.getName().equals(declared.getName()) && written.isAssignable(declared.getName());
+        return narrower ? written : declared;
+    }
+
+    /**
+     * @return The method of a Java type that this method implements or overrides, or null if there is none: the
+     *     method of its name with as many parameters, of a Java class or interface the declaring type extends or
+     *     implements. This method then has the types of that one, with its own names and annotations.
+     */
+    final @Nullable MethodElement javaMethod() {
+        JavaMethod implemented = javaBinding();
+        return implemented == null ? null : implemented.method();
+    }
+
+    /**
+     * @return The method {@link #javaMethod()} gives, with what the class says its type variables stand for
+     */
+    final @Nullable JavaMethod javaBinding() {
+        Optional<JavaMethod> found = javaMethod;
+        if (found == null) {
+            JavaMethod implemented = null;
+            if (!member.constructor() && !isStatic()) {
+                int parameters = member.method().parameters().size();
+                for (JavaMethod candidate : declaringType.javaMethods(getName())) {
+                    // an abstract method is the one the class has to implement
+                    if (candidate.method().getParameters().length == parameters
+                        && (implemented == null || candidate.method().isAbstract() && !implemented.method().isAbstract())) {
+                        implemented = candidate;
+                    }
+                }
+            }
+            found = Optional.ofNullable(implemented);
+            javaMethod = found;
+        }
+        return found.orElse(null);
     }
 
     /**
@@ -161,9 +208,12 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
                 declared = new ArrayList<>(declared);
                 declared.add(TypeScriptProcessingEnvironment.TEST_RUNTIME);
             }
+            JavaMethod implemented = javaBinding();
+            ParameterElement[] javaParameters = implemented == null ? null : implemented.method().getParameters();
             resolved = new ParameterElement[declared.size()];
             for (int i = 0; i < resolved.length; i++) {
-                resolved[i] = new TypeScriptParameterElement(environment, this, declared.get(i), i);
+                resolved[i] = new TypeScriptParameterElement(environment, this, declared.get(i), i,
+                    implemented == null || javaParameters == null ? null : implemented.bound(javaParameters[i].getGenericType()));
             }
             parameters = resolved;
         }

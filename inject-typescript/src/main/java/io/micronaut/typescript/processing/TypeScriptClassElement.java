@@ -373,6 +373,34 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
         return all;
     }
 
+    /**
+     * @param name The name of a method
+     * @return The methods of that name the Java types declare that this type extends and implements, each signature
+     *     once. A TypeScript method of the name implements or overrides them.
+     */
+    List<JavaMethod> javaMethods(String name) {
+        List<JavaMethod> named = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (ClassElement javaType : javaSupertypes()) {
+            for (MethodElement method : javaType.getEnclosedElements(ElementQuery.ALL_METHODS.named(name))) {
+                if (!method.isStatic() && !method.isPrivate() && seen.add(signature(method))) {
+                    named.add(new JavaMethod(method, typeArguments(javaType, method)));
+                }
+            }
+        }
+        return named;
+    }
+
+    /**
+     * @param javaType A Java type with the type arguments a class gives it
+     * @param method A method the type declares or inherits
+     * @return What the type variables of the type that declares the method stand for, by their names
+     */
+    static Map<String, ClassElement> typeArguments(ClassElement javaType, MethodElement method) {
+        String declaring = method.getDeclaringType().getName();
+        return declaring.equals(javaType.getName()) ? javaType.getTypeArguments() : javaType.getTypeArguments(declaring);
+    }
+
     // The Java types the class extends and implements, itself or through the TypeScript types it extends, each once
     private List<ClassElement> javaSupertypes() {
         List<ClassElement> found = javaSupertypes;
@@ -447,6 +475,51 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
     @Override
     public int hashCode() {
         return getName().hashCode();
+    }
+
+    /**
+     * A method of a Java type as a class has it: the element says {@code E} where the class has said what
+     * {@code E} is.
+     *
+     * @param method The method
+     * @param typeArguments What the type variables of the type that declares the method stand for, by their names
+     */
+    record JavaMethod(MethodElement method, Map<String, ClassElement> typeArguments) {
+
+        /**
+         * @param type A type of the signature of the method
+         * @return The type with the type variables of the declaring type replaced by what they stand for. A type
+         *     variable of the method itself stays one.
+         */
+        ClassElement bound(ClassElement type) {
+            return bound(type, 0);
+        }
+
+        private ClassElement bound(ClassElement type, int depth) {
+            if (type instanceof GenericPlaceholderElement placeholder) {
+                ClassElement argument = typeArguments.get(placeholder.getVariableName());
+                if (argument == null || method.getDeclaredTypeVariables().stream().anyMatch(own -> own.getVariableName().equals(placeholder.getVariableName()))) {
+                    return type;
+                }
+                ClassElement replaced = argument;
+                for (int i = 0; i < type.getArrayDimensions(); i++) {
+                    replaced = replaced.toArray();
+                }
+                return replaced;
+            }
+            Map<String, ClassElement> own = type.getTypeArguments();
+            if (own.isEmpty() || depth > 8) {
+                return type;
+            }
+            Map<String, ClassElement> replaced = new LinkedHashMap<>();
+            boolean changed = false;
+            for (Map.Entry<String, ClassElement> argument : own.entrySet()) {
+                ClassElement value = bound(argument.getValue(), depth + 1);
+                changed |= value != argument.getValue();
+                replaced.put(argument.getKey(), value);
+            }
+            return changed ? type.withTypeArguments(replaced) : type;
+        }
     }
 
     /**
