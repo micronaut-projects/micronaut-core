@@ -31,6 +31,14 @@ dependencies {
     testImplementation(projects.micronautHttpValidation)
     // advice of the framework around a method written in TypeScript
     testImplementation(projects.micronautRetry)
+    // constraints on a data class and on the parameters of a method, and the visitors that read them
+    testImplementation(platform(libs.test.boms.micronaut.validation))
+    testImplementation(libs.micronaut.validation) {
+        exclude(group = "io.micronaut")
+    }
+    testImplementation(libs.micronaut.validation.processor) {
+        exclude(group = "io.micronaut")
+    }
     // a data class is written and read as JSON by Micronaut Serialization
     testImplementation("io.micronaut.serde:micronaut-serde-jackson:${libs.versions.micronaut.serde.get()}")
     testImplementation("io.micronaut.serde:micronaut-serde-support:${libs.versions.micronaut.serde.get()}")

@@ -24,6 +24,7 @@ import io.micronaut.typescript.compiler.TypeScriptModel.TypeParameter;
 import io.micronaut.typescript.compiler.TypeScriptModel.TypeReference;
 import org.jspecify.annotations.Nullable;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -41,15 +42,23 @@ final class TypeScriptGenericPlaceholderElement implements GenericPlaceholderEle
     private final @Nullable Element declaringElement;
     private final Supplier<Map<String, ClassElement>> variables;
     private final int arrayDimensions;
+    // whether this stands for the variable inside its own bound, where it is followed no further
+    private final boolean insideOwnBound;
     private @Nullable ClassElement bound;
 
     TypeScriptGenericPlaceholderElement(TypeScriptProcessingEnvironment environment, TypeParameter parameter, @Nullable Element declaringElement,
                                         Supplier<Map<String, ClassElement>> variables, int arrayDimensions) {
+        this(environment, parameter, declaringElement, variables, arrayDimensions, false);
+    }
+
+    private TypeScriptGenericPlaceholderElement(TypeScriptProcessingEnvironment environment, TypeParameter parameter, @Nullable Element declaringElement,
+                                                Supplier<Map<String, ClassElement>> variables, int arrayDimensions, boolean insideOwnBound) {
         this.environment = environment;
         this.parameter = parameter;
         this.declaringElement = declaringElement;
         this.variables = variables;
         this.arrayDimensions = arrayDimensions;
+        this.insideOwnBound = insideOwnBound;
     }
 
     private ClassElement bound() {
@@ -97,9 +106,18 @@ final class TypeScriptGenericPlaceholderElement implements GenericPlaceholderEle
         return bound().isAssignable(type);
     }
 
+    // The type arguments of the bound. A variable may be bounded by a type that names the variable again, as in
+    // T extends Comparable<T>: there it has no type arguments of its own, or a visitor that follows type arguments
+    // would never come to an end.
     @Override
     public Map<String, ClassElement> getTypeArguments() {
-        return bound().getTypeArguments();
+        TypeReference declared = parameter.bound();
+        if (insideOwnBound || declared == null) {
+            return Map.of();
+        }
+        Map<String, ClassElement> scope = new LinkedHashMap<>(variables.get());
+        scope.put(parameter.name(), new TypeScriptGenericPlaceholderElement(environment, parameter, declaringElement, variables, 0, true));
+        return environment.resolve(declared, scope, true).getTypeArguments();
     }
 
     @Override

@@ -20,15 +20,11 @@ import io.micronaut.context.RuntimeBeanDefinition
 import io.micronaut.context.typescript.JsDataObject
 import io.micronaut.context.typescript.JsEventLoop
 import io.micronaut.core.beans.BeanIntrospection
-import io.micronaut.core.beans.BeanIntrospector
 import io.micronaut.core.type.Argument
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.client.BlockingHttpClient
 import io.micronaut.http.client.HttpClient
 import io.micronaut.runtime.server.EmbeddedServer
-import io.micronaut.serde.SerdeIntrospections
-import io.micronaut.serde.config.SerdeConfiguration
-import io.micronaut.serde.support.DefaultSerdeIntrospections
 import io.micronaut.typescript.annotation.processing.test.fixture.Store
 
 import java.util.concurrent.TimeUnit
@@ -454,14 +450,7 @@ export class BookController {
     }
 }
 ''', ["micronaut.server.port": -1, "micronaut.netty.event-loops.default.num-threads": 1], true)
-        // Micronaut Serialization finds its introspections by the class path too
-        BeanIntrospector introspector = new CompiledIntrospector(context.classLoader)
-        context.registerSingleton(SerdeIntrospections, new DefaultSerdeIntrospections(context.getBean(SerdeConfiguration)) {
-            @Override
-            BeanIntrospector getBeanIntrospector() {
-                return introspector
-            }
-        })
+        CompiledIntrospections.register(context)
         EmbeddedServer server = context.getBean(EmbeddedServer).start()
         BlockingHttpClient client = context.createBean(HttpClient, server.URL).toBlocking()
 
