@@ -45,6 +45,7 @@ final class TypeScriptProcessingEnvironment {
 
     private final JavaVisitorContext java;
     private final Map<String, Type> types = new LinkedHashMap<>();
+    private final Map<String, String> modulePaths = new HashMap<>();
     private final Map<String, TypeScriptClassElement> classes = new HashMap<>();
     private final TypeScriptStubs stubs;
     private final TypeScriptAnnotationMetadataBuilder metadataBuilder;
@@ -54,8 +55,12 @@ final class TypeScriptProcessingEnvironment {
     TypeScriptProcessingEnvironment(JavaVisitorContext java, List<Module> modules) {
         this.java = java;
         for (Module module : modules) {
+            String file = module.fileName().substring(module.fileName().lastIndexOf('/') + 1);
+            String path = "/" + (module.packageName().isEmpty() ? "" : module.packageName().replace('.', '/') + "/")
+                + (file.contains(".") ? file.substring(0, file.lastIndexOf('.')) : file) + ".js";
             for (Type type : module.types()) {
                 types.put(type.qualifiedName(), type);
+                modulePaths.put(type.qualifiedName(), path);
             }
         }
         this.stubs = new TypeScriptStubs(java.getElements(), types);
@@ -70,6 +75,18 @@ final class TypeScriptProcessingEnvironment {
 
     Map<String, Type> types() {
         return types;
+    }
+
+    /**
+     * @param qualifiedName The name of a type of the sources
+     * @return The absolute path the JavaScript module that declares it is imported by at run time
+     */
+    String modulePath(String qualifiedName) {
+        String path = modulePaths.get(qualifiedName);
+        if (path == null) {
+            throw new IllegalArgumentException("Not a type of the sources: " + qualifiedName);
+        }
+        return path;
     }
 
     TypeScriptStubs stubs() {
@@ -146,7 +163,11 @@ final class TypeScriptProcessingEnvironment {
         }
         TypeScriptClassElement declared = findClassElement(name);
         ClassElement element = declared != null ? declared : javaType(name);
-        return arguments.isEmpty() ? element : element.withTypeArguments(arguments);
+        if (arguments.isEmpty()) {
+            // a generic type named without type arguments is a raw type, as it is in Java
+            return element.getDeclaredGenericPlaceholders().isEmpty() ? element : element.withTypeArguments(Map.of());
+        }
+        return element.withTypeArguments(arguments);
     }
 
     private ClassElement javaType(String name) {

@@ -680,7 +680,9 @@ class BookService<T extends Titled<string>> implements Titled<string> {
         service.contains("public String title()")
         service.contains("public List<T> list(String filter, double limit)")
         service.contains("public static <S extends Titled<String>> BookService<S> create(S first)")
-        service.contains("UnsupportedOperationException(\"The TypeScript runtime is not part of this build\")")
+        service.contains("JsRuntime.bean(\"/app/source.js\", \"BookService\", new Object[]{name})")
+        service.contains("this.micronautJsBean.call(\"title\", java.lang.String.class, new Object[]{})")
+        service.contains("UnsupportedOperationException(\"A static method of a TypeScript class cannot be called from Java yet\")")
     }
 
     @Unroll

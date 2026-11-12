@@ -12,6 +12,8 @@ dependencies {
     api(projects.micronautInjectTypescript)
     api(projects.micronautInjectJavaTest)
     api(projects.micronautContext)
+    // a context built from TypeScript sources runs them
+    api(projects.micronautContextTypescript)
     api(libs.managed.groovy)
     api(libs.spock) {
         exclude(module = "groovy-all")
@@ -20,6 +22,8 @@ dependencies {
     // the Java API the specifications import from TypeScript
     testImplementation(projects.micronautHttp)
     testImplementation(libs.managed.jakarta.annotation.api)
+    // subscribes to what an async generator publishes
+    testImplementation(libs.managed.reactor)
 }
 
 tasks {

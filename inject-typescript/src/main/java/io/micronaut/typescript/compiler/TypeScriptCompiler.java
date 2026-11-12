@@ -47,6 +47,8 @@ public final class TypeScriptCompiler implements AutoCloseable {
      */
     public static final String SOURCE_DIRECTORY = "src";
 
+    private static final String OUTPUT_DIRECTORY = "dist";
+
     private static final String TSCONFIG = """
         {
           "compilerOptions": {
@@ -139,7 +141,31 @@ public final class TypeScriptCompiler implements AutoCloseable {
         }
         String sourceRoot = project.resolve(SOURCE_DIRECTORY).toString();
         List<TypeScriptModel.Module> modules = new TypeScriptModelExtractor(client, snapshotId, projectId, sourceRoot).extract(parsed);
-        return new Result(modules);
+        return new Result(modules, emit(session, sources));
+    }
+
+    // Asks the compiler for the JavaScript of the sources. It writes the modules below the output directory of the
+    // project, also for sources that are not files.
+    private Map<String, String> emit(Map<String, Object> session, Map<String, String> sources) {
+        JsonNode emitted = client.request("emit", session);
+        JsonNode skipped = TscResponse.optional(emitted, "emitSkipped");
+        if (skipped != null && skipped.getBooleanValue()) {
+            throw new TypeScriptCompilationException(List.of("The compiler emitted no JavaScript for " + project));
+        }
+        Map<String, String> javaScript = new LinkedHashMap<>();
+        for (String path : sources.keySet()) {
+            if (path.endsWith(".d.ts")) {
+                continue;
+            }
+            String module = path.substring(0, path.lastIndexOf('.')) + ".js";
+            Path file = project.resolve(OUTPUT_DIRECTORY).resolve(module);
+            try {
+                javaScript.put("/" + module, Files.readString(file));
+            } catch (IOException e) {
+                throw new TypeScriptCompilationException(List.of("The compiler wrote no JavaScript for " + path + " to " + file));
+            }
+        }
+        return javaScript;
     }
 
     @Override
@@ -160,7 +186,9 @@ public final class TypeScriptCompiler implements AutoCloseable {
      * What a compilation produces.
      *
      * @param modules The model of every source
+     * @param javaScript The module emitted for every source, by the absolute path it is imported by at run time, for
+     *     example {@code /app/books.js}
      */
-    public record Result(List<TypeScriptModel.Module> modules) {
+    public record Result(List<TypeScriptModel.Module> modules, Map<String, String> javaScript) {
     }
 }

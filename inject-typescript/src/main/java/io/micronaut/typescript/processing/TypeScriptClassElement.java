@@ -26,6 +26,7 @@ import io.micronaut.inject.ast.GenericPlaceholderElement;
 import io.micronaut.inject.ast.MemberElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.utils.EnclosedElementsQuery;
+import io.micronaut.polyglot.processing.GuestClassElement;
 import io.micronaut.typescript.compiler.TypeScriptModel;
 import io.micronaut.typescript.compiler.TypeScriptModel.Method;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
@@ -48,7 +49,7 @@ import java.util.Optional;
  * A class, interface or enum of a TypeScript source.
  */
 @Internal
-final class TypeScriptClassElement extends AbstractTypeScriptElement implements ArrayableClassElement {
+final class TypeScriptClassElement extends AbstractTypeScriptElement implements ArrayableClassElement, GuestClassElement {
 
     private static final Method IMPLICIT_CONSTRUCTOR = new Method("constructor", false, false, List.of(), List.of(), TypeReference.VOID, List.of());
 
@@ -155,11 +156,10 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
         return arguments;
     }
 
-    /**
-     * @return Whether the source gave this use of the type its type arguments
-     */
-    boolean hasExplicitTypeArguments() {
-        return boundTypeArguments != null && !boundTypeArguments.isEmpty();
+    @Override
+    public boolean isRawType() {
+        // named without type arguments, which the declaration itself is not: it has its own type parameters
+        return boundTypeArguments != null && boundTypeArguments.isEmpty() && !type.typeParameters().isEmpty();
     }
 
     @Override

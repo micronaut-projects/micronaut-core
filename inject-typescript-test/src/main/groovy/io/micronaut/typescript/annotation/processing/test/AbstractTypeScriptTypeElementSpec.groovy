@@ -19,6 +19,14 @@ import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
 import io.micronaut.annotation.processing.test.JavaFileObjectClassLoader
 import io.micronaut.annotation.processing.test.JavaFileObjects
 import io.micronaut.context.ApplicationContext
+import io.micronaut.context.typescript.JsEventLoop
+import io.micronaut.context.typescript.JsEventLoopGroup
+import io.micronaut.context.typescript.JsModuleFileSystem
+import io.micronaut.context.typescript.JsRuntime
+import org.graalvm.polyglot.Engine
+import org.graalvm.polyglot.HostAccess
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
 import io.micronaut.inject.BeanDefinition
 import io.micronaut.inject.ast.ClassElement
 import java.util.function.Consumer
@@ -60,6 +68,14 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
 
     private static TypeScriptCompiler compiler
 
+    // the engine and the host access of every runtime a specification starts: the contexts of an engine share both
+    private static Engine engine
+    private static HostAccess hostAccess
+
+    // the runtime of the context that was built last, and the threads its two event loops run on
+    private JsRuntime runtime
+    private List<ScheduledExecutorService> executors = []
+
     // the sources of the compilation that is running
     private List<TypeScriptModel.Module> modules = []
 
@@ -83,6 +99,12 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
                     name.endsWith(".jar") && (name.startsWith("micronaut-") || name.startsWith("jakarta."))
                 }
             List<byte[]> jdk = JDK_CLASSES.collect { ClassLoader.systemClassLoader.getResourceAsStream(it.replace('.', '/') + ".class").bytes }
+            // the Java classes a specification wrote for its TypeScript to use: those of a package named fixture
+            System.getProperty("java.class.path").split(File.pathSeparator).collect { Path.of(it) }.findAll { Files.isDirectory(it) }.each { Path directory ->
+                Files.walk(directory).withCloseable { files ->
+                    files.filter { it.toString().endsWith(".class") && it.toString().contains("/fixture/") }.forEach { jdk.add(Files.readAllBytes(it)) }
+                }
+            }
             JavaApiTypings.generate(classpath, jdk, { String name -> name.startsWith("io.micronaut") || name.startsWith("jakarta.") || name.startsWith("java.") }, [:])
                 .writeTo(project.resolve(".micronaut/types"))
             compiler = TypeScriptCompiler.start(Path.of(System.getProperty("micronaut.typescript.tsc")), project)
@@ -173,7 +195,64 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
         TypeScriptCompiler.Result result = compiler().compile(["app/source.ts": typeScript])
         files.add(TRIGGER, TRIGGER_SOURCE)
         modules = result.modules()
+        startRuntime(result.javaScript())
         return buildContext(files)
+    }
+
+    /**
+     * Starts two event loops with the JavaScript the compiler emitted, for the Java types of the sources to call.
+     * A {@code java:} module exports what the JavaScript imports from it: an annotation as a decorator that does
+     * nothing, any other type as the Java class.
+     *
+     * @param javaScript The emitted modules by the path they are imported by
+     */
+    protected void startRuntime(Map<String, String> javaScript) {
+        stopRuntime()
+        JsModuleFileSystem fileSystem = new JsModuleFileSystem()
+        javaScript.each { String path, String source ->
+            fileSystem.module(path, source)
+            (source =~ /import\s*\{([^}]*)\}\s*from\s*"java:([^"]+)"/).each { List<String> match ->
+                JsModuleFileSystem.JavaModule module = fileSystem.javaModule(match[2])
+                match[1].split(",").collect { it.trim().split(/\s+as\s+/)[0].trim() }.findAll { it }.each { String name ->
+                    Class<?> type = Class.forName(match[2] + "." + name)
+                    if (!type.isAnnotation()) {
+                        module.type(name)
+                    } else if (type.declaredMethods.any { it.name == "value" && (it.returnType == Class || it.returnType == Class[]) }) {
+                        module.annotationFactory(name)
+                    } else {
+                        module.annotation(name)
+                    }
+                }
+            }
+        }
+        synchronized (AbstractTypeScriptTypeElementSpec) {
+            if (engine == null) {
+                engine = Engine.newBuilder("js").option("engine.WarnInterpreterOnly", "false").build()
+                hostAccess = JsEventLoop.hostAccess([])
+            }
+        }
+        executors = (1..2).collect { Executors.newSingleThreadScheduledExecutor() }
+        runtime = JsRuntime.start(JsEventLoopGroup.create(engine, executors, fileSystem, hostAccess, null))
+    }
+
+    /**
+     * @return The event loops of the context that was built last
+     */
+    protected JsEventLoopGroup eventLoops() {
+        return runtime.group()
+    }
+
+    void cleanup() {
+        stopRuntime()
+    }
+
+    private void stopRuntime() {
+        if (runtime != null) {
+            runtime.close()
+            runtime = null
+        }
+        executors.each { it.shutdownNow() }
+        executors = []
     }
 
     /**

@@ -198,6 +198,47 @@ public class JavaApiTypingsSpikeTest {
         assertEquals(List.of("4", "6", "7", "8", "9"), mistakes.stream().map(mistake -> mistake[1]).distinct().toList());
     }
 
+    /** What Java returns later: a stage and a publisher of one item are awaited, a publisher of many is iterated. */
+    private static final String ASYNC = """
+        import type { JavaFuture, JavaPublisher, JavaSinglePublisher, int } from "micronaut";
+
+        export async function read(count: JavaFuture<int>, newest: JavaSinglePublisher<string>, titles: JavaPublisher<string>): Promise<string> {
+            const total: int = await count;
+            const first: string | null = await newest;
+            let all = "";
+            for await (const title of titles) {
+                all += title.toUpperCase();
+            }
+            return all + total + first;
+        }
+        """;
+
+    private static final String ASYNC_MISTAKES = """
+        import type { JavaPublisher, JavaSinglePublisher } from "micronaut";
+
+        export async function wrong(newest: JavaSinglePublisher<string>, titles: JavaPublisher<string>) {
+            const first: string = await newest;
+            const title: string = await titles;
+        }
+        """;
+
+    @Test
+    @EnabledIfSystemProperty(named = "micronaut.typescript.tsc", matches = ".+")
+    void aStageIsAwaitedAndAPublisherOfManyItemsIsIterated(@TempDir Path temp) throws Exception {
+        Path project = temp.toRealPath();
+        generate().result().writeTo(project.resolve(".micronaut/types"));
+        Files.writeString(project.resolve("tsconfig.json"), TSCONFIG);
+        Files.createDirectories(project.resolve("src"));
+        Files.writeString(project.resolve("src/async.ts"), ASYNC);
+        assertEquals(List.of(), check(project).stream().map(diagnostic -> diagnostic[1] + " " + diagnostic[3] + " " + diagnostic[4]).toList());
+
+        // a Mono that completes without an item gives null, and a publisher of many items is not a promise
+        Files.writeString(project.resolve("src/mistakes.ts"), ASYNC_MISTAKES);
+        List<String[]> mistakes = check(project);
+        mistakes.forEach(mistake -> System.out.printf("  caught: line %s %s %s%n", mistake[1], mistake[3], mistake[4]));
+        assertEquals(List.of("4", "5"), mistakes.stream().map(mistake -> mistake[1]).distinct().toList());
+    }
+
     @Test
     @EnabledIfSystemProperty(named = "micronaut.typescript.tsc", matches = ".+")
     void theLanguageServiceCompletesAndDocumentsTheJavaApi(@TempDir Path temp) throws Exception {

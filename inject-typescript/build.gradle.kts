@@ -13,6 +13,8 @@ dependencies {
     api(projects.micronautCoreProcessor)
     // the Java compiler hosts the processing: Java types, the annotation types and the classes that are written
     api(projects.micronautInjectJava)
+    // what the build-time support of every guest language shares, such as how a signature is written in Java
+    api(projects.micronautInjectPolyglot)
     // the Java types that stand for the TypeScript ones are built as Sourcegen models and written as Java source
     api(mnSourcegen.micronaut.sourcegen.generator.java)
     api(mnSourcegen.micronaut.sourcegen.generator)

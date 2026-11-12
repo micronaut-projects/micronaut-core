@@ -22,12 +22,14 @@ import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.GenericPlaceholderElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
+import io.micronaut.polyglot.processing.JavaSignatures;
 import io.micronaut.sourcegen.model.AnnotationDef;
 import io.micronaut.sourcegen.model.AnnotationObjectDef;
 import io.micronaut.sourcegen.model.ClassDef;
 import io.micronaut.sourcegen.model.ClassTypeDef;
 import io.micronaut.sourcegen.model.EnumDef;
 import io.micronaut.sourcegen.model.ExpressionDef;
+import io.micronaut.sourcegen.model.FieldDef;
 import io.micronaut.sourcegen.model.InterfaceDef;
 import io.micronaut.sourcegen.model.MethodDef;
 import io.micronaut.sourcegen.model.ObjectDef;
@@ -46,23 +48,43 @@ import javax.lang.model.element.Modifier;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
 /**
  * Builds the Java type that stands for each TypeScript type: the same name, type parameters, supertypes, constructor
- * and methods, read from the elements of the TypeScript source. The types carry none of the annotations the
+ * and methods, read from the elements of the TypeScript source. How a type of a signature is written in Java is
+ * decided by {@link JavaSignatures}, which the guest languages share. The types carry none of the annotations the
  * decorators name, so the Java annotation processors pass them by: they are what the Java compiler and the generated
  * classes refer to, while the bean definitions are built from the TypeScript elements. An annotation declared in
  * TypeScript becomes a Java annotation type, with the annotations that make it a stereotype.
  *
- * <p>The bodies only throw for now: the TypeScript runtime is not wired to the types yet.</p>
+ * <p>A class holds no JavaScript object. Its constructor asks the runtime for the JavaScript objects of the bean, of
+ * which each event loop creates its own when it is first called, and each method asks the runtime to call the method
+ * of the same name. What is given and returned is converted there. Static methods only throw for now.</p>
  */
 @Internal
 final class TypeScriptStubGenerator {
 
-    private static final String NOT_RUNNING = "The TypeScript runtime is not part of this build";
+    private static final String NOT_RUNNING = "A static method of a TypeScript class cannot be called from Java yet";
+    private static final String RUNTIME_PACKAGE = "io.micronaut.context.typescript.";
+    private static final ClassTypeDef JS_BEAN = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBean");
+    private static final ClassTypeDef JS_BEAN_HOLDER = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBeanHolder");
+    private static final ClassTypeDef JS_RUNTIME = ClassTypeDef.of(RUNTIME_PACKAGE + "JsRuntime");
+    private static final String BEAN = "micronautJsBean";
+    private static final TypeDef.Array OBJECT_ARRAY = TypeDef.OBJECT.array();
+    private static final ClassTypeDef CLASS = ClassTypeDef.of(Class.class);
+    private static final String COMPLETION_STAGE = "java.util.concurrent.CompletionStage";
+    private static final String COMPLETABLE_FUTURE = "java.util.concurrent.CompletableFuture";
+    private static final String PUBLISHER = "org.reactivestreams.Publisher";
+    private static final String BLOCKING = "io.micronaut.core.annotation.Blocking";
+    private static final ClassTypeDef JS_BLOCKING_CALLS = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBlockingCalls");
+    private static final ClassTypeDef JS_BLOCKING_METHODS = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBlockingMethods");
+    private static final ClassTypeDef JS_BLOCKING_BUILDER = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBlockingMethods.Builder");
+    private static final String BLOCKING_FIELD = "micronautBlocking";
+    private static final TypeDef ARGUMENT_LIST = TypeDef.parameterized(java.util.List.class, TypeDef.wildcard());
     private static final ClassTypeDef MARKER = ClassTypeDef.of(Void.class);
     private static final String LIST = "java.util.List";
 
@@ -104,7 +126,7 @@ final class TypeScriptStubGenerator {
             builder.addTypeVariable(typeVariable(placeholder));
         }
         for (ClassElement extended : element.getInterfaces()) {
-            builder.addSuperinterface(type(extended));
+            builder.addSuperinterface(JavaSignatures.parameterizedType(extended));
         }
         for (MethodElement method : declaredMethods(element)) {
             if (!method.isStatic()) {
@@ -123,22 +145,94 @@ final class TypeScriptStubGenerator {
             builder.addTypeVariable(typeVariable(placeholder));
         }
         Optional<ClassElement> superType = element.getSuperType();
-        if (superType.isPresent() && type(superType.get()) instanceof ClassTypeDef superclass) {
+        if (superType.isPresent() && JavaSignatures.parameterizedType(superType.get()) instanceof ClassTypeDef superclass) {
             builder.superclass(superclass);
         }
         for (ClassElement implemented : element.getInterfaces()) {
-            builder.addSuperinterface(type(implemented));
+            builder.addSuperinterface(JavaSignatures.parameterizedType(implemented));
         }
         // A subclass passes the marker constructor on, so that only the constructor Micronaut calls creates the object
         boolean stubSuperclass = superType.isPresent() && superType.get() instanceof TypeScriptClassElement;
+        if (!stubSuperclass) {
+            // the first class of a chain holds the JavaScript objects, of whichever class of the chain was created
+            builder.addSuperinterface(JS_BEAN_HOLDER);
+            builder.addField(FieldDef.builder(BEAN, JS_BEAN).addModifiers(Modifier.PROTECTED).build());
+            builder.addMethod(MethodDef.builder(BEAN).addModifiers(Modifier.PUBLIC).returns(JS_BEAN)
+                .build((aThis, parameters) -> aThis.field(BEAN, JS_BEAN).returning()));
+        }
+        String modulePath = environment.modulePath(element.getName());
+        String exportName = element.getSimpleName();
         builder.addMethod(MethodDef.constructor()
             .addModifiers(Modifier.PROTECTED)
             .addParameter("internal", MARKER)
             .build((aThis, parameters) -> superCall(aThis.superRef(), stubSuperclass)));
+        // The blocking methods of the Java objects a constructor is given, numbered across the class
+        List<BlockingCall> blockingCalls = new ArrayList<>();
         for (ConstructorElement constructor : element.getEnclosedElements(ElementQuery.of(ConstructorElement.class))) {
             MethodDef.MethodDefBuilder definition = MethodDef.constructor().addModifiers(Modifier.PUBLIC);
             addParameters(definition, constructor);
-            builder.addMethod(definition.build((aThis, parameters) -> superCall(aThis.superRef(), stubSuperclass)));
+            ParameterElement[] constructorParameters = constructor.getParameters();
+            // by the position of the parameter: the field that keeps the Java object, and its blocking methods
+            Map<Integer, List<BlockingCall>> blocking = new LinkedHashMap<>();
+            for (int i = 0; i < constructorParameters.length; i++) {
+                ClassElement dependency = constructorParameters[i].getType();
+                String field = BLOCKING_FIELD + blockingCalls.size();
+                for (MethodElement method : blockingMethods(dependency)) {
+                    BlockingCall call = new BlockingCall(blockingCalls.size(), field, JavaSignatures.sourceSignatureType(dependency), method);
+                    blockingCalls.add(call);
+                    blocking.computeIfAbsent(i, ignored -> new ArrayList<>()).add(call);
+                }
+            }
+            blocking.values().forEach(calls -> builder.addField(FieldDef.builder(calls.get(0).field(), calls.get(0).fieldType()).addModifiers(Modifier.PRIVATE).build()));
+            builder.addMethod(definition.build((aThis, parameters) -> {
+                List<StatementDef> statements = new ArrayList<>();
+                statements.add(superCall(aThis.superRef(), stubSuperclass));
+                List<ExpressionDef> dependencies = new ArrayList<>(parameters);
+                blocking.forEach((position, calls) -> {
+                    ExpressionDef dependency = parameters.get(position);
+                    statements.add(aThis.field(calls.get(0).field(), calls.get(0).fieldType()).assign(dependency));
+                    // JavaScript is given a view of the object whose blocking methods return promises
+                    ExpressionDef view = JS_BLOCKING_METHODS.invokeStatic("of", JS_BLOCKING_BUILDER, dependency, aThis);
+                    for (BlockingCall call : calls) {
+                        List<ExpressionDef> description = new ArrayList<>();
+                        description.add(ExpressionDef.constant(call.method().getName()));
+                        description.add(ExpressionDef.constant(call.number()));
+                        for (ParameterElement parameter : call.method().getParameters()) {
+                            description.add(classLiteral(parameter.getType()));
+                        }
+                        view = view.invoke("method", JS_BLOCKING_BUILDER, description);
+                    }
+                    dependencies.set(position, view.invoke("build", JS_BLOCKING_METHODS));
+                });
+                statements.add(aThis.field(BEAN, JS_BEAN).assign(JS_RUNTIME.invokeStatic("bean", JS_BEAN,
+                    ExpressionDef.constant(modulePath), ExpressionDef.constant(exportName), OBJECT_ARRAY.instantiate(dependencies))));
+                return StatementDef.multi(statements);
+            }));
+        }
+        if (!blockingCalls.isEmpty()) {
+            builder.addSuperinterface(JS_BLOCKING_CALLS);
+            builder.addMethod(MethodDef.builder("blockingCall").addModifiers(Modifier.PUBLIC).returns(TypeDef.OBJECT)
+                .addParameter("method", TypeDef.primitive("int"))
+                .addParameter("arguments", ARGUMENT_LIST)
+                .addThrows(ClassTypeDef.of(Exception.class))
+                .build((aThis, parameters) -> {
+                    List<StatementDef> statements = new ArrayList<>();
+                    for (BlockingCall call : blockingCalls) {
+                        List<ExpressionDef> arguments = new ArrayList<>();
+                        ParameterElement[] methodParameters = call.method().getParameters();
+                        for (int i = 0; i < methodParameters.length; i++) {
+                            arguments.add(parameters.get(1).invoke("get", TypeDef.OBJECT, ExpressionDef.constant(i)).cast(literalType(methodParameters[i].getType())));
+                        }
+                        ExpressionDef.InvokeInstanceMethod invocation = aThis.field(call.field(), call.fieldType())
+                            .invoke(call.method().getName(), JavaSignatures.sourceSignatureType(call.method().getReturnType()), arguments);
+                        StatementDef body = call.method().getReturnType().isVoid()
+                            ? StatementDef.multi(invocation, ExpressionDef.nullValue().returning())
+                            : invocation.returning();
+                        statements.add(parameters.get(0).compare(ExpressionDef.ComparisonOperation.OpType.EQUAL_TO, ExpressionDef.constant(call.number())).doIf(body));
+                    }
+                    statements.add(ClassTypeDef.of(IllegalArgumentException.class).instantiate(ExpressionDef.constant("Not a blocking method of " + element.getName())).doThrow());
+                    return StatementDef.multi(statements);
+                }));
         }
         for (MethodElement method : declaredMethods(element)) {
             if (method.isStatic()) {
@@ -146,7 +240,7 @@ final class TypeScriptStubGenerator {
             } else if (method.isAbstract()) {
                 builder.addMethod(signature(method, Modifier.PUBLIC, Modifier.ABSTRACT).build());
             } else {
-                builder.addMethod(signature(method, Modifier.PUBLIC).build((aThis, parameters) -> notRunning()));
+                builder.addMethod(signature(method, Modifier.PUBLIC).build((aThis, parameters) -> call(method, aThis.field(BEAN, JS_BEAN), parameters)));
             }
         }
         return builder.build();
@@ -157,6 +251,80 @@ final class TypeScriptStubGenerator {
             return StatementDef.multi(List.of());
         }
         return superRef.invokeSuperConstructor(List.of(MARKER), ExpressionDef.nullValue().cast(MARKER));
+    }
+
+    /** The body of a method: the call of the method of the same name on the JavaScript object of the loop. */
+    private static StatementDef call(MethodElement method, ExpressionDef bean, List<? extends ExpressionDef> parameters) {
+        ExpressionDef name = ExpressionDef.constant(method.getName());
+        ExpressionDef arguments = OBJECT_ARRAY.instantiate(parameters);
+        ClassElement returnType = method.getReturnType();
+        TypeDef declared = JavaSignatures.sourceSignatureType(returnType);
+        if (returnType.isVoid()) {
+            return bean.invoke("callVoid", TypeDef.VOID, name, arguments);
+        }
+        String returnName = returnType.getName();
+        if (returnName.equals(COMPLETION_STAGE) || returnName.equals(COMPLETABLE_FUTURE)) {
+            // a promise: the caller is handed a stage and never waits
+            return bean.invoke("callAsync", declared, name, classLiteral(itemType(returnType)), arguments).cast(declared).returning();
+        }
+        if (returnName.equals(PUBLISHER)) {
+            // an async generator: it starts when Java subscribes
+            return bean.invoke("callPublisher", declared, name, classLiteral(itemType(returnType)), arguments).cast(declared).returning();
+        }
+        return bean.invoke("call", declared, name, classLiteral(returnType), arguments).cast(declared).returning();
+    }
+
+    private static ClassElement itemType(ClassElement generic) {
+        return generic.getFirstTypeArgument().orElseGet(() -> ClassElement.of(Object.class));
+    }
+
+    private static ExpressionDef classLiteral(ClassElement type) {
+        return new ExpressionDef.Constant(CLASS, literalType(type));
+    }
+
+    // The raw type a class literal names. It is taken from the name alone: the annotations of a TypeScript type cannot
+    // be read while the Java types are still being written.
+    private static TypeDef literalType(ClassElement type) {
+        if (type.isArray()) {
+            return literalType(type.fromArray()).array();
+        }
+        if (type.isPrimitive()) {
+            return TypeDef.primitive(type.getName());
+        }
+        if (type instanceof GenericPlaceholderElement placeholder) {
+            return literalType(JavaSignatures.resolvedOrFirstBound(placeholder));
+        }
+        return ClassTypeDef.of(JavaSignatures.javaTypeName(type));
+    }
+
+    /**
+     * The methods of a Java type that block: annotated so, or declared by a type that is. A TypeScript class awaits
+     * them, and the runtime calls them off the event loop.
+     */
+    private static List<MethodElement> blockingMethods(ClassElement type) {
+        if (type instanceof TypeScriptClassElement || type instanceof GenericPlaceholderElement || type.isPrimitive() || type.isArray()) {
+            return List.of();
+        }
+        boolean blockingType = type.hasStereotype(BLOCKING);
+        List<MethodElement> methods = new ArrayList<>();
+        for (MethodElement method : type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance())) {
+            if (method.isPublic() && (blockingType || method.hasStereotype(BLOCKING) || method.getDeclaringType().hasStereotype(BLOCKING))
+                && !overridesPlainMethod(method)) {
+                methods.add(method);
+            }
+        }
+        return methods;
+    }
+
+    // A method that overrides one that does not block is declared to TypeScript with the return type it overrides, so
+    // it is called as it is
+    private static boolean overridesPlainMethod(MethodElement method) {
+        for (MethodElement overridden : method.getOverriddenMethods()) {
+            if (!overridden.hasStereotype(BLOCKING) && !overridden.getDeclaringType().hasStereotype(BLOCKING)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static StatementDef notRunning() {
@@ -175,10 +343,9 @@ final class TypeScriptStubGenerator {
     }
 
     private MethodDef.MethodDefBuilder signature(MethodElement method, Modifier... modifiers) {
-        MethodDef.MethodDefBuilder definition = MethodDef.builder(method.getName()).addModifiers(modifiers).returns(type(method.getReturnType()));
-        for (GenericPlaceholderElement placeholder : method.getDeclaredTypeVariables()) {
-            definition.addTypeVariable(typeVariable(placeholder));
-        }
+        MethodDef.MethodDefBuilder definition = MethodDef.builder(method.getName()).addModifiers(modifiers)
+            .returns(JavaSignatures.sourceSignatureType(method.getReturnType()));
+        JavaSignatures.addMethodTypeVariables(method, definition);
         addParameters(definition, method);
         return definition;
     }
@@ -186,57 +353,19 @@ final class TypeScriptStubGenerator {
     private void addParameters(MethodDef.MethodDefBuilder definition, MethodElement method) {
         for (ParameterElement parameter : method.getParameters()) {
             String name = parameter.getName();
-            definition.addParameter(SourceVersion.isKeyword(name) ? name + "_" : name, type(parameter.getType()));
+            definition.addParameter(SourceVersion.isKeyword(name) ? name + "_" : name, JavaSignatures.sourceSignatureType(parameter.getType()));
         }
     }
 
-    private TypeDef.TypeVariable typeVariable(GenericPlaceholderElement placeholder) {
+    private static TypeDef.TypeVariable typeVariable(GenericPlaceholderElement placeholder) {
         List<TypeDef> bounds = new ArrayList<>();
         for (ClassElement bound : placeholder.getBounds()) {
-            if (!bound.getName().equals(Object.class.getName())) {
-                bounds.add(type(bound));
+            if (!JavaSignatures.isObjectType(bound)) {
+                // a bound is written where the variables it names are not all in scope yet
+                bounds.add(JavaSignatures.typeVariableReferencesAsClassNames(JavaSignatures.sourceSignatureType(bound, true, Map.of())));
             }
         }
         return TypeDef.variable(placeholder.getVariableName(), bounds);
-    }
-
-    /** The Java type of an element, with the type arguments the source gave it. */
-    private TypeDef type(ClassElement element) {
-        if (element instanceof GenericPlaceholderElement placeholder) {
-            // a plain class type named like the variable is written as the variable, wherever it is in scope
-            return ClassTypeDef.of(placeholder.getVariableName());
-        }
-        if (element.isPrimitive()) {
-            return element.getName().equals("void") ? TypeDef.VOID : TypeDef.primitive(element.getName());
-        }
-        ClassTypeDef raw = ClassTypeDef.of(element.getName());
-        if (!hasTypeArguments(element)) {
-            return raw;
-        }
-        List<TypeDef> arguments = new ArrayList<>();
-        for (ClassElement argument : element.getTypeArguments().values()) {
-            arguments.add(type(argument));
-        }
-        return TypeDef.parameterized(raw, arguments);
-    }
-
-    /** Whether the source gave a type its arguments. A type used without them reports its own parameters instead. */
-    private static boolean hasTypeArguments(ClassElement element) {
-        if (element instanceof TypeScriptClassElement declared) {
-            return declared.hasExplicitTypeArguments();
-        }
-        Map<String, ClassElement> arguments = element.getTypeArguments();
-        if (arguments.isEmpty()) {
-            return false;
-        }
-        for (ClassElement argument : arguments.values()) {
-            boolean ownParameter = argument instanceof GenericPlaceholderElement placeholder
-                && placeholder.getDeclaringElement().filter(declaring -> declaring.getName().equals(element.getName())).isPresent();
-            if (!ownParameter) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private AnnotationObjectDef annotationType(Type type) {
@@ -346,5 +475,16 @@ final class TypeScriptStubGenerator {
                 return type.isArray() ? type.fromArray().getName() : type.getName();
             })
             .orElse(null);
+    }
+
+    /**
+     * One blocking method of a Java object a constructor is given.
+     *
+     * @param number The number the generated type knows the method by
+     * @param field The field of the generated type that keeps the Java object
+     * @param fieldType The type of the field
+     * @param method The method
+     */
+    private record BlockingCall(int number, String field, TypeDef fieldType, MethodElement method) {
     }
 }

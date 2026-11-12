@@ -64,13 +64,27 @@ declare module "micronaut" {
         orElse(other: T | null): T | null;
     }
 
-    /** java.util.concurrent.CompletionStage. Not awaitable as it is: a generated facade turns it into a promise. */
-    export interface JavaFuture<T = any> {
+    /**
+     * java.util.concurrent.CompletionStage. Awaited like a promise, whichever Java call returned it. A stage that
+     * failed throws the Java exception at the await.
+     */
+    export interface JavaFuture<T = any> extends PromiseLike<T> {
         toCompletableFuture(): JavaFuture<T>;
     }
 
-    /** org.reactivestreams.Publisher */
-    export interface JavaPublisher<T = any> {
+    /**
+     * org.reactivestreams.Publisher, and Reactor's Flux. Iterated with `for await`, which asks for one item for each
+     * turn of the loop and cancels when the loop is left. It is not awaited: an async function that returns one
+     * returns the publisher.
+     */
+    export interface JavaPublisher<T = any> extends AsyncIterable<T> {
+    }
+
+    /**
+     * A publisher of one item at most, such as Reactor's Mono. Awaited like a promise for its item, or for null when
+     * it completes without one.
+     */
+    export interface JavaSinglePublisher<T = any> extends JavaPublisher<T>, PromiseLike<T | null> {
     }
 
     /**

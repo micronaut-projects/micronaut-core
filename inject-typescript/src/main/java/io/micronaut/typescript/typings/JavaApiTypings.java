@@ -83,6 +83,7 @@ public final class JavaApiTypings {
     private static final String NULLABLE = "Nullable;";
     private static final String INTERNAL = "Lio/micronaut/core/annotation/Internal;";
     private static final String TARGET = "Ljava/lang/annotation/Target;";
+    private static final String BLOCKING = "Lio/micronaut/core/annotation/Blocking;";
     private static final String ANY = "any";
     // The annotations that are written on the members of an annotation
     private static final Set<String> MEMBER_ANNOTATIONS = Set.of(
@@ -109,7 +110,10 @@ public final class JavaApiTypings {
         Map.entry("java.util.Optional", new HelperType("JavaOptional", 1)),
         Map.entry("java.util.concurrent.CompletionStage", new HelperType("JavaFuture", 1)),
         Map.entry("java.util.concurrent.CompletableFuture", new HelperType("JavaFuture", 1)),
-        Map.entry("org.reactivestreams.Publisher", new HelperType("JavaPublisher", 1))
+        Map.entry("org.reactivestreams.Publisher", new HelperType("JavaPublisher", 1)),
+        // Reactor: the members of the two are kept from JavaScript, which awaits a Mono and iterates a Flux
+        Map.entry("reactor.core.publisher.Mono", new HelperType("JavaSinglePublisher", 1)),
+        Map.entry("reactor.core.publisher.Flux", new HelperType("JavaPublisher", 1))
     );
 
     private static final String FUNCTIONAL_INTERFACE = "Ljava/lang/FunctionalInterface;";
@@ -417,7 +421,11 @@ public final class JavaApiTypings {
 
     // One overload: what distinguishes it, where it was declared and what it returns.
     private record Member(String declaringType, String name, boolean isStatic, String typeParameters, String parameters, String returns,
-                          @Nullable String returnClass, @Nullable String documentation) {
+                          @Nullable String returnClass, @Nullable String documentation, boolean blocking) {
+        Member notBlocking() {
+            return new Member(declaringType, name, isStatic, typeParameters, parameters, returns, returnClass, documentation, false);
+        }
+
         String key() {
             return (isStatic ? "static " : "") + name + "(" + parameters + ")";
         }
@@ -425,7 +433,8 @@ public final class JavaApiTypings {
         String render() {
             // A Java method may be called constructor, which TypeScript only takes for a method as a computed name
             String declared = name.equals("constructor") ? "[\"constructor\"]" : name;
-            return (isStatic ? "static " : "") + declared + typeParameters + "(" + parameters + "): " + returns + ";";
+            // A blocking method is awaited: given to a TypeScript class, the object runs it off the event loop
+            return (isStatic ? "static " : "") + declared + typeParameters + "(" + parameters + "): " + (blocking ? "Promise<" + returns + ">" : returns) + ";";
         }
     }
 
@@ -644,6 +653,14 @@ public final class JavaApiTypings {
                     }
                 }
             }
+            // A method that overrides one that does not block keeps the return type it overrides, as TypeScript requires
+            Set<String> plain = new TreeSet<>();
+            for (Member member : inherited) {
+                if (!member.blocking()) {
+                    plain.add(member.key());
+                }
+            }
+            declared.replaceAll((key, member) -> member.blocking() && plain.contains(key) ? member.notBlocking() : member);
 
             body.append(indent).append("export ").append(isInterface || model.flags().has(AccessFlag.ABSTRACT) ? "abstract " : "")
                 .append("class ").append(simpleName).append(typeParameters).append(" {\n");
@@ -759,6 +776,7 @@ public final class JavaApiTypings {
                 }
             }
             Map<MethodModel, boolean[]> refused = functionsRefused(methods);
+            boolean blockingType = hasAnnotation(model, BLOCKING);
             List<Member> result = new ArrayList<>();
             for (MethodModel method : methods) {
                 String methodName = method.methodName().stringValue();
@@ -780,7 +798,7 @@ public final class JavaApiTypings {
                     narrowed.add(overload);
                 }
                 result.add(new Member(name, methodName, isStatic, typeParameters(signature.typeParameters(), methodScope),
-                    parameters, returns, returnClass, documentation(name, methodName)));
+                    parameters, returns, returnClass, documentation(name, methodName), !isStatic && (blockingType || isBlocking(method))));
             }
             return result;
         }
@@ -949,6 +967,11 @@ public final class JavaApiTypings {
                 parameters.add((rest ? "..." : "") + parameterName + ": " + parameterType);
             }
             return String.join(", ", parameters);
+        }
+
+        private static boolean isBlocking(MethodModel method) {
+            return method.findAttribute(Attributes.runtimeVisibleAnnotations()).stream().flatMap(a -> a.annotations().stream())
+                .anyMatch(annotation -> annotation.className().stringValue().equals(BLOCKING));
         }
 
         private boolean isNullable(MethodModel method, TypeAnnotation.TargetType target, int parameter) {

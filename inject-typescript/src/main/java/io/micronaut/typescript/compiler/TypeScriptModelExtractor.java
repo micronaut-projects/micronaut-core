@@ -73,6 +73,7 @@ final class TypeScriptModelExtractor {
     );
 
     /** The types TypeScript and JavaScript define themselves, as the Java types they stand for. */
+    private static final Set<String> ASYNC_ITERABLES = Set.of("AsyncGenerator", "AsyncIterable", "AsyncIterableIterator");
     private static final Map<String, String> GLOBAL_TYPES = Map.ofEntries(
         Map.entry("Array", "java.util.List"),
         Map.entry("ReadonlyArray", "java.util.List"),
@@ -724,6 +725,9 @@ final class TypeScriptModelExtractor {
                 java = (typePackage.isEmpty() ? "" : typePackage + ".") + qualified.substring(end + 2);
             } else if (localTypes.contains(qualified)) {
                 java = (packageName.isEmpty() ? "" : packageName + ".") + qualified;
+            } else if (ASYNC_ITERABLES.contains(qualified)) {
+                // what an async generator returns: Java subscribes to it. Only the type of an item has a meaning there
+                return TypeReference.of("org.reactivestreams.Publisher", arguments.isEmpty() ? TypeReference.OBJECT : arguments.get(0));
             } else if (qualified.equals("Record")) {
                 return TypeReference.of("java.util.Map", TypeReference.of("java.lang.String"), arguments.size() > 1 ? arguments.get(1) : TypeReference.OBJECT);
             } else {
