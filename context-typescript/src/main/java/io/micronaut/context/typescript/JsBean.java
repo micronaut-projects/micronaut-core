@@ -111,6 +111,7 @@ public final class JsBean {
      * @param <T> The Java type of the result
      * @return The converted result
      */
+    @SuppressWarnings("NullAway") // a converter may give null, which the neutral interface does not say
     public <T> T call(String method, PolyglotValueConverter<T> converter, Object... arguments) {
         JsEventLoop loop = group().current();
         if (loop != null) {
@@ -118,7 +119,8 @@ public final class JsBean {
         }
         JsEventLoop assigned = group().next();
         try {
-            return assigned.submit(() -> converter.convert(invoke(assigned, method, arguments))).join();
+            // what the converter did not copy is a view of a JavaScript object, which the caller cannot be handed
+            return assigned.submit(() -> leaving(converter.convert(invoke(assigned, method, arguments)), method)).join();
         } catch (CompletionException e) {
             throw rethrow(e);
         }
@@ -141,7 +143,18 @@ public final class JsBean {
         if (loop != null) {
             return convert(invoke(loop, method, arguments), type);
         }
-        return call(method, leavingConverter(type, method), arguments);
+        return call(method, converter(type), arguments);
+    }
+
+    /**
+     * Marks an argument that holds data, such as a list of objects of a data class, to be copied for JavaScript with
+     * what it holds: a collection as an array, a map as a plain object.
+     *
+     * @param value The argument
+     * @return The marked argument, to be given to a call
+     */
+    public static @Nullable Object copied(@Nullable Object value) {
+        return value == null ? null : new Copied(value);
     }
 
     /**
@@ -346,7 +359,7 @@ public final class JsBean {
                 throw new IllegalArgumentException("A JavaScript object does not leave its event loop: an argument of [" + exportName + "." + method
                     + "] belongs to another loop. Pass a Java object, or copy the data");
             }
-            if (argument instanceof JsBeanHolder) {
+            if (argument instanceof JsBeanHolder || argument instanceof JsDataObject || argument instanceof Copied) {
                 if (!copied) {
                     given = arguments.clone();
                     copied = true;
@@ -357,20 +370,19 @@ public final class JsBean {
         return instance(loop).invokeMember(method, given);
     }
 
-    // The Java object of a TypeScript class is given to JavaScript as the object of the same loop behind it
+    // The Java object of a TypeScript class is given to JavaScript as the object of the same loop behind it, and data
+    // as a copy made on the loop
     private static @Nullable Object onLoop(JsEventLoop loop, @Nullable Object value) {
-        return value instanceof JsBeanHolder holder ? holder.micronautJsBean().instance(loop) : value;
+        if (value instanceof JsBeanHolder holder) {
+            return holder.micronautJsBean().instance(loop);
+        }
+        return value instanceof Copied marked ? JsConversions.copyToJs(loop, marked.value()) : JsConversions.toJs(loop, value);
     }
 
     // A converter may give null, which the neutral interface does not say
     @SuppressWarnings("NullAway")
     private static <T> PolyglotValueConverter<T> converter(Class<T> type) {
         return value -> convert(value, type);
-    }
-
-    @SuppressWarnings("NullAway")
-    private <T> PolyglotValueConverter<T> leavingConverter(Class<T> type, String method) {
-        return value -> leaving(convert(value, type), method);
     }
 
     private static <T> @Nullable T convert(Value value, Class<T> type) {
@@ -409,6 +421,14 @@ public final class JsBean {
             throw error;
         }
         return e;
+    }
+
+    /**
+     * An argument to be copied with what it holds.
+     *
+     * @param value The argument
+     */
+    private record Copied(Object value) {
     }
 
     private enum NoSubscription implements org.reactivestreams.Subscription {

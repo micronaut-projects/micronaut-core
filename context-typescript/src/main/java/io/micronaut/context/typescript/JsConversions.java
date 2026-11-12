@@ -1,0 +1,308 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.context.typescript;
+
+import io.micronaut.context.polyglot.PolyglotValueConverter;
+import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.convert.ConversionService;
+import org.graalvm.polyglot.Value;
+import org.jspecify.annotations.Nullable;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+
+/**
+ * What the generated Java types call to copy values between Java and JavaScript at the edge of an event loop, so
+ * that no JavaScript object leaves its loop and Java is never left holding a view of one.
+ *
+ * <p>The build decides how a value is converted from the type it is declared with, and writes the conversion into
+ * the generated type: a property or a result that is data calls the {@code fromPolyglotValue} of its Java type, and
+ * a list, a set, a map or an optional is given the converter of what it holds. Nothing here looks a type up. Every
+ * method runs on the thread of the loop the JavaScript value belongs to.</p>
+ */
+@Experimental
+@SuppressWarnings("NullAway") // a converter gives null for null and undefined, which the neutral interface does not say
+public final class JsConversions {
+
+    /** Converts a string. */
+    public static final PolyglotValueConverter<String> STRING = value -> isNull(value) ? null : value.asString();
+
+    /** Converts a number that is an {@code int}. */
+    public static final PolyglotValueConverter<Integer> INTEGER = value -> isNull(value) ? null : value.asInt();
+
+    /** Converts a number that is a {@code long}. */
+    public static final PolyglotValueConverter<Long> LONG = value -> isNull(value) ? null : value.asLong();
+
+    /** Converts a number. */
+    public static final PolyglotValueConverter<Double> DOUBLE = value -> isNull(value) ? null : value.asDouble();
+
+    /** Converts a boolean. */
+    public static final PolyglotValueConverter<Boolean> BOOLEAN = value -> isNull(value) ? null : value.asBoolean();
+
+    /**
+     * Converts a value the build knows no type of: a Java object passed through JavaScript as it is, an array as a
+     * list and a map or a plain object as a map, each with what it holds copied the same way, and any other value as
+     * GraalJS converts it.
+     */
+    public static final PolyglotValueConverter<Object> ANY = JsConversions::any;
+
+    private static final String PLAIN_OBJECT = "Object";
+
+    private JsConversions() {
+    }
+
+    /**
+     * @param value A value, or {@code null} for a member an object does not have
+     * @return Whether there is no value: {@code null} or {@code undefined}
+     */
+    public static boolean isNull(@Nullable Value value) {
+        return value == null || value.isNull();
+    }
+
+    /**
+     * @param value A value
+     * @param type A Java type
+     * @return The Java object of the type that passed through JavaScript as it is, or {@code null} if the value is
+     *     anything else
+     */
+    public static @Nullable Object hostObject(Value value, Class<?> type) {
+        if (value.isHostObject()) {
+            Object host = value.asHostObject();
+            if (type.isInstance(host)) {
+                return host;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * @param value A number, or nothing
+     * @return The number, zero for nothing
+     */
+    public static int asInt(@Nullable Value value) {
+        return isNull(value) ? 0 : value.asInt();
+    }
+
+    /**
+     * @param value A number, or nothing
+     * @return The number, zero for nothing
+     */
+    public static long asLong(@Nullable Value value) {
+        return isNull(value) ? 0 : value.asLong();
+    }
+
+    /**
+     * @param value A number, or nothing
+     * @return The number, zero for nothing
+     */
+    public static double asDouble(@Nullable Value value) {
+        return isNull(value) ? 0 : value.asDouble();
+    }
+
+    /**
+     * @param value A number, or nothing
+     * @return The number, zero for nothing
+     */
+    public static float asFloat(@Nullable Value value) {
+        return isNull(value) ? 0 : value.asFloat();
+    }
+
+    /**
+     * @param value A boolean, or nothing
+     * @return The boolean, false for nothing
+     */
+    public static boolean asBoolean(@Nullable Value value) {
+        return !isNull(value) && value.asBoolean();
+    }
+
+    /**
+     * @param type A Java type the build has no conversion of its own for
+     * @param <T> The Java type
+     * @return A converter that hands on a Java object of the type that passed through JavaScript, reads the name of
+     *     an enum constant, and otherwise converts as GraalJS does for a Java method that takes the type
+     */
+    public static <T> PolyglotValueConverter<T> of(Class<T> type) {
+        return value -> {
+            if (isNull(value)) {
+                return null;
+            }
+            Object host = hostObject(value, type);
+            if (host != null) {
+                return type.cast(host);
+            }
+            if (type.isEnum() && value.isString()) {
+                return ConversionService.SHARED.convertRequired(value.asString(), type);
+            }
+            return value.as(type);
+        };
+    }
+
+    /**
+     * @param elements Converts an element
+     * @param <T> The Java type of an element
+     * @return A converter that copies an array, or anything that can be iterated, into a list
+     */
+    public static <T> PolyglotValueConverter<List<T>> listOf(PolyglotValueConverter<T> elements) {
+        return value -> isNull(value) ? null : copyElements(value, new ArrayList<>(), elements);
+    }
+
+    /**
+     * @param elements Converts an element
+     * @param <T> The Java type of an element
+     * @return A converter that copies a set, an array, or anything that can be iterated, into a set that keeps the
+     *     order
+     */
+    public static <T> PolyglotValueConverter<Set<T>> setOf(PolyglotValueConverter<T> elements) {
+        return value -> isNull(value) ? null : copyElements(value, new LinkedHashSet<>(), elements);
+    }
+
+    /**
+     * @param keys Converts a key of a map of JavaScript. The keys of a plain object are its property names.
+     * @param values Converts a value
+     * @param <K> The Java type of a key
+     * @param <V> The Java type of a value
+     * @return A converter that copies a map of JavaScript, or a plain object, into a map that keeps the order
+     */
+    @SuppressWarnings("unchecked")
+    public static <K, V> PolyglotValueConverter<Map<K, V>> mapOf(PolyglotValueConverter<K> keys, PolyglotValueConverter<V> values) {
+        return value -> {
+            if (isNull(value)) {
+                return null;
+            }
+            Object host = hostObject(value, Map.class);
+            if (host != null) {
+                return (Map<K, V>) host;
+            }
+            Map<K, V> copy = new LinkedHashMap<>();
+            if (value.hasHashEntries()) {
+                // a Map has members like any object, so it is read as a map first
+                Value entries = value.getHashEntriesIterator();
+                while (entries.hasIteratorNextElement()) {
+                    Value entry = entries.getIteratorNextElement();
+                    copy.put(keys.convert(entry.getArrayElement(0)), values.convert(entry.getArrayElement(1)));
+                }
+            } else {
+                for (String key : value.getMemberKeys()) {
+                    copy.put((K) key, values.convert(value.getMember(key)));
+                }
+            }
+            return copy;
+        };
+    }
+
+    /**
+     * @param present Converts a value that is there
+     * @param <T> The Java type of the value
+     * @return A converter that gives an empty optional for {@code null} and {@code undefined}
+     */
+    public static <T> PolyglotValueConverter<Optional<T>> optionalOf(PolyglotValueConverter<T> present) {
+        return value -> isNull(value) ? Optional.empty() : Optional.ofNullable(present.convert(value));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T, C extends Collection<T>> C copyElements(Value value, C copy, PolyglotValueConverter<T> elements) {
+        if (value.isHostObject() && value.asHostObject() instanceof Collection<?> host) {
+            // a Java collection that passed through JavaScript
+            copy.addAll((Collection<T>) host);
+        } else if (value.hasArrayElements()) {
+            long size = value.getArraySize();
+            for (long i = 0; i < size; i++) {
+                copy.add(elements.convert(value.getArrayElement(i)));
+            }
+        } else if (value.hasIterator()) {
+            Value iterator = value.getIterator();
+            while (iterator.hasIteratorNextElement()) {
+                copy.add(elements.convert(iterator.getIteratorNextElement()));
+            }
+        } else {
+            throw new ClassCastException("Neither an array nor anything else that can be iterated: " + value);
+        }
+        return copy;
+    }
+
+    private static @Nullable Object any(@Nullable Value value) {
+        if (isNull(value)) {
+            return null;
+        }
+        if (value.isHostObject()) {
+            return value.asHostObject();
+        }
+        if (value.hasArrayElements()) {
+            return copyElements(value, new ArrayList<>(), ANY);
+        }
+        if (value.hasHashEntries() || JsEventLoop.isObject(value) && isPlain(value)) {
+            return mapOf(ANY, ANY).convert(value);
+        }
+        return value.as(Object.class);
+    }
+
+    // An object written as a literal or built up by assignment, and not an object of a class: its values are all it is
+    private static boolean isPlain(Value value) {
+        Value meta = value.getMetaObject();
+        return meta == null || PLAIN_OBJECT.equals(meta.getMetaSimpleName());
+    }
+
+    /**
+     * Gives JavaScript what stands for a Java object on a loop. To be called on the loop's thread.
+     *
+     * @param loop The loop
+     * @param value A Java value
+     * @return For an object of a data class a new JavaScript object of the class, and any other value as it is
+     */
+    public static @Nullable Object toJs(JsEventLoop loop, @Nullable Object value) {
+        return value instanceof JsDataObject data ? data.asPolyglotValue(loop) : value;
+    }
+
+    /**
+     * Copies a Java value and what it holds for JavaScript. To be called on the loop's thread.
+     *
+     * @param loop The loop
+     * @param value A Java value
+     * @return An object of a data class as a new JavaScript object of the class, a collection as an array, a map as a
+     *     plain object and an optional as its value or {@code null}, each with what it holds copied the same way; and
+     *     any other value as it is
+     */
+    public static @Nullable Object copyToJs(JsEventLoop loop, @Nullable Object value) {
+        if (value instanceof JsDataObject data) {
+            return data.asPolyglotValue(loop);
+        }
+        if (value instanceof Optional<?> optional) {
+            return copyToJs(loop, optional.orElse(null));
+        }
+        if (value instanceof Collection<?> collection) {
+            Value array = loop.newArray();
+            long index = 0;
+            for (Object element : collection) {
+                array.setArrayElement(index++, copyToJs(loop, element));
+            }
+            return array;
+        }
+        if (value instanceof Map<?, ?> map) {
+            Value object = loop.newObject();
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                object.putMember(String.valueOf(entry.getKey()), copyToJs(loop, entry.getValue()));
+            }
+            return object;
+        }
+        return value;
+    }
+}

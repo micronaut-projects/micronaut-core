@@ -22,17 +22,22 @@ import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.ConstructorElement;
 import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.ElementQuery;
+import io.micronaut.inject.ast.FieldElement;
 import io.micronaut.inject.ast.GenericPlaceholderElement;
 import io.micronaut.inject.ast.MemberElement;
 import io.micronaut.inject.ast.MethodElement;
+import io.micronaut.inject.ast.PropertyElement;
+import io.micronaut.inject.ast.PropertyElementQuery;
 import io.micronaut.inject.ast.utils.EnclosedElementsQuery;
 import io.micronaut.polyglot.processing.GuestClassElement;
 import io.micronaut.typescript.compiler.TypeScriptModel;
+import io.micronaut.typescript.compiler.TypeScriptModel.Field;
 import io.micronaut.typescript.compiler.TypeScriptModel.Method;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
 import io.micronaut.typescript.compiler.TypeScriptModel.TypeKind;
 import io.micronaut.typescript.compiler.TypeScriptModel.TypeParameter;
 import io.micronaut.typescript.compiler.TypeScriptModel.TypeReference;
+import io.micronaut.typescript.processing.TypeScriptFieldElement.FieldMember;
 import io.micronaut.typescript.processing.TypeScriptMethodElement.Member;
 import org.jspecify.annotations.Nullable;
 
@@ -44,6 +49,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * A class, interface or enum of a TypeScript source.
@@ -61,6 +67,7 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
     private final Members members = new Members();
     private @Nullable List<TypeScriptGenericPlaceholderElement> placeholders;
     private @Nullable Map<String, ClassElement> typeArguments;
+    private @Nullable List<PropertyElement> properties;
 
     TypeScriptClassElement(TypeScriptProcessingEnvironment environment, Type type, @Nullable Map<String, ClassElement> boundTypeArguments, int arrayDimensions) {
         super(environment);
@@ -193,12 +200,71 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
     }
 
     /**
+     * @return Whether the objects of this class are data, which Java keeps a copy of
+     */
+    boolean isData() {
+        return environment.isData(type);
+    }
+
+    @Override
+    public List<PropertyElement> getBeanProperties() {
+        return getBeanProperties(PropertyElementQuery.of(this));
+    }
+
+    @Override
+    public List<PropertyElement> getSyntheticBeanProperties() {
+        return getBeanProperties();
+    }
+
+    @Override
+    public List<PropertyElement> getBeanProperties(PropertyElementQuery query) {
+        List<PropertyElement> all = properties;
+        if (all == null) {
+            all = isData() && arrayDimensions == 0 ? declaredProperties() : List.of();
+            properties = all;
+        }
+        Set<String> includes = query.getIncludes();
+        Set<String> excludes = query.getExcludes();
+        if (includes.isEmpty() && excludes.isEmpty()) {
+            return all;
+        }
+        List<PropertyElement> selected = new ArrayList<>();
+        for (PropertyElement property : all) {
+            if ((includes.isEmpty() || includes.contains(property.getName())) && !excludes.contains(property.getName())) {
+                selected.add(property);
+            }
+        }
+        return selected;
+    }
+
+    // The properties of the class and of the data classes it extends, those of the first class of the chain first. A
+    // field a subclass declares again takes the place of the one it hides.
+    private List<PropertyElement> declaredProperties() {
+        List<Type> chain = new ArrayList<>();
+        for (Type current = type; current != null && environment.isData(current) && chain.size() < 64;) {
+            chain.add(0, current);
+            TypeReference superclass = current.superclass();
+            current = superclass == null ? null : environment.types().get(superclass.name());
+        }
+        Map<String, PropertyElement> declared = new LinkedHashMap<>();
+        for (Type current : chain) {
+            TypeScriptClassElement declaring = current.equals(type) ? this : environment.classElement(current);
+            for (Field field : current.fields()) {
+                if (TypeScriptStubs.isProperty(field)) {
+                    declared.put(field.name(), new TypeScriptPropertyElement(environment, new FieldMember(current, field), declaring, this));
+                }
+            }
+        }
+        return List.copyOf(declared.values());
+    }
+
+    /**
      * @return Whether the Java type of this class is the one of its chain that holds the JavaScript objects: a class
      *     that extends no other class of the application
      */
     boolean holdsJavaScriptObject() {
         TypeReference superclass = type.superclass();
-        return type.isClass() && arrayDimensions == 0 && (superclass == null || !environment.types().containsKey(superclass.name()));
+        return type.isClass() && !isData() && arrayDimensions == 0 && (superclass == null || !environment.types().containsKey(superclass.name()));
     }
 
     @Override
@@ -258,21 +324,22 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
      * The members of the class and of the TypeScript types it extends. What a Java supertype declares is not among
      * them yet.
      */
-    private final class Members extends EnclosedElementsQuery<Type, Member> {
+    private final class Members extends EnclosedElementsQuery<Type, Object> {
 
         @Override
-        protected Member getNativeType(Element element) {
-            return ((TypeScriptMethodElement) element).member();
+        protected Object getNativeType(Element element) {
+            return element instanceof TypeScriptFieldElement field ? field.member() : ((TypeScriptMethodElement) element).member();
         }
 
         @Override
-        protected boolean hasAnnotation(Member element, Class<? extends Annotation> annotation) {
-            return element.method().annotations().stream().anyMatch(decorator -> decorator.name().equals(annotation.getName()));
+        protected boolean hasAnnotation(Object element, Class<? extends Annotation> annotation) {
+            List<TypeScriptModel.Annotation> decorators = element instanceof FieldMember field ? field.field().annotations() : ((Member) element).method().annotations();
+            return decorators.stream().anyMatch(decorator -> decorator.name().equals(annotation.getName()));
         }
 
         @Override
-        protected String getElementName(Member element) {
-            return element.method().name();
+        protected String getElementName(Object element) {
+            return element instanceof FieldMember field ? field.field().name() : ((Member) element).method().name();
         }
 
         @Override
@@ -294,13 +361,26 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
         }
 
         @Override
-        protected List<Member> getEnclosedElements(Type classNode, ElementQuery.Result<?> result, boolean includeAbstract) {
-            List<Member> enclosed = new ArrayList<>();
+        protected List<Object> getEnclosedElements(Type classNode, ElementQuery.Result<?> result, boolean includeAbstract) {
+            List<Object> enclosed = new ArrayList<>();
             Class<?> elementType = result.getElementType();
             // a constructor belongs to the class it creates: a superclass contributes none
             if (elementType == ConstructorElement.class && classNode.isClass() && classNode.equals(type)) {
                 Method constructor = TypeScriptModel.constructor(classNode, environment.types());
                 enclosed.add(new Member(classNode, constructor == null ? IMPLICIT_CONSTRUCTOR : constructor, true));
+            }
+            // The Java type of a data class has a field for each property. Any other class keeps its fields in JavaScript,
+            // where nothing of Java reaches them.
+            if ((elementType == FieldElement.class || elementType == MemberElement.class) && environment.isData(classNode)) {
+                for (Field field : classNode.fields()) {
+                    if (TypeScriptStubs.isProperty(field)) {
+                        enclosed.add(new FieldMember(classNode, field));
+                    }
+                }
+            }
+            if (environment.isData(classNode)) {
+                // and it has none of the methods: they run on the JavaScript object, which Java does not hold
+                return enclosed;
             }
             if (elementType == MethodElement.class || elementType == MemberElement.class) {
                 boolean isInterface = classNode.kind() == TypeKind.INTERFACE;
@@ -329,8 +409,12 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
         }
 
         @Override
-        protected Element toAstElement(Member nativeType, Class<?> elementType) {
+        protected Element toAstElement(Object enclosed, Class<?> elementType) {
             TypeScriptClassElement owner = TypeScriptClassElement.this;
+            if (enclosed instanceof FieldMember field) {
+                return new TypeScriptFieldElement(environment, field, field.owner().equals(type) ? owner : environment.classElement(field.owner()), owner);
+            }
+            Member nativeType = (Member) enclosed;
             TypeScriptClassElement declaring = nativeType.owner().equals(type) ? owner : environment.classElement(nativeType.owner());
             if (nativeType.constructor()) {
                 return new TypeScriptConstructorElement(environment, nativeType, declaring);

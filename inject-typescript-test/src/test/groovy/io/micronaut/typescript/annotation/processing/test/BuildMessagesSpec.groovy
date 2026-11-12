@@ -127,6 +127,64 @@ export class Books {
         e.message.contains("The route declares a uri variable named [id], but no corresponding method argument is present")
     }
 
+    void "a class whose objects are data can be created from the Java type that stands for it"() {
+        when: "the module keeps the class to itself"
+        buildBeanDefinition("app", "Book", '''
+import { Introspected } from "java:io.micronaut.core.annotation";
+
+@Introspected
+class Book {
+    constructor(readonly title: string) {
+    }
+}
+''')
+
+        then:
+        RuntimeException unexported = thrown()
+        unexported.message.contains("The objects of [app.Book] are data")
+        unexported.message.contains("but its module does not export the class")
+
+        when: "the constructor takes what no property keeps"
+        buildBeanDefinition("app", "Book", '''
+import { Introspected } from "java:io.micronaut.core.annotation";
+
+@Introspected
+export class Book {
+    readonly slug: string;
+
+    constructor(readonly title: string, separator: string) {
+        this.slug = title.replaceAll(" ", separator);
+    }
+}
+''')
+
+        then:
+        RuntimeException parameter = thrown()
+        parameter.message.contains("the parameter [separator] of its constructor is not a property of the class")
+
+        when: "a property holds an object that stays on its event loop"
+        buildBeanDefinition("app", "Book", '''
+import { Introspected } from "java:io.micronaut.core.annotation";
+
+export class Printer {
+    print(): void {
+    }
+}
+
+@Introspected
+export class Book {
+    printers: Printer[] = [];
+
+    constructor(readonly title: string) {
+    }
+}
+''')
+
+        then:
+        RuntimeException held = thrown()
+        held.message.contains("the property [printers] holds an object of a class that is not data")
+    }
+
     void "a field of a singleton that a method assigns is pointed out"() {
         when:
         List<String> warnings = buildWarnings("app", '''

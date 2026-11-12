@@ -19,6 +19,7 @@ import io.micronaut.annotation.processing.visitor.ElementProvider;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.annotation.AbstractAnnotationMetadataBuilder;
 import io.micronaut.inject.ast.ClassElement;
+import io.micronaut.inject.ast.FieldElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.annotation.AbstractElementAnnotationMetadataFactory;
@@ -82,6 +83,12 @@ final class TypeScriptElementAnnotationMetadataFactory extends AbstractElementAn
         Element parameter = getNativeElement(parameterElement);
         return metadataBuilder.lookupOrBuild(
             new Key(List.of(getNativeElement(methodElement.getOwningType()), getNativeElement(methodElement), parameter)), parameter);
+    }
+
+    @Override
+    protected AbstractAnnotationMetadataBuilder.CachedAnnotationMetadata lookupForField(FieldElement fieldElement, boolean propertyComponent) {
+        Element field = getNativeElement(fieldElement);
+        return metadataBuilder.lookupOrBuild(new Key(List.of(getNativeElement(fieldElement.getOwningType()), field)), field);
     }
 
     // The Java elements of a TypeScript declaration, from its class down to the declaration itself

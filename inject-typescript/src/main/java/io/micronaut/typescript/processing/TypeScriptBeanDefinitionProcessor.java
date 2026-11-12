@@ -22,6 +22,7 @@ import io.micronaut.core.annotation.Vetoed;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.MethodElement;
+import io.micronaut.inject.ast.PropertyElement;
 import io.micronaut.inject.processing.BeanDefinitionCreatorFactory;
 import io.micronaut.inject.processing.ProcessingException;
 import io.micronaut.inject.processing.definition.DefaultElementBeanDefinitionBuilderFactory;
@@ -36,8 +37,11 @@ import io.micronaut.sourcegen.generator.SourceGenerators;
 import io.micronaut.sourcegen.model.ObjectDef;
 import io.micronaut.typescript.compiler.TypeScriptCompiler;
 import io.micronaut.typescript.compiler.TypeScriptModel.Field;
+import io.micronaut.typescript.compiler.TypeScriptModel;
 import io.micronaut.typescript.compiler.TypeScriptModel.JavaImport;
+import io.micronaut.typescript.compiler.TypeScriptModel.Method;
 import io.micronaut.typescript.compiler.TypeScriptModel.Module;
+import io.micronaut.typescript.compiler.TypeScriptModel.Parameter;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
 import org.jspecify.annotations.Nullable;
 
@@ -144,6 +148,11 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         }
         processed = true;
         TypeScriptVisitorContext visitorContext = current.visitorContext();
+        for (TypeScriptClassElement classElement : current.classElements()) {
+            if (classElement.isData()) {
+                checkData(classElement, current, visitorContext);
+            }
+        }
         // The visitors see every class before a bean definition is written, as they do for a Java source: what one
         // adds to an element is part of the definition, and the beans it registers are written with the others
         GuestTypeElementVisitors.load(getClass().getClassLoader(), visitorContext).visit(current.classElements(), visitorContext);
@@ -158,7 +167,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             if (type == null || !type.isClass()) {
                 continue;
             }
-            if (bean && type.exportName() == null) {
+            if (bean && !classElement.isData() && type.exportName() == null) {
                 visitorContext.fail("The class [" + classElement.getName() + "] is a bean, but its module does not export it, so it cannot be created. Declare it with export", classElement);
             }
             if (stateMessages) {
@@ -264,6 +273,50 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
                 + (field.isStatic() ? "the class is loaded, and every event loop loads the class for itself: " : "the bean is created, and every event loop has its own object of the bean: ")
                 + "what one loop assigns, the others do not see. Mark the field @LoopLocal if a value for each event loop is what is meant. " + ADVICE, classElement);
         }
+    }
+
+    // Checks that an object of a data class can be created from the Java type that stands for it: by a class the
+    // module exports, whose constructor takes nothing but properties
+    private static void checkData(TypeScriptClassElement classElement, TypeScriptProcessingEnvironment current, TypeScriptVisitorContext visitorContext) {
+        Type type = classElement.getNativeType();
+        if (type.exportName() == null) {
+            visitorContext.fail("The objects of [" + classElement.getName() + "] are data, which is copied into a new object of the class as it is handed to TypeScript, "
+                + "but its module does not export the class. Declare it with export", classElement);
+            return;
+        }
+        Set<String> properties = new LinkedHashSet<>();
+        for (PropertyElement property : classElement.getBeanProperties()) {
+            properties.add(property.getName());
+            if (holdsObject(property.getType(), 0)) {
+                visitorContext.fail("The objects of [" + classElement.getName() + "] are data, which is copied as it passes between Java and TypeScript, but the property ["
+                    + property.getName() + "] holds an object of a class that is not data, which cannot be copied. Mark that class @Introspected, or keep the object out of the data", classElement);
+            }
+        }
+        Method constructor = TypeScriptModel.constructor(type, current.types());
+        if (constructor != null) {
+            for (Parameter parameter : constructor.parameters()) {
+                if (!properties.contains(parameter.name())) {
+                    visitorContext.fail("The objects of [" + classElement.getName() + "] are data, which is copied into a new object of the class as it is handed to TypeScript, "
+                        + "but the parameter [" + parameter.name() + "] of its constructor is not a property of the class, so there is nothing to give it. "
+                        + "Declare the parameter as a property, or name it after the property it sets", classElement);
+                }
+            }
+        }
+    }
+
+    // Whether a type is, or holds, an object of a TypeScript class that stays on its event loop
+    private static boolean holdsObject(ClassElement type, int depth) {
+        if (type instanceof TypeScriptClassElement declared) {
+            return declared.getNativeType().isClass() && !declared.isData();
+        }
+        if (depth < 8 && !type.isPrimitive() && !(type instanceof io.micronaut.inject.ast.GenericPlaceholderElement)) {
+            for (ClassElement argument : type.getTypeArguments().values()) {
+                if (holdsObject(argument, depth + 1)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     // The beans a visitor registered beside the classes it visited

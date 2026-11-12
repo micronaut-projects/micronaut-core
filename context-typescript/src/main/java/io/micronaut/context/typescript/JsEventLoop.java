@@ -145,6 +145,10 @@ public final class JsEventLoop implements AutoCloseable {
     private final Executor blockingExecutor;
     private final Value promiseFactory;
     private final Value asyncIterator;
+    private final Value arrayFactory;
+    private final Value objectFactory;
+    // the classes the generated types create objects of, by the module and the name they are exported with
+    private final Map<String, Value> exported = new HashMap<>();
     private final Map<Integer, ScheduledFuture<?>> timers = new HashMap<>();
     private int lastTimer;
     private volatile Consumer<Throwable> uncaughtErrorHandler = Throwable::printStackTrace;
@@ -164,6 +168,8 @@ public final class JsEventLoop implements AutoCloseable {
             .build();
         this.promiseFactory = context.eval("js", "(register) => new Promise((resolve, reject) => { register(resolve, reject); })");
         this.asyncIterator = context.eval("js", "(value) => value != null && typeof value[Symbol.asyncIterator] === 'function' ? value[Symbol.asyncIterator]() : null");
+        this.arrayFactory = context.eval("js", "() => []");
+        this.objectFactory = context.eval("js", "() => ({})");
         Value installed = context.eval("js", JAVA_INTEROP).execute(
             ProxyArray.fromArray(new Object(), (Runnable) () -> { }),
             (ProxyExecutable) arguments -> isAwaitable(arguments[0]),
@@ -213,7 +219,7 @@ public final class JsEventLoop implements AutoCloseable {
 
     // An object of JavaScript itself: not a Java object passing through, a function or an array. The TypeScript
     // compiler checked that it has the shape of the type it is handed to.
-    private static boolean isObject(Value value) {
+    static boolean isObject(Value value) {
         return value.hasMembers() && !value.isHostObject() && !value.isProxyObject() && !value.canExecute() && !value.hasArrayElements();
     }
 
@@ -321,6 +327,38 @@ public final class JsEventLoop implements AutoCloseable {
     }
 
     /**
+     * @return A new, empty array of JavaScript. To be called on the loop's thread.
+     */
+    public Value newArray() {
+        return arrayFactory.execute();
+    }
+
+    /**
+     * @return A new object of JavaScript without properties. To be called on the loop's thread.
+     */
+    public Value newObject() {
+        return objectFactory.execute();
+    }
+
+    /**
+     * Finds a class a module exports. To be called on the loop's thread.
+     *
+     * @param path The absolute path of the module
+     * @param name The name the class is exported with
+     * @return The class, which is looked up once for the loop
+     */
+    public Value exported(String path, String name) {
+        requireEventLoop();
+        return exported.computeIfAbsent(path + "#" + name, ignored -> {
+            Value type = importModule(path).getMember(name);
+            if (type == null || !type.canInstantiate()) {
+                throw new IllegalStateException("The module [" + path + "] exports no class named [" + name + "]");
+            }
+            return type;
+        });
+    }
+
+    /**
      * Exposes a Java result that arrives later to JavaScript, where it can be awaited.
      *
      * @param stage The stage. It may complete on any thread.
@@ -333,7 +371,7 @@ public final class JsEventLoop implements AutoCloseable {
             Value reject = arguments[1];
             stage.whenComplete((value, failure) -> execute(() -> {
                 if (failure == null) {
-                    resolve.executeVoid(value);
+                    resolve.executeVoid(JsConversions.toJs(this, value));
                 } else {
                     // The Java exception itself, as a call that fails without a stage in between throws it
                     reject.executeVoid(unwrap(failure));
@@ -379,7 +417,7 @@ public final class JsEventLoop implements AutoCloseable {
                     execute(() -> reject.executeVoid(failure));
                     return;
                 }
-                execute(() -> resolve.executeVoid(result));
+                execute(() -> resolve.executeVoid(JsConversions.toJs(this, result)));
             });
             return null;
         });

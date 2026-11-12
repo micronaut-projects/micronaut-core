@@ -22,6 +22,7 @@ import io.micronaut.context.ApplicationContext
 import io.micronaut.context.ApplicationContextBuilder
 import io.micronaut.context.typescript.JsEventLoopGroup
 import io.micronaut.context.typescript.JsRuntime
+import io.micronaut.core.beans.BeanIntrospection
 import io.micronaut.inject.BeanDefinition
 import io.micronaut.inject.ast.ClassElement
 import java.util.function.Consumer
@@ -140,6 +141,17 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
     protected BeanDefinitionReference buildBeanDefinitionReference(String packageName, String className, String typeScript) {
         ClassLoader classLoader = buildTypeScriptClassLoader(packageName, typeScript)
         return (BeanDefinitionReference) classLoader.loadClass(definitionName(packageName, className)).newInstance()
+    }
+
+    /**
+     * @param packageName The Java package of the types the source declares
+     * @param className The name of a TypeScript class whose objects are data
+     * @param typeScript The source
+     * @return The introspection of the Java type of the class
+     */
+    protected BeanIntrospection buildBeanIntrospection(String packageName, String className, String typeScript) {
+        ClassLoader classLoader = buildTypeScriptClassLoader(packageName, typeScript)
+        return (BeanIntrospection) classLoader.loadClass(packageName + '.$' + className + '$Introspection').newInstance()
     }
 
     /**

@@ -33,14 +33,17 @@ import io.micronaut.sourcegen.model.FieldDef;
 import io.micronaut.sourcegen.model.InterfaceDef;
 import io.micronaut.sourcegen.model.MethodDef;
 import io.micronaut.sourcegen.model.ObjectDef;
+import io.micronaut.sourcegen.model.ParameterDef;
 import io.micronaut.sourcegen.model.StatementDef;
 import io.micronaut.sourcegen.model.TypeDef;
 import io.micronaut.typescript.compiler.TypeScriptModel.Annotation;
 import io.micronaut.typescript.compiler.TypeScriptModel.ClassValue;
 import io.micronaut.typescript.compiler.TypeScriptModel.EnumValue;
+import io.micronaut.typescript.compiler.TypeScriptModel.Field;
 import io.micronaut.typescript.compiler.TypeScriptModel.Method;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
 import io.micronaut.typescript.compiler.TypeScriptModel.TypeReference;
+import io.micronaut.typescript.processing.TypeScriptFieldElement.FieldMember;
 import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.SourceVersion;
@@ -49,9 +52,11 @@ import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Builds the Java type that stands for each TypeScript type: the same name, type parameters, supertypes, constructor
@@ -72,6 +77,18 @@ final class TypeScriptStubGenerator {
     private static final String RUNTIME_PACKAGE = "io.micronaut.context.typescript.";
     private static final ClassTypeDef JS_BEAN = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBean");
     private static final ClassTypeDef JS_BEAN_HOLDER = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBeanHolder");
+    private static final ClassTypeDef JS_DATA_OBJECT = ClassTypeDef.of(RUNTIME_PACKAGE + "JsDataObject");
+    private static final ClassTypeDef JS_CONVERSIONS = ClassTypeDef.of(RUNTIME_PACKAGE + "JsConversions");
+    private static final ClassTypeDef JS_EVENT_LOOP = ClassTypeDef.of(RUNTIME_PACKAGE + "JsEventLoop");
+    private static final ClassTypeDef VALUE = ClassTypeDef.of("org.graalvm.polyglot.Value");
+    private static final ClassTypeDef CONVERTER = ClassTypeDef.of("io.micronaut.context.polyglot.PolyglotValueConverter");
+    private static final ClassTypeDef TARGET_TYPE_MAPPING = ClassTypeDef.of("io.micronaut.context.polyglot.TargetTypeMapping");
+    // the names the Python generator gives the same two conversions
+    private static final String FROM_POLYGLOT_VALUE = "fromPolyglotValue";
+    private static final String AS_POLYGLOT_VALUE = "asPolyglotValue";
+    private static final String CONVERTER_FIELD = "micronautConverter";
+    private static final Set<String> SCALARS = Set.of("java.lang.String", "java.lang.Integer", "java.lang.Long", "java.lang.Double", "java.lang.Float",
+        "java.lang.Short", "java.lang.Byte", "java.lang.Boolean", "java.lang.Character", "java.lang.Void", "java.math.BigInteger");
     private static final String BEAN = "micronautJsBean";
     private static final TypeDef.Array OBJECT_ARRAY = TypeDef.OBJECT.array();
     private static final ClassTypeDef CLASS = ClassTypeDef.of(Class.class);
@@ -85,7 +102,7 @@ final class TypeScriptStubGenerator {
     private static final ClassTypeDef JS_BLOCKING_BUILDER = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBlockingMethods.Builder");
     private static final String BLOCKING_FIELD = "micronautBlocking";
     private static final TypeDef ARGUMENT_LIST = TypeDef.parameterized(java.util.List.class, TypeDef.wildcard());
-    private static final ClassTypeDef MARKER = ClassTypeDef.of(Void.class);
+    private static final ClassTypeDef MARKER = ClassTypeDef.of(RUNTIME_PACKAGE + "JsConstruction");
     private static final String LIST = "java.util.List";
 
     private final TypeScriptProcessingEnvironment environment;
@@ -108,8 +125,11 @@ final class TypeScriptStubGenerator {
             definitions.add(switch (type.kind()) {
                 case ENUM -> enumType(type);
                 case INTERFACE -> interfaceType(element);
-                default -> classType(element);
+                default -> environment.isData(type) ? dataType(element) : classType(element);
             });
+            if (environment.isData(type) && !element.isAbstract()) {
+                definitions.add(mappingType(element));
+            }
         }
         return definitions;
     }
@@ -238,6 +258,7 @@ final class TypeScriptStubGenerator {
                     return StatementDef.multi(statements);
                 }));
         }
+        int converterFields = 0;
         for (MethodElement method : declaredMethods(element)) {
             if (method.isStatic()) {
                 builder.addMethod(signature(method, Modifier.PUBLIC, Modifier.STATIC).buildStatic(parameters -> notRunning()));
@@ -245,25 +266,298 @@ final class TypeScriptStubGenerator {
                 builder.addMethod(signature(method, Modifier.PUBLIC, Modifier.ABSTRACT).build());
             } else {
                 boolean everyLoop = isEveryLoop(method);
+                // What is returned is copied to Java on the event loop, with everything it holds, so that the caller is
+                // never left with a view of a JavaScript object. How is decided here, from the declared type, and
+                // kept once for the class.
+                ClassElement returned = resultType(method.getReturnType());
+                ExpressionDef described;
+                if (!everyLoop && isCopied(returned)) {
+                    String field = CONVERTER_FIELD + converterFields++;
+                    builder.addField(FieldDef.builder(field, CONVERTER).addModifiers(Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL).initializer(converter(returned, 0)).build());
+                    described = ClassTypeDef.of(element.getName()).getStaticField(field, CONVERTER);
+                } else {
+                    described = null;
+                }
                 builder.addMethod(signature(method, Modifier.PUBLIC).build((aThis, parameters) -> everyLoop
                     ? callOnEveryLoop(method, aThis.field(BEAN, JS_BEAN), parameters)
-                    : call(method, aThis.field(BEAN, JS_BEAN), parameters)));
+                    : call(method, aThis.field(BEAN, JS_BEAN), parameters, described)));
             }
         }
         return builder.build();
+    }
+
+    /**
+     * The Java type of a class whose objects are data: a field and a getter for each property, a setter for each that
+     * is not {@code readonly}, and the constructor of the class, which keeps the arguments that are properties. It
+     * runs no JavaScript. An object of it is a copy of a JavaScript object, made as that object left its event loop,
+     * or what a JavaScript object is created from as the copy enters one.
+     *
+     * <p>Both copies are written here, where the type of every property is known, as the Python generator writes
+     * them for a dataclass: {@code fromPolyglotValue} reads a JavaScript object into a new object of the type, and
+     * {@code asPolyglotValue} creates the JavaScript object on a loop. Nothing is looked up when they run.</p>
+     */
+    private ClassDef dataType(TypeScriptClassElement element) {
+        Type type = element.getNativeType();
+        ClassTypeDef thisType = ClassTypeDef.of(element.getName());
+        ClassDef.ClassDefBuilder builder = ClassDef.builder(element.getName()).addModifiers(Modifier.PUBLIC);
+        if (element.isAbstract()) {
+            builder.addModifiers(Modifier.ABSTRACT);
+        }
+        for (GenericPlaceholderElement placeholder : element.getDeclaredGenericPlaceholders()) {
+            builder.addTypeVariable(typeVariable(placeholder));
+        }
+        Optional<ClassElement> superType = element.getSuperType();
+        boolean dataSuperclass = superType.isPresent() && superType.get() instanceof TypeScriptClassElement extended && extended.isData();
+        if (dataSuperclass && JavaSignatures.parameterizedType(superType.get()) instanceof ClassTypeDef superclass) {
+            builder.superclass(superclass);
+        } else {
+            builder.addSuperinterface(JS_DATA_OBJECT);
+        }
+        List<DataProperty> properties = dataProperties(element);
+        for (DataProperty property : properties) {
+            if (!property.owner().equals(type)) {
+                continue;
+            }
+            Field field = property.field();
+            String name = property.javaName();
+            TypeDef fieldType = JavaSignatures.sourceSignatureType(property.type());
+            // a subclass keeps the properties its constructor is given, and reads and writes all of them, so the field is open to it
+            builder.addField(FieldDef.builder(name, fieldType).addModifiers(Modifier.PROTECTED).build());
+            builder.addMethod(MethodDef.builder(TypeScriptPropertyElement.getter(field).name()).addModifiers(Modifier.PUBLIC).returns(fieldType)
+                .build((aThis, parameters) -> aThis.field(name, fieldType).returning()));
+            if (!field.readonly()) {
+                builder.addMethod(MethodDef.builder(TypeScriptPropertyElement.setter(field).name()).addModifiers(Modifier.PUBLIC).returns(TypeDef.VOID)
+                    .addParameter(name, fieldType)
+                    .build((aThis, parameters) -> aThis.field(name, fieldType).assign(parameters.get(0))));
+            }
+        }
+        Map<String, DataProperty> byName = new LinkedHashMap<>();
+        properties.forEach(property -> byName.put(property.field().name(), property));
+        builder.addMethod(MethodDef.constructor()
+            .addModifiers(Modifier.PROTECTED)
+            .addParameter("internal", MARKER)
+            .build((aThis, parameters) -> superCall(aThis.superRef(), dataSuperclass)));
+        ParameterElement[] created = new ParameterElement[0];
+        for (ConstructorElement constructor : element.getEnclosedElements(ElementQuery.of(ConstructorElement.class))) {
+            MethodDef.MethodDefBuilder definition = MethodDef.constructor().addModifiers(Modifier.PUBLIC);
+            addParameters(definition, constructor);
+            ParameterElement[] constructorParameters = constructor.getParameters();
+            created = constructorParameters;
+            builder.addMethod(definition.build((aThis, parameters) -> {
+                List<StatementDef> statements = new ArrayList<>();
+                statements.add(superCall(aThis.superRef(), dataSuperclass));
+                for (int i = 0; i < constructorParameters.length; i++) {
+                    DataProperty property = byName.get(constructorParameters[i].getName());
+                    if (property != null) {
+                        statements.add(aThis.field(property.javaName(), JavaSignatures.sourceSignatureType(constructorParameters[i].getType())).assign(parameters.get(i)));
+                    }
+                }
+                return StatementDef.multi(statements);
+            }));
+        }
+        if (element.isAbstract()) {
+            // nothing creates an object of it: a class that extends it is what is copied
+            return builder.build();
+        }
+        // How each value of JavaScript becomes Java, decided from the declared type and kept once for the class
+        Map<String, ExpressionDef> converters = new LinkedHashMap<>();
+        Set<String> given = new LinkedHashSet<>();
+        for (ParameterElement parameter : created) {
+            given.add(parameter.getName());
+            addConverter(builder, thisType, converters, parameter.getName(), parameter.getType());
+        }
+        for (DataProperty property : properties) {
+            addConverter(builder, thisType, converters, property.field().name(), property.type());
+        }
+        ParameterElement[] constructorParameters = created;
+        String modulePath = environment.modulePath(element.getName());
+        // a class the module keeps to itself fails the build once the elements are checked
+        String exportName = type.exportName() != null ? type.exportName() : element.getSimpleName();
+        builder.addMethod(MethodDef.builder(FROM_POLYGLOT_VALUE).addModifiers(Modifier.PUBLIC, Modifier.STATIC).addParameter("value", VALUE).returns(thisType)
+            .buildStatic(parameters -> {
+                ExpressionDef value = parameters.get(0);
+                List<ExpressionDef> arguments = new ArrayList<>();
+                for (ParameterElement parameter : constructorParameters) {
+                    arguments.add(read(value, parameter.getName(), parameter.getType(), converters));
+                }
+                return StatementDef.multi(
+                    JS_CONVERSIONS.invokeStatic("isNull", TypeDef.Primitive.BOOLEAN, value).isTrue().doIf(ExpressionDef.nullValue().returning()),
+                    // a Java object of the class that went to JavaScript and comes back is the object it was
+                    JS_CONVERSIONS.invokeStatic("hostObject", TypeDef.OBJECT, value, new ExpressionDef.Constant(CLASS, thisType))
+                        .newLocal("host", host -> host.isNonNull().doIf(host.cast(thisType).returning())),
+                    thisType.instantiate(arguments).newLocal("copy", copy -> {
+                        List<StatementDef> statements = new ArrayList<>();
+                        for (DataProperty property : properties) {
+                            if (!given.contains(property.field().name())) {
+                                statements.add(copy.field(property.javaName(), JavaSignatures.sourceSignatureType(property.type()))
+                                    .assign(read(value, property.field().name(), property.type(), converters)));
+                            }
+                        }
+                        statements.add(copy.returning());
+                        return StatementDef.multi(statements);
+                    })
+                );
+            }));
+        builder.addMethod(MethodDef.builder(AS_POLYGLOT_VALUE).addModifiers(Modifier.PUBLIC).addParameter("loop", JS_EVENT_LOOP).returns(VALUE)
+            .build((aThis, parameters) -> {
+                ExpressionDef loop = parameters.get(0);
+                List<ExpressionDef> arguments = new ArrayList<>();
+                for (ParameterElement parameter : constructorParameters) {
+                    DataProperty property = byName.get(parameter.getName());
+                    arguments.add(property == null ? ExpressionDef.nullValue() : written(loop, aThis.field(property.javaName(), JavaSignatures.sourceSignatureType(property.type())), property.type()));
+                }
+                return loop.invoke("exported", VALUE, ExpressionDef.constant(modulePath), ExpressionDef.constant(exportName))
+                    .invoke("newInstance", VALUE, OBJECT_ARRAY.instantiate(arguments))
+                    .newLocal("object", object -> {
+                        List<StatementDef> statements = new ArrayList<>();
+                        for (DataProperty property : properties) {
+                            // the constructor has what it was given, and sets what the class declares readonly itself
+                            if (given.contains(property.field().name()) || property.field().readonly()) {
+                                continue;
+                            }
+                            ExpressionDef field = aThis.field(property.javaName(), JavaSignatures.sourceSignatureType(property.type()));
+                            StatementDef assign = object.invoke("putMember", TypeDef.VOID, ExpressionDef.constant(property.field().name()), written(loop, field, property.type()));
+                            // what Java does not have is left as the class starts it
+                            statements.add(property.type().isPrimitive() ? assign : field.isNonNull().doIf(assign));
+                        }
+                        statements.add(object.returning());
+                        return StatementDef.multi(statements);
+                    });
+            }));
+        return builder.build();
+    }
+
+    /**
+     * The bean that tells the run time how an object of JavaScript handed to a Java method becomes the Java type of
+     * a data class: by the {@code fromPolyglotValue} of that type. The Java processor of the compilation writes its
+     * bean definition, so the run time finds every data class of an application by asking the context.
+     */
+    private ClassDef mappingType(TypeScriptClassElement element) {
+        ClassTypeDef dataType = ClassTypeDef.of(element.getName());
+        return ClassDef.builder(element.getName() + "TargetTypeMapping")
+            .addModifiers(Modifier.PUBLIC, Modifier.FINAL)
+            .addAnnotation(ClassTypeDef.of("jakarta.inject.Singleton"))
+            .addSuperinterface(TypeDef.parameterized(TARGET_TYPE_MAPPING, dataType))
+            .addMethod(MethodDef.builder("targetType").addModifiers(Modifier.PUBLIC).returns(TypeDef.parameterized(Class.class, dataType))
+                .build((aThis, parameters) -> new ExpressionDef.Constant(CLASS, dataType).returning()))
+            .addMethod(MethodDef.builder("convert").addModifiers(Modifier.PUBLIC).addParameter(ParameterDef.of("value", VALUE)).returns(dataType)
+                .build((aThis, parameters) -> dataType.invokeStatic(FROM_POLYGLOT_VALUE, dataType, parameters.get(0)).returning()))
+            .build();
+    }
+
+    // The properties of a data class, those of the first class of its chain first. They are read from the fields as
+    // declared: the property elements cannot be asked while the Java types are still being written.
+    private List<DataProperty> dataProperties(TypeScriptClassElement element) {
+        List<Type> chain = new ArrayList<>();
+        Type current = element.getNativeType();
+        for (int depth = 0; current != null && environment.isData(current) && depth < 64; depth++) {
+            chain.add(0, current);
+            TypeReference superclass = current.superclass();
+            current = superclass == null ? null : environment.types().get(superclass.name());
+        }
+        Map<String, DataProperty> properties = new LinkedHashMap<>();
+        for (Type declaring : chain) {
+            TypeScriptClassElement declaringElement = declaring.equals(element.getNativeType()) ? element : environment.classElement(declaring);
+            for (Field field : declaring.fields()) {
+                if (TypeScriptStubs.isProperty(field)) {
+                    ClassElement propertyType = new TypeScriptFieldElement(environment, new FieldMember(declaring, field), declaringElement, element).getType();
+                    properties.put(field.name(), new DataProperty(declaring, field, propertyType, TypeScriptStubs.javaFieldName(field)));
+                }
+            }
+        }
+        return List.copyOf(properties.values());
+    }
+
+    // Keeps the converter of a property or a constructor parameter in a static field of the generated type
+    private void addConverter(ClassDef.ClassDefBuilder builder, ClassTypeDef owner, Map<String, ExpressionDef> converters, String name, ClassElement type) {
+        if (type.isPrimitive() || converters.containsKey(name)) {
+            return;
+        }
+        String field = CONVERTER_FIELD + converters.size();
+        builder.addField(FieldDef.builder(field, CONVERTER).addModifiers(Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL).initializer(converter(type, 0)).build());
+        converters.put(name, owner.getStaticField(field, CONVERTER));
+    }
+
+    // The member of a JavaScript object, as the Java value of the declared type
+    private static ExpressionDef read(ExpressionDef object, String name, ClassElement type, Map<String, ExpressionDef> converters) {
+        ExpressionDef member = object.invoke("getMember", VALUE, ExpressionDef.constant(name));
+        if (type.isPrimitive()) {
+            String conversion = switch (type.getName()) {
+                case "int" -> "asInt";
+                case "long" -> "asLong";
+                case "float" -> "asFloat";
+                case "boolean" -> "asBoolean";
+                default -> "asDouble";
+            };
+            return JS_CONVERSIONS.invokeStatic(conversion, TypeDef.primitive(type.getName()), member);
+        }
+        ExpressionDef converter = converters.get(name);
+        if (converter == null) {
+            throw new IllegalStateException("No converter was written for " + name);
+        }
+        // the cast names the class alone: a type variable of the class is out of scope where an object is created
+        return converter.invoke("convert", TypeDef.OBJECT, member).cast(literalType(type));
+    }
+
+    // The value of a Java field, as JavaScript is given it: a value as it is, anything else copied with what it holds
+    private static ExpressionDef written(ExpressionDef loop, ExpressionDef field, ClassElement type) {
+        if (type.isPrimitive() || SCALARS.contains(type.getName())) {
+            return field;
+        }
+        return JS_CONVERSIONS.invokeStatic("copyToJs", TypeDef.OBJECT, loop, field);
+    }
+
+    /**
+     * How a value of JavaScript becomes a Java value of a type, as an expression the generated type evaluates once: a
+     * data class by its {@code fromPolyglotValue}, a list, a set, a map or an optional by the converter of what it
+     * holds, and a type the build knows nothing more of by the run time.
+     */
+    private ExpressionDef converter(ClassElement type, int depth) {
+        if (type instanceof TypeScriptClassElement declared) {
+            if (declared.isData() && !declared.isAbstract() && !declared.isArray()) {
+                ClassTypeDef dataType = ClassTypeDef.of(declared.getName());
+                MethodDef convert = MethodDef.builder("convert").addModifiers(Modifier.PUBLIC, Modifier.ABSTRACT)
+                    .addParameter(ParameterDef.of("value", VALUE)).returns(TypeDef.OBJECT).build();
+                MethodDef implementation = MethodDef.override(convert)
+                    .build((aThis, parameters) -> dataType.invokeStatic(FROM_POLYGLOT_VALUE, dataType, parameters.get(0)).returning());
+                return new ExpressionDef.Lambda(CONVERTER, convert, implementation);
+            }
+            return JS_CONVERSIONS.invokeStatic("of", CONVERTER, classLiteral(type));
+        }
+        if (depth > 8 || type.isPrimitive() || type.isArray() || type instanceof GenericPlaceholderElement) {
+            return literalType(type) instanceof ClassTypeDef literal && literal.getName().equals(Object.class.getName())
+                ? JS_CONVERSIONS.getStaticField("ANY", CONVERTER)
+                : JS_CONVERSIONS.invokeStatic("of", CONVERTER, classLiteral(type));
+        }
+        List<ClassElement> arguments = new ArrayList<>(type.getTypeArguments().values());
+        ExpressionDef first = arguments.isEmpty() ? JS_CONVERSIONS.getStaticField("ANY", CONVERTER) : converter(arguments.get(0), depth + 1);
+        return switch (type.getName()) {
+            case "java.lang.String" -> JS_CONVERSIONS.getStaticField("STRING", CONVERTER);
+            case "java.lang.Integer" -> JS_CONVERSIONS.getStaticField("INTEGER", CONVERTER);
+            case "java.lang.Long" -> JS_CONVERSIONS.getStaticField("LONG", CONVERTER);
+            case "java.lang.Double" -> JS_CONVERSIONS.getStaticField("DOUBLE", CONVERTER);
+            case "java.lang.Boolean" -> JS_CONVERSIONS.getStaticField("BOOLEAN", CONVERTER);
+            case "java.lang.Object" -> JS_CONVERSIONS.getStaticField("ANY", CONVERTER);
+            case "java.util.List", "java.util.Collection", "java.lang.Iterable" -> JS_CONVERSIONS.invokeStatic("listOf", CONVERTER, first);
+            case "java.util.Set" -> JS_CONVERSIONS.invokeStatic("setOf", CONVERTER, first);
+            case "java.util.Optional" -> JS_CONVERSIONS.invokeStatic("optionalOf", CONVERTER, first);
+            case "java.util.Map" -> JS_CONVERSIONS.invokeStatic("mapOf", CONVERTER, first,
+                arguments.size() > 1 ? converter(arguments.get(1), depth + 1) : JS_CONVERSIONS.getStaticField("ANY", CONVERTER));
+            default -> JS_CONVERSIONS.invokeStatic("of", CONVERTER, classLiteral(type));
+        };
     }
 
     private static StatementDef superCall(io.micronaut.sourcegen.model.VariableDef.Super superRef, boolean stubSuperclass) {
         if (!stubSuperclass) {
             return StatementDef.multi(List.of());
         }
-        return superRef.invokeSuperConstructor(List.of(MARKER), ExpressionDef.nullValue().cast(MARKER));
+        return superRef.invokeSuperConstructor(List.of(MARKER), MARKER.getStaticField("BY_SUBCLASS", MARKER));
     }
 
     /** The body of a method: the call of the method of the same name on the JavaScript object of the loop. */
-    private static StatementDef call(MethodElement method, ExpressionDef bean, List<? extends ExpressionDef> parameters) {
+    private static StatementDef call(MethodElement method, ExpressionDef bean, List<? extends ExpressionDef> parameters, @Nullable ExpressionDef described) {
         ExpressionDef name = ExpressionDef.constant(method.getName());
-        ExpressionDef arguments = OBJECT_ARRAY.instantiate(parameters);
+        ExpressionDef arguments = OBJECT_ARRAY.instantiate(given(method, parameters));
         ClassElement returnType = method.getReturnType();
         TypeDef declared = JavaSignatures.sourceSignatureType(returnType);
         if (returnType.isVoid()) {
@@ -272,13 +566,14 @@ final class TypeScriptStubGenerator {
         String returnName = returnType.getName();
         if (returnName.equals(COMPLETION_STAGE) || returnName.equals(COMPLETABLE_FUTURE)) {
             // a promise: the caller is handed a stage and never waits
-            return bean.invoke("callAsync", declared, name, classLiteral(itemType(returnType)), arguments).cast(declared).returning();
+            return bean.invoke("callAsync", described != null ? TypeDef.OBJECT : declared, name, described != null ? described : classLiteral(itemType(returnType)), arguments).cast(declared).returning();
         }
         if (returnName.equals(PUBLISHER)) {
             // an async generator: it starts when Java subscribes
-            return bean.invoke("callPublisher", declared, name, classLiteral(itemType(returnType)), arguments).cast(declared).returning();
+            return bean.invoke("callPublisher", described != null ? TypeDef.OBJECT : declared, name, described != null ? described : classLiteral(itemType(returnType)), arguments).cast(declared).returning();
         }
-        return bean.invoke("call", declared, name, classLiteral(returnType), arguments).cast(declared).returning();
+        // a converter kept without its type argument returns an object, which is what the declared type says it is
+        return bean.invoke("call", described != null ? TypeDef.OBJECT : declared, name, described != null ? described : classLiteral(returnType), arguments).cast(declared).returning();
     }
 
     // Whether a method is marked to run on every event loop. It has nothing to return then: each loop would give its
@@ -302,12 +597,51 @@ final class TypeScriptStubGenerator {
     /** The body of a method that runs on every event loop. */
     private static StatementDef callOnEveryLoop(MethodElement method, ExpressionDef bean, List<? extends ExpressionDef> parameters) {
         ExpressionDef name = ExpressionDef.constant(method.getName());
-        ExpressionDef arguments = OBJECT_ARRAY.instantiate(parameters);
+        ExpressionDef arguments = OBJECT_ARRAY.instantiate(given(method, parameters));
         if (method.getReturnType().isVoid()) {
             return bean.invoke("callOnEveryLoop", TypeDef.VOID, name, arguments);
         }
         TypeDef declared = JavaSignatures.sourceSignatureType(method.getReturnType());
         return bean.invoke("callOnEveryLoopAsync", declared, name, arguments).cast(declared).returning();
+    }
+
+    // What a call gives the run time to convert: the value itself, or what a promise or a publisher delivers
+    private static ClassElement resultType(ClassElement returnType) {
+        String name = returnType.getName();
+        return name.equals(COMPLETION_STAGE) || name.equals(COMPLETABLE_FUTURE) || name.equals(PUBLISHER) ? itemType(returnType) : returnType;
+    }
+
+    // The arguments as JavaScript is given them. An object that is data is copied by the run time wherever it is an
+    // argument itself; a list, a map or an optional that holds data is marked, so that it is copied with what it holds
+    private static List<ExpressionDef> given(MethodElement method, List<? extends ExpressionDef> parameters) {
+        ParameterElement[] declared = method.getParameters();
+        List<ExpressionDef> given = new ArrayList<>(parameters.size());
+        for (int i = 0; i < parameters.size(); i++) {
+            ClassElement type = declared[i].getType();
+            boolean holdsData = !(type instanceof TypeScriptClassElement) && mentionsData(type, 0);
+            given.add(holdsData ? JS_BEAN.invokeStatic("copied", TypeDef.OBJECT, parameters.get(i)) : parameters.get(i));
+        }
+        return given;
+    }
+
+    // Whether a value of the type is copied as it leaves the loop: anything but a value Java has a type of its own for
+    private static boolean isCopied(ClassElement type) {
+        return !(type.isPrimitive() || type instanceof GenericPlaceholderElement || SCALARS.contains(type.getName()));
+    }
+
+    private static boolean mentionsData(ClassElement type, int depth) {
+        if (type instanceof TypeScriptClassElement declared) {
+            return declared.isData();
+        }
+        if (depth > 8 || type instanceof GenericPlaceholderElement || type.isPrimitive()) {
+            return false;
+        }
+        for (ClassElement argument : type.getTypeArguments().values()) {
+            if (mentionsData(argument, depth + 1)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static ClassElement itemType(ClassElement generic) {
@@ -522,5 +856,16 @@ final class TypeScriptStubGenerator {
      * @param method The method
      */
     private record BlockingCall(int number, String field, TypeDef fieldType, MethodElement method) {
+    }
+
+    /**
+     * A property of a data class.
+     *
+     * @param owner The class that declares it
+     * @param field The field
+     * @param type Its type
+     * @param javaName The name of the Java field that keeps it
+     */
+    private record DataProperty(Type owner, Field field, ClassElement type, String javaName) {
     }
 }

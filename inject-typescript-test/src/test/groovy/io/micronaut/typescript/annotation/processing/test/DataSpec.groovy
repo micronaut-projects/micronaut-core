@@ -1,0 +1,337 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.typescript.annotation.processing.test
+
+import io.micronaut.context.ApplicationContext
+import io.micronaut.context.typescript.JsDataObject
+import io.micronaut.context.typescript.JsEventLoop
+import io.micronaut.core.beans.BeanIntrospection
+import io.micronaut.core.beans.BeanIntrospector
+import io.micronaut.core.type.Argument
+import io.micronaut.http.HttpRequest
+import io.micronaut.http.client.BlockingHttpClient
+import io.micronaut.http.client.HttpClient
+import io.micronaut.runtime.server.EmbeddedServer
+import io.micronaut.serde.SerdeIntrospections
+import io.micronaut.serde.config.SerdeConfiguration
+import io.micronaut.serde.support.DefaultSerdeIntrospections
+
+import java.util.concurrent.TimeUnit
+
+/**
+ * TypeScript classes whose objects are data: the Java type the build writes for one, its introspection, and how an
+ * object is copied as it passes between Java and JavaScript.
+ */
+class DataSpec extends AbstractTypeScriptTypeElementSpec {
+
+    private static final String BOOKS = '''\
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Singleton } from "java:jakarta.inject";
+import type { int } from "micronaut";
+
+@Introspected
+export class Book {
+    tags: string[] = [];
+    note: string | null = null;
+    readonly slug: string;
+    private opened = 0;
+
+    constructor(readonly title: string, public pages: int) {
+        this.slug = title.toLowerCase().replaceAll(" ", "-");
+    }
+
+    describe(): string {
+        this.opened++;
+        return `${this.title} (${this.pages} pages) ${this.tags.join(",")} #${this.opened}`;
+    }
+}
+
+@Introspected
+export class Shelf {
+    constructor(readonly name: string, readonly books: Book[]) {
+    }
+}
+
+@Singleton
+export class Library {
+    newest(): Book {
+        const book = new Book("Dune Messiah", 256);
+        book.tags.push("sf");
+        return book;
+    }
+
+    describe(book: Book): string {
+        return `${book instanceof Book} ${book.slug} ${book.describe()}`;
+    }
+
+    all(): Book[] {
+        return [new Book("Dune", 412), new Book("Emma", 474)];
+    }
+
+    titles(books: Book[]): string[] {
+        return books.map(book => book.title.toUpperCase());
+    }
+
+    async later(title: string): Promise<Book> {
+        await Promise.resolve();
+        return new Book(title, 1);
+    }
+
+    byTitle(): Map<string, Book> {
+        return new Map(this.all().map(book => [book.title, book]));
+    }
+
+    index(): Record<string, Book> {
+        return { first: new Book("Dune", 412) };
+    }
+
+    shelf(shelf: Shelf | null): Shelf {
+        return new Shelf((shelf?.name ?? "new") + "!", [...(shelf?.books ?? []), new Book("Persuasion", 249)]);
+    }
+}
+'''
+
+    void "the objects of an introspected class are data, with an introspection of the Java type"() {
+        when:
+        BeanIntrospection introspection = buildBeanIntrospection("app", "Book", BOOKS)
+
+        then: "the properties are the fields that are neither private nor static"
+        introspection.propertyNames as List == ["tags", "note", "slug", "title", "pages"]
+        introspection.constructorArguments*.name == ["title", "pages"]
+        introspection.getRequiredProperty("pages", int).type == int
+        introspection.getRequiredProperty("note", String).isNullable()
+
+        and: "what the class declares readonly cannot be set"
+        introspection.getRequiredProperty("slug", String).isReadOnly()
+        introspection.getRequiredProperty("title", String).isReadOnly()
+        !introspection.getRequiredProperty("tags", List).isReadOnly()
+        introspection.getRequiredProperty("tags", List).asArgument().firstTypeVariable.get().type == String
+
+        when:
+        def book = introspection.instantiate("Dune", 412)
+        introspection.getRequiredProperty("tags", List).set(book, ["sf"])
+
+        then: "the Java type keeps the values, and runs no JavaScript"
+        book instanceof JsDataObject
+        book.title == "Dune"
+        book.pages == 412
+        book.tags == ["sf"]
+        book.note == null
+    }
+
+    void "the decorators of a field are the annotations of the property"() {
+        when:
+        BeanIntrospection introspection = buildBeanIntrospection("app", "Parcel", '''
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Named } from "java:jakarta.inject";
+
+@Introspected
+export class Parcel {
+    @Named("tracking")
+    code: string = "";
+
+    weight?: number;
+
+    constructor(@Named("to") readonly destination: string) {
+    }
+}
+
+@Introspected
+export class Crate extends Parcel {
+    constructor(destination: string, public parcels: Parcel[]) {
+        super(destination);
+    }
+}
+''')
+
+        then:
+        introspection.getRequiredProperty("code", String).stringValue("jakarta.inject.Named").get() == "tracking"
+        introspection.getRequiredProperty("destination", String).stringValue("jakarta.inject.Named").get() == "to"
+        introspection.constructorArguments[0].annotationMetadata.stringValue("jakarta.inject.Named").get() == "to"
+        introspection.getRequiredProperty("weight", Double).isNullable()
+
+        when: "a data class extends another"
+        def crate = introspection.beanType.classLoader.loadClass("app.Crate").newInstance("Oslo", [introspection.instantiate("Bergen")])
+
+        then: "it has the properties of both, and its constructor keeps the ones it is given"
+        introspection.beanType.isInstance(crate)
+        crate.destination == "Oslo"
+        crate.parcels*.destination == ["Bergen"]
+    }
+
+    void "the Java type of a data class is a bean, with the conversions the build worked out"() {
+        when:
+        Map<String, String> sources = buildStubSources("app", BOOKS)
+        String source = sources["app.Book"]
+
+        then: "a getter for each property, and a setter for each that is not readonly"
+        source.contains("public class Book implements JsDataObject")
+        source.contains("public Book(String title, int pages)")
+        source.contains("public String getTitle()")
+        source.contains("public void setPages(int pages)")
+        !source.contains("setTitle")
+        !source.contains("setSlug")
+        !source.contains("describe")
+        !source.contains("opened")
+
+        and: "a JavaScript object is read by the type of each property, constructor arguments first"
+        source.contains("public static Book fromPolyglotValue(Value value)")
+        source.contains("micronautConverter1 = JsConversions.listOf(JsConversions.STRING)")
+        source.contains('JsConversions.asInt(value.getMember("pages"))')
+        source.contains('copy.slug = (String) Book.micronautConverter3.convert(value.getMember("slug"))')
+
+        and: "the JavaScript object is created by the constructor of the class, and what is readonly is left to it"
+        source.contains("public Value asPolyglotValue(JsEventLoop loop)")
+        source.contains('loop.exported("/app/source.js", "Book").newInstance(new Object[]{this.title,this.pages})')
+        source.contains('object.putMember("tags", JsConversions.copyToJs(loop, this.tags))')
+        !source.contains('putMember("slug"')
+
+        and: "a bean tells the run time how the class is given to a Java method"
+        sources["app.BookTargetTypeMapping"].contains("public final class BookTargetTypeMapping implements TargetTypeMapping<Book>")
+        sources["app.BookTargetTypeMapping"].contains("return Book.fromPolyglotValue(value);")
+
+        and: "a method that returns data names the conversion, and one that takes a list of it has the list copied"
+        sources["app.Library"].contains("micronautConverter1 = JsConversions.listOf((value) -> Book.fromPolyglotValue(value))")
+        sources["app.Library"].contains('this.micronautJsBean.call("titles", Library.micronautConverter2, new Object[]{JsBean.copied(books)})')
+    }
+
+    void "an object that is data is copied as it passes between Java and JavaScript"() {
+        given:
+        ApplicationContext context = buildContext(BOOKS)
+        def library = getBean(context, "app.Library")
+        Class<?> bookType = library.class.classLoader.loadClass("app.Book")
+        Class<?> shelfType = library.class.classLoader.loadClass("app.Shelf")
+
+        when: "the caller is a thread that is no event loop"
+        def newest = library.newest()
+
+        then: "it is handed a Java object, with everything the JavaScript object had"
+        bookType.isInstance(newest)
+        newest.title == "Dune Messiah"
+        newest.pages == 256
+        newest.slug == "dune-messiah"
+        newest.tags == ["sf"]
+        newest.tags instanceof ArrayList
+
+        when: "a Java object is handed to TypeScript"
+        def book = bookType.newInstance("Wolf Hall", 653)
+        book.tags = ["history", "booker"]
+
+        then: "it arrives as an object of the class, created by its constructor, with the methods of the class"
+        library.describe(book) == "true wolf-hall Wolf Hall (653 pages) history,booker #1"
+
+        and: "what TypeScript did to its copy stays there"
+        library.describe(book) == "true wolf-hall Wolf Hall (653 pages) history,booker #1"
+
+        and: "lists, maps and plain objects are copied with what they hold"
+        library.all()*.title == ["Dune", "Emma"]
+        library.all().every { bookType.isInstance(it) }
+        library.titles([book, newest]) == ["WOLF HALL", "DUNE MESSIAH"]
+        library.byTitle().keySet() as List == ["Dune", "Emma"]
+        library.byTitle()["Emma"].pages == 474
+        library.index()["first"].slug == "dune"
+
+        and: "a promise settles with a copy"
+        library.later("Later").toCompletableFuture().get(5, TimeUnit.SECONDS).slug == "later"
+
+        when: "data holds data"
+        def shelf = library.shelf(shelfType.newInstance("classics", [book]))
+
+        then:
+        shelf.name == "classics!"
+        shelf.books*.title == ["Wolf Hall", "Persuasion"]
+        library.shelf(null).books*.title == ["Persuasion"]
+
+        when: "an object of JavaScript is given where Java expects the type"
+        JsEventLoop loop = eventLoops(context).loops()[0]
+        def given = loop.submit {
+            loop.context().eval("js", "({ title: 'Given', pages: 3, tags: ['a'], unknown: true })").as(bookType)
+        }.get(5, TimeUnit.SECONDS)
+
+        then:
+        bookType.isInstance(given)
+        given.title == "Given"
+        given.tags == ["a"]
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a controller takes and returns data as JSON"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Body, Controller, Get, Post } from "java:io.micronaut.http.annotation";
+import { Serdeable } from "java:io.micronaut.serde.annotation";
+import type { int } from "micronaut";
+
+@Serdeable
+export class Book {
+    tags: string[] = [];
+    readonly slug: string;
+
+    constructor(readonly title: string, readonly pages: int) {
+        this.slug = title.toLowerCase().replaceAll(" ", "-");
+    }
+}
+
+@Controller("/books")
+export class BookController {
+    private readonly books: Book[] = [];
+
+    @Post("/")
+    save(@Body book: Book): Book {
+        book.tags.push("saved");
+        this.books.push(book);
+        return book;
+    }
+
+    @Get("/")
+    list(): Book[] {
+        return this.books;
+    }
+
+    @Get("/{title}")
+    async find(title: string): Promise<Book | null> {
+        return this.books.find(book => book.title === title) ?? null;
+    }
+}
+''', ["micronaut.server.port": -1, "micronaut.netty.event-loops.default.num-threads": 1], true)
+        // Micronaut Serialization finds its introspections by the class path too
+        BeanIntrospector introspector = new CompiledIntrospector(context.classLoader)
+        context.registerSingleton(SerdeIntrospections, new DefaultSerdeIntrospections(context.getBean(SerdeConfiguration)) {
+            @Override
+            BeanIntrospector getBeanIntrospector() {
+                return introspector
+            }
+        })
+        EmbeddedServer server = context.getBean(EmbeddedServer).start()
+        BlockingHttpClient client = context.createBean(HttpClient, server.URL).toBlocking()
+
+        when:
+        Map saved = client.retrieve(HttpRequest.POST("/books", [title: "Wolf Hall", pages: 653, tags: ["history"]]), Map)
+
+        then: "the body became an object of the class, and the answer is that object as JSON"
+        saved == [tags: ["history", "saved"], slug: "wolf-hall", title: "Wolf Hall", pages: 653]
+
+        and:
+        client.retrieve(HttpRequest.GET("/books"), Argument.listOf(Map)) == [saved]
+        client.retrieve(HttpRequest.GET("/books/Wolf%20Hall"), Map) == saved
+
+        cleanup:
+        client?.close()
+        context?.close()
+    }
+}

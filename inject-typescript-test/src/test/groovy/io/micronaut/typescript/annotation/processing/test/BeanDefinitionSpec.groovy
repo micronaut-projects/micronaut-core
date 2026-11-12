@@ -675,7 +675,7 @@ export class BookService<T extends Titled<string>> implements Titled<string> {
         sources["app.Titled"].contains("public interface Titled<T>")
         sources["app.Titled"].contains("T title();")
         service.contains("public class BookService<T extends Titled<String>> implements Titled<String>")
-        service.contains("protected BookService(Void internal)")
+        service.contains("protected BookService(JsConstruction internal)")
         service.contains("public BookService(String name)")
         service.contains("public String title()")
         service.contains("public List<T> list(String filter, double limit)")

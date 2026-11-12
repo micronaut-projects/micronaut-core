@@ -474,19 +474,45 @@ final class TypeScriptModelExtractor {
                 if (file.is(member, "PropertyDeclaration")) {
                     String name = file.text(file.child(member, "name"));
                     if (name != null) {
-                        fields.add(new Field(name, has(member, "StaticKeyword"), has(member, "ReadonlyKeyword"), assigned.contains(name), annotations(member)));
+                        fields.add(new Field(name, fieldType(member), has(member, "StaticKeyword"), has(member, "ReadonlyKeyword"), isPublic(member) && !name.startsWith("#"),
+                            assigned.contains(name), annotations(member)));
                     }
                 } else if (file.is(member, "Constructor")) {
                     for (int parameter : file.list(member, "parameters")) {
                         String name = file.text(file.child(parameter, "name"));
                         boolean property = has(parameter, "PublicKeyword") || has(parameter, "PrivateKeyword") || has(parameter, "ProtectedKeyword") || has(parameter, "ReadonlyKeyword");
                         if (property && name != null) {
-                            fields.add(new Field(name, false, has(parameter, "ReadonlyKeyword"), assigned.contains(name), annotations(parameter)));
+                            fields.add(new Field(name, fieldType(parameter), false, has(parameter, "ReadonlyKeyword"), isPublic(parameter), assigned.contains(name), annotations(parameter)));
                         }
                     }
                 }
             }
             return fields;
+        }
+
+        private boolean isPublic(int declaration) {
+            return !has(declaration, "PrivateKeyword") && !has(declaration, "ProtectedKeyword");
+        }
+
+        // The type a field or a parameter is declared with. One declared without a type has the type of the literal it
+        // starts as, and is otherwise any object: the build reads what is written, and infers nothing.
+        private TypeReference fieldType(int declaration) {
+            int typeNode = file.child(declaration, "type");
+            TypeReference type;
+            if (typeNode != 0) {
+                type = type(typeNode);
+            } else {
+                int initializer = file.child(declaration, "initializer");
+                type = switch (initializer == 0 ? "" : file.kindName(initializer)) {
+                    case "StringLiteral", "NoSubstitutionTemplateLiteral", "TemplateExpression" -> TypeReference.of("java.lang.String");
+                    case "NumericLiteral" -> TypeReference.of("double");
+                    case "TrueKeyword", "FalseKeyword" -> TypeReference.of("boolean");
+                    default -> TypeReference.OBJECT;
+                };
+            }
+            // a parameter says that it may be left out with a token of its own, a field with the one that follows its name
+            boolean optional = file.child(declaration, "questionToken") != 0 || file.is(file.child(declaration, "postfixToken"), "QuestionToken");
+            return optional ? type.asNullable() : type;
         }
 
         /**

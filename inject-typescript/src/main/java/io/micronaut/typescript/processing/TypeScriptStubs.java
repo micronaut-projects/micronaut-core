@@ -18,11 +18,13 @@ package io.micronaut.typescript.processing;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.typescript.compiler.TypeScriptModel;
 import io.micronaut.typescript.compiler.TypeScriptModel.Annotation;
+import io.micronaut.typescript.compiler.TypeScriptModel.Field;
 import io.micronaut.typescript.compiler.TypeScriptModel.Method;
 import io.micronaut.typescript.compiler.TypeScriptModel.Parameter;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
 import org.jspecify.annotations.Nullable;
 
+import javax.lang.model.SourceVersion;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.Modifier;
@@ -35,6 +37,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * The Java types that stand for the TypeScript types in the compilation. A TypeScript class is a Java class of the
@@ -47,14 +50,16 @@ final class TypeScriptStubs {
 
     private final Elements elements;
     private final Map<String, Type> types;
+    private final Predicate<Type> data;
     private final Map<Element, List<Annotation>> decorators = new HashMap<>();
     private final Set<Element> nullable = new HashSet<>();
 
     private boolean indexed;
 
-    TypeScriptStubs(Elements elements, Map<String, Type> types) {
+    TypeScriptStubs(Elements elements, Map<String, Type> types, Predicate<Type> data) {
         this.elements = elements;
         this.types = types;
+        this.data = data;
     }
 
     // The Java types are written in the first round of the compilation and exist from the second one on
@@ -77,6 +82,19 @@ final class TypeScriptStubs {
         if (type.isClass()) {
             Method constructor = TypeScriptModel.constructor(type, types);
             index(constructor(type), constructor == null ? List.of() : constructor.parameters(), List.of());
+        }
+        if (data.test(type)) {
+            // the object is data: its Java type has the properties, and none of the methods
+            for (Field field : type.fields()) {
+                if (isProperty(field)) {
+                    VariableElement variable = field(type, field);
+                    decorators.put(variable, field.annotations());
+                    if (field.type().nullable()) {
+                        nullable.add(variable);
+                    }
+                }
+            }
+            return;
         }
         for (Method method : type.methods()) {
             ExecutableElement executable = method(type, method);
@@ -135,6 +153,32 @@ final class TypeScriptStubs {
             }
         }
         throw new IllegalStateException("The Java type of the TypeScript class " + type.qualifiedName() + " has no public constructor");
+    }
+
+    /**
+     * @param field A field of a class
+     * @return Whether it is a property of the objects of the class: neither private nor static
+     */
+    static boolean isProperty(Field field) {
+        return field.isPublic() && !field.isStatic();
+    }
+
+    /**
+     * @param field A field
+     * @return The name of the Java field that keeps its value
+     */
+    static String javaFieldName(Field field) {
+        return SourceVersion.isKeyword(field.name()) ? field.name() + "_" : field.name();
+    }
+
+    VariableElement field(Type type, Field field) {
+        String name = javaFieldName(field);
+        for (VariableElement candidate : ElementFilter.fieldsIn(type(type).getEnclosedElements())) {
+            if (candidate.getSimpleName().contentEquals(name)) {
+                return candidate;
+            }
+        }
+        throw new IllegalStateException("The Java type of the TypeScript class " + type.qualifiedName() + " has no field " + name);
     }
 
     @Nullable ExecutableElement method(Type type, Method method) {

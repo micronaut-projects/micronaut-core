@@ -19,6 +19,7 @@ import io.micronaut.annotation.processing.visitor.JavaVisitorContext;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.PrimitiveElement;
+import io.micronaut.typescript.compiler.TypeScriptModel.Annotation;
 import io.micronaut.typescript.compiler.TypeScriptModel.Module;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
 import io.micronaut.typescript.compiler.TypeScriptModel.TypeReference;
@@ -27,9 +28,11 @@ import org.jspecify.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * What the elements of one compilation share: the model of the TypeScript sources, the Java compilation that hosts
@@ -38,6 +41,7 @@ import java.util.Map;
 @Internal
 final class TypeScriptProcessingEnvironment {
 
+    private static final String INTROSPECTED = "io.micronaut.core.annotation.Introspected";
     private static final Map<String, String> BOXED = Map.of(
         "int", "java.lang.Integer", "long", "java.lang.Long", "double", "java.lang.Double",
         "boolean", "java.lang.Boolean", "void", "java.lang.Void"
@@ -47,6 +51,7 @@ final class TypeScriptProcessingEnvironment {
     private final Map<String, Type> types = new LinkedHashMap<>();
     private final Map<String, String> modulePaths = new HashMap<>();
     private final Map<String, TypeScriptClassElement> classes = new HashMap<>();
+    private final Map<String, Boolean> data = new HashMap<>();
     private final TypeScriptStubs stubs;
     private final TypeScriptAnnotationMetadataBuilder metadataBuilder;
     private final TypeScriptElementAnnotationMetadataFactory metadataFactory;
@@ -63,7 +68,7 @@ final class TypeScriptProcessingEnvironment {
                 modulePaths.put(type.qualifiedName(), path);
             }
         }
-        this.stubs = new TypeScriptStubs(java.getElements(), types);
+        this.stubs = new TypeScriptStubs(java.getElements(), types, this::isData);
         this.metadataBuilder = new TypeScriptAnnotationMetadataBuilder(java, stubs);
         this.metadataFactory = new TypeScriptElementAnnotationMetadataFactory(false, metadataBuilder, java.getElementAnnotationMetadataFactory());
         this.visitorContext = new TypeScriptVisitorContext(this);
@@ -87,6 +92,48 @@ final class TypeScriptProcessingEnvironment {
             throw new IllegalArgumentException("Not a type of the sources: " + qualifiedName);
         }
         return path;
+    }
+
+    /**
+     * Whether the objects of a class are data: the class, or one it extends, is marked as introspected, by the
+     * annotation itself or by one that carries it. The Java type of such a class keeps the values of the properties,
+     * and an object is copied when it passes between Java and JavaScript. It is decided from the decorators as they
+     * are written, since it shapes the Java type and is asked before that type exists.
+     *
+     * @param type A type of the sources
+     * @return Whether its objects are data
+     */
+    boolean isData(Type type) {
+        if (!type.isClass()) {
+            return false;
+        }
+        Boolean known = data.get(type.qualifiedName());
+        if (known == null) {
+            // a class that extends itself is refused by the compiler, so the chain ends
+            data.put(type.qualifiedName(), false);
+            TypeReference superclass = type.superclass();
+            Type extended = superclass == null ? null : types.get(superclass.name());
+            known = isIntrospected(type.annotations(), new HashSet<>()) || extended != null && isData(extended);
+            data.put(type.qualifiedName(), known);
+        }
+        return known;
+    }
+
+    private boolean isIntrospected(List<Annotation> annotations, Set<String> seen) {
+        for (Annotation annotation : annotations) {
+            String name = annotation.name();
+            if (name.equals(INTROSPECTED)) {
+                return true;
+            }
+            if (!seen.add(name)) {
+                continue;
+            }
+            Type declared = types.get(name);
+            if (declared != null ? isIntrospected(declared.annotations(), seen) : java.getClassElement(name).filter(type -> type.hasStereotype(INTROSPECTED)).isPresent()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     TypeScriptStubs stubs() {

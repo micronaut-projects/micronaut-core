@@ -19,6 +19,7 @@ import io.micronaut.context.BeanContext;
 import io.micronaut.context.BeanProvider;
 import io.micronaut.context.annotation.Context;
 import io.micronaut.context.annotation.Requires;
+import io.micronaut.context.polyglot.TargetTypeMapping;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.scheduling.TaskExecutors;
 import jakarta.annotation.PreDestroy;
@@ -47,12 +48,19 @@ public final class JsRuntime implements AutoCloseable {
      * @param executors The threads the event loops run on
      * @param beanContext The context, for the class loader the modules are read with
      * @param blockingExecutor Runs the blocking calls of Java. Each gets a virtual thread when there is none.
+     * @param mappings How an object of JavaScript handed to a Java method becomes the Java type the method declares.
+     *     The build writes one for every TypeScript class whose objects are data.
      */
-    JsRuntime(JsEventLoopExecutors executors, BeanContext beanContext, @Named(TaskExecutors.BLOCKING) BeanProvider<ExecutorService> blockingExecutor) {
+    JsRuntime(JsEventLoopExecutors executors,
+              BeanContext beanContext,
+              @Named(TaskExecutors.BLOCKING) BeanProvider<ExecutorService> blockingExecutor,
+              List<TargetTypeMapping<?>> mappings) {
         Engine created = Engine.newBuilder("js").option("engine.WarnInterpreterOnly", "false").build();
         try {
+            // another language of the application may have mappings of its own, which say nothing about JavaScript
+            List<TargetTypeMapping<?>> data = mappings.stream().filter(mapping -> JsDataObject.class.isAssignableFrom(mapping.targetType())).toList();
             this.group = JsEventLoopGroup.create(created, executors.executors(), JsModuleFileSystem.ofClassPath(beanContext.getClassLoader()),
-                JsEventLoop.hostAccess(List.of()), blockingExecutor.isPresent() ? blockingExecutor.get() : null);
+                JsEventLoop.hostAccess(data), blockingExecutor.isPresent() ? blockingExecutor.get() : null);
         } catch (RuntimeException e) {
             created.close();
             throw e;
