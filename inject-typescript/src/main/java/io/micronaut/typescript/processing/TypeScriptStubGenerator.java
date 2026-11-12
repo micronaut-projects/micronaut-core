@@ -126,7 +126,8 @@ final class TypeScriptStubGenerator {
             TypeScriptClassElement element = environment.classElement(type);
             definitions.add(switch (type.kind()) {
                 case ENUM -> enumType(type);
-                case INTERFACE -> interfaceType(element);
+                // an interface that is data by its shape is written as a data class is
+                case INTERFACE -> environment.isData(type) ? dataType(element) : interfaceType(element);
                 default -> environment.isData(type) ? dataType(element) : classType(element);
             });
             if (environment.isData(type)) {
@@ -443,13 +444,17 @@ final class TypeScriptStubGenerator {
                         arguments.add(exception && isMessage(parameter) ? aThis.invoke("getMessage", TypeDef.STRING) : ExpressionDef.nullValue());
                     }
                 }
-                StatementDef newObject = loop.invoke("exported", VALUE, ExpressionDef.constant(modulePath), ExpressionDef.constant(exportName))
-                    .invoke("newInstance", VALUE, OBJECT_ARRAY.instantiate(arguments))
+                // A shape has no class in JavaScript: an object of it is a plain object with the properties
+                boolean shape = !type.isClass();
+                ExpressionDef creation = shape ? loop.invoke("newObject", VALUE)
+                    : loop.invoke("exported", VALUE, ExpressionDef.constant(modulePath), ExpressionDef.constant(exportName))
+                        .invoke("newInstance", VALUE, OBJECT_ARRAY.instantiate(arguments));
+                StatementDef newObject = creation
                     .newLocal("object", object -> {
                         List<StatementDef> statements = new ArrayList<>();
                         for (DataProperty property : properties) {
                             // the constructor has what it was given, and sets what the class declares readonly itself
-                            if (given.contains(property.field().name()) || property.field().readonly()) {
+                            if (!shape && (given.contains(property.field().name()) || property.field().readonly())) {
                                 continue;
                             }
                             ExpressionDef field = aThis.field(property.javaName(), JavaSignatures.sourceSignatureType(property.type()));

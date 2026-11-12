@@ -376,7 +376,9 @@ final class TypeScriptModelExtractor {
                     // the declaration of an annotation, not a type of the application
                     continue;
                 }
-                if (file.is(statement, "ClassDeclaration") || file.is(statement, "InterfaceDeclaration") || file.is(statement, "EnumDeclaration")) {
+                // an alias of an object type is a shape with a name, as an interface is
+                boolean shapeAlias = file.is(statement, "TypeAliasDeclaration") && file.is(file.child(statement, "type"), "TypeLiteral");
+                if (file.is(statement, "ClassDeclaration") || file.is(statement, "InterfaceDeclaration") || file.is(statement, "EnumDeclaration") || shapeAlias) {
                     declarations.add(statement);
                     String name = file.text(file.child(statement, "name"));
                     if (name != null) {
@@ -389,7 +391,12 @@ final class TypeScriptModelExtractor {
             for (int declaration : declarations) {
                 String name = file.text(file.child(declaration, "name"));
                 if (name != null) {
-                    types.add(file.is(declaration, "EnumDeclaration") ? enumType(declaration, name) : type(declaration, name));
+                    if (file.is(declaration, "TypeAliasDeclaration")) {
+                        types.add(new Type(packageName, name, TypeKind.INTERFACE, typeParameters(declaration), null, List.of(), List.of(), null, List.of(), List.of(), Map.of(),
+                            exportName(declaration, name), properties(file.child(declaration, "type"))));
+                    } else {
+                        types.add(file.is(declaration, "EnumDeclaration") ? enumType(declaration, name) : type(declaration, name));
+                    }
                 }
             }
             return new Module(file.fileName(), packageName, types, reassignedVariables(), javaImports());
@@ -445,7 +452,20 @@ final class TypeScriptModelExtractor {
             }
             TypeKind kind = isInterface ? TypeKind.INTERFACE : has(declaration, "AbstractKeyword") ? TypeKind.ABSTRACT_CLASS : TypeKind.CLASS;
             return new Type(packageName, name, kind, typeParameters(declaration), superclass, interfaces, annotations(declaration), constructor, methods, List.of(), Map.of(),
-                exportName(declaration, name), isInterface ? List.of() : fields(declaration));
+                exportName(declaration, name), isInterface ? properties(declaration) : fields(declaration));
+        }
+
+        /** The properties an interface or an object type declares. A method written as a property is one too. */
+        private List<Field> properties(int declaration) {
+            List<Field> properties = new ArrayList<>();
+            for (int member : file.list(declaration, "members")) {
+                int memberName = file.child(member, "name");
+                String name = file.is(member, "PropertySignature") && (file.is(memberName, "Identifier") || file.is(memberName, "StringLiteral")) ? file.text(memberName) : null;
+                if (name != null) {
+                    properties.add(new Field(name, fieldType(member), false, has(member, "ReadonlyKeyword"), true, false, List.of()));
+                }
+            }
+            return properties;
         }
 
         /** The name a declaration is exported with: by its own modifiers, or by an export statement of the file. */

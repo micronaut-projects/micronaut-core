@@ -20,16 +20,24 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.PrimitiveElement;
 import io.micronaut.typescript.compiler.TypeScriptModel.Annotation;
+import io.micronaut.typescript.compiler.TypeScriptModel.Field;
+import io.micronaut.typescript.compiler.TypeScriptModel.Method;
 import io.micronaut.typescript.compiler.TypeScriptModel.Module;
+import io.micronaut.typescript.compiler.TypeScriptModel.Parameter;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
+import io.micronaut.typescript.compiler.TypeScriptModel.TypeKind;
 import io.micronaut.typescript.compiler.TypeScriptModel.TypeReference;
 import org.jspecify.annotations.Nullable;
 
+import javax.lang.model.SourceVersion;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Deque;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -53,6 +61,8 @@ final class TypeScriptProcessingEnvironment {
     private final Map<String, String> modulePaths = new HashMap<>();
     private final Map<String, TypeScriptClassElement> classes = new HashMap<>();
     private final Map<String, Boolean> data = new HashMap<>();
+    // the interfaces and object type aliases that are data by their shape
+    private final Set<String> shapes = new LinkedHashSet<>();
     private final TypeScriptStubs stubs;
     private final TypeScriptAnnotationMetadataBuilder metadataBuilder;
     private final TypeScriptElementAnnotationMetadataFactory metadataFactory;
@@ -69,6 +79,7 @@ final class TypeScriptProcessingEnvironment {
                 modulePaths.put(type.qualifiedName(), path);
             }
         }
+        resolveShapes();
         this.stubs = new TypeScriptStubs(java.getElements(), types, this::isData);
         this.metadataBuilder = new TypeScriptAnnotationMetadataBuilder(java, stubs);
         this.metadataFactory = new TypeScriptElementAnnotationMetadataFactory(false, metadataBuilder, java.getElementAnnotationMetadataFactory());
@@ -106,7 +117,7 @@ final class TypeScriptProcessingEnvironment {
      */
     boolean isData(Type type) {
         if (!type.isClass()) {
-            return false;
+            return shapes.contains(type.qualifiedName());
         }
         Boolean known = data.get(type.qualifiedName());
         if (known == null) {
@@ -118,6 +129,90 @@ final class TypeScriptProcessingEnvironment {
             data.put(type.qualifiedName(), known);
         }
         return known;
+    }
+
+    /**
+     * Finds the interfaces and the aliases of object types that are data by their shape: they declare properties and
+     * no method, and a signature the build sees names them, of a class, of an interface with methods, or of another
+     * such shape. A shape cannot carry a decorator, so there is nothing else to go by. The model of each is replaced
+     * by one that has the properties of the interfaces it extends as its own, and a constructor that takes every
+     * property: its Java type is written as that of a data class, and an object of it in JavaScript is a plain
+     * object.
+     */
+    private void resolveShapes() {
+        Map<String, List<Field>> candidates = new LinkedHashMap<>();
+        for (Type type : List.copyOf(types.values())) {
+            List<Field> properties = shapeProperties(type, new HashSet<>());
+            if (properties != null && !properties.isEmpty()) {
+                candidates.put(type.qualifiedName(), properties);
+            }
+        }
+        Deque<String> named = new ArrayDeque<>();
+        for (Type type : types.values()) {
+            if (candidates.containsKey(type.qualifiedName()) || type.isAnnotation()) {
+                continue;
+            }
+            Method constructor = type.constructor();
+            if (constructor != null) {
+                constructor.parameters().forEach(parameter -> names(parameter.type(), named));
+            }
+            for (Method method : type.methods()) {
+                names(method.returnType(), named);
+                method.parameters().forEach(parameter -> names(parameter.type(), named));
+            }
+            type.fields().forEach(field -> names(field.type(), named));
+        }
+        while (!named.isEmpty()) {
+            String name = named.poll();
+            List<Field> properties = candidates.get(name);
+            if (properties != null && shapes.add(name)) {
+                // what a shape holds is data with it
+                properties.forEach(property -> names(property.type(), named));
+            }
+        }
+        for (String name : shapes) {
+            Type shape = types.get(name);
+            List<Field> properties = candidates.get(name);
+            if (shape == null || properties == null) {
+                continue;
+            }
+            List<Parameter> parameters = new ArrayList<>();
+            properties.forEach(property -> parameters.add(new Parameter(property.name(), property.type(), List.of())));
+            Method constructor = new Method("constructor", false, false, List.of(), parameters, TypeReference.VOID, List.of());
+            types.put(name, new Type(shape.packageName(), shape.name(), shape.kind(), shape.typeParameters(), null, List.of(), shape.annotations(), constructor,
+                List.of(), List.of(), Map.of(), shape.exportName(), properties));
+        }
+    }
+
+    // The properties of an interface that has nothing but properties, those of the interfaces it extends first, or
+    // null if it is no such interface
+    private @Nullable List<Field> shapeProperties(Type type, Set<String> visiting) {
+        if (type.kind() != TypeKind.INTERFACE || !type.methods().isEmpty() || !visiting.add(type.qualifiedName())) {
+            return null;
+        }
+        Map<String, Field> properties = new LinkedHashMap<>();
+        for (TypeReference extended : type.interfaces()) {
+            Type parent = types.get(extended.name());
+            List<Field> inherited = parent == null ? null : shapeProperties(parent, visiting);
+            if (inherited == null) {
+                return null;
+            }
+            inherited.forEach(property -> properties.put(property.name(), property));
+        }
+        for (Field property : type.fields()) {
+            if (!SourceVersion.isIdentifier(property.name())) {
+                // a property Java could not name
+                return null;
+            }
+            properties.put(property.name(), property);
+        }
+        visiting.remove(type.qualifiedName());
+        return List.copyOf(properties.values());
+    }
+
+    private static void names(TypeReference reference, Deque<String> named) {
+        named.add(reference.name());
+        reference.arguments().forEach(argument -> names(argument, named));
     }
 
     /**

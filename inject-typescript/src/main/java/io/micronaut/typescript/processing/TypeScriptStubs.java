@@ -79,7 +79,7 @@ final class TypeScriptStubs {
             return;
         }
         decorators.put(stub, type.annotations());
-        if (type.isClass()) {
+        if (type.isClass() || data.test(type)) {
             Method constructor = TypeScriptModel.constructor(type, types);
             index(constructor(type), constructor == null ? List.of() : constructor.parameters(), List.of());
         }

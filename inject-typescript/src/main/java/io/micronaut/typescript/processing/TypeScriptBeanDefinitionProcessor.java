@@ -76,6 +76,8 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
      */
     public static final String LOOP_STATE_MESSAGES = "micronaut.typescript.loop.state.messages";
 
+    private static final String INTROSPECTED = "io.micronaut.core.annotation.Introspected";
+    private static final String SERDEABLE = "io.micronaut.serde.annotation.Serdeable";
     private static final String LOOP_LOCAL = "io.micronaut.context.typescript.LoopLocal";
     // where the runtime looks for the modules and for what they import from Java, below META-INF
     private static final String MODULES = "micronaut/typescript/modules";
@@ -289,7 +291,11 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     // module exports, whose constructor takes nothing but properties
     private static void checkData(TypeScriptClassElement classElement, TypeScriptProcessingEnvironment current, TypeScriptVisitorContext visitorContext) {
         Type type = classElement.getNativeType();
-        if (type.exportName() == null) {
+        if (!type.isClass()) {
+            // A shape cannot carry a decorator. It is introspected because it is data, and written and read as JSON
+            // where the application has Micronaut Serialization, which asks every type to say so.
+            classElement.annotate(visitorContext.getClassElement(SERDEABLE).isPresent() ? SERDEABLE : INTROSPECTED);
+        } else if (type.exportName() == null) {
             visitorContext.fail("The objects of [" + classElement.getName() + "] are data, which is copied into a new object of the class as it is handed to TypeScript, "
                 + "but its module does not export the class. Declare it with export", classElement);
             return;

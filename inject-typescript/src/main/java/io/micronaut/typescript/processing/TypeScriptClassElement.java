@@ -98,12 +98,13 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
 
     @Override
     public boolean isAbstract() {
-        return type.kind() == TypeKind.ABSTRACT_CLASS || type.kind() == TypeKind.INTERFACE;
+        return type.kind() == TypeKind.ABSTRACT_CLASS || isInterface();
     }
 
     @Override
     public boolean isInterface() {
-        return type.kind() == TypeKind.INTERFACE;
+        // an interface that is data by its shape is a class to Java, which keeps the values
+        return type.kind() == TypeKind.INTERFACE && !isData();
     }
 
     @Override
@@ -196,7 +197,7 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
         for (TypeReference reference : type.interfaces()) {
             // a class of the application can be named in an implements clause, where it only contributes its shape
             Type declared = environment.types().get(reference.name());
-            if (declared == null || declared.kind() == TypeKind.INTERFACE) {
+            if (declared == null || declared.kind() == TypeKind.INTERFACE && !environment.isData(declared)) {
                 interfaces.add(environment.resolve(reference, getTypeArguments(), true));
             }
         }
@@ -357,7 +358,7 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
             List<Type> interfaces = new ArrayList<>();
             for (TypeReference reference : classNode.interfaces()) {
                 Type declared = environment.types().get(reference.name());
-                if (declared != null && declared.kind() == TypeKind.INTERFACE) {
+                if (declared != null && declared.kind() == TypeKind.INTERFACE && !environment.isData(declared)) {
                     interfaces.add(declared);
                 }
             }
@@ -369,7 +370,7 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
             List<Object> enclosed = new ArrayList<>();
             Class<?> elementType = result.getElementType();
             // a constructor belongs to the class it creates: a superclass contributes none
-            if (elementType == ConstructorElement.class && classNode.isClass() && classNode.equals(type)) {
+            if (elementType == ConstructorElement.class && (classNode.isClass() || environment.isData(classNode)) && classNode.equals(type)) {
                 Method constructor = TypeScriptModel.constructor(classNode, environment.types());
                 enclosed.add(new Member(classNode, constructor == null ? IMPLICIT_CONSTRUCTOR : constructor, true));
             }
