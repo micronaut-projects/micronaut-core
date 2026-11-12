@@ -126,6 +126,14 @@ public final class JsBean {
     }
 
     /**
+     * @param loop An event loop, on its thread
+     * @return The class of the bean as that loop has it, which is what a test names to be given the bean
+     */
+    public Value type(JsEventLoop loop) {
+        return loop.exported(module, exportName);
+    }
+
+    /**
      * Gives the bean its event loops. Called once, before the bean is handed to anyone.
      *
      * @param group The event loops

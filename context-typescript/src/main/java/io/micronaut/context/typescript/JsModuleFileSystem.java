@@ -39,13 +39,17 @@ import java.nio.file.OpenOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.FileTime;
+import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * The only file system a JavaScript context sees: the modules the TypeScript compiler emitted, and a module for
@@ -64,6 +68,10 @@ public final class JsModuleFileSystem implements FileSystem {
     // what the build writes: the emitted modules by their path, and a line for every name imported from Java
     private static final String MODULES = "META-INF/micronaut/typescript/modules";
     private static final String JAVA_IMPORTS = "META-INF/micronaut/typescript/java.imports";
+    // and a line for every name a package is imported by, with the path of the module that answers it
+    private static final String PACKAGE_IMPORTS = "META-INF/micronaut/typescript/package.imports";
+    // a frame of the stack of an error, as V8 and GraalJS write it: at name (path:line:column), or at path:line:column
+    private static final Pattern STACK_FRAME = Pattern.compile("^\\s*at (?:(.*?) \\()?([^()\\s]+):(\\d+):(\\d+)\\)?\\s*$");
     private static final Path ROOT = Path.of("/");
     private static final Path JAVA_ROOT = Path.of("/micronaut-java");
     private static final String JAVA_MODULE_SUFFIX = ".mjs";
@@ -86,6 +94,8 @@ public final class JsModuleFileSystem implements FileSystem {
     private final Map<String, JavaModule> javaModules = new ConcurrentHashMap<>();
     private final Map<String, Source> imports = new ConcurrentHashMap<>();
     private final Map<String, Optional<JsSourceLines>> sourceLines = new ConcurrentHashMap<>();
+    // the path of the module behind each name a package is imported by, such as "chai" or "@vitest/utils/error"
+    private final Map<String, String> packageImports = new ConcurrentHashMap<>();
     // where a module that was not added is looked for
     private final @Nullable ClassLoader classLoader;
 
@@ -125,10 +135,59 @@ public final class JsModuleFileSystem implements FileSystem {
                     }
                 }
             }
+            Enumeration<URL> packages = classLoader.getResources(PACKAGE_IMPORTS);
+            while (packages.hasMoreElements()) {
+                for (String line : new String(read(packages.nextElement()), StandardCharsets.UTF_8).split("\n")) {
+                    String[] imported = line.strip().split(" ");
+                    if (imported.length == 2) {
+                        fileSystem.packageImport(imported[0], imported[1]);
+                    }
+                }
+            }
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to read what the TypeScript of the application imports from Java", e);
         }
         return fileSystem;
+    }
+
+    /**
+     * Names the module that answers an import by the name of a package. The build decides which file of a package
+     * a name stands for; nothing is resolved here.
+     *
+     * @param name What is imported, such as {@code chai} or {@code @vitest/utils/error}
+     * @param path The absolute path of the module
+     * @return This file system
+     */
+    public JsModuleFileSystem packageImport(String name, String path) {
+        packageImports.put(name, path);
+        return this;
+    }
+
+    /**
+     * Reads the stack of a JavaScript error, as its {@code stack} property holds it, into frames that name the
+     * TypeScript source and line of each module the build has a line table for. It serves whoever is handed an
+     * error as data and not as an exception, as a test runner written in JavaScript hands over the failure of a test.
+     *
+     * @param stack The text of the stack
+     * @return The frames, outermost last
+     */
+    public StackTraceElement[] stackTrace(String stack) {
+        List<StackTraceElement> frames = new ArrayList<>();
+        for (String line : stack.split("\n")) {
+            Matcher frame = STACK_FRAME.matcher(line);
+            if (!frame.matches()) {
+                continue;
+            }
+            String function = frame.group(1) == null ? "<anonymous>" : frame.group(1);
+            String module = frame.group(2);
+            int moduleLine = Integer.parseInt(frame.group(3));
+            JsSourceLines lines = module.startsWith("/") ? sourceLines(module) : null;
+            int sourceLine = lines == null ? 0 : lines.line(moduleLine, Integer.parseInt(frame.group(4)));
+            frames.add(lines != null && sourceLine > 0
+                ? new StackTraceElement("<js>", function, lines.source(), sourceLine)
+                : new StackTraceElement("<js>", function, module, moduleLine));
+        }
+        return frames.toArray(StackTraceElement[]::new);
     }
 
     /**
@@ -256,7 +315,20 @@ public final class JsModuleFileSystem implements FileSystem {
             return module;
         }
         Path index = real.resolve("index.js");
-        return exists(index) ? index : real;
+        if (exists(index)) {
+            return index;
+        }
+        // The module loader resolves the name of a package against the importing module, as it does a relative
+        // path, so the name is what the path ends with. A module of the application of that path came first.
+        String wanted = key(real);
+        String imported = null;
+        for (Map.Entry<String, String> candidate : packageImports.entrySet()) {
+            String specifier = candidate.getKey();
+            if ((wanted.equals("/" + specifier) || wanted.endsWith("/" + specifier)) && (imported == null || specifier.length() > imported.length())) {
+                imported = specifier;
+            }
+        }
+        return imported == null ? real : Path.of(packageImports.get(imported));
     }
 
     // Whether a module of the application has this path
@@ -320,7 +392,14 @@ public final class JsModuleFileSystem implements FileSystem {
         try {
             // every resource of the name is asked for, which is what a class loader of compiled sources answers
             Enumeration<URL> found = classLoader.getResources(MODULES + path);
-            return found.hasMoreElements() ? read(found.nextElement()) : null;
+            while (found.hasMoreElements()) {
+                // a class loader of compiled sources may answer with every resource the name begins
+                URL resource = found.nextElement();
+                if (resource.getPath().endsWith(MODULES + path)) {
+                    return read(resource);
+                }
+            }
+            return null;
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to read the module " + path, e);
         }

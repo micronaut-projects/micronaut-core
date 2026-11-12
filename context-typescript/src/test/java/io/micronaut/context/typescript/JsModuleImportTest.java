@@ -63,7 +63,17 @@ class JsModuleImportTest {
                     missing() { return import("./nowhere"); }
                 }
                 """)
-            .module("/app/labels.js", "export function label(name) { return `[${name}]`; }")
+            .module("/app/labels.js", """
+                import { brackets } from "@marks/brackets/square";
+                export function label(name) { return brackets(name); }
+                """)
+            .module("/node_modules/@marks/brackets/dist/square.js", """
+                import { join } from "joiner";
+                export function brackets(name) { return join("[", name, "]"); }
+                """)
+            .module("/node_modules/joiner/index.mjs", "export function join(...parts) { return parts.join(''); }")
+            .packageImport("@marks/brackets/square", "/node_modules/@marks/brackets/dist/square.js")
+            .packageImport("joiner", "/node_modules/joiner/index.mjs")
             .module("/app/parts/index.js", "export const width = 80;")
             .module("/shared/sizes.js", "export const depth = 30;");
         group = JsEventLoopGroup.create(engine, netty, modules, JsEventLoop.hostAccess(List.of()), null);
@@ -85,6 +95,34 @@ class JsModuleImportTest {
         RuntimeException missing = assertThrows(RuntimeException.class,
             () -> bean.callAsync("missing", STRING).join());
         assertTrue(String.valueOf(missing.getCause() == null ? missing.getMessage() : missing.getCause().getMessage()).contains("nowhere"), missing.toString());
+    }
+
+    @Test
+    void aModuleIsImportedByTheNameOfItsPackage() {
+        // the label is made by a package that an application module imports, which imports another package
+        assertEquals("[shelf] 80x30", new JsBean(group, "/app/shelf.js", "Shelf").call("describe", STRING));
+    }
+
+    @Test
+    void theStackOfAnErrorHandedOverAsTextNamesTheSource() {
+        JsModuleFileSystem modules = new JsModuleFileSystem().sourceLines("/app/shelf.js", "app/shelf.ts\n\n\n\n\n\n0:12 4:13\n");
+
+        StackTraceElement[] frames = modules.stackTrace("""
+            Error: no room
+                at Shelf.add (/app/shelf.js:6:9)
+                at /app/shelf.js:6:1
+                at run (/node_modules/runner/index.js:40:3)
+                at async Promise.all (index 0)
+            """);
+
+        assertEquals(3, frames.length);
+        assertEquals("Shelf.add", frames[0].getMethodName());
+        assertEquals("app/shelf.ts", frames[0].getFileName());
+        assertEquals(13, frames[0].getLineNumber());
+        assertEquals(12, frames[1].getLineNumber());
+        // a module without a line table keeps its own path and line
+        assertEquals("/node_modules/runner/index.js", frames[2].getFileName());
+        assertEquals(40, frames[2].getLineNumber());
     }
 
     @Test

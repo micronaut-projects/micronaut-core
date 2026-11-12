@@ -43,6 +43,7 @@ import java.util.concurrent.ExecutorService;
 public final class JsRuntime implements AutoCloseable {
 
     private final Engine engine;
+    private final JsModuleFileSystem modules;
     private final JsEventLoopGroup group;
 
     /**
@@ -76,6 +77,18 @@ public final class JsRuntime implements AutoCloseable {
             throw e;
         }
         this.engine = created;
+        this.modules = modules;
+    }
+
+    /**
+     * Reads the stack of a JavaScript error, as its {@code stack} property holds it, into frames that name the
+     * TypeScript source and line. A test runner written in JavaScript hands the failure of a test over as data.
+     *
+     * @param stack The text of the stack
+     * @return The frames
+     */
+    public StackTraceElement[] stackTrace(String stack) {
+        return modules.stackTrace(stack);
     }
 
     /**
