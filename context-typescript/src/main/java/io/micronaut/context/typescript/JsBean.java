@@ -265,21 +265,78 @@ public final class JsBean {
      * @param arguments The arguments
      */
     public void callVoid(String method, Object[] arguments) {
-        if (duringCreation(method, arguments)) {
-            return;
-        }
         call(method, NOTHING, arguments);
     }
 
-    // A bean has an object on every loop, and none while Micronaut creates it: the loops are given to it afterwards.
-    // What Micronaut calls until then, a method it injects or one marked to run after injection, is part of creating
-    // the bean. It is kept, and every loop makes the calls on its object as it creates it, after the fields.
-    private boolean duringCreation(String method, Object[] arguments) {
-        if (boundGroup != null) {
-            return false;
+    /**
+     * Calls a method that Micronaut calls while it creates the bean: one it injects, or one marked to run after
+     * injection. A bean has an object on every loop, and none while Micronaut creates it: the loops are given to it
+     * afterwards. Until then the call is kept, and every loop makes it on its object as it creates the object, after
+     * the fields. {@link #created()} then creates the objects, so that a method that fails there fails the bean.
+     *
+     * <p>A bean that has its loops already, as the object of a test has, is called at once. A thread that is no
+     * event loop waits for the method, and for the promise it returns if it returns one.</p>
+     *
+     * @param method The name of the method
+     * @param arguments The arguments
+     */
+    public void callDuringCreation(String method, Object[] arguments) {
+        if (boundGroup == null) {
+            creationCalls.add(new CreationCall(method, arguments.clone()));
+            return;
         }
-        creationCalls.add(new CreationCall(method, arguments.clone()));
-        return true;
+        JsEventLoop loop = group().current();
+        if (loop == null) {
+            callAwaited(method, arguments);
+            return;
+        }
+        // an event loop cannot wait for a promise that only it can settle
+        reportLater(method, loop.toCompletableFuture(invoke(loop, method, arguments), NOTHING));
+    }
+
+    /**
+     * Finishes the creation of a bean that Micronaut called methods of while it created it: every event loop creates
+     * its object now, and with it makes those calls. A method that throws, or returns a promise that is rejected,
+     * fails the bean as it fails a Java bean. To be called once the bean has its loops, by whoever gave it them.
+     *
+     * <p>A thread that is no event loop waits for every loop. An event loop creates its own object and waits for
+     * nothing else, since a loop never waits for another or for a promise only it can settle: what fails later, or on
+     * another loop, is logged.</p>
+     */
+    public void created() {
+        if (creationCalls.isEmpty() || classOnly) {
+            return;
+        }
+        JsEventLoopGroup group = group();
+        JsEventLoop current = group.current();
+        List<CompletableFuture<Void>> others = new ArrayList<>();
+        for (JsEventLoop loop : group.loops()) {
+            if (loop != current) {
+                others.add(loop.submit(() -> {
+                    List<CompletableFuture<?>> returned = new ArrayList<>();
+                    create(loop, returned);
+                    return CompletableFuture.allOf(returned.toArray(CompletableFuture[]::new));
+                }).thenCompose(Function.identity()));
+            }
+        }
+        if (current != null) {
+            others.forEach(other -> reportLater("the methods called as the bean is created", other));
+            instance(current);
+            return;
+        }
+        try {
+            CompletableFuture.allOf(others.toArray(CompletableFuture[]::new)).join();
+        } catch (CompletionException e) {
+            throw rethrow(e);
+        }
+    }
+
+    private void reportLater(String what, CompletableFuture<?> settled) {
+        settled.whenComplete((ignored, failure) -> {
+            if (failure != null) {
+                LOG.warn("[{}] of the TypeScript class [{}] of [{}] failed after the bean was created", what, exportName, module, JsEventLoop.unwrap(failure));
+            }
+        });
     }
 
     /**
@@ -397,9 +454,6 @@ public final class JsBean {
      * @param arguments The arguments. A JavaScript object is refused by every loop but its own.
      */
     public void callOnEveryLoop(String method, Object[] arguments) {
-        if (duringCreation(method, arguments)) {
-            return;
-        }
         onEveryLoop(method, arguments, false);
     }
 
@@ -517,6 +571,12 @@ public final class JsBean {
      * @return The JavaScript object of the bean on that loop
      */
     public Value instance(JsEventLoop loop) {
+        return create(loop, null);
+    }
+
+    // Creates the object of a loop if it has none. What the methods called at creation return is added to the list,
+    // for whoever waits for it; without a list nobody does, and a promise that is rejected is logged.
+    private Value create(JsEventLoop loop, @Nullable List<CompletableFuture<?>> returned) {
         Value instance = instances[loop.index()];
         if (instance == null && classOnly) {
             instance = loop.exported(module, exportName);
@@ -556,7 +616,13 @@ public final class JsBean {
             if (!creationCalls.isEmpty()) {
                 try {
                     for (CreationCall call : creationCalls) {
-                        instance.invokeMember(call.method(), prepared(loop, call.method(), call.arguments()));
+                        CompletableFuture<Object> settled = loop.toCompletableFuture(
+                            instance.invokeMember(call.method(), prepared(loop, call.method(), call.arguments())), NOTHING);
+                        if (returned != null) {
+                            returned.add(settled);
+                        } else {
+                            reportLater(call.method(), settled);
+                        }
                     }
                 } catch (RuntimeException e) {
                     // nor is one whose method that runs after injection failed: the next call tries again

@@ -18,6 +18,7 @@ package io.micronaut.context.typescript;
 import io.micronaut.context.BeanProvider;
 import io.micronaut.context.event.BeanCreatedEvent;
 import io.micronaut.context.event.BeanCreatedEventListener;
+import io.micronaut.context.exceptions.BeanInstantiationException;
 import io.micronaut.core.annotation.Internal;
 import jakarta.inject.Singleton;
 import org.slf4j.Logger;
@@ -46,6 +47,13 @@ final class JsBeanBinder implements BeanCreatedEventListener<JsBeanHolder> {
         JsBeanHolder holder = event.getBean();
         JsBean bean = holder.micronautJsBean();
         bean.bind(runtime.get().group());
+        // what Micronaut called as it created the bean runs now, and fails the bean if it fails: with the exception
+        // a Java bean fails with whose method that runs after injection throws
+        try {
+            bean.created();
+        } catch (RuntimeException e) {
+            throw new BeanInstantiationException("Error instantiating bean of type [" + event.getBeanDefinition().getBeanType().getName() + "]: " + e.getMessage(), e);
+        }
         if (configuration.isWarmUp()) {
             // nothing waits for it: a loop that is called first creates its object itself
             bean.warmUp().whenComplete((ignored, failure) -> {

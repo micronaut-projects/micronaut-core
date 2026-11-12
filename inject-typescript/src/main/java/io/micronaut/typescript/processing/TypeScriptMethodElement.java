@@ -183,10 +183,11 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
     /**
      * @return Whether the Java method waits for the promise the method returns. JUnit calls the methods of a test on
      *     a thread of its own and takes nothing back from them, so a test that is {@code async} ends when its
-     *     promise settles and fails with what the promise was rejected with.
+     *     promise settles and fails with what the promise was rejected with. Micronaut takes nothing back from a
+     *     method that runs after injection either, which is waited for where a thread can wait.
      */
     final boolean isAwaited() {
-        if (member.constructor() || !TypeScriptProcessingEnvironment.isTestMethod(member.method())) {
+        if (member.constructor() || !TypeScriptProcessingEnvironment.isTestMethod(member.method()) && !TypeScriptProcessingEnvironment.isAfterInjection(member.method())) {
             return false;
         }
         String returned = member.method().returnType().name();

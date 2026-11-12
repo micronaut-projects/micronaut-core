@@ -64,6 +64,9 @@ final class TypeScriptProcessingEnvironment {
     // a class the configuration is bound to keeps its values where the framework sets them, in Java
     private static final String CONFIGURATION_READER = "io.micronaut.context.annotation.ConfigurationReader";
     private static final Set<String> DATA_STEREOTYPES = Set.of(INTROSPECTED, CONFIGURATION_READER);
+    private static final String POST_CONSTRUCT = "jakarta.annotation.PostConstruct";
+    // what makes a method one that Micronaut calls while it creates a bean
+    private static final Set<String> CREATION_STEREOTYPES = Set.of("jakarta.inject.Inject", POST_CONSTRUCT);
     // what makes a field of a Java class one that Micronaut injects
     private static final Set<String> INJECTED_STEREOTYPES = Set.of("jakarta.inject.Inject", "jakarta.inject.Qualifier",
         "io.micronaut.context.annotation.Value", "io.micronaut.context.annotation.Property");
@@ -397,6 +400,24 @@ final class TypeScriptProcessingEnvironment {
     boolean isInjected(Field field) {
         return !field.isStatic() && !field.parameter() && !field.name().startsWith("#") && !field.annotations().isEmpty()
             && hasStereotype(field.annotations(), INJECTED_STEREOTYPES, new HashSet<>());
+    }
+
+    /**
+     * @param method A method of a class
+     * @return Whether Micronaut calls it while it creates the bean: it is injected, or marked to run after injection,
+     *     by the annotation itself or by one that carries it
+     */
+    boolean isCalledAtCreation(Method method) {
+        return !method.isStatic() && !method.annotations().isEmpty() && hasStereotype(method.annotations(), CREATION_STEREOTYPES, new HashSet<>());
+    }
+
+    /**
+     * @param method A method
+     * @return Whether it is marked to run after injection. One that returns a promise is waited for where a thread
+     *     can wait, as the method of a test is: to Java it returns nothing.
+     */
+    static boolean isAfterInjection(Method method) {
+        return method.annotations().stream().anyMatch(annotation -> annotation.name().equals(POST_CONSTRUCT));
     }
 
     // Whether one of the annotations is one of the named ones, or carries one of them

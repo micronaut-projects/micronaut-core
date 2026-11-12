@@ -399,7 +399,14 @@ final class TypeScriptStubGenerator {
                 int declaredParameters = method.getParameters().length;
                 // a test that returns a promise ends when the promise settles: JUnit takes nothing back
                 boolean awaited = method instanceof TypeScriptMethodElement declaredMethod && declaredMethod.isAwaited();
+                // A method Micronaut calls while it creates the bean, when the bean has no event loops yet: the run
+                // time keeps the call for the object of every loop
+                boolean atCreation = !isStatic && method.getReturnType().isVoid() && method.getNativeType() instanceof Method written && environment.isCalledAtCreation(written);
                 java.util.function.BiFunction<ExpressionDef, List<? extends ExpressionDef>, StatementDef> body = (bean, parameters) -> {
+                    if (atCreation) {
+                        return bean.invoke("callDuringCreation", TypeDef.VOID,
+                            ExpressionDef.constant(method.getName()), OBJECT_ARRAY.instantiate(given(method, parameters)));
+                    }
                     if (awaited) {
                         return bean.invoke("callAwaited", TypeDef.VOID,
                             ExpressionDef.constant(method.getName()), OBJECT_ARRAY.instantiate(given(method, parameters)));

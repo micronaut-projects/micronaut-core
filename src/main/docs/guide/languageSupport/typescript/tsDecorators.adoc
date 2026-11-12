@@ -42,9 +42,11 @@ Two beans that are each injected into a field of the other are refused, as they 
 
 == Methods Micronaut calls
 
-A method marked `@Inject` is given its arguments, and a method marked `@PostConstruct` runs, once the fields are assigned. A method marked `@PreDestroy` runs before the bean is destroyed. Each must return nothing; a `@PreDestroy` method may also be `async`.
+A method marked `@Inject` is given its arguments, and a method marked `@PostConstruct` runs, once the fields are assigned. A method marked `@PreDestroy` runs before the bean is destroyed. An injected method returns nothing. A `@PostConstruct` or `@PreDestroy` method may also be `async`.
 
-A bean has an object on every event loop, so these methods run once for each object and not once for the bean: a loop calls the injected methods and then the `@PostConstruct` method as it creates its object, and the `@PreDestroy` method runs on every object that was created. A `@PostConstruct` method that throws therefore fails the first call that reaches the loop, and not the creation of the bean.
+A bean has an object on every event loop, so these methods run once for each object and not once for the bean. When Micronaut creates a bean that has such methods, every loop creates its object then, calls the injected methods and then the `@PostConstruct` method. The bean is created when all of them have finished, an `async` one included. If one throws, or its promise is rejected, the bean fails to be created, as a Java bean does. The `@PreDestroy` method runs on every object.
+
+One case differs. A bean that is first asked for on an event loop, by the request that needs it, is created by that loop, and a loop waits neither for another loop nor for a promise. The loop runs the methods on its own object, and a failure there fails the bean. What the other loops do, and what an `async` method does after it returns, is finished afterwards, and a failure is logged. A bean that is created when the application starts is not affected: mark it `@Context`, or turn on eager initialization.
 
 == The decorator dialect
 
