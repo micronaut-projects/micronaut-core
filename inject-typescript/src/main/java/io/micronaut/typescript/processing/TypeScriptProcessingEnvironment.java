@@ -50,6 +50,15 @@ import java.util.Set;
 final class TypeScriptProcessingEnvironment {
 
     static final String JS_ERROR = "io.micronaut.context.typescript.JsError";
+    /**
+     * What the constructor of the Java type of a test takes after the parameters of the TypeScript constructor.
+     * JUnit creates the object of a test, so no application context gives it event loops as it gives them to a
+     * bean it creates. Micronaut Test resolves the parameters of the constructor as it injects a bean, and the
+     * run time is the one of the application the test runs in.
+     */
+    static final Parameter TEST_RUNTIME = new Parameter("micronautRuntime",
+        new TypeReference("io.micronaut.context.typescript.JsRuntime", List.of(), false, false), List.of());
+    private static final String JUNIT = "org.junit.jupiter.";
     private static final String INTROSPECTED = "io.micronaut.core.annotation.Introspected";
     // a class the configuration is bound to keeps its values where the framework sets them, in Java
     private static final String CONFIGURATION_READER = "io.micronaut.context.annotation.ConfigurationReader";
@@ -246,6 +255,40 @@ final class TypeScriptProcessingEnvironment {
     private static void names(TypeReference reference, Deque<String> named) {
         named.add(reference.name());
         reference.arguments().forEach(argument -> names(argument, named));
+    }
+
+    /**
+     * @param type A type of the sources
+     * @return Whether it is a test JUnit runs: a method of it, or of a class it extends, is called by JUnit
+     */
+    boolean isTest(Type type) {
+        Type current = type;
+        for (int depth = 0; current != null && current.isClass() && depth < 64; depth++) {
+            if (current.methods().stream().anyMatch(TypeScriptProcessingEnvironment::isTestMethod)) {
+                return true;
+            }
+            TypeReference superclass = current.superclass();
+            current = superclass == null ? null : types.get(superclass.name());
+        }
+        return false;
+    }
+
+    /**
+     * @param method A method
+     * @return Whether JUnit calls it: it carries an annotation of JUnit, such as {@code @Test} or {@code @BeforeEach}
+     */
+    static boolean isTestMethod(Method method) {
+        return method.annotations().stream().anyMatch(annotation -> annotation.name().startsWith(JUNIT));
+    }
+
+    /**
+     * @param annotation The name of an annotation
+     * @return Whether it is read from the Java class of a test and not from the annotation metadata: JUnit reads
+     *     its own, and Micronaut Test reads its own and the properties of a test
+     */
+    static boolean isReadFromTestClass(String annotation) {
+        return annotation.startsWith("org.junit.") || annotation.startsWith("io.micronaut.test.")
+            || annotation.equals("io.micronaut.context.annotation.Property") || annotation.equals("io.micronaut.context.annotation.PropertySource");
     }
 
     /**

@@ -81,6 +81,7 @@ final class TypeScriptStubGenerator {
     private static final ClassTypeDef JS_DATA_OBJECT = ClassTypeDef.of(RUNTIME_PACKAGE + "JsDataObject");
     private static final ClassTypeDef JS_CONVERSIONS = ClassTypeDef.of(RUNTIME_PACKAGE + "JsConversions");
     private static final ClassTypeDef JS_EVENT_LOOP = ClassTypeDef.of(RUNTIME_PACKAGE + "JsEventLoop");
+    private static final ClassTypeDef JS_EVENT_LOOP_GROUP = ClassTypeDef.of(RUNTIME_PACKAGE + "JsEventLoopGroup");
     private static final ClassTypeDef VALUE = ClassTypeDef.of("org.graalvm.polyglot.Value");
     private static final ClassTypeDef CONVERTER = ClassTypeDef.of("io.micronaut.context.polyglot.PolyglotValueConverter");
     private static final ClassTypeDef TARGET_TYPE_MAPPING = ClassTypeDef.of("io.micronaut.context.polyglot.TargetTypeMapping");
@@ -179,6 +180,19 @@ final class TypeScriptStubGenerator {
                 builder.addSuperinterface(JavaSignatures.parameterizedType(implemented));
             }
         }
+        Type declared = environment.types().get(element.getName());
+        // JUnit and Micronaut Test read their annotations from the class of a test, which is this one
+        boolean test = declared != null && environment.isTest(declared);
+        if (declared != null && test) {
+            // The annotations that make the test a bean are among them. Its bean definition is the one written for
+            // the TypeScript class, so the Java processor is told to leave this class alone.
+            builder.addAnnotation(AnnotationDef.builder(ClassTypeDef.of("io.micronaut.core.annotation.Vetoed")).build());
+            for (Annotation annotation : declared.annotations()) {
+                if (TypeScriptProcessingEnvironment.isReadFromTestClass(annotation.name())) {
+                    builder.addAnnotation(annotation(annotation));
+                }
+            }
+        }
         // A subclass passes the marker constructor on, so that only the constructor Micronaut calls creates the object
         boolean stubSuperclass = !element.holdsJavaScriptObject();
         if (!stubSuperclass) {
@@ -190,12 +204,16 @@ final class TypeScriptStubGenerator {
         }
         String modulePath = environment.modulePath(element.getName());
         // a class the module keeps to itself is asked for by its name, which the runtime refuses with a message
-        Type declared = environment.types().get(element.getName());
         String exportName = declared != null && declared.exportName() != null ? declared.exportName() : element.getSimpleName();
-        builder.addMethod(MethodDef.constructor()
-            .addModifiers(Modifier.PROTECTED)
-            .addParameter("internal", MARKER)
-            .build((aThis, parameters) -> superCall(aThis.superRef(), stubSuperclass)));
+        // the class a test extends, if that is a test too: it has the one constructor JUnit takes a test to have
+        MethodElement testSuperConstructor = test && stubSuperclass && superType.get() instanceof TypeScriptClassElement extended
+            && environment.isTest(extended.getNativeType()) ? extended.getPrimaryConstructor().orElse(null) : null;
+        if (!test) {
+            builder.addMethod(MethodDef.constructor()
+                .addModifiers(Modifier.PROTECTED)
+                .addParameter("internal", MARKER)
+                .build((aThis, parameters) -> superCall(aThis.superRef(), stubSuperclass)));
+        }
         // the methods of the class, and of the classes it extends, that are left to the framework to implement
         Set<String> provided = new LinkedHashSet<>();
         for (MethodElement method : element.getEnclosedElements(ElementQuery.ALL_METHODS)) {
@@ -209,9 +227,11 @@ final class TypeScriptStubGenerator {
             MethodDef.MethodDefBuilder definition = MethodDef.constructor().addModifiers(Modifier.PUBLIC);
             addParameters(definition, constructor);
             ParameterElement[] constructorParameters = constructor.getParameters();
+            // the constructor of a test takes the run time last, which the TypeScript constructor is not given
+            int injected = test ? constructorParameters.length - 1 : constructorParameters.length;
             // by the position of the parameter: the field that keeps the Java object, and its blocking methods
             Map<Integer, List<BlockingCall>> blocking = new LinkedHashMap<>();
-            for (int i = 0; i < constructorParameters.length; i++) {
+            for (int i = 0; i < injected; i++) {
                 ClassElement dependency = constructorParameters[i].getType();
                 String field = BLOCKING_FIELD + blockingCalls.size();
                 List<MethodElement> blockingMethods = blockingMethods(dependency);
@@ -234,8 +254,10 @@ final class TypeScriptStubGenerator {
             blocking.values().forEach(calls -> builder.addField(FieldDef.builder(calls.get(0).field(), calls.get(0).fieldType()).addModifiers(Modifier.PRIVATE).build()));
             builder.addMethod(definition.build((aThis, parameters) -> {
                 List<StatementDef> statements = new ArrayList<>();
-                statements.add(superCall(aThis.superRef(), stubSuperclass));
-                List<ExpressionDef> dependencies = new ArrayList<>(parameters);
+                statements.add(testSuperConstructor != null
+                    ? testSuperCall(aThis.superRef(), testSuperConstructor, parameters.get(injected))
+                    : superCall(aThis.superRef(), stubSuperclass));
+                List<ExpressionDef> dependencies = new ArrayList<>(parameters.subList(0, injected));
                 blocking.forEach((position, calls) -> {
                     ExpressionDef dependency = parameters.get(position);
                     statements.add(aThis.field(calls.get(0).field(), calls.get(0).fieldType()).assign(dependency));
@@ -253,8 +275,13 @@ final class TypeScriptStubGenerator {
                     }
                     dependencies.set(position, view.invoke("build", JS_BLOCKING_METHODS));
                 });
-                ExpressionDef bean = JS_BEAN.instantiate(
-                    ExpressionDef.constant(modulePath), ExpressionDef.constant(exportName), OBJECT_ARRAY.instantiate(dependencies));
+                // JUnit creates the object of a test, so it is bound here to the event loops no context will give it
+                ExpressionDef bean = test
+                    ? JS_BEAN.instantiate(parameters.get(injected).invoke("group", JS_EVENT_LOOP_GROUP),
+                        ExpressionDef.constant(modulePath), ExpressionDef.constant(exportName), OBJECT_ARRAY.instantiate(dependencies))
+                        .invoke("onOneLoop", JS_BEAN)
+                    : JS_BEAN.instantiate(
+                        ExpressionDef.constant(modulePath), ExpressionDef.constant(exportName), OBJECT_ARRAY.instantiate(dependencies));
                 if (!provided.isEmpty()) {
                     // The methods the framework implements for the class, in a type that extends this one: the
                     // JavaScript object is given them, so that TypeScript calls its own class and reaches Java
@@ -312,9 +339,25 @@ final class TypeScriptStubGenerator {
                 } else {
                     described = null;
                 }
-                builder.addMethod(signature(method, Modifier.PUBLIC).build((aThis, parameters) -> everyLoop
-                    ? callOnEveryLoop(method, aThis.field(BEAN, JS_BEAN), parameters)
-                    : call(method, aThis.field(BEAN, JS_BEAN), parameters, described)));
+                MethodDef.MethodDefBuilder definition = signature(method, Modifier.PUBLIC);
+                if (test && method.getNativeType() instanceof Method written) {
+                    for (Annotation annotation : written.annotations()) {
+                        if (TypeScriptProcessingEnvironment.isReadFromTestClass(annotation.name())) {
+                            definition.addAnnotation(annotation(annotation));
+                        }
+                    }
+                }
+                // a test that returns a promise ends when the promise settles: JUnit takes nothing back
+                boolean awaited = method instanceof TypeScriptMethodElement declaredMethod && declaredMethod.isAwaited();
+                builder.addMethod(definition.build((aThis, parameters) -> {
+                    if (awaited) {
+                        return aThis.field(BEAN, JS_BEAN).invoke("callAwaited", TypeDef.VOID,
+                            ExpressionDef.constant(method.getName()), OBJECT_ARRAY.instantiate(given(method, parameters)));
+                    }
+                    return everyLoop
+                        ? callOnEveryLoop(method, aThis.field(BEAN, JS_BEAN), parameters)
+                        : call(method, aThis.field(BEAN, JS_BEAN), parameters, described);
+                }));
             }
         }
         return builder.build();
@@ -676,6 +719,32 @@ final class TypeScriptStubGenerator {
             return StatementDef.multi(List.of());
         }
         return superRef.invokeSuperConstructor(List.of(MARKER), MARKER.getStaticField("BY_SUBCLASS", MARKER));
+    }
+
+    // The constructor of a test passes the run time to the constructor of the test it extends, and nothing else:
+    // the JavaScript object is created by the class of the test that runs, with the dependencies it was given
+    private static StatementDef testSuperCall(io.micronaut.sourcegen.model.VariableDef.Super superRef, MethodElement constructor, ExpressionDef runtime) {
+        List<TypeDef> types = new ArrayList<>();
+        List<ExpressionDef> values = new ArrayList<>();
+        ParameterElement[] parameters = constructor.getParameters();
+        for (int i = 0; i < parameters.length; i++) {
+            ClassElement type = parameters[i].getType();
+            types.add(JavaSignatures.sourceSignatureType(type));
+            if (i == parameters.length - 1) {
+                values.add(runtime);
+            } else if (!type.isPrimitive()) {
+                values.add(ExpressionDef.nullValue());
+            } else {
+                values.add(switch (type.getName()) {
+                    case "boolean" -> ExpressionDef.constant(false);
+                    case "long" -> ExpressionDef.constant(0L);
+                    case "float" -> ExpressionDef.constant(0f);
+                    case "double" -> ExpressionDef.constant(0d);
+                    default -> ExpressionDef.constant(0);
+                });
+            }
+        }
+        return superRef.invokeSuperConstructor(types, values);
     }
 
     /** The body of a method: the call of the method of the same name on the JavaScript object of the loop. */

@@ -60,6 +60,8 @@ public final class JsBean {
     // the Java object that implements the methods the framework provides, and their names
     private @Nullable Object implementation;
     private String[] providedMethods = new String[0];
+    // the one loop that runs what other threads call, for an object that is not one per loop
+    private @Nullable JsEventLoop home;
     // one slot for each loop, written and read by that loop's thread alone
     private @Nullable Value[] instances = new Value[0];
 
@@ -106,6 +108,24 @@ public final class JsBean {
     }
 
     /**
+     * Keeps what other threads call on one event loop, so that every call reaches the same JavaScript object. A bean
+     * has an object on each loop and its calls are spread over them. The object of a test is one object: what one
+     * of its methods leaves in a field, the next one finds.
+     *
+     * @return This bean
+     */
+    public JsBean onOneLoop() {
+        this.home = group().next();
+        return this;
+    }
+
+    // The loop that runs a call made by a thread that is no event loop
+    private JsEventLoop assigned() {
+        JsEventLoop loop = home;
+        return loop != null ? loop : group().next();
+    }
+
+    /**
      * Gives the bean its event loops. Called once, before the bean is handed to anyone.
      *
      * @param group The event loops
@@ -136,7 +156,7 @@ public final class JsBean {
         if (loop != null) {
             return converter.convert(invoke(loop, method, arguments));
         }
-        JsEventLoop assigned = group().next();
+        JsEventLoop assigned = assigned();
         try {
             // what the converter did not copy is a view of a JavaScript object, which the caller cannot be handed
             return assigned.submit(() -> leaving(converter.convert(invoke(assigned, method, arguments)), method)).join();
@@ -187,6 +207,33 @@ public final class JsBean {
     }
 
     /**
+     * Calls a method that returns a promise of nothing, and waits for the promise to settle. It is how a thread that
+     * takes no result back, such as the one JUnit calls a test on, sees an {@code async} method end or fail.
+     *
+     * @param method The name of the method
+     * @param arguments The arguments
+     * @throws IllegalStateException On an event loop, which would wait for work only it can do
+     */
+    public void callAwaited(String method, Object[] arguments) {
+        if (group().current() != null) {
+            throw new IllegalStateException("The method [" + method + "] of the TypeScript class [" + exportName + "] of [" + module
+                + "] is waited for, which an event loop cannot do: it is called by a thread of its own, such as the one a test runs on");
+        }
+        try {
+            callAsync(method, NOTHING, arguments).join();
+        } catch (CompletionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof RuntimeException failure) {
+                throw failure;
+            }
+            if (cause instanceof Error failure) {
+                throw failure;
+            }
+            throw e;
+        }
+    }
+
+    /**
      * Calls a method whose result arrives later, converted as {@link #call(String, Class, Object[])} converts.
      *
      * @param method The name of the method
@@ -231,7 +278,7 @@ public final class JsBean {
                 return CompletableFuture.failedFuture(e);
             }
         }
-        JsEventLoop assigned = group().next();
+        JsEventLoop assigned = assigned();
         return assigned.submit(() -> assigned.toCompletableFuture(invoke(assigned, method, arguments), converter)).thenCompose(Function.identity());
     }
 
@@ -249,7 +296,7 @@ public final class JsBean {
     public <T> Publisher<T> callPublisher(String method, PolyglotValueConverter<T> converter, Object... arguments) {
         return subscriber -> {
             JsEventLoop current = group().current();
-            JsEventLoop loop = current != null ? current : group().next();
+            JsEventLoop loop = current != null ? current : assigned();
             loop.execute(() -> {
                 Publisher<T> publisher;
                 try {

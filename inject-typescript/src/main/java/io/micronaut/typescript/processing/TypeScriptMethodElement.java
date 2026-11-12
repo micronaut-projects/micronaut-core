@@ -20,6 +20,7 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
+import io.micronaut.inject.ast.PrimitiveElement;
 import io.micronaut.inject.ast.annotation.MethodElementAnnotationsHelper;
 import io.micronaut.inject.ast.annotation.MutableAnnotationMetadataDelegate;
 import io.micronaut.typescript.compiler.TypeScriptModel.Method;
@@ -126,7 +127,23 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
 
     @Override
     public ClassElement getReturnType() {
+        if (isAwaited()) {
+            return PrimitiveElement.VOID;
+        }
         return environment.resolve(member.method().returnType(), variables(), false);
+    }
+
+    /**
+     * @return Whether the Java method waits for the promise the method returns. JUnit calls the methods of a test on
+     *     a thread of its own and takes nothing back from them, so a test that is {@code async} ends when its
+     *     promise settles and fails with what the promise was rejected with.
+     */
+    final boolean isAwaited() {
+        if (member.constructor() || !TypeScriptProcessingEnvironment.isTestMethod(member.method())) {
+            return false;
+        }
+        String returned = member.method().returnType().name();
+        return returned.equals("java.util.concurrent.CompletionStage") || returned.equals("java.util.concurrent.CompletableFuture");
     }
 
     @Override
@@ -139,6 +156,11 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
         ParameterElement[] resolved = parameters;
         if (resolved == null) {
             List<Parameter> declared = member.method().parameters();
+            if (member.constructor() && environment.isTest(member.owner())) {
+                // the Java type of a test is constructed by JUnit, and is given the run time after its dependencies
+                declared = new ArrayList<>(declared);
+                declared.add(TypeScriptProcessingEnvironment.TEST_RUNTIME);
+            }
             resolved = new ParameterElement[declared.size()];
             for (int i = 0; i < resolved.length; i++) {
                 resolved[i] = new TypeScriptParameterElement(environment, this, declared.get(i), i);
