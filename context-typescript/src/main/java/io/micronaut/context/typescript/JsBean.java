@@ -47,6 +47,13 @@ import java.util.function.Function;
 @Experimental
 public final class JsBean {
 
+    /**
+     * What the name of a method of the generated type starts with that calls the method of the same name of the Java
+     * class the type extends: what a method the TypeScript class inherits is, and what {@code super.method()}
+     * reaches from one it overrides.
+     */
+    public static final String SUPER_PREFIX = "micronautSuper$";
+
     private static final Logger LOG = LoggerFactory.getLogger(JsBean.class);
 
     @SuppressWarnings("NullAway")
@@ -62,6 +69,9 @@ public final class JsBean {
     // the Java object that implements the methods the framework provides, and their names
     private @Nullable Object implementation;
     private String[] providedMethods = new String[0];
+    // the Java object of a class that extends a Java class, and the names of the methods of that class
+    private @Nullable Object javaObject;
+    private String[] javaMethods = new String[0];
     // the Java object that holds what Micronaut injected into the fields of the class
     private @Nullable JsInjectedFields injectedFields;
     // The calls Micronaut made as it created the bean, before the bean had its loops: a method it injects, a method
@@ -119,6 +129,22 @@ public final class JsBean {
     public JsBean provided(Object implementation, String... methods) {
         this.implementation = implementation;
         this.providedMethods = methods.clone();
+        return this;
+    }
+
+    /**
+     * Says that the class extends a Java class. JavaScript cannot extend a Java class: the Java object, of the
+     * generated type, is of that class, and the JavaScript object of each loop is tied to it. A method the class
+     * inherits, and {@code super.method()} of one it overrides, then run the method of the Java class on the Java
+     * object. The generated type has a method for each that calls it, named with {@link #SUPER_PREFIX}.
+     *
+     * @param javaObject The object of the generated type itself
+     * @param methods The names of the methods of the Java class that a class may call or override
+     * @return This bean
+     */
+    public JsBean extending(Object javaObject, String... methods) {
+        this.javaObject = javaObject;
+        this.javaMethods = methods.clone();
         return this;
     }
 
@@ -510,6 +536,10 @@ public final class JsBean {
             // Kept before the fields are assigned: where Micronaut permits two classes to hold each other, the
             // second finds the object of the first here, and not another one in the making
             instances[loop.index()] = instance;
+            Object extended = javaObject;
+            if (extended != null) {
+                loop.extend(instance, extended, javaMethods);
+            }
             JsInjectedFields injected = injectedFields;
             if (injected != null) {
                 try {

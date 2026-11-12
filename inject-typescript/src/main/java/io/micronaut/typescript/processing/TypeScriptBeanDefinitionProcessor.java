@@ -83,6 +83,8 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     // where the runtime looks for the modules and for what they import from Java, below META-INF
     private static final String MODULES = "micronaut/typescript/modules";
     private static final String JAVA_IMPORTS = "micronaut/typescript/java.imports";
+    // the function of the run time that gives what a class extends in place of a Java class
+    private static final String JAVA_BASE_FUNCTION = "__micronautJavaBase";
     private static final String SINGLETON = "jakarta.inject.Singleton";
     private static final String DEFAULT_SCOPE = "io.micronaut.context.annotation.DefaultScope";
     private static final String ADVICE = "Keep state that every request must see in a Java bean. The option " + LOOP_STATE_MESSAGES + "=false stops these messages";
@@ -145,8 +147,9 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         if (current == null) {
             current = new TypeScriptProcessingEnvironment(javaVisitorContext, modules);
             environment = current;
+            checkJavaBases(current);
             writeStubs(current);
-            writeModules();
+            writeModules(current);
             return false;
         }
         if (processed) {
@@ -204,6 +207,68 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         return Collections.unmodifiableMap(stubSources);
     }
 
+    // A class that extends a Java class: whether the Java type the build writes for it can extend that class
+    private void checkJavaBases(TypeScriptProcessingEnvironment current) {
+        for (TypeScriptClassElement element : current.classElements()) {
+            ClassElement base = element.directJavaBase();
+            String problem = base == null ? null : javaBaseProblem(element, base, current);
+            if (problem != null) {
+                current.refuseJavaBase(element.getName());
+                current.visitorContext().fail("The class [" + element.getName() + "] cannot extend " + problem, element);
+            }
+        }
+    }
+
+    private static @Nullable String javaBaseProblem(TypeScriptClassElement element, ClassElement base, TypeScriptProcessingEnvironment current) {
+        String name = "[" + base.getName() + "]";
+        if (base.isInterface()) {
+            return "the Java interface " + name + ": a class implements an interface, with implements";
+        }
+        if (base.isAssignable(Throwable.class)) {
+            return "the Java exception " + name + ": an exception of TypeScript extends Error, and the build writes a Java exception for it";
+        }
+        if (base.isFinal() || base.isEnum() || base.isRecord()) {
+            return "the Java class " + name + ", which is final";
+        }
+        if (base.isInner() && !base.isStatic()) {
+            return "the Java class " + name + ", which is an inner class: only a class that needs no enclosing object can be extended";
+        }
+        boolean withoutParameters = false;
+        for (io.micronaut.inject.ast.ConstructorElement constructor : base.getEnclosedElements(ElementQuery.CONSTRUCTORS)) {
+            withoutParameters |= constructor.getParameters().length == 0 && (constructor.isPublic() || constructor.isProtected());
+        }
+        if (!withoutParameters) {
+            return "the Java class " + name + ", which has no public or protected constructor without parameters. The constructor of a Java class "
+                + "cannot be passed arguments from TypeScript yet";
+        }
+        if (current.superArguments(element.getName()) > 0) {
+            return "the Java class " + name + " and pass arguments to super(): the Java object is created with the constructor without parameters, "
+                + "before the constructor of the TypeScript class runs, so the arguments would be lost";
+        }
+        return null;
+    }
+
+    // JavaScript cannot extend a Java class. Where a class names one, the module is made to extend what stands in for
+    // it at run time: the build knows the name of the class, and wraps what the emitted class declaration extends.
+    private String extendingJavaBases(String path, String source, TypeScriptProcessingEnvironment current) {
+        String module = source;
+        for (TypeScriptClassElement element : current.classElements()) {
+            if (element.directJavaBase() == null || !current.modulePath(element.getName()).equals(path)) {
+                continue;
+            }
+            java.util.regex.Matcher declaration = java.util.regex.Pattern
+                .compile("\\bclass\\s+" + java.util.regex.Pattern.quote(element.getSimpleName()) + "\\s+extends\\s+([^{]+?)\\s*\\{")
+                .matcher(module);
+            if (!declaration.find()) {
+                current.visitorContext().fail("The class [" + element.getName() + "] extends a Java class, but its declaration was not found in the JavaScript the compiler "
+                    + "emitted for [" + path + "]", element);
+                continue;
+            }
+            module = module.substring(0, declaration.start(1)) + JAVA_BASE_FUNCTION + "(" + declaration.group(1) + ")" + module.substring(declaration.end(1));
+        }
+        return module;
+    }
+
     private void writeStubs(TypeScriptProcessingEnvironment current) {
         SourceGenerator generator = SourceGenerators.findByLanguage(VisitorContext.Language.JAVA)
             .orElseThrow(() -> new IllegalStateException("The Java source generator of Micronaut Sourcegen is not on the processor path"));
@@ -230,11 +295,11 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
 
     // Writes what the runtime loads: the JavaScript of every module, and what the modules import from Java. The
     // module of a java: specifier is generated at run time from these names, so nothing is discovered there.
-    private void writeModules() {
+    private void writeModules(TypeScriptProcessingEnvironment current) {
         if (javaScript.isEmpty()) {
             return;
         }
-        javaScript.forEach((path, source) -> writeResource(MODULES + path, source));
+        javaScript.forEach((path, source) -> writeResource(MODULES + path, extendingJavaBases(path, source, current)));
         // beside each module, which line of the TypeScript every line of it was emitted for
         sourceLines.forEach((path, table) -> writeResource(MODULES + path + ".lines", table));
         Set<String> imports = new LinkedHashSet<>();

@@ -193,7 +193,31 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
             // an error class its module keeps to itself is no exception to Java
             return Optional.empty();
         }
-        return superclass == null ? Optional.empty() : Optional.of(environment.resolve(superclass, getTypeArguments(), true));
+        if (superclass == null || environment.isJavaBaseRefused(getName())) {
+            return Optional.empty();
+        }
+        return Optional.of(environment.resolve(superclass, getTypeArguments(), true));
+    }
+
+    /**
+     * @return The Java class this class extends, itself or through the TypeScript classes it extends, or null if it
+     *     extends none. JavaScript cannot extend a Java class: the Java type of the class does, and the JavaScript
+     *     object is tied to the Java object.
+     */
+    @Nullable ClassElement javaBase() {
+        if (!type.isClass() || isData() || arrayDimensions > 0) {
+            return null;
+        }
+        ClassElement extended = getSuperType().orElse(null);
+        return extended instanceof TypeScriptClassElement declared ? declared.javaBase() : extended;
+    }
+
+    /**
+     * @return The Java class this class names as the one it extends, or null if it names none
+     */
+    @Nullable ClassElement directJavaBase() {
+        ClassElement extended = type.isClass() && !isData() && arrayDimensions == 0 ? getSuperType().orElse(null) : null;
+        return extended instanceof TypeScriptClassElement ? null : extended;
     }
 
     @Override
@@ -315,10 +339,10 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
     }
 
     /**
-     * Adds the methods the class has from the Java interfaces it implements and does not write itself: a default
-     * method, which runs in Java, and an abstract method, which is left to the framework where the class is abstract.
-     * A TypeScript class has one implementation of a name, so a method it writes stands for every Java method of
-     * that name.
+     * Adds the methods the class has from the Java class it extends and the Java interfaces it implements, and does
+     * not write itself: a method with a body, which runs in Java, and an abstract method, which is left to the
+     * framework where the class is abstract. A TypeScript class has one implementation of a name, so a method it
+     * writes stands for every Java method of that name.
      */
     @SuppressWarnings("unchecked")
     private <T extends Element> List<T> withJavaMethods(List<T> written, ElementQuery<T> query) {
@@ -349,7 +373,7 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
         return all;
     }
 
-    // The Java interfaces the class implements, itself or through the TypeScript types it extends, each once
+    // The Java types the class extends and implements, itself or through the TypeScript types it extends, each once
     private List<ClassElement> javaSupertypes() {
         List<ClassElement> found = javaSupertypes;
         if (found == null) {
@@ -365,8 +389,12 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
         if (!visited.add(type.getName())) {
             return;
         }
-        if (type.getSuperType().orElse(null) instanceof TypeScriptClassElement extended) {
+        ClassElement superType = type.getSuperType().orElse(null);
+        if (superType instanceof TypeScriptClassElement extended) {
             collectJavaSupertypes(extended, found, visited);
+        } else if (superType != null) {
+            // a Java class the class extends, with what that class inherits
+            found.putIfAbsent(superType.getName(), superType);
         }
         for (ClassElement implemented : type.getInterfaces()) {
             if (implemented instanceof TypeScriptClassElement declared) {
@@ -422,8 +450,8 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
     }
 
     /**
-     * The members of the class and of the TypeScript types it extends. What a Java supertype declares is not among
-     * them yet.
+     * The members of the class and of the TypeScript types it extends. What a Java supertype declares is added to
+     * what this finds.
      */
     private final class Members extends EnclosedElementsQuery<Type, Object> {
 

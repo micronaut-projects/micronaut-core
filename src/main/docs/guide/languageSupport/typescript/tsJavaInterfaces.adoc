@@ -35,4 +35,34 @@ include::test-suite-typescript/src/main/typescript/docs/interfaces.ts[tags=merge
 
 The same form declares a class whose methods the framework implements, where the methods come from a Java interface: an abstract class, and an interface of its name that extends the Java one. <<tsProvided, Methods the Framework Implements>> has the forms for a method the class declares itself.
 
-NOTE: A TypeScript class cannot extend a Java class.
+
+== Extending a Java class
+
+A TypeScript class extends a Java class with `extends`:
+
+[source,java]
+----
+include::test-suite-typescript/src/main/java/example/notices/Notice.java[tags=class, indent=0]
+----
+<1> Calls the two methods a subclass may write.
+
+[source,typescript]
+----
+include::test-suite-typescript/src/main/typescript/docs/extending.ts[tags=extends, indent=0]
+----
+<1> Implements the abstract method. Java reaches it through `text`.
+<2> `super` runs the method of the Java class.
+<3> A method the class inherits.
+
+JavaScript cannot extend a Java class, so two objects stand for the bean. The Java type the build writes for the class extends the Java class, and Micronaut creates one object of it. Each event loop has its JavaScript object, which is tied to that one Java object: a method the class inherits, and `super.method()`, run on it. What the Java class keeps in its fields is therefore shared by the loops, and what the TypeScript class keeps in its own is not.
+
+What follows from that:
+
+* The Java class needs a public or protected constructor without parameters, and `super()` is called without arguments. The Java object exists before the constructor of the TypeScript class runs.
+* A method of the Java class cannot be called in the constructor of the TypeScript class.
+* `instanceof` with the Java class is `false` for an object of the TypeScript class in TypeScript. Java sees the bean as an object of the Java class.
+* The fields of the Java class are reached through its methods only.
+* The declarations leave protected members out. A protected method is overridden by a public method of the same name, and the compiler does not check it against the Java method.
+* A final class, an inner class and a Java exception cannot be extended. An exception of TypeScript extends `Error`; see <<tsExceptions, Exceptions>>.
+
+The methods of the Java class are members of the bean, as they are for a Java subclass: a route it declares is served, and a method Micronaut injects is injected.

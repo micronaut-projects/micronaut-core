@@ -722,7 +722,12 @@ public final class JavaApiTypings {
                 }
             }
             if (!constructible) {
-                body.append(inner).append("private constructor();\n");
+                // A class that cannot be created with new can still be extended, where it has a constructor without
+                // parameters for a subclass to call: the one constructor a TypeScript class may call
+                boolean extensible = !isInterface && !isEnum && !model.flags().has(AccessFlag.FINAL) && model.methods().stream().anyMatch(method ->
+                    method.methodName().equalsString("<init>") && method.methodTypeSymbol().parameterCount() == 0
+                        && (method.flags().has(AccessFlag.PUBLIC) || method.flags().has(AccessFlag.PROTECTED)));
+                body.append(inner).append(extensible ? "protected constructor();\n" : "private constructor();\n");
             }
             if (isEnum) {
                 body.append(inner).append("name(): string;\n").append(inner).append("ordinal(): ").append(helper("int")).append(";\n");

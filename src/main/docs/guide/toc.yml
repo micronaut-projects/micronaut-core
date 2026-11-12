@@ -421,7 +421,7 @@ languageSupport:
     tsAsync: Promises and Blocking Calls
     tsDecorators: Annotations as Decorators
     tsJavaImports: Importing Java Types
-    tsJavaInterfaces: Implementing Java Interfaces
+    tsJavaInterfaces: Java Interfaces and Classes
     tsProvided: Methods the Framework Implements
     tsData: Data Classes
     tsShapes: Interfaces and Type Aliases

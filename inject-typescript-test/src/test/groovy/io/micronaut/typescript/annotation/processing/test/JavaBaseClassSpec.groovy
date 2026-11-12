@@ -1,0 +1,138 @@
+package io.micronaut.typescript.annotation.processing.test
+
+import io.micronaut.context.ApplicationContext
+import io.micronaut.http.annotation.Get
+import io.micronaut.typescript.annotation.processing.test.fixture.Report
+
+import java.util.concurrent.TimeUnit
+
+/**
+ * A TypeScript class that extends a Java class. JavaScript cannot extend a Java class: the Java type of the class
+ * does, and the JavaScript object of each event loop is tied to the one Java object.
+ */
+class JavaBaseClassSpec extends AbstractTypeScriptTypeElementSpec {
+
+    private static final String SOURCE = '''\
+import { Controller } from "java:io.micronaut.http.annotation";
+import { Report } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import type { JavaList } from "micronaut";
+
+@Controller
+export class Sales extends Report<string> {
+    private readonly regions = ["north", "south"];
+
+    constructor() {
+        super();
+    }
+
+    lines(): JavaList<string> {
+        return this.regions as unknown as JavaList<string>;
+    }
+
+    title(): string {
+        return `${super.title()}, for sales`;
+    }
+
+    describe(): string {
+        return `described: ${this.render()}`;
+    }
+
+    kindOfReport(): string {
+        return Report.kind();
+    }
+}
+
+export class Quarterly extends Sales {
+    title(): string {
+        return `Quarterly. ${super.title()}`;
+    }
+
+    line(item: string): string {
+        return `* ${item}`;
+    }
+}
+'''
+
+    void "a TypeScript class extends a Java class"() {
+        given:
+        ApplicationContext context = buildContext(SOURCE)
+        def sales = getBean(context, "app.Sales")
+
+        expect: "it is of the Java class, and Java calls the methods the class writes through the ones of the Java class"
+        sales instanceof Report
+        sales.render() == "Report by nobody, for sales: - north, - south"
+
+        and: "the class calls a method it inherits, and names the Java class for a static method"
+        sales.describe() == "described: Report by nobody, for sales: - north, - south"
+        sales.kindOfReport() == "report"
+
+        and: "Micronaut injected the method of the Java class"
+        sales.running()
+
+        and: "every event loop has its object, and each is tied to the one Java object"
+        eventLoops(context).loops().collect { loop -> loop.submit { sales.describe() }.get(5, TimeUnit.SECONDS) }.unique() == ["described: Report by nobody, for sales: - north, - south"]
+
+        cleanup:
+        context.close()
+    }
+
+    void "a class has the members of the Java class it extends"() {
+        given:
+        def definition = buildBeanDefinition("app", "Sales", SOURCE)
+        String stub = buildStubSources("app", SOURCE)["app.Sales"]
+
+        expect: "a route of the Java class is a route of the controller"
+        definition.findMethod("running").get().stringValue(Get).get() == "/report/running"
+        definition.injectedMethods*.name == ["context"]
+
+        and: "the Java type extends the Java class and calls its methods for the JavaScript object"
+        stub.contains("public class Sales extends Report<String> implements JsBeanHolder")
+        stub.contains("public String micronautSuper\$title() {")
+        stub.contains("return super.title();")
+        stub.contains("public String micronautSuper\$line(String argument0) {")
+        stub.contains('.extending(this, ')
+    }
+
+    void "a class that extends a class which extends a Java class overrides through both"() {
+        given:
+        ApplicationContext context = buildContext(SOURCE + '''
+import { Singleton } from "java:jakarta.inject";
+
+@Singleton
+export class Yearly extends Quarterly {
+}
+''')
+        def yearly = getBean(context, "app.Yearly")
+
+        expect: "super goes through every class of TypeScript to the Java class, and a protected method is overridden"
+        yearly.render() == "Quarterly. Report by nobody, for sales: * north, * south"
+
+        cleanup:
+        context.close()
+    }
+
+    void "what a Java class cannot be extended for is said by the build"() {
+        when:
+        buildContext("""
+import { Singleton } from "java:jakarta.inject";
+import { ${type} } from "java:${from}";
+
+@Singleton
+export class Mine extends ${type}${arguments} {
+    constructor() {
+        super(${passed});
+    }
+}
+""")
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(message)
+
+        where:
+        type       | from                                                             | arguments          | passed    | message
+        "Titled"   | "io.micronaut.typescript.annotation.processing.test.fixture"     | ""                 | '"mine"'  | "which has no public or protected constructor without parameters"
+        "Labelled" | "io.micronaut.typescript.annotation.processing.test.fixture"     | ""                 | '"mine"'  | "and pass arguments to super()"
+        "Sealed"   | "io.micronaut.typescript.annotation.processing.test.fixture"     | ""                 | ""        | "which is final"
+    }
+}

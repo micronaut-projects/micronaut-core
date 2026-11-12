@@ -52,6 +52,7 @@ import javax.lang.model.element.Modifier;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -98,6 +99,7 @@ final class TypeScriptStubGenerator {
     private static final Set<String> SCALARS = Set.of("java.lang.String", "java.lang.Integer", "java.lang.Long", "java.lang.Double", "java.lang.Float",
         "java.lang.Short", "java.lang.Byte", "java.lang.Boolean", "java.lang.Character", "java.lang.Void", "java.math.BigInteger");
     private static final String BEAN = "micronautJsBean";
+    private static final String SUPER_PREFIX = "micronautSuper$";
     private static final TypeDef.Array OBJECT_ARRAY = TypeDef.OBJECT.array();
     private static final ClassTypeDef CLASS = ClassTypeDef.of(Class.class);
     private static final String COMPLETION_STAGE = "java.util.concurrent.CompletionStage";
@@ -217,13 +219,33 @@ final class TypeScriptStubGenerator {
                 .addParameter("internal", MARKER)
                 .build((aThis, parameters) -> superCall(aThis.superRef(), stubSuperclass)));
         }
+        // The methods of the Java class the class extends, itself or through the classes of the application it
+        // extends. JavaScript cannot extend a Java class, so the Java type does, and has a method for each that calls
+        // the method of the Java class: what the JavaScript object runs for a method it inherits, and for
+        // super.method() of one it overrides. The class that names the Java class declares them, for the classes
+        // that extend it too, so that the one a subclass overrides is still the method of the Java class.
+        ClassElement javaBase = element.javaBase();
+        Set<String> javaMethods = new LinkedHashSet<>();
+        if (javaBase != null) {
+            Set<String> bridged = new HashSet<>();
+            for (MethodElement method : javaBase.getEnclosedElements(ElementQuery.ALL_METHODS)) {
+                if (method.isStatic() || method.isAbstract() || !(method.isPublic() || method.isProtected()) || SourceVersion.isKeyword(method.getName())
+                    || method.getDeclaringType().getName().equals(Object.class.getName())) {
+                    continue;
+                }
+                javaMethods.add(method.getName());
+                if (element.directJavaBase() != null && bridged.add(erasedSignature(method))) {
+                    builder.addMethod(superBridge(method));
+                }
+            }
+        }
         // the methods of the class, and of the classes it extends, that are left to the framework to implement
         Set<String> provided = new LinkedHashSet<>();
         for (MethodElement method : element.getEnclosedElements(ElementQuery.ALL_METHODS)) {
             // and a method a Java interface implements, which runs in Java: the JavaScript object is given it too,
             // so that the class calls it on itself
             boolean javaMethod = !(method instanceof TypeScriptMethodElement);
-            if ((method.isAbstract() || javaMethod) && !method.isStatic() && !SourceVersion.isKeyword(method.getName())) {
+            if ((method.isAbstract() || javaMethod) && !method.isStatic() && !SourceVersion.isKeyword(method.getName()) && !javaMethods.contains(method.getName())) {
                 provided.add(method.getName());
             }
         }
@@ -301,6 +323,12 @@ final class TypeScriptStubGenerator {
                 }
                 if (!injectedFields.isEmpty()) {
                     bean = bean.invoke("injected", JS_BEAN, aThis);
+                }
+                if (javaBase != null) {
+                    List<ExpressionDef> named = new ArrayList<>();
+                    named.add(aThis);
+                    javaMethods.forEach(name -> named.add(ExpressionDef.constant(name)));
+                    bean = bean.invoke("extending", JS_BEAN, named);
                 }
                 statements.add(aThis.field(BEAN, JS_BEAN).assign(bean));
                 return StatementDef.multi(statements);
@@ -664,6 +692,32 @@ final class TypeScriptStubGenerator {
             }
         }
         return List.copyOf(fields.values());
+    }
+
+    // Calls a method of the Java class the generated type extends, as the Java class implements it
+    private static MethodDef superBridge(MethodElement method) {
+        TypeDef returns = JavaSignatures.sourceSignatureType(method.getGenericReturnType());
+        MethodDef.MethodDefBuilder definition = MethodDef.builder(SUPER_PREFIX + method.getName()).addModifiers(Modifier.PUBLIC).returns(returns);
+        JavaSignatures.addMethodTypeVariables(method, definition);
+        ParameterElement[] declared = method.getParameters();
+        for (int i = 0; i < declared.length; i++) {
+            definition.addParameter("argument" + i, JavaSignatures.sourceSignatureType(declared[i].getGenericType()));
+        }
+        for (ClassElement thrown : method.getThrownTypes()) {
+            definition.addThrows(ClassTypeDef.of(thrown.getName()));
+        }
+        return definition.build((aThis, parameters) -> {
+            ExpressionDef.InvokeInstanceMethod call = aThis.superRef().invoke(method.getName(), returns, parameters);
+            return method.getReturnType().isVoid() ? call : call.returning();
+        });
+    }
+
+    private static String erasedSignature(MethodElement method) {
+        StringBuilder signature = new StringBuilder(method.getName()).append('(');
+        for (ParameterElement parameter : method.getParameters()) {
+            signature.append(parameter.getType().getName()).append(parameter.getType().getArrayDimensions()).append(',');
+        }
+        return signature.append(')').toString();
     }
 
     // The methods of a Java object that JavaScript calls through a view of it: the blocking ones, which the view

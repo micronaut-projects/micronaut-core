@@ -334,6 +334,7 @@ final class TypeScriptModelExtractor {
         private @Nullable String currentClass;
         // where each declaration is written, for the messages of the build
         private final Map<String, Integer> lines = new LinkedHashMap<>();
+        private final Map<String, Integer> superArguments = new LinkedHashMap<>();
 
         FileReader(TscSourceFile file) {
             this.file = file;
@@ -429,7 +430,7 @@ final class TypeScriptModelExtractor {
                     }
                 }
             }
-            return new Module(file.fileName(), packageName, merged(types), reassignedVariables(), javaImports(), lines);
+            return new Module(file.fileName(), packageName, merged(types), reassignedVariables(), javaImports(), lines, superArguments);
         }
 
         /**
@@ -519,6 +520,12 @@ final class TypeScriptModelExtractor {
                 if (file.is(member, "Constructor")) {
                     constructor = method(member, "constructor", false);
                     mark(name + ".constructor", member);
+                    for (int statement : file.list(file.child(member, "body"), "statements")) {
+                        int call = file.is(statement, "ExpressionStatement") ? file.child(statement, "expression") : 0;
+                        if (file.is(call, "CallExpression") && file.is(file.child(call, "expression"), "SuperKeyword")) {
+                            superArguments.put(name, file.list(call, "arguments").size());
+                        }
+                    }
                 } else if (file.is(member, "MethodDeclaration") || file.is(member, "MethodSignature")) {
                     int methodName = file.child(member, "name");
                     String text = file.is(methodName, "Identifier") ? file.text(methodName) : null;

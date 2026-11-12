@@ -69,9 +69,11 @@ public final class TypeScriptModel {
      * @param javaImports What the module imports from Java, other than what it imports as a type only
      * @param lines The line of the source a declaration is written on, counted from one: by the name of a type, or by
      *     the name of a type and of its member with a dot between them, {@code constructor} for the constructor
+     * @param superArguments How many arguments the constructor of a class passes to {@code super()}, by the name of
+     *     the class. A class whose constructor does not call it is not among them.
      */
     public record Module(String fileName, String packageName, List<Type> types, List<String> reassignedVariables, List<JavaImport> javaImports,
-                         Map<String, Integer> lines) {
+                         Map<String, Integer> lines, Map<String, Integer> superArguments) {
     }
 
     /**

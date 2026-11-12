@@ -82,6 +82,34 @@ public final class JsEventLoop implements AutoCloseable {
             return Publishers.isConvertibleToPublisher(type) && (Publishers.isSingle(type) || Publishers.isCompletable(type));
         }
     };
+    // The name of the function the build writes into a module where a class extends a Java class: the class extends
+    // what the function returns
+    private static final String JAVA_BASE_FUNCTION = "__micronautJavaBase";
+
+    // The prototype that stands for the Java class is the last one before that of Object
+    private static final String JAVA_TIE = """
+        (function () {
+            const JAVA = Symbol.for("micronaut.java");
+            return function (instance, java, methods, prefix) {
+                Object.defineProperty(instance, JAVA, { value: java });
+                let base = Object.getPrototypeOf(instance);
+                for (let next = Object.getPrototypeOf(base); next !== null && next !== Object.prototype; next = Object.getPrototypeOf(next)) {
+                    base = next;
+                }
+                for (const name of methods) {
+                    if (!Object.prototype.hasOwnProperty.call(base, name)) {
+                        Object.defineProperty(base, name, {
+                            value: function (...args) {
+                                return this[JAVA][prefix + name](...args);
+                            },
+                            writable: true,
+                            configurable: true,
+                        });
+                    }
+                }
+            };
+        })()
+        """;
     // GraalJS gives a Java object a prototype of its own, which is where a member the object does not have is looked
     // up. There are two: one for a Java object that implements a functional interface, which JavaScript sees as a
     // function and which some publishers of Reactor are, and one for any other. A `then` there makes a stage awaitable whichever Java call returned it, and an async iterator makes a
@@ -157,6 +185,8 @@ public final class JsEventLoop implements AutoCloseable {
     private final Value objectFactory;
     // the classes the generated types create objects of, by the module and the name they are exported with
     private final Map<String, Value> exported = new HashMap<>();
+    // ties an object of a class that extends a Java class to its Java object, evaluated when first needed
+    private @Nullable Value javaTie;
     // the mapping of each class an object was handed to Java as, by the constructor of the class
     private final Map<Value, Optional<JsClassMapping<?>>> classMappings = new HashMap<>();
     private final Map<Integer, ScheduledFuture<?>> timers = new HashMap<>();
@@ -207,6 +237,10 @@ public final class JsEventLoop implements AutoCloseable {
         global.putMember("clearInterval", (ProxyExecutable) this::clearTimer);
         global.putMember("setImmediate", (ProxyExecutable) this::setImmediate);
         target.eval("js", "globalThis.queueMicrotask = (callback) => { Promise.resolve().then(callback); };");
+        // What a class extends in place of a Java class, which JavaScript cannot extend: the build writes the call
+        // into the module. A constructor with a prototype of its own, which creates an ordinary object and takes no
+        // part in creating the Java object: that one exists before any JavaScript object does.
+        target.eval("js", "globalThis." + JAVA_BASE_FUNCTION + " = () => function () {};");
         long created = System.nanoTime();
         target.eval("js", JsWebApis.SOURCE).executeVoid((ProxyExecutable) arguments -> (System.nanoTime() - created) / 1_000_000d);
     }
@@ -698,6 +732,27 @@ public final class JsEventLoop implements AutoCloseable {
             // A scheduled task that throws is never run again, and nothing else would report the failure
             uncaughtErrorHandler.accept(e);
         }
+    }
+
+    /**
+     * Ties the JavaScript object of a class that extends a Java class to the Java object that is of that class. The
+     * JavaScript object is given the Java object under a symbol. The prototype that stands for the Java class is
+     * given a method for each method of the Java class, which calls that method on the Java object: it is what a
+     * method the class inherits is, and what {@code super.method()} reaches from one it overrides. To be called on
+     * the loop's thread.
+     *
+     * @param instance The JavaScript object
+     * @param java The Java object, of the type the build wrote for the class
+     * @param methods The names of the methods of the Java class
+     */
+    void extend(Value instance, Object java, String[] methods) {
+        requireEventLoop();
+        Value tie = javaTie;
+        if (tie == null) {
+            tie = context.eval("js", JAVA_TIE);
+            javaTie = tie;
+        }
+        tie.executeVoid(instance, java, ProxyArray.fromArray((Object[]) methods), JsBean.SUPER_PREFIX);
     }
 
     private void requireEventLoop() {

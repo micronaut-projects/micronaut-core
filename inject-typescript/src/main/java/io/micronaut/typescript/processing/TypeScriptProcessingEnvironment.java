@@ -74,6 +74,9 @@ final class TypeScriptProcessingEnvironment {
     private final JavaVisitorContext java;
     private final Map<String, Type> types = new LinkedHashMap<>();
     private final Map<String, String> modulePaths = new HashMap<>();
+    // how many arguments the constructor of a class passes to super(), by the name of the class
+    private final Map<String, Integer> superArguments = new HashMap<>();
+    private final Set<String> refusedJavaBases = new HashSet<>();
     private final Map<String, String> sources = new HashMap<>();
     private final Map<String, Integer> lines = new HashMap<>();
     private final Map<String, TypeScriptClassElement> classes = new HashMap<>();
@@ -96,6 +99,10 @@ final class TypeScriptProcessingEnvironment {
             for (Type type : module.types()) {
                 types.put(type.qualifiedName(), type);
                 modulePaths.put(type.qualifiedName(), path);
+                Integer passed = module.superArguments().get(type.name());
+                if (passed != null) {
+                    superArguments.put(type.qualifiedName(), passed);
+                }
                 sources.put(type.qualifiedName(), source);
                 String prefix = type.name() + ".";
                 module.lines().forEach((key, line) -> {
@@ -138,6 +145,28 @@ final class TypeScriptProcessingEnvironment {
             line = lines.get(qualifiedName);
         }
         return line == null ? source : source + ":" + line;
+    }
+
+    /**
+     * @param qualifiedName The name of a class of the sources
+     * @return How many arguments its constructor passes to {@code super()}
+     */
+    int superArguments(String qualifiedName) {
+        return superArguments.getOrDefault(qualifiedName, 0);
+    }
+
+    /**
+     * Says that a class cannot extend the Java class it names, which the build has reported. The class is then
+     * treated as one that extends nothing, so that the one message is not followed by others.
+     *
+     * @param qualifiedName The name of the class
+     */
+    void refuseJavaBase(String qualifiedName) {
+        refusedJavaBases.add(qualifiedName);
+    }
+
+    boolean isJavaBaseRefused(String qualifiedName) {
+        return refusedJavaBases.contains(qualifiedName);
     }
 
     /**

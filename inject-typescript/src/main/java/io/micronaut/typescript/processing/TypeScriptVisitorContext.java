@@ -142,10 +142,21 @@ public final class TypeScriptVisitorContext implements VisitorContext {
     private void print(Diagnostic.Kind kind, String message, @Nullable Element element) {
         // The message is reported on the Java element that stands for the declaration, which is what the Java
         // compiler knows, and says itself where the declaration is written in the TypeScript source
-        javax.lang.model.element.Element reported = element instanceof AbstractTypeScriptElement && element instanceof ElementProvider provider ? provider.element() : null;
-        if (reported != null) {
+        if (element instanceof AbstractTypeScriptElement && element instanceof ElementProvider provider) {
             String position = position(element);
-            java.getMessager().printMessage(kind, position == null ? message : position + ": " + message, reported);
+            String text = position == null ? message : position + ": " + message;
+            javax.lang.model.element.Element reported;
+            try {
+                reported = provider.element();
+            } catch (IllegalStateException e) {
+                // said before the Java types are written: the message still names the place in the source
+                reported = null;
+            }
+            if (reported != null) {
+                java.getMessager().printMessage(kind, text, reported);
+            } else {
+                java.getMessager().printMessage(kind, text);
+            }
         } else if (kind == Diagnostic.Kind.ERROR) {
             java.fail(message, element);
         } else if (kind == Diagnostic.Kind.WARNING) {
