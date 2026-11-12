@@ -16,6 +16,11 @@
 package io.micronaut.typescript.processing;
 
 import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.core.annotation.AnnotationMetadataDelegate;
+import io.micronaut.inject.annotation.AnnotationMetadataHierarchy;
+import io.micronaut.inject.annotation.MutableAnnotationMetadata;
+import io.micronaut.inject.ast.ParameterElement;
+import io.micronaut.inject.ast.annotation.ElementAnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.ast.ArrayableClassElement;
 import io.micronaut.inject.ast.ClassElement;
@@ -45,6 +50,8 @@ import javax.lang.model.element.TypeElement;
 import java.lang.annotation.Annotation;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -68,6 +75,8 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
     private @Nullable List<TypeScriptGenericPlaceholderElement> placeholders;
     private @Nullable Map<String, ClassElement> typeArguments;
     private @Nullable List<PropertyElement> properties;
+    private @Nullable List<ClassElement> javaSupertypes;
+    private final Map<String, ElementAnnotationMetadata> inheritedMetadata = new HashMap<>();
 
     TypeScriptClassElement(TypeScriptProcessingEnvironment environment, Type type, @Nullable Map<String, ClassElement> boundTypeArguments, int arrayDimensions) {
         super(environment);
@@ -302,7 +311,94 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
 
     @Override
     public <T extends Element> List<T> getEnclosedElements(ElementQuery<T> query) {
-        return members.getEnclosedElements(this, query);
+        return withJavaMethods(members.getEnclosedElements(this, query), query);
+    }
+
+    /**
+     * Adds the methods the class has from the Java interfaces it implements and does not write itself: a default
+     * method, which runs in Java, and an abstract method, which is left to the framework where the class is abstract.
+     * A TypeScript class has one implementation of a name, so a method it writes stands for every Java method of
+     * that name.
+     */
+    @SuppressWarnings("unchecked")
+    private <T extends Element> List<T> withJavaMethods(List<T> written, ElementQuery<T> query) {
+        ElementQuery.Result<T> result = query.result();
+        Class<T> elementType = result.getElementType();
+        if (result.isOnlyDeclared() || elementType != MethodElement.class && elementType != MemberElement.class || !type.isClass() || isData() || arrayDimensions > 0) {
+            return written;
+        }
+        List<ClassElement> javaTypes = javaSupertypes();
+        if (javaTypes.isEmpty()) {
+            return written;
+        }
+        // asked without the filters of the query: a method the class writes hides a Java one whatever the query selects
+        Set<String> names = new HashSet<>();
+        for (MethodElement method : members.getEnclosedElements(this, ElementQuery.ALL_METHODS.includeHiddenElements().includeOverriddenMethods())) {
+            names.add(method.getName());
+        }
+        List<T> all = new ArrayList<>(written);
+        Set<String> seen = new HashSet<>();
+        for (ClassElement javaType : javaTypes) {
+            for (Element member : javaType.getEnclosedElements((ElementQuery<Element>) query)) {
+                if (member instanceof MethodElement method && !method.isStatic() && !method.isPrivate() && !names.contains(method.getName())
+                    && seen.add(signature(method))) {
+                    all.add((T) ownedByThis(method));
+                }
+            }
+        }
+        return all;
+    }
+
+    // The Java interfaces the class implements, itself or through the TypeScript types it extends, each once
+    private List<ClassElement> javaSupertypes() {
+        List<ClassElement> found = javaSupertypes;
+        if (found == null) {
+            Map<String, ClassElement> collected = new LinkedHashMap<>();
+            collectJavaSupertypes(this, collected, new HashSet<>());
+            found = List.copyOf(collected.values());
+            javaSupertypes = found;
+        }
+        return found;
+    }
+
+    private static void collectJavaSupertypes(TypeScriptClassElement type, Map<String, ClassElement> found, Set<String> visited) {
+        if (!visited.add(type.getName())) {
+            return;
+        }
+        if (type.getSuperType().orElse(null) instanceof TypeScriptClassElement extended) {
+            collectJavaSupertypes(extended, found, visited);
+        }
+        for (ClassElement implemented : type.getInterfaces()) {
+            if (implemented instanceof TypeScriptClassElement declared) {
+                collectJavaSupertypes(declared, found, visited);
+            } else if (!implemented.getName().equals(JS_BEAN_HOLDER)) {
+                // what the Java type of a class adds for itself is implemented by that type
+                found.putIfAbsent(implemented.getName(), implemented);
+            }
+        }
+    }
+
+    private static String signature(MethodElement method) {
+        StringBuilder signature = new StringBuilder(method.getName()).append('(');
+        for (ParameterElement parameter : method.getParameters()) {
+            signature.append(parameter.getType().getName()).append(parameter.getType().getArrayDimensions()).append(',');
+        }
+        return signature.append(')').toString();
+    }
+
+    // A Java method cannot be given a TypeScript class as its owner. It is given what the owner would add: the
+    // annotations of this class above its own, so that what is put on the class reaches the methods it inherits.
+    private MethodElement ownedByThis(MethodElement method) {
+        ElementAnnotationMetadata own = inheritedMetadata.computeIfAbsent(method.getDeclaringType().getName() + "#" + signature(method),
+            key -> environment.metadataFactory().buildMutable(MutableAnnotationMetadata.of(method.getMethodAnnotationMetadata())));
+        // read when it is asked for: the annotations of the class are not known while its Java type is being written
+        AnnotationMetadataDelegate ofThisClass = new AnnotationMetadataDelegate() {
+            @Override
+            public AnnotationMetadata getAnnotationMetadata() {
+                return TypeScriptClassElement.this.getAnnotationMetadata();
+            }
+        };
+        return method.withAnnotationMetadata(new AnnotationMetadataHierarchy(ofThisClass, own));
     }
 
     @Override

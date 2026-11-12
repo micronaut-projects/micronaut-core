@@ -220,7 +220,10 @@ final class TypeScriptStubGenerator {
         // the methods of the class, and of the classes it extends, that are left to the framework to implement
         Set<String> provided = new LinkedHashSet<>();
         for (MethodElement method : element.getEnclosedElements(ElementQuery.ALL_METHODS)) {
-            if (method.isAbstract() && !method.isStatic() && !SourceVersion.isKeyword(method.getName())) {
+            // and a method a Java interface implements, which runs in Java: the JavaScript object is given it too,
+            // so that the class calls it on itself
+            boolean javaMethod = !(method instanceof TypeScriptMethodElement);
+            if ((method.isAbstract() || javaMethod) && !method.isStatic() && !SourceVersion.isKeyword(method.getName())) {
                 provided.add(method.getName());
             }
         }

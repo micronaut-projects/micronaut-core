@@ -429,7 +429,53 @@ final class TypeScriptModelExtractor {
                     }
                 }
             }
-            return new Module(file.fileName(), packageName, types, reassignedVariables(), javaImports(), lines);
+            return new Module(file.fileName(), packageName, merged(types), reassignedVariables(), javaImports(), lines);
+        }
+
+        /**
+         * Merges an interface into the class of the same name, as the compiler does. It is how a class says that it
+         * has the members of an interface without writing them: what the interface extends, the class implements,
+         * and a method the interface declares that the class does not write is one the class leaves abstract.
+         */
+        private static List<Type> merged(List<Type> types) {
+            Map<String, Type> classes = new LinkedHashMap<>();
+            for (Type type : types) {
+                if (type.isClass()) {
+                    classes.putIfAbsent(type.name(), type);
+                }
+            }
+            List<Type> result = new ArrayList<>(types.size());
+            boolean changed = false;
+            for (Type type : types) {
+                Type merges = type.kind() == TypeKind.INTERFACE ? classes.get(type.name()) : null;
+                if (merges == null) {
+                    result.add(type);
+                    continue;
+                }
+                changed = true;
+                List<TypeReference> interfaces = new ArrayList<>(merges.interfaces());
+                for (TypeReference extended : type.interfaces()) {
+                    if (!interfaces.contains(extended)) {
+                        interfaces.add(extended);
+                    }
+                }
+                List<Method> methods = new ArrayList<>(merges.methods());
+                boolean isAbstract = merges.kind() == TypeKind.ABSTRACT_CLASS;
+                for (Method declared : type.methods()) {
+                    if (methods.stream().noneMatch(method -> method.name().equals(declared.name()))) {
+                        methods.add(declared);
+                        isAbstract = true;
+                    }
+                }
+                classes.put(type.name(), new Type(merges.packageName(), merges.name(), isAbstract ? TypeKind.ABSTRACT_CLASS : TypeKind.CLASS, merges.typeParameters(),
+                    merges.superclass(), interfaces, merges.annotations(), merges.constructor(), methods, merges.enumConstants(), merges.memberDefaults(),
+                    merges.exportName(), merges.fields()));
+            }
+            if (!changed) {
+                return types;
+            }
+            result.replaceAll(type -> type.isClass() ? classes.getOrDefault(type.name(), type) : type);
+            return result;
         }
 
         private Type enumType(int declaration, String name) {

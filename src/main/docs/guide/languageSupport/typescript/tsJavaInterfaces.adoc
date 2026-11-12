@@ -18,4 +18,21 @@ export class Upper implements Function.Required<string, string> { // <1>
 
 The same form is used for the interfaces of the framework, for example `MethodInterceptor.Required` for an interceptor.
 
+== What the class has from the interface
+
+A method the class writes has the annotations of the Java method it implements. A controller can therefore take its routes from a Java interface that a declarative client shares, and write no `@Get` of its own.
+
+A default method belongs to the bean as it does in Java: it is a route where it carries `@Get`, it is intercepted where the class is, and Java calls it on the bean. It runs in Java and calls the TypeScript methods it needs.
+
+TypeScript does not know that the class has the default methods, since `Required` leaves them out. A class that calls one on itself says so with an interface of its own name, which the compiler merges into the class:
+
+[source,typescript]
+----
+include::test-suite-typescript/src/main/typescript/docs/interfaces.ts[tags=merged, indent=0]
+----
+<1> The class implements what the interface of its name extends. No `implements` clause is needed.
+<2> `andThen` is a default method of `Function`.
+
+The same form declares a class whose methods the framework implements, where the methods come from a Java interface: an abstract class, and an interface of its name that extends the Java one. <<tsProvided, Methods the Framework Implements>> has the forms for a method the class declares itself.
+
 NOTE: A TypeScript class cannot extend a Java class.
