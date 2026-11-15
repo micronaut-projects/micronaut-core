@@ -58,6 +58,7 @@ final class TypeScriptProcessingEnvironment {
      * bean it creates. Micronaut Test resolves the parameters of the constructor as it injects a bean, and the
      * run time is the one of the application the test runs in.
      */
+    static final String INJECTION_HOOK_NAME = "micronautFieldsInjected";
     static final Parameter TEST_RUNTIME = new Parameter("micronautRuntime",
         new TypeReference("io.micronaut.context.typescript.JsRuntime", List.of(), false, false), List.of());
     private static final String JUNIT = "org.junit.jupiter.";
@@ -67,7 +68,7 @@ final class TypeScriptProcessingEnvironment {
     private static final Set<String> DATA_STEREOTYPES = Set.of(INTROSPECTED, CONFIGURATION_READER);
     private static final String POST_CONSTRUCT = "jakarta.annotation.PostConstruct";
     // injected last by a class that has injected fields: see addInjectionHooks
-    private static final Method INJECTION_HOOK = new Method("micronautFieldsInjected", false, false, List.of(), List.of(), TypeReference.VOID,
+    private static final Method INJECTION_HOOK = new Method(INJECTION_HOOK_NAME, false, false, List.of(), List.of(), TypeReference.VOID,
         List.of(new Annotation("jakarta.inject.Inject", Map.of())));
     // what makes a method one that Micronaut calls while it creates a bean
     private static final Set<String> CREATION_STEREOTYPES = Set.of("jakarta.inject.Inject", POST_CONSTRUCT);
@@ -433,8 +434,10 @@ final class TypeScriptProcessingEnvironment {
      */
     private void addInjectionHooks() {
         for (Type type : List.copyOf(types.values())) {
-            if (!type.isClass() || isData(type) || type.fields().stream().noneMatch(this::isInjected)
-                || type.methods().stream().anyMatch(method -> method.name().equals(INJECTION_HOOK.name()))) {
+            // A class the configuration is bound to is bound again in place when the configuration changes, which
+            // nobody is told of either: the copies the event loops have of it are brought up to date the same way
+            boolean injected = isData(type) ? isConfiguration(type) : type.fields().stream().anyMatch(this::isInjected);
+            if (!type.isClass() || !injected || type.methods().stream().anyMatch(method -> method.name().equals(INJECTION_HOOK.name()))) {
                 continue;
             }
             List<Method> methods = new ArrayList<>(type.methods());
@@ -442,6 +445,15 @@ final class TypeScriptProcessingEnvironment {
             types.put(type.qualifiedName(), new Type(type.packageName(), type.name(), type.kind(), type.typeParameters(), type.superclass(), type.interfaces(),
                 type.annotations(), type.constructor(), methods, type.enumConstants(), type.memberDefaults(), type.exportName(), type.fields()));
         }
+    }
+
+    /**
+     * @param type A class of the sources
+     * @return Whether the configuration is bound to it, by the annotation it carries or one that carries that. Such
+     *     a class is a bean, of which there is one object, and data, which JavaScript has a copy of.
+     */
+    boolean isConfiguration(Type type) {
+        return type.isClass() && hasStereotype(type.annotations(), Set.of(CONFIGURATION_READER), new HashSet<>());
     }
 
     /**

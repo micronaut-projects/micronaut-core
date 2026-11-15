@@ -21,6 +21,9 @@ import org.graalvm.polyglot.HostAccess;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Set;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -44,8 +47,41 @@ public final class JsEventLoopGroup implements AutoCloseable {
     // what calls the static methods of a class, by the module and the name of the class
     private final Map<String, JsBean> statics = new ConcurrentHashMap<>();
 
+    // the shared objects, of classes the configuration is bound to, that a loop has made its copy of
+    private final Set<Object> sharedData = Collections.synchronizedSet(Collections.newSetFromMap(new IdentityHashMap<>()));
+
     private JsEventLoopGroup(List<JsEventLoop> loops) {
         this.loops = List.copyOf(loops);
+        this.loops.forEach(loop -> loop.shareWith(sharedData));
+    }
+
+    /**
+     * Brings the copies the loops have of a shared object up to date: Micronaut has injected the Java object again,
+     * as it does when the configuration it is bound to changes. A thread that is no event loop waits until every
+     * loop has done so. An event loop brings its own copy up to date and does not wait for the others.
+     *
+     * @param data The Java object
+     */
+    void dataInjected(JsSharedData data) {
+        if (!sharedData.contains(data)) {
+            // no loop has a copy yet: each makes its own from the object as it is then
+            return;
+        }
+        JsEventLoop current = current();
+        List<CompletableFuture<Object>> others = new ArrayList<>();
+        for (JsEventLoop loop : loops) {
+            if (loop != current) {
+                others.add(loop.submit(() -> {
+                    loop.refresh(data);
+                    return null;
+                }));
+            }
+        }
+        if (current != null) {
+            current.refresh(data);
+            return;
+        }
+        CompletableFuture.allOf(others.toArray(CompletableFuture[]::new)).join();
     }
 
     /**

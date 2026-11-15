@@ -594,7 +594,15 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
                 }
             }
             if (environment.isData(classNode)) {
-                // and it has none of the methods: they run on the JavaScript object, which Java does not hold
+                // And it has none of the methods: they run on the JavaScript object, which Java does not hold. The
+                // one exception is the method the build adds to a class the configuration is bound to.
+                if (elementType == MethodElement.class || elementType == MemberElement.class) {
+                    for (Method method : classNode.methods()) {
+                        if (TypeScriptProcessingEnvironment.isInjectionHook(method)) {
+                            enclosed.add(new Member(classNode, method, false));
+                        }
+                    }
+                }
                 return enclosed;
             }
             if (elementType == MethodElement.class || elementType == MemberElement.class) {

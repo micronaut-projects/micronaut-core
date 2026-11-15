@@ -81,6 +81,7 @@ final class TypeScriptStubGenerator {
     private static final ClassTypeDef JS_BEAN = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBean");
     private static final ClassTypeDef JS_INJECTED_FIELDS = ClassTypeDef.of(RUNTIME_PACKAGE + "JsInjectedFields");
     private static final ClassTypeDef JS_BEAN_HOLDER = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBeanHolder");
+    private static final ClassTypeDef JS_SHARED_DATA = ClassTypeDef.of(RUNTIME_PACKAGE + "JsSharedData");
     private static final ClassTypeDef JS_DATA_OBJECT = ClassTypeDef.of(RUNTIME_PACKAGE + "JsDataObject");
     private static final ClassTypeDef JS_CONVERSIONS = ClassTypeDef.of(RUNTIME_PACKAGE + "JsConversions");
     private static final ClassTypeDef JS_EVENT_LOOP = ClassTypeDef.of(RUNTIME_PACKAGE + "JsEventLoop");
@@ -529,6 +530,13 @@ final class TypeScriptStubGenerator {
         boolean exception = environment.isException(type);
         if (exception && !dataSuperclass) {
             builder.superclass(JS_ERROR);
+        }
+        if (type.methods().stream().anyMatch(TypeScriptProcessingEnvironment::isInjectionHook)) {
+            // A class the configuration is bound to is one object, which Micronaut binds again in place. Every event
+            // loop has one copy of it, which is brought up to date when Micronaut has injected the object.
+            builder.addSuperinterface(JS_SHARED_DATA);
+            builder.addMethod(MethodDef.builder(TypeScriptProcessingEnvironment.INJECTION_HOOK_NAME).addModifiers(Modifier.PUBLIC).returns(TypeDef.VOID)
+                .build((aThis, parameters) -> JS_RUNTIME.invokeStatic("dataInjected", TypeDef.VOID, aThis)));
         }
         List<DataProperty> properties = dataProperties(element);
         for (DataProperty property : properties) {

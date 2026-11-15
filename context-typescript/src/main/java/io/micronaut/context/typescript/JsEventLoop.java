@@ -34,9 +34,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -185,6 +187,9 @@ public final class JsEventLoop implements AutoCloseable {
     private final Value objectFactory;
     // the classes the generated types create objects of, by the module and the name they are exported with
     private final Map<String, Value> exported = new HashMap<>();
+    // the one copy the loop has of each shared object, of a class the configuration is bound to, by the Java object
+    private final Map<Object, Value> sharedData = new IdentityHashMap<>();
+    private volatile @Nullable Set<Object> sharedByGroup;
     // ties an object of a class that extends a Java class to its Java object, evaluated when first needed
     private @Nullable Value javaTie;
     // the mapping of each class an object was handed to Java as, by the constructor of the class
@@ -732,6 +737,53 @@ public final class JsEventLoop implements AutoCloseable {
             // A scheduled task that throws is never run again, and nothing else would report the failure
             uncaughtErrorHandler.accept(e);
         }
+    }
+
+    /**
+     * Gives the JavaScript object that stands for a Java object that is data. An object that is shared, of a class
+     * the configuration is bound to, has one copy on the loop. Any other is copied each time. To be called on the
+     * loop's thread.
+     *
+     * @param data The Java object
+     * @return The JavaScript object, which belongs to the loop
+     */
+    Value dataObject(JsDataObject data) {
+        if (!(data instanceof JsSharedData)) {
+            return data.asPolyglotValue(this);
+        }
+        requireEventLoop();
+        Value copy = sharedData.get(data);
+        if (copy == null) {
+            copy = data.asPolyglotValue(this);
+            sharedData.put(data, copy);
+            Set<Object> copied = sharedByGroup;
+            if (copied != null) {
+                copied.add(data);
+            }
+        }
+        return copy;
+    }
+
+    /**
+     * Brings the copy the loop has of a shared object up to date, if it has one: the object the classes of the loop
+     * hold stays the same object, and is assigned what the Java object holds now. To be called on the loop's thread.
+     *
+     * @param data The Java object, which Micronaut has injected again
+     */
+    void refresh(JsSharedData data) {
+        requireEventLoop();
+        Value copy = sharedData.get(data);
+        if (copy != null) {
+            Value now = data.asPolyglotValue(this);
+            for (String member : now.getMemberKeys()) {
+                copy.putMember(member, now.getMember(member));
+            }
+        }
+    }
+
+    // The group tells its loops where it keeps which shared objects any of them has copied
+    void shareWith(Set<Object> copiedByGroup) {
+        this.sharedByGroup = copiedByGroup;
     }
 
     /**

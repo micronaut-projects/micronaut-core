@@ -116,6 +116,21 @@ public final class JsRuntime implements AutoCloseable {
     }
 
     /**
+     * Tells the applications of this JVM that Micronaut has injected an object of a class the configuration is bound
+     * to, for the Java type the build generates: the first time, when no event loop has a copy of it yet, and each
+     * time the configuration changes. The copies the event loops have are then brought up to date.
+     *
+     * @param data The object of the generated type
+     */
+    public static void dataInjected(Object data) {
+        if (data instanceof JsSharedData shared) {
+            for (JsRuntime runtime : RUNNING) {
+                runtime.group.dataInjected(shared);
+            }
+        }
+    }
+
+    /**
      * Reads the stack of a JavaScript error, as its {@code stack} property holds it, into frames that name the
      * TypeScript source and line. A test runner written in JavaScript hands the failure of a test over as data.
      *

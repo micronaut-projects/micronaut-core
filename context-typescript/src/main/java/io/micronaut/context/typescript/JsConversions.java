@@ -287,7 +287,7 @@ public final class JsConversions {
                 return thrown;
             }
         }
-        return value instanceof JsDataObject data ? data.asPolyglotValue(loop) : value;
+        return value instanceof JsDataObject data ? loop.dataObject(data) : value;
     }
 
     /**
@@ -346,7 +346,7 @@ public final class JsConversions {
      */
     public static @Nullable Object copyToJs(JsEventLoop loop, @Nullable Object value) {
         if (value instanceof JsDataObject data) {
-            return data.asPolyglotValue(loop);
+            return loop.dataObject(data);
         }
         if (value instanceof Optional<?> optional) {
             return copyToJs(loop, optional.orElse(null));

@@ -96,6 +96,13 @@ final class TypeScriptStubs {
                     }
                 }
             }
+            for (Method method : type.methods()) {
+                // the method the build adds to a class the configuration is bound to
+                ExecutableElement hook = TypeScriptProcessingEnvironment.isInjectionHook(method) ? method(type, method) : null;
+                if (hook != null) {
+                    decorators.put(hook, method.annotations());
+                }
+            }
             return;
         }
         if (type.isClass()) {

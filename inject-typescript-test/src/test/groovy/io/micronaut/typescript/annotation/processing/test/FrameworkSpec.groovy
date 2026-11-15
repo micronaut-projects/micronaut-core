@@ -17,8 +17,11 @@ package io.micronaut.typescript.annotation.processing.test
 
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.ApplicationContextBuilder
+import io.micronaut.context.env.PropertySource
 import io.micronaut.typescript.annotation.processing.test.fixture.Recorder
 import spock.util.concurrent.PollingConditions
+
+import java.util.concurrent.TimeUnit
 
 /**
  * What the framework does to a bean because of an annotation, for a bean written in TypeScript: events, schedules
@@ -175,6 +178,77 @@ export class Audit {
 
         and: "a bean whose requirement is not met is not there"
         !context.containsBean(context.classLoader.loadClass("app.Audit"))
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a class the configuration is bound to is one object on a loop, and follows the configuration"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Inject, Singleton } from "java:jakarta.inject";
+import { ConfigurationProperties } from "java:io.micronaut.context.annotation";
+import type { int } from "micronaut";
+
+@ConfigurationProperties("shop")
+export class ShopConfiguration {
+    name: string = "unnamed";
+    limit: int = 10;
+    tags: string[] = [];
+
+    label(): string {
+        return `${this.name} (${this.limit})`;
+    }
+}
+
+@Singleton
+export class Front {
+    constructor(private readonly configuration: ShopConfiguration) {
+    }
+
+    sign(): string {
+        return this.configuration.label();
+    }
+
+    same(other: ShopConfiguration): boolean {
+        return other === this.configuration;
+    }
+}
+
+@Singleton
+export class Back {
+    @Inject
+    private configuration!: ShopConfiguration;
+
+    @Inject
+    private front!: Front;
+
+    sign(): string {
+        return `${this.configuration.tags.join("+")} ${this.configuration.label()}`;
+    }
+
+    shared(): boolean {
+        return this.front.same(this.configuration);
+    }
+}
+''', ["shop.name": "Corner", "shop.limit": 25, "shop.tags": ["open"]])
+        def front = getBean(context, "app.Front")
+        def back = getBean(context, "app.Back")
+        def loops = eventLoops(context).loops()
+        Closure<List> signs = { loops.collect { loop -> loop.submit { [front.sign(), back.sign()] }.get(5, TimeUnit.SECONDS) }.unique() }
+
+        expect: "the two classes hold the same object of the class, which has its methods"
+        signs() == [["Corner (25)", "open Corner (25)"]]
+        loops.collect { loop -> loop.submit { back.shared() }.get(5, TimeUnit.SECONDS) } == [true, true]
+
+        when: "the configuration changes and Micronaut binds the class again"
+        context.environment.addPropertySource(PropertySource.of("later", ["shop.name": "Market", "shop.limit": 40, "shop.tags": ["open", "late"]]))
+        context.environment.refresh()
+        def configuration = context.getBean(context.classLoader.loadClass("app.ShopConfiguration"))
+        context.refreshBean(context.findBeanRegistration(configuration).get())
+
+        then: "the class that took it in its constructor and the one that has it injected both see it"
+        signs() == [["Market (40)", "open+late Market (40)"]]
 
         cleanup:
         context?.close()
