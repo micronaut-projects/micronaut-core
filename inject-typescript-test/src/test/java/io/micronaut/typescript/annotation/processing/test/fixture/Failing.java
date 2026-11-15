@@ -27,6 +27,10 @@ public class Failing {
         throw new IllegalStateException(message);
     }
 
+    public String failChecked(String message) throws java.io.IOException {
+        throw new java.io.IOException(message);
+    }
+
     public CompletionStage<String> failLater(String message) {
         return CompletableFuture.failedFuture(new IllegalStateException(message));
     }

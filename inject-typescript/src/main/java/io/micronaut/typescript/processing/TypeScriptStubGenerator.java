@@ -1734,6 +1734,7 @@ final class TypeScriptStubGenerator {
         JavaMethod implemented = method instanceof TypeScriptMethodElement written ? written.javaBinding() : null;
         if (implemented != null) {
             typeVariables(implemented).forEach(definition::addTypeVariable);
+            addThrown(definition, implemented.method());
         } else {
             JavaSignatures.addMethodTypeVariables(method, definition);
         }
@@ -1763,11 +1764,23 @@ final class TypeScriptStubGenerator {
         MethodDef.MethodDefBuilder definition = MethodDef.builder(method.getName()).addModifiers(Modifier.PUBLIC)
             .returns(JavaSignatures.sourceSignatureType(implemented.bound(method.getGenericReturnType())));
         typeVariables(implemented).forEach(definition::addTypeVariable);
+        addThrown(definition, method);
         for (ParameterElement parameter : method.getParameters()) {
             String name = parameter.getName();
             definition.addParameter(SourceVersion.isKeyword(name) ? name + "_" : name, JavaSignatures.sourceSignatureType(implemented.bound(parameter.getGenericType())));
         }
         return definition;
+    }
+
+    // A method that implements a Java method declares the checked exceptions that one declares. TypeScript has no
+    // checked exceptions: what a Java method throws into it goes on to the caller as itself, who can then catch it
+    // by its type where it holds the generated type and not the Java interface.
+    private static void addThrown(MethodDef.MethodDefBuilder definition, MethodElement javaMethod) {
+        for (ClassElement thrown : javaMethod.getThrownTypes()) {
+            if (!(thrown instanceof GenericPlaceholderElement) && !thrown.isAssignable(RuntimeException.class) && !thrown.isAssignable(Error.class)) {
+                definition.addThrows(ClassTypeDef.of(thrown.getName()));
+            }
+        }
     }
 
     private void addParameters(MethodDef.MethodDefBuilder definition, MethodElement method) {

@@ -539,6 +539,9 @@ public final class JsBean {
             if (cause instanceof Error failure) {
                 throw failure;
             }
+            if (cause != null) {
+                throw JsExceptions.sneak(cause);
+            }
             throw e;
         }
     }
@@ -586,7 +589,7 @@ public final class JsBean {
         if (loop != null && runsOn(loop)) {
             try {
                 return loop.toCompletableFuture(invoke(loop, method, arguments), converter);
-            } catch (RuntimeException e) {
+            } catch (Exception e) {
                 return CompletableFuture.failedFuture(e);
             }
         }
@@ -613,7 +616,7 @@ public final class JsBean {
                 Publisher<T> publisher;
                 try {
                     publisher = loop.toPublisher(invoke(loop, method, arguments), converter);
-                } catch (RuntimeException e) {
+                } catch (Exception e) {
                     publisher = failed -> {
                         failed.onSubscribe(JsBean.NoSubscription.INSTANCE);
                         failed.onError(e);
@@ -730,7 +733,7 @@ public final class JsBean {
             if (loop == current) {
                 try {
                     finished.add(settled(loop, invoke(loop, method, arguments, existing)));
-                } catch (RuntimeException e) {
+                } catch (Exception e) {
                     finished.add(CompletableFuture.failedFuture(e));
                 }
             } else {
@@ -812,7 +815,7 @@ public final class JsBean {
             if (injected != null) {
                 try {
                     assign(loop, injected.micronautJsFields());
-                } catch (RuntimeException e) {
+                } catch (Exception e) {
                     // an object that has some of its fields is not handed to anyone
                     instances[loop.index()] = null;
                     throw e;
@@ -829,7 +832,7 @@ public final class JsBean {
                             reportLater(call.method(), settled);
                         }
                     }
-                } catch (RuntimeException e) {
+                } catch (Exception e) {
                     // nor is one whose method that runs after injection failed: the next call tries again
                     instances[loop.index()] = null;
                     throw e;
@@ -990,6 +993,10 @@ public final class JsBean {
         }
         if (cause instanceof Error error) {
             throw error;
+        }
+        if (cause != e) {
+            // a checked exception of Java, which the caller is thrown as the caller on the loop is
+            throw JsExceptions.sneak(cause);
         }
         return e;
     }

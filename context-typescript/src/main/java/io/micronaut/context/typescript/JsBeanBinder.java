@@ -51,7 +51,7 @@ final class JsBeanBinder implements BeanCreatedEventListener<JsBeanHolder> {
         // a Java bean fails with whose method that runs after injection throws
         try {
             bean.created();
-        } catch (RuntimeException e) {
+        } catch (Exception e) {
             throw new BeanInstantiationException("Error instantiating bean of type [" + event.getBeanDefinition().getBeanType().getName() + "]: " + e.getMessage(), e);
         }
         if (configuration.isWarmUp()) {

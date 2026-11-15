@@ -60,6 +60,19 @@ final class JsExceptions implements Consumer<PolyglotException> {
         this.modules = modules;
     }
 
+    /**
+     * Throws an exception as it is, a checked one too, where the method that throws it declares none.
+     *
+     * @param failure The exception
+     * @param <E> The type the compiler takes the exception for
+     * @return Nothing: it always throws. Declared so that the caller can write {@code throw sneak(failure)}.
+     * @throws E The exception
+     */
+    @SuppressWarnings("unchecked")
+    static <E extends Throwable> RuntimeException sneak(Throwable failure) throws E {
+        throw (E) failure;
+    }
+
     @Override
     public void accept(PolyglotException exception) {
         if (exception.isHostException()) {
@@ -70,8 +83,10 @@ final class JsExceptions implements Consumer<PolyglotException> {
             if (host instanceof Error error) {
                 throw error;
             }
-            // a checked exception stays wrapped, since the call into JavaScript declares none
-            return;
+            // A checked exception is rethrown as itself too. TypeScript has no checked exceptions, so a method of it
+            // lets out whatever the Java method it calls throws, as a method of Kotlin does: the handlers of the
+            // application then recognise the exception, where they would not recognise what wraps it.
+            throw sneak(host);
         }
         if (!exception.isGuestException() || exception.isCancelled() || exception.isExit() || exception.isInterrupted()
             || exception.isInternalError() || exception.isResourceExhausted() || exception.isSyntaxError() || exception.isIncompleteSource()) {
@@ -157,7 +172,8 @@ final class JsExceptions implements Consumer<PolyglotException> {
         if (reason.isException()) {
             try {
                 throw reason.throwException();
-            } catch (RuntimeException | Error thrown) {
+            } catch (Throwable thrown) {
+                // a checked exception of Java included, which is thrown as itself
                 return thrown;
             }
         }

@@ -123,7 +123,8 @@ final class JsSubscription<T> implements Subscription {
                     loop.execute(() -> fail(failure));
                     return null;
                 });
-        } catch (RuntimeException e) {
+        } catch (Exception e) {
+            fail(e);
             fail(e);
         }
     }
@@ -141,7 +142,7 @@ final class JsSubscription<T> implements Subscription {
         T item;
         try {
             item = converter.convert(step.getMember("value"));
-        } catch (RuntimeException e) {
+        } catch (Exception e) {
             fail(e);
             return;
         }

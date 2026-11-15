@@ -19,6 +19,8 @@ import io.micronaut.context.ApplicationContext
 import io.micronaut.context.typescript.JsDataObject
 import io.micronaut.context.typescript.JsError
 import io.micronaut.context.typescript.JsEventLoop
+import io.micronaut.typescript.annotation.processing.test.fixture.Failing
+import io.micronaut.typescript.annotation.processing.test.fixture.Loader
 import io.micronaut.typescript.annotation.processing.test.fixture.Thrower
 
 import java.util.concurrent.ExecutionException
@@ -186,6 +188,85 @@ export class Desk {
 
         then: "it is the Java exception, which the engine shows as an error"
         desk.ofJava() == "true java.lang.IllegalStateException: of Java"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a checked exception of Java that TypeScript does not catch reaches the Java caller as itself"() {
+        given:
+        String source = '''\
+import { Singleton } from "java:jakarta.inject";
+import type { Failing, Loader } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+export class Reader implements Loader {
+    constructor(private readonly failing: Failing) {
+    }
+
+    load(name: string): string {
+        return this.failing.failChecked(`no ${name}`);
+    }
+
+    async later(name: string): Promise<string> {
+        await Promise.resolve();
+        return this.failing.failChecked(`no ${name} later`);
+    }
+
+    caught(name: string): string {
+        try {
+            return this.failing.failChecked(name);
+        } catch (e) {
+            return `${e instanceof Error} ${(e as Error).message}`;
+        }
+    }
+}
+'''
+        ApplicationContext context = buildContext(source)
+        context.registerSingleton(Failing, new Failing())
+        def reader = getBean(context, "app.Reader")
+        Closure<Throwable> thrownBy = { Closure call ->
+            try {
+                call()
+                return null
+            } catch (Throwable e) {
+                return e
+            }
+        }
+
+        when: "the caller is a thread that is no event loop"
+        Throwable elsewhere = thrownBy { reader.load("book") }
+
+        then: "it catches the exception the Java method threw"
+        elsewhere.class == IOException
+        elsewhere.message == "no book"
+
+        when: "the caller is an event loop"
+        Throwable onLoop = eventLoops(context).loops()[0].submit { thrownBy { reader.load("page") } }.get(5, TimeUnit.SECONDS)
+
+        then:
+        onLoop.class == IOException
+        onLoop.message == "no page"
+
+        when: "the caller holds the bean as the Java interface, which declares the exception"
+        Throwable declared = thrownBy { (reader as Loader).load("shelf") }
+
+        then:
+        declared.class == IOException
+
+        when: "an async method lets it out"
+        reader.later("book").toCompletableFuture().get(5, TimeUnit.SECONDS)
+
+        then: "the stage fails with it"
+        ExecutionException later = thrown()
+        later.cause.class == IOException
+        later.cause.message == "no book later"
+
+        and: "TypeScript that catches it catches what it always did"
+        reader.caught("caught") == "true caught"
+
+        and: "the method of the Java type declares what the method it implements declares"
+        buildStubSources("app", source)["app.Reader"].contains("public String load(String name) throws IOException")
 
         cleanup:
         context?.close()

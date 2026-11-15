@@ -753,7 +753,7 @@ public final class JsEventLoop implements AutoCloseable {
     private static <T> void complete(CompletableFuture<T> future, Value value, PolyglotValueConverter<T> converter) {
         try {
             future.complete(converter.convert(value));
-        } catch (RuntimeException e) {
+        } catch (Exception e) {
             future.completeExceptionally(e);
         }
     }
@@ -796,7 +796,7 @@ public final class JsEventLoop implements AutoCloseable {
     void guarded(Runnable task) {
         try {
             task.run();
-        } catch (RuntimeException e) {
+        } catch (Exception e) {
             // A scheduled task that throws is never run again, and nothing else would report the failure
             uncaughtErrorHandler.accept(e);
         }
