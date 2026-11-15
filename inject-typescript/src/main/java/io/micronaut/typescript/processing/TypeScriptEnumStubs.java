@@ -28,6 +28,7 @@ import io.micronaut.sourcegen.model.TypeDef;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
 
 import javax.lang.model.element.Modifier;
+import java.util.Locale;
 
 /**
  * Writes the Java enum of an {@code enum} of TypeScript. A member is a string or a number in JavaScript, which the
@@ -71,9 +72,15 @@ final class TypeScriptEnumStubs {
         EnumDef.EnumDefBuilder builder = EnumDef.builder(type.qualifiedName()).addModifiers(Modifier.PUBLIC).addSuperinterface(JS_ENUM)
             .addField(value).addAllFieldsConstructor(Modifier.PRIVATE);
         for (String constant : type.enumConstants()) {
+            if (!constant.equals(constant.toUpperCase(Locale.ROOT))) {
+                // the members kept the names they are written with, since two of them are one name in upper case
+                environment.java().fail("The enum [" + type.qualifiedName() + "] has members that Java cannot tell apart: a constant of Java is written in upper "
+                    + "case, and so is [" + constant + "] the same constant as another member. Rename one of the two", null);
+                continue;
+            }
             if (!type.memberDefaults().containsKey(constant)) {
                 environment.java().warn("The member [" + constant + "] of the enum [" + type.qualifiedName() + "] has a value the compiler works out only when the "
-                    + "application runs. Java takes the value to be the name of the member, which is wrong unless it is. Give the member a value the compiler knows",
+                    + "application runs. Java takes the value to be the name of the constant, which is wrong unless it is. Give the member a value the compiler knows",
                     (io.micronaut.inject.ast.Element) null);
             }
             builder.addEnumConstant(constant, ExpressionDef.constant(value(type, constant)));

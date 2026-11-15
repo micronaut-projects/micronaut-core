@@ -161,6 +161,59 @@ export class Wardrobe {
         classLoader.loadClass("app.Level").TOP.toString() == "6"
     }
 
+    void "a member written as a name of TypeScript is a constant written as one of Java"() {
+        given:
+        String source = '''\
+import { Singleton } from "java:jakarta.inject";
+
+export enum Wrapping {
+    Plain = "plain",
+    GiftBox = "gift-box",
+    DHLParcel = "parcel",
+    recycled = "recycled",
+    RUSH_2 = "rush"
+}
+
+@Singleton
+export class Wrapper {
+    next(wrapping: Wrapping): Wrapping {
+        return wrapping === Wrapping.Plain ? Wrapping.GiftBox : Wrapping.Plain;
+    }
+}
+'''
+
+        when:
+        ClassLoader classLoader = buildTypeScriptClassLoader("app", source)
+        ApplicationContext context = buildContext(source)
+        Class<?> wrapping = context.classLoader.loadClass("app.Wrapping")
+        def wrapper = context.getBean(context.classLoader.loadClass("app.Wrapper"))
+
+        then: "each word of the name is a word of the constant, and the value is what it was"
+        values(classLoader, "app.Wrapping") == [PLAIN: "plain", GIFT_BOX: "gift-box", DHLPARCEL: "parcel", RECYCLED: "recycled", RUSH_2: "rush"]
+
+        and: "the constant is the member where the application runs"
+        wrapper.next(wrapping.PLAIN) == wrapping.GIFT_BOX
+        wrapper.next(wrapping.GIFT_BOX) == wrapping.PLAIN
+
+        cleanup:
+        context?.close()
+    }
+
+    void "two members that are one constant of Java fail the build"() {
+        when:
+        buildStubSources("app", '''\
+export enum Size {
+    Small = "s",
+    SMALL = "S"
+}
+''')
+
+        then:
+        RuntimeException e = thrown()
+        e.message.contains("The enum [app.Size] has members that Java cannot tell apart")
+        e.message.contains("[Small] the same constant as another member")
+    }
+
     void "a member in the configuration and in JSON is its value"() {
         given:
         ApplicationContext context = buildContext('''\

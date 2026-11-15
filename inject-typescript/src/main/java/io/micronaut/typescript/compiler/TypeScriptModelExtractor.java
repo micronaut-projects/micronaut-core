@@ -852,21 +852,37 @@ final class TypeScriptModelExtractor {
         }
 
         private Type enumType(int declaration, String name) {
-            List<String> constants = new ArrayList<>();
-            Map<String, Object> values = new LinkedHashMap<>();
+            List<Integer> members = new ArrayList<>();
+            List<String> written = new ArrayList<>();
             for (int member : file.list(declaration, "members")) {
-                int memberName = file.child(member, "name");
-                String constant = file.text(memberName);
-                if (constant != null) {
-                    constants.add(constant);
-                    Object value = literals.get(file.handle(memberName));
-                    if (value instanceof String || value instanceof Number) {
-                        values.put(constant, value);
-                    }
-                    document(name + "." + constant, member);
+                String memberName = file.text(file.child(member, "name"));
+                if (memberName != null) {
+                    members.add(member);
+                    written.add(memberName);
                 }
             }
-            return new Type(packageName, name, TypeKind.ENUM, List.of(), null, List.of(), List.of(), null, List.of(), constants, values, exportName(declaration, name), List.of());
+            // A member is written as a name of TypeScript is, Plain or ExtraLarge, and a constant of Java as PLAIN
+            // and EXTRA_LARGE. Where two members would be one constant, each keeps the name it has.
+            List<String> constants = new ArrayList<>();
+            for (String memberName : written) {
+                String constant = constantName(memberName);
+                if (constant == null || constants.contains(constant)) {
+                    constants = written;
+                    break;
+                }
+                constants.add(constant);
+            }
+            Map<String, Object> values = new LinkedHashMap<>();
+            for (int i = 0; i < members.size(); i++) {
+                String constant = constants.get(i);
+                Object value = literals.get(file.handle(file.child(members.get(i), "name")));
+                if (value instanceof String || value instanceof Number) {
+                    values.put(constant, value);
+                }
+                document(name + "." + constant, members.get(i));
+            }
+            return new Type(packageName, name, TypeKind.ENUM, List.of(), null, List.of(), List.of(), null, List.of(), List.copyOf(constants), values,
+                exportName(declaration, name), List.of());
         }
 
         private Type type(int declaration, String name) {

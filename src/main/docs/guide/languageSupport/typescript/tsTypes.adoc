@@ -123,9 +123,11 @@ This holds wherever a member passes between the two: as a parameter and as what 
 
 In Java the constant has the method `jsValue()`, which returns the string or the number.
 
+The constant is named as Java names one. A member that is written as TypeScript usually writes it, `GiftBox`, is the constant `GIFT_BOX`, and a member `plain` is `PLAIN`. Two members that would be one constant, `Small` and `SMALL`, fail the build.
+
 Outside the application a member is its value as well. JSON says `"large"` and is read by it, with Micronaut Serialization and with Jackson. A variable of a URL and a value of the configuration are converted by the value, `large`, and the name of the constant, `LARGE`, is accepted too. The constant as a string, which is what a client writes into a URL, is the value.
 
-The compiler has to know the value of a member. Where it is worked out only when the application runs, as in `SHORT = "ab".length`, Java takes the value to be the name of the member, and the build warns.
+The compiler has to know the value of a member. Where it is worked out only when the application runs, as in `SHORT = "ab".length`, Java takes the value to be the name of the constant, and the build warns.
 
 An object that has the members as the names of its properties, a `Record<Size, number>`, is a `Map<String, Double>` to Java whose keys are the values.
 
