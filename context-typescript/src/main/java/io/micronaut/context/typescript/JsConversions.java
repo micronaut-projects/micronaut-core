@@ -96,6 +96,35 @@ public final class JsConversions {
 
     /**
      * @param value A value of the loop the calling thread runs
+     * @param type A Java type
+     * @return The Java object of the type that the value is or stands for: one that passed through JavaScript as it
+     *     is, the bean whose JavaScript object the value is, or what Java was handed for the object before. Null if
+     *     the value has no such Java object yet.
+     */
+    public static @Nullable Object javaObject(Value value, Class<?> type) {
+        Object host = hostObject(value, type);
+        if (host != null) {
+            return host;
+        }
+        JsEventLoop loop = JsEventLoop.current();
+        Object known = loop == null || !JsEventLoop.isObject(value) ? null : loop.javaObjectOf(value);
+        return type.isInstance(known) ? known : null;
+    }
+
+    /**
+     * Converts an object of a class the build cannot create a Java object for, as the engine converts it.
+     *
+     * @param value The value
+     * @param type The Java type
+     * @param <T> The Java type
+     * @return The converted value
+     */
+    public static <T> T asType(Value value, Class<T> type) {
+        return value.as(type);
+    }
+
+    /**
+     * @param value A value of the loop the calling thread runs
      * @param module The absolute path of a module
      * @param exportName The name a class is exported with
      * @return Whether the value is an object of that class, or of a class that extends it

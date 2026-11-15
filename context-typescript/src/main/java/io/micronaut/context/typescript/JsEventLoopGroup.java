@@ -53,6 +53,7 @@ public final class JsEventLoopGroup implements AutoCloseable {
     private JsEventLoopGroup(List<JsEventLoop> loops) {
         this.loops = List.copyOf(loops);
         this.loops.forEach(loop -> loop.shareWith(sharedData));
+        this.loops.forEach(loop -> loop.join(this));
     }
 
     /**

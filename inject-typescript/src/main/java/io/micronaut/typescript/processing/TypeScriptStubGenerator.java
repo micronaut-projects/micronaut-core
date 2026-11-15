@@ -146,6 +146,8 @@ final class TypeScriptStubGenerator {
             });
             if (environment.isData(type)) {
                 definitions.add(mappingType(element));
+            } else if (isHandedOver(element) && type.exportName() != null) {
+                definitions.add(objectMappingType(element));
             }
         }
         return definitions;
@@ -357,6 +359,8 @@ final class TypeScriptStubGenerator {
                 if (!injectedFields.isEmpty()) {
                     bean = bean.invoke("injected", JS_BEAN, aThis);
                 }
+                // the JavaScript object of each loop is told of the Java object, which it reaches Java as
+                bean = bean.invoke("holder", JS_BEAN, aThis);
                 if (javaBase != null) {
                     List<ExpressionDef> named = new ArrayList<>();
                     named.add(aThis);
@@ -391,6 +395,9 @@ final class TypeScriptStubGenerator {
                     statements.add(ClassTypeDef.of(IllegalArgumentException.class).instantiate(ExpressionDef.constant("Not a blocking method of " + element.getName())).doThrow());
                     return StatementDef.multi(statements);
                 }));
+        }
+        if (isHandedOver(element)) {
+            builder.addMethod(fromJavaScriptObject(element));
         }
         int converterFields = 0;
         for (MethodElement method : declaredMethods(element)) {
@@ -905,7 +912,7 @@ final class TypeScriptStubGenerator {
             return runtimeConverter(type);
         }
         // which conversion a declared type gets is decided as for every guest language
-        return switch (GuestConversions.kindOf(type, TypeScriptStubGenerator::isDataType)) {
+        return switch (GuestConversions.kindOf(type, declared -> isDataType(declared) || isHandedOver(declared))) {
             case GUEST -> GuestConversions.fromPolyglotValueConverter(CONVERTER, ClassTypeDef.of(type.getName()));
             case STRING -> JS_CONVERSIONS.getStaticField("STRING", CONVERTER);
             case BOXED -> switch (type.getName()) {
@@ -928,6 +935,87 @@ final class TypeScriptStubGenerator {
 
     private static boolean isDataType(ClassElement type) {
         return type instanceof TypeScriptClassElement declared && declared.isData();
+    }
+
+    /**
+     * Whether an object of a class that JavaScript created reaches Java as an object of the generated type that
+     * stands for it: a class that is not data, which would be copied. A test is created by JUnit alone. And the
+     * Java object of a class that extends a Java class has to be created before the JavaScript object, by Micronaut.
+     */
+    private boolean isHandedOver(ClassElement type) {
+        return type instanceof TypeScriptClassElement declared && type.getArrayDimensions() == 0 && declared.getNativeType().isClass() && !declared.isData()
+            && !environment.isTest(declared.getNativeType()) && declared.javaBase() == null;
+    }
+
+    /**
+     * The bean that tells the run time how an object of a class that is not data becomes the Java type of the class
+     * where TypeScript hands it to a Java method: by the {@code fromPolyglotValue} of that type, which gives the
+     * Java object that stands for that one JavaScript object. It serves a Java method that declares the type, one of
+     * the interfaces the class implements, or no more than {@code Object}.
+     */
+    private ClassDef objectMappingType(TypeScriptClassElement element) {
+        ClassTypeDef type = ClassTypeDef.of(element.getName());
+        Type declared = element.getNativeType();
+        ClassDef.ClassDefBuilder mapping = GuestConversions.targetTypeMapping(element.getName() + "TargetTypeMapping", JS_CLASS_MAPPING, type);
+        mapping.addMethod(MethodDef.builder("isInstance").addModifiers(Modifier.PUBLIC).addParameter(ParameterDef.of("value", VALUE)).returns(TypeDef.Primitive.BOOLEAN)
+            .build((aThis, parameters) -> JS_CONVERSIONS.invokeStatic("isInstance", TypeDef.Primitive.BOOLEAN, parameters.get(0),
+                ExpressionDef.constant(environment.modulePath(element.getName())),
+                ExpressionDef.constant(declared.exportName() != null ? declared.exportName() : element.getSimpleName())).returning()));
+        Map<String, ClassElement> interfaces = new LinkedHashMap<>();
+        for (ClassElement current = element; current != null; current = current.getSuperType().orElse(null)) {
+            collectInterfaces(current, interfaces);
+        }
+        if (!interfaces.isEmpty()) {
+            List<ExpressionDef> literals = new ArrayList<>();
+            interfaces.values().forEach(implemented -> literals.add(classLiteral(implemented)));
+            mapping.addMethod(MethodDef.builder("assignableTargetTypes").addModifiers(Modifier.PUBLIC).returns(CLASS.array())
+                .build((aThis, parameters) -> CLASS.array().instantiate(literals).returning()));
+        }
+        return mapping.build();
+    }
+
+    private static void collectInterfaces(ClassElement type, Map<String, ClassElement> interfaces) {
+        for (ClassElement implemented : type.getInterfaces()) {
+            if (!implemented.getName().equals(TypeScriptClassElement.JS_BEAN_HOLDER) && interfaces.putIfAbsent(implemented.getName(), implemented) == null) {
+                collectInterfaces(implemented, interfaces);
+            }
+        }
+    }
+
+    // Gives the Java object that stands for a JavaScript object of the class: the bean whose object it is, what Java
+    // was handed for it before, or a new object of the generated type that calls this one JavaScript object
+    private MethodDef fromJavaScriptObject(TypeScriptClassElement element) {
+        ClassTypeDef thisType = ClassTypeDef.of(element.getName());
+        Type declared = element.getNativeType();
+        boolean created = declared.kind() != io.micronaut.typescript.compiler.TypeScriptModel.TypeKind.ABSTRACT_CLASS && declared.exportName() != null;
+        return MethodDef.builder(FROM_POLYGLOT_VALUE).addModifiers(Modifier.PUBLIC, Modifier.STATIC).addParameter(ParameterDef.of("value", VALUE)).returns(thisType)
+            .buildStatic(parameters -> {
+                ExpressionDef value = parameters.get(0);
+                List<StatementDef> statements = new ArrayList<>();
+                statements.add(JS_CONVERSIONS.invokeStatic("isNull", TypeDef.Primitive.BOOLEAN, value).isTrue().doIf(ExpressionDef.nullValue().returning()));
+                statements.add(JS_CONVERSIONS.invokeStatic("javaObject", TypeDef.OBJECT, value, new ExpressionDef.Constant(CLASS, thisType))
+                    .newLocal("known", known -> known.isNonNull().doIf(known.cast(thisType).returning())));
+                for (TypeScriptClassElement subclass : dataSubclasses(declared)) {
+                    Type extending = subclass.getNativeType();
+                    if (!isHandedOver(subclass) || extending.exportName() == null) {
+                        continue;
+                    }
+                    ClassTypeDef subclassType = ClassTypeDef.of(subclass.getName());
+                    statements.add(JS_CONVERSIONS.invokeStatic("isInstance", TypeDef.Primitive.BOOLEAN, value,
+                            ExpressionDef.constant(environment.modulePath(subclass.getName())), ExpressionDef.constant(extending.exportName()))
+                        .isTrue().doIf(subclassType.invokeStatic(FROM_POLYGLOT_VALUE, subclassType, value).returning()));
+                }
+                if (created) {
+                    statements.add(thisType.instantiate(MARKER.getStaticField("BY_SUBCLASS", MARKER)).newLocal("standsFor", standsFor -> StatementDef.multi(
+                        standsFor.field(BEAN, JS_BEAN).assign(JS_BEAN.invokeStatic("ofObject", JS_BEAN, value,
+                            ExpressionDef.constant(environment.modulePath(element.getName())), ExpressionDef.constant(declared.exportName()), standsFor)),
+                        standsFor.returning())));
+                } else {
+                    // a class that cannot be created, or that its module keeps to itself: as the engine converts it
+                    statements.add(JS_CONVERSIONS.invokeStatic("asType", TypeDef.OBJECT, value, new ExpressionDef.Constant(CLASS, thisType)).cast(thisType).returning());
+                }
+                return StatementDef.multi(statements);
+            });
     }
 
     private static boolean isJavaType(ClassElement type) {

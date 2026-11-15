@@ -15,6 +15,9 @@
  */
 package io.micronaut.typescript.annotation.processing.test.fixture;
 
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Function;
+
 /**
  * A Java bean that tells a TypeScript class which thread it is running on.
  */
@@ -22,5 +25,16 @@ public class Threads {
 
     public String current() {
         return Thread.currentThread().getName();
+    }
+
+    /**
+     * Calls a function on a thread that is no event loop, as a library does that takes a callback.
+     *
+     * @param function The function
+     * @param value What it is called with
+     * @return What it returned, and whether the thread that called it was an event loop
+     */
+    public CompletableFuture<String> elsewhere(Function<String, String> function, String value) {
+        return CompletableFuture.supplyAsync(() -> function.apply(value) + " called on " + (Thread.currentThread().getName().contains("loop") ? "a loop" : "another thread"));
     }
 }

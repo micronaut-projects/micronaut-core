@@ -49,4 +49,37 @@ A static method has no bean to tell it which application it belongs to. On an ev
 
 == An object never leaves its loop
 
-What crosses between Java and TypeScript is a Java object, or data that is copied at the boundary. An object of a class that is neither a bean nor data cannot be handed to Java, and the framework refuses to hand a JavaScript object to another loop.
+What crosses between Java and TypeScript is one of three things. A bean is the Java bean. Data is copied at the boundary. Any other object, of an exported class that TypeScript creates with `new`, is handed to Java as a Java object that stands for it:
+
+[source,typescript]
+----
+export class Cart {
+    private readonly items: string[] = [];
+
+    add(item: string): Cart {
+        this.items.push(item);
+        return this;
+    }
+
+    size(): int {
+        return this.items.length;
+    }
+}
+
+@Singleton
+export class Carts {
+    open(): Cart {
+        return new Cart(); // <1>
+    }
+
+    count(cart: Cart): int { // <2>
+        return cart.size();
+    }
+}
+----
+<1> Java is given an object of the Java type of `Cart`. Each call of it runs on the event loop the cart lives on: at once on that loop, and from a thread that is no event loop by carrying the call there.
+<2> Handed back, it is the cart it was. A call that is given such an object runs on the loop of the object.
+
+The object stays on its loop. Another event loop that calls it is refused, since a loop does not wait for another. So a class that implements a Java interface can be created in TypeScript and given to a Java API that takes the interface, and the API may call it from whatever thread it uses.
+
+This holds for an exported class. A class that extends a Java class is the exception: its Java object has to exist first, so only Micronaut creates it.

@@ -4,7 +4,6 @@ TypeScript support is under development. This is what an application cannot do t
 
 * A TypeScript class that extends a Java class passes only parameters of its constructor and literals to the constructor of the Java class.
 * A decorator cannot be put on an interface, an enum, a variable of a module or a type argument.
-* A class that is neither a bean nor data cannot be handed to Java.
 
 == Data and exceptions
 

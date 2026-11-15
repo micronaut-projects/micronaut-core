@@ -88,12 +88,31 @@ public final class JsEventLoop implements AutoCloseable {
     // what the function returns
     private static final String JAVA_BASE_FUNCTION = "__micronautJavaBase";
 
+    // A JavaScript object carries the Java object that stands for it under a symbol, where no code of an application
+    // finds it by chance. An object that cannot be given a property, a frozen one, simply does not carry it.
+    private static final String JAVA_OBJECTS = """
+        (function () {
+            const JAVA = Symbol.for("micronaut.java");
+            return {
+                get(object) {
+                    return object === null || typeof object !== "object" ? undefined : object[JAVA];
+                },
+                set(object, java) {
+                    if (object[JAVA] === undefined && Object.isExtensible(object)) {
+                        Object.defineProperty(object, JAVA, { value: java });
+                    }
+                },
+            };
+        })()
+        """;
     // The prototype that stands for the Java class is the last one before that of Object
     private static final String JAVA_TIE = """
         (function () {
             const JAVA = Symbol.for("micronaut.java");
             return function (instance, java, methods, prefix, converted) {
-                Object.defineProperty(instance, JAVA, { value: java });
+                if (instance[JAVA] === undefined) {
+                    Object.defineProperty(instance, JAVA, { value: java });
+                }
                 let base = Object.getPrototypeOf(instance);
                 for (let next = Object.getPrototypeOf(base); next !== null && next !== Object.prototype; next = Object.getPrototypeOf(next)) {
                     base = next;
@@ -190,6 +209,9 @@ public final class JsEventLoop implements AutoCloseable {
     // the one copy the loop has of each shared object, of a class the configuration is bound to, by the Java object
     private final Map<Object, Value> sharedData = new IdentityHashMap<>();
     private volatile @Nullable Set<Object> sharedByGroup;
+    private volatile @Nullable JsEventLoopGroup group;
+    // reads and writes the Java object a JavaScript object carries, evaluated when first needed
+    private @Nullable Value javaObjects;
     // ties an object of a class that extends a Java class to its Java object, evaluated when first needed
     private @Nullable Value javaTie;
     // the mapping of each class an object was handed to Java as, by the constructor of the class
@@ -334,9 +356,14 @@ public final class JsEventLoop implements AutoCloseable {
 
     @SuppressWarnings("unchecked")
     private static <T> void register(HostAccess.Builder builder, TargetTypeMapping<T> mapping) {
-        builder.targetTypeMapping(Value.class, mapping.targetType(), JsEventLoop::isObject, mapping::convert);
+        // Data is copied from whatever has the shape of its class. An object of a class that is not data is handed
+        // to Java as itself, so only an object of that class will do.
+        java.util.function.Predicate<Value> accepts = mapping instanceof JsClassMapping<T> known && JsBeanHolder.class.isAssignableFrom(mapping.targetType())
+            ? value -> isObject(value) && known.isInstance(value)
+            : JsEventLoop::isObject;
+        builder.targetTypeMapping(Value.class, mapping.targetType(), accepts, mapping::convert);
         for (Class<?> assignable : mapping.assignableTargetTypes()) {
-            builder.targetTypeMapping(Value.class, (Class<Object>) assignable, JsEventLoop::isObject, mapping::convert);
+            builder.targetTypeMapping(Value.class, (Class<Object>) assignable, accepts, mapping::convert);
         }
     }
 
@@ -784,6 +811,50 @@ public final class JsEventLoop implements AutoCloseable {
     // The group tells its loops where it keeps which shared objects any of them has copied
     void shareWith(Set<Object> copiedByGroup) {
         this.sharedByGroup = copiedByGroup;
+    }
+
+    // and which group they are of
+    void join(JsEventLoopGroup joined) {
+        this.group = joined;
+    }
+
+    /**
+     * @return The group the loop is one of, or null for a loop that was created on its own
+     */
+    @Nullable JsEventLoopGroup group() {
+        return group;
+    }
+
+    /**
+     * Notes the Java object that stands for a JavaScript object: the bean whose object on this loop it is, or what
+     * Java was handed in its place. The object carries it from then on, so that it is the same Java object each
+     * time the object reaches Java. To be called on the loop's thread.
+     *
+     * @param object The JavaScript object
+     * @param java The Java object
+     */
+    void remember(Value object, Object java) {
+        requireEventLoop();
+        javaObjects().getMember("set").executeVoid(object, java);
+    }
+
+    /**
+     * @param object A JavaScript object of this loop. To be called on the loop's thread.
+     * @return The Java object that stands for it, or null if it has none yet
+     */
+    @Nullable Object javaObjectOf(Value object) {
+        requireEventLoop();
+        Value java = javaObjects().getMember("get").execute(object);
+        return java.isHostObject() ? java.asHostObject() : null;
+    }
+
+    private Value javaObjects() {
+        Value known = javaObjects;
+        if (known == null) {
+            known = context.eval("js", JAVA_OBJECTS);
+            javaObjects = known;
+        }
+        return known;
     }
 
     /**

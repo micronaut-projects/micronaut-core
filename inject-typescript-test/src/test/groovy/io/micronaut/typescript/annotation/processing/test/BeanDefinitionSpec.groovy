@@ -671,7 +671,7 @@ export class BookService<T extends Titled<string>> implements Titled<string> {
         !(service =~ /Singleton|Named|Get/)
 
         and: "the Java type has the shape of the TypeScript one"
-        sources.keySet() == ["app.Titled", "app.BookService"] as Set
+        sources.keySet() == ["app.Titled", "app.BookService", "app.BookServiceTargetTypeMapping"] as Set
         sources["app.Titled"].contains("public interface Titled<T>")
         sources["app.Titled"].contains("T title();")
         service.contains("public class BookService<T extends Titled<String>> implements Titled<String>")
