@@ -92,6 +92,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     private static final String ADVICE = "Keep state that every request must see in a Java bean. The option " + LOOP_STATE_MESSAGES + "=false stops these messages";
 
     private final List<Module> modules;
+    private final List<Module> library;
     private final Map<String, String> javaScript;
     private final Map<String, String> sourceLines;
     private final @Nullable Consumer<ClassElement> classElements;
@@ -122,6 +123,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
      */
     public TypeScriptBeanDefinitionProcessor(TypeScriptCompiler.Result compiled, @Nullable Consumer<ClassElement> classElements) {
         this.modules = compiled.modules();
+        this.library = compiled.library();
         this.javaScript = compiled.javaScript();
         this.sourceLines = compiled.sourceLines();
         this.classElements = classElements;
@@ -147,7 +149,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         }
         TypeScriptProcessingEnvironment current = environment;
         if (current == null) {
-            current = new TypeScriptProcessingEnvironment(javaVisitorContext, modules);
+            current = new TypeScriptProcessingEnvironment(javaVisitorContext, modules, library);
             environment = current;
             checkJavaBases(current);
             writeStubs(current);

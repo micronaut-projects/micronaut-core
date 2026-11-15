@@ -230,7 +230,7 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
         for (TypeReference reference : type.interfaces()) {
             // a class of the application can be named in an implements clause, where it only contributes its shape
             Type declared = environment.types().get(reference.name());
-            if (declared == null || declared.kind() == TypeKind.INTERFACE && !environment.isData(declared)) {
+            if (declared == null || declared.kind() == TypeKind.INTERFACE && !environment.isData(declared) && environment.hasJavaType(declared)) {
                 interfaces.add(environment.resolve(reference, getTypeArguments(), true));
             }
         }
@@ -570,7 +570,7 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
             List<Type> interfaces = new ArrayList<>();
             for (TypeReference reference : classNode.interfaces()) {
                 Type declared = environment.types().get(reference.name());
-                if (declared != null && declared.kind() == TypeKind.INTERFACE && !environment.isData(declared)) {
+                if (declared != null && declared.kind() == TypeKind.INTERFACE && !environment.isData(declared) && environment.hasJavaType(declared)) {
                     interfaces.add(declared);
                 }
             }

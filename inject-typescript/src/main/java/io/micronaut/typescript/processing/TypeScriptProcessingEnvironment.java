@@ -28,6 +28,7 @@ import io.micronaut.typescript.compiler.TypeScriptModel.Module;
 import io.micronaut.typescript.compiler.TypeScriptModel.Parameter;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
 import io.micronaut.typescript.compiler.TypeScriptModel.TypeKind;
+import io.micronaut.typescript.compiler.TypeScriptModel.TypeParameter;
 import io.micronaut.typescript.compiler.TypeScriptModel.TypeReference;
 import org.jspecify.annotations.Nullable;
 
@@ -101,14 +102,30 @@ final class TypeScriptProcessingEnvironment {
     private final Map<String, Boolean> data = new HashMap<>();
     // the interfaces and object type aliases that are data by their shape
     private final Set<String> shapes = new LinkedHashSet<>();
+    // the interfaces and object type aliases that have nothing but properties, whether they are data or not
+    private final Set<String> propertiesOnly = new HashSet<>();
+    // the types of sources that were compiled before, whose Java types are on the class path
+    private final Set<String> compiledBefore = new HashSet<>();
     private final TypeScriptStubs stubs;
     private final TypeScriptAnnotationMetadataBuilder metadataBuilder;
     private final TypeScriptElementAnnotationMetadataFactory metadataFactory;
     private final TypeScriptVisitorContext visitorContext;
 
-    TypeScriptProcessingEnvironment(JavaVisitorContext java, List<Module> modules) {
+    /**
+     * @param java The context of the Java compilation
+     * @param modules The model of the sources being compiled
+     * @param library The model of the sources that were compiled before and that the sources import from, such as
+     *     those of an application for its tests. A type of theirs is to the sources what it was where it was
+     *     compiled, and nothing is written for it again.
+     */
+    TypeScriptProcessingEnvironment(JavaVisitorContext java, List<Module> modules, List<Module> library) {
         this.java = java;
-        for (Module module : modules) {
+        library.forEach(module -> module.types().forEach(type -> compiledBefore.add(type.qualifiedName())));
+        // a type of the sources being compiled replaces one of that name
+        modules.forEach(module -> module.types().forEach(type -> compiledBefore.remove(type.qualifiedName())));
+        List<Module> all = new ArrayList<>(library);
+        all.addAll(modules);
+        for (Module module : all) {
             String file = module.fileName().substring(module.fileName().lastIndexOf('/') + 1);
             String path = "/" + (module.packageName().isEmpty() ? "" : module.packageName().replace('.', '/') + "/")
                 + (file.contains(".") ? file.substring(0, file.lastIndexOf('.')) : file) + ".js";
@@ -136,8 +153,13 @@ final class TypeScriptProcessingEnvironment {
             }
         }
         resolveShapes();
+        // A shape has a Java type from the moment a signature names it. One that the sources compiled before declare
+        // and that only these sources name has none yet, so it is written with the types of these sources.
+        compiledBefore.removeIf(name -> shapes.contains(name) && java.getElements().getTypeElement(name) == null);
         addInjectionHooks();
-        this.stubs = new TypeScriptStubs(java.getElements(), types, this::isData, this::isInjected, this::isInjection, this::isConfiguration, this::isDataMethod);
+        // a type whose Java type is not where it should be is left to the Java compiler to miss, where it is named
+        this.stubs = new TypeScriptStubs(java.getElements(), types, this::isData, this::isInjected, this::isInjection, this::isConfiguration, this::isDataMethod,
+            type -> hasJavaType(type) && (!compiledBefore.contains(type.qualifiedName()) || java.getElements().getTypeElement(type.qualifiedName()) != null));
         this.metadataBuilder = new TypeScriptAnnotationMetadataBuilder(java, stubs);
         this.metadataFactory = new TypeScriptElementAnnotationMetadataFactory(false, metadataBuilder, java.getElementAnnotationMetadataFactory());
         this.visitorContext = new TypeScriptVisitorContext(this);
@@ -149,6 +171,27 @@ final class TypeScriptProcessingEnvironment {
 
     Map<String, Type> types() {
         return types;
+    }
+
+    /**
+     * Whether a type has a Java type. An interface or an alias of an object type that has nothing but properties has
+     * one where it is data, which is when a signature names it. Before that Java sees nothing of it: a Java
+     * interface without methods would be in the way of the data class a later source set needs under that name.
+     *
+     * @param type A type of the sources, or of the sources compiled before
+     * @return Whether a Java type stands for it
+     */
+    boolean hasJavaType(Type type) {
+        return !propertiesOnly.contains(type.qualifiedName()) || shapes.contains(type.qualifiedName());
+    }
+
+    /**
+     * @param type A type of the sources, or of the sources compiled before
+     * @return Whether this compilation writes its Java type, and what belongs to it: it has one, which is not on the
+     *     class path already
+     */
+    boolean isWritten(Type type) {
+        return hasJavaType(type) && !compiledBefore.contains(type.qualifiedName());
     }
 
     /**
@@ -258,7 +301,9 @@ final class TypeScriptProcessingEnvironment {
     /**
      * Finds the interfaces and the aliases of object types that are data by their shape: they declare properties and
      * no method, and a signature the build sees names them, of a class, of an interface with methods, or of another
-     * such shape. A shape cannot carry a decorator, so there is nothing else to go by. The model of each is replaced
+     * such shape. A type argument of what a class extends or implements names them too, and the bound of a type
+     * variable, since Java has to have a type there. A shape cannot carry a decorator, so there is nothing else to
+     * go by. The signatures of the sources compiled before count as those of the sources do. The model of each is replaced
      * by one that has the properties of the interfaces it extends as its own, and a constructor that takes every
      * property: its Java type is written as that of a data class, and an object of it in JavaScript is a plain
      * object.
@@ -269,6 +314,7 @@ final class TypeScriptProcessingEnvironment {
             List<Field> properties = shapeProperties(type, new HashSet<>());
             if (properties != null && !properties.isEmpty()) {
                 candidates.put(type.qualifiedName(), properties);
+                propertiesOnly.add(type.qualifiedName());
             }
         }
         Deque<String> named = new ArrayDeque<>();
@@ -280,9 +326,17 @@ final class TypeScriptProcessingEnvironment {
             if (constructor != null) {
                 constructor.parameters().forEach(parameter -> names(parameter.type(), named));
             }
+            // What a class or an interface extends or implements has the shape it names and is no value of it. What
+            // it passes as a type argument, and what bounds a type variable, is a type Java has to have.
+            if (type.superclass() != null) {
+                type.superclass().arguments().forEach(argument -> names(argument, named));
+            }
+            type.interfaces().forEach(extended -> extended.arguments().forEach(argument -> names(argument, named)));
+            type.typeParameters().forEach(parameter -> bounds(parameter, named));
             for (Method method : type.methods()) {
                 names(method.returnType(), named);
                 method.parameters().forEach(parameter -> names(parameter.type(), named));
+                method.typeParameters().forEach(parameter -> bounds(parameter, named));
             }
             type.fields().forEach(field -> names(field.type(), named));
         }
@@ -355,6 +409,12 @@ final class TypeScriptProcessingEnvironment {
         List<TypeReference> replaced = new ArrayList<>();
         type.arguments().forEach(argument -> replaced.add(bound(argument, arguments)));
         return new TypeReference(type.name(), replaced, false, type.nullable(), type.keyed());
+    }
+
+    private static void bounds(TypeParameter parameter, Deque<String> named) {
+        if (parameter.bound() != null) {
+            names(parameter.bound(), named);
+        }
     }
 
     private static void names(TypeReference reference, Deque<String> named) {
@@ -579,12 +639,12 @@ final class TypeScriptProcessingEnvironment {
     }
 
     /**
-     * @return The classes and interfaces the sources declare
+     * @return The classes and interfaces the sources declare that this compilation writes Java types for
      */
     Collection<TypeScriptClassElement> classElements() {
         List<TypeScriptClassElement> elements = new ArrayList<>();
         for (Type type : types.values()) {
-            if (!type.isAnnotation()) {
+            if (!type.isAnnotation() && isWritten(type)) {
                 elements.add(classElement(type));
             }
         }
@@ -635,6 +695,10 @@ final class TypeScriptProcessingEnvironment {
             arguments.add(resolve(argument, variables, true));
         }
         TypeScriptClassElement declared = findClassElement(name);
+        if (declared != null && !hasJavaType(declared.getNativeType())) {
+            // nothing of Java stands for it
+            return javaType(Object.class.getName());
+        }
         ClassElement element = declared != null ? declared : javaType(name);
         if (arguments.isEmpty()) {
             // a generic type named without type arguments is a raw type, as it is in Java

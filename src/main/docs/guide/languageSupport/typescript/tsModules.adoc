@@ -11,6 +11,43 @@ A source imports another by its path without an extension, as TypeScript writes 
 import { Greeter } from "./greeter";
 ----
 
+== Types of another source set
+
+A source set that imports from another one, as the tests do from the application, uses its types as its own. A data class of the application can be named in a signature of the tests, extended by a data class of the tests, and held by one. The same goes for an error, a class, an interface, an enum and an annotation the application declares:
+
+[source,typescript]
+----
+import { Serdeable } from "java:io.micronaut.serde.annotation";
+import { Singleton } from "java:jakarta.inject";
+import type { int } from "micronaut";
+import { Book, BookNotFound } from "./books"; // <1>
+
+@Serdeable
+export class SignedBook extends Book { // <2>
+    constructor(title: string, pages: int, readonly signedBy: string) {
+        super(title, pages);
+    }
+}
+
+export class BookWithdrawn extends BookNotFound { // <3>
+}
+
+@Singleton
+export class Reviews {
+    longest(books: Book[]): Book { // <4>
+        return books.reduce((left, right) => left.pages >= right.pages ? left : right);
+    }
+}
+----
+<1> `books.ts` is a source of the application.
+<2> A data class of the tests that extends one of the application. Its Java bean extends the Java bean of `Book`.
+<3> An error of the tests that Java catches as a `BookNotFound` too.
+<4> Java hands the method a list of the beans, and is given a bean.
+
+The Java types of the application are written when the application is compiled. The build of the tests reads the sources of the application again to know what each type is, and writes nothing for them a second time.
+
+A method of the application that declares `Book` gives Java a `Book`, also where the object it returns is a `SignedBook`: the application was compiled before that class existed. A method that declares `SignedBook` gives Java a `SignedBook`.
+
 == The `micronaut` module
 
 The module `micronaut` belongs to the framework. It exports `annotation`, with which an application declares annotations, `provided`, the body of a method the framework implements, and the number types `int` and `long`.

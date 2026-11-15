@@ -104,10 +104,60 @@ export class Customers {
         and: "a shape is data because a shape that is data holds it"
         sources["app.Address"].contains("public class Address implements JsDataObject")
 
-        and: "a shape no signature names stays what it was, and so does an interface with a method"
-        sources["app.Unused"].contains("public interface Unused")
-        sources["app.Person"].contains("public interface Person")
+        and: "a shape no signature names has no Java type, since a later source set may name it, and an interface with a method is one"
+        !sources.containsKey("app.Unused")
+        !sources.containsKey("app.Person")
         sources["app.Greeter"].contains("public interface Greeter")
+    }
+
+    void "Java sees nothing of properties a class implements, and has a type for what a type argument or a bound names"() {
+        when:
+        Map<String, String> sources = buildStubSources("app", '''\
+import { Singleton } from "java:jakarta.inject";
+
+interface Named {
+    name: string;
+}
+
+interface Tagged {
+    tag: string;
+}
+
+interface Dated {
+    year: number;
+}
+
+export interface Source<T> {
+    size(): number;
+}
+
+@Singleton
+export class Shelf implements Named, Source<Dated> {
+    name = "shelf";
+
+    size(): number {
+        return 0;
+    }
+}
+
+export class Labels<T extends Tagged> {
+    count(): number {
+        return 0;
+    }
+}
+''')
+
+        then: "the class implements the Java interface, and not the properties"
+        !sources.containsKey("app.Named")
+        sources["app.Shelf"].contains("implements Source<Dated>")
+        !sources["app.Shelf"].contains("Named")
+
+        and: "what it passes as a type argument is data"
+        sources["app.Dated"].contains("public class Dated implements JsDataObject")
+
+        and: "as is what bounds a type variable"
+        sources["app.Tagged"].contains("public class Tagged implements JsDataObject")
+        sources["app.Labels"].contains("Labels<T extends Tagged>")
     }
 
     void "a shape has an introspection without a decorator"() {

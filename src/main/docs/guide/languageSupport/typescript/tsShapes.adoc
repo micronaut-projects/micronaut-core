@@ -8,6 +8,8 @@ include::test-suite-typescript/src/main/typescript/docs/books.ts[tags=shape, ind
 
 In TypeScript an object of the type is a plain object, in both directions. In Java it is a bean with all the properties, those of the interfaces it extends included, and it is serializable without being marked.
 
+A type argument of what a class extends or implements names the type as well, and so does the bound of a type variable. Java has no type for an interface with only properties that nothing names: a class that implements it has its properties, and to Java it implements nothing. The Java bean is written by the source set whose signatures name the type first. Where the application declares an interface and only its tests name it, the bean is written with the tests.
+
 == An object type written in place
 
 A signature can also write the type where it is used. It is a shape like any other, and since it has no name the build gives it one, from where it is written:

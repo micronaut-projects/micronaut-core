@@ -144,6 +144,10 @@ final class TypeScriptStubGenerator {
     List<ObjectDef> generate() {
         List<ObjectDef> definitions = new ArrayList<>();
         for (Type type : environment.types().values()) {
+            if (!environment.isWritten(type)) {
+                // it has no Java type, or the sources compiled before have written it
+                continue;
+            }
             if (type.isAnnotation()) {
                 definitions.add(annotationType(type));
                 continue;

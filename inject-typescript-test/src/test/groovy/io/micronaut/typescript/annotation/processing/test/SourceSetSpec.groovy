@@ -1,0 +1,93 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.typescript.annotation.processing.test
+
+import io.micronaut.typescript.compiler.TypeScriptCompiler
+import io.micronaut.typescript.compiler.TypeScriptModel
+
+/**
+ * Sources that import from sources compiled before them, as the tests of an application do. The compiler reads the
+ * model of those as well, so that the build knows a type of theirs for what it is. How the two source sets work
+ * together at run time is tested where there are two: in the test suite.
+ */
+class SourceSetSpec extends AbstractTypeScriptTypeElementSpec {
+
+    private static final String SHOP = '''\
+import { Serdeable } from "java:io.micronaut.serde.annotation";
+import { Qualifier } from "java:jakarta.inject";
+import { annotation } from "micronaut";
+
+export const Featured = annotation(Qualifier);
+
+@Serdeable
+export class Item {
+    constructor(readonly name: string, readonly price: number) {
+    }
+
+    doubled() {
+        return new Item(this.name, this.price * 2);
+    }
+}
+
+export interface Basket {
+    owner: string;
+    items: Item[];
+}
+
+export class OutOfStock extends Error {
+}
+'''
+
+    private static final String ORDERS = '''\
+import { Singleton } from "java:jakarta.inject";
+import { Basket, Featured, Item, OutOfStock } from "./shop";
+
+export class Discontinued extends OutOfStock {
+}
+
+@Singleton
+@Featured
+export class Orders {
+    basket(owner: string, items: Item[]): Basket {
+        return { owner, items };
+    }
+}
+'''
+
+    void "the model of the sources compiled before is read, and no JavaScript is emitted for them"() {
+        when:
+        TypeScriptCompiler.Result result = compiler().compile(["shop/orders.ts": ORDERS], ["shop/shop.ts": SHOP])
+        Map<String, TypeScriptModel.Type> library = result.library().collectMany { it.types() }.collectEntries { [(it.qualifiedName()): it] }
+        Map<String, TypeScriptModel.Type> own = result.modules().collectMany { it.types() }.collectEntries { [(it.qualifiedName()): it] }
+
+        then: "the types of each are apart"
+        own.keySet() == ["shop.Discontinued", "shop.Orders"] as Set
+        library.keySet().containsAll(["shop.Item", "shop.Basket", "shop.OutOfStock", "shop.Featured"])
+
+        and: "a type compiled before is modelled as it was there: with its decorators, and with the types it left to the compiler"
+        library["shop.Item"].annotations()*.name() == ["io.micronaut.serde.annotation.Serdeable"]
+        library["shop.Item"].methods().find { it.name() == "doubled" }.returnType().name() == "shop.Item"
+        library["shop.Featured"].isAnnotation()
+
+        and: "a name that refers to it is the name of its Java type"
+        own["shop.Discontinued"].superclass().name() == "shop.OutOfStock"
+        own["shop.Orders"].annotations()*.name() == ["jakarta.inject.Singleton", "shop.Featured"]
+        own["shop.Orders"].methods()[0].returnType().name() == "shop.Basket"
+
+        and: "only the sources being compiled become JavaScript"
+        result.javaScript().keySet() == ["/shop/orders.js"] as Set
+    }
+}

@@ -56,14 +56,16 @@ final class TypeScriptStubs {
     private final Predicate<Annotation> injection;
     private final Predicate<Type> configuration;
     private final BiPredicate<Type, Method> dataMethod;
+    private final Predicate<Type> hasJavaType;
     private final Map<Element, List<Annotation>> decorators = new HashMap<>();
     private final Set<Element> nullable = new HashSet<>();
 
     private boolean indexed;
 
     TypeScriptStubs(Elements elements, Map<String, Type> types, Predicate<Type> data, Predicate<Field> injected, Predicate<Annotation> injection,
-                    Predicate<Type> configuration, BiPredicate<Type, Method> dataMethod) {
+                    Predicate<Type> configuration, BiPredicate<Type, Method> dataMethod, Predicate<Type> hasJavaType) {
         this.dataMethod = dataMethod;
+        this.hasJavaType = hasJavaType;
         this.injection = injection;
         this.configuration = configuration;
         this.elements = elements;
@@ -77,7 +79,9 @@ final class TypeScriptStubs {
         if (!indexed) {
             indexed = true;
             for (Type type : types.values()) {
-                index(type);
+                if (hasJavaType.test(type)) {
+                    index(type);
+                }
             }
         }
     }

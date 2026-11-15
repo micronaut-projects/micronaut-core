@@ -109,8 +109,9 @@ public final class TypeScriptCompiler implements AutoCloseable {
 
     /**
      * Compiles sources that import from sources compiled before them, such as the tests of an application. Those
-     * are read for what they export and are not compiled again: their Java types are on the class path, and their
-     * JavaScript is where the run time finds it.
+     * are read for what they declare and are not compiled again: their Java types are on the class path, and their
+     * JavaScript is where the run time finds it. Their model is part of the result, so that a type of theirs is to
+     * the sources what it was where it was compiled: data, an error, a class.
      *
      * @param sources The sources to compile, by their path below the source directory
      * @param library The sources they may import from, by their path below the source directory
@@ -151,35 +152,40 @@ public final class TypeScriptCompiler implements AutoCloseable {
             throw new TypeScriptCompilationException(errors);
         }
 
-        List<TscSourceFile> parsed = new ArrayList<>();
-        for (String file : files.keySet()) {
-            Map<String, Object> params = new LinkedHashMap<>(session);
-            params.put("file", file);
-            parsed.add(new TscSourceFile(client.requestBinary("getSourceFile", params), syntax));
-        }
+        // the sources compiled before come first, so that the model of each file is found by where the file is
+        List<String> read = new ArrayList<>(all.keySet());
+        read.removeAll(files.keySet());
+        int before = read.size();
+        read.addAll(files.keySet());
+        Snapshot first = new Snapshot(snapshotId, projectId);
+        List<TscSourceFile> parsed = parse(first, read);
         String sourceRoot = project.resolve(SOURCE_DIRECTORY).toString();
         // the JavaScript is emitted from the sources as they were written
         Map<String, String> sourceLines = new LinkedHashMap<>();
         Map<String, String> javaScript = emit(session, sources, sourceLines);
-        Snapshot copy = annotated(session, files, all, parsed);
-        if (copy == null) {
-            return new Result(new TypeScriptModelExtractor(client, snapshotId, projectId, sourceRoot).extract(parsed), javaScript, sourceLines);
-        }
-        List<TscSourceFile> annotated = new ArrayList<>();
-        for (String file : files.keySet()) {
-            Map<String, Object> params = copy.params();
+        Snapshot copy = annotated(session, all, parsed);
+        List<TypeScriptModel.Module> modules = copy == null
+            ? new TypeScriptModelExtractor(client, snapshotId, projectId, sourceRoot).extract(parsed)
+            : new TypeScriptModelExtractor(client, copy.id(), copy.project(), sourceRoot).extract(parse(copy, read));
+        return new Result(List.copyOf(modules.subList(before, modules.size())), List.copyOf(modules.subList(0, before)), javaScript, sourceLines);
+    }
+
+    private List<TscSourceFile> parse(Snapshot snapshot, List<String> files) {
+        List<TscSourceFile> parsed = new ArrayList<>();
+        for (String file : files) {
+            Map<String, Object> params = snapshot.params();
             params.put("file", file);
-            annotated.add(new TscSourceFile(client.requestBinary("getSourceFile", params), syntax));
+            parsed.add(new TscSourceFile(client.requestBinary("getSourceFile", params), syntax));
         }
-        return new Result(new TypeScriptModelExtractor(client, copy.id(), copy.project(), sourceRoot).extract(annotated), javaScript, sourceLines);
+        return parsed;
     }
 
     // The model is read from the syntax tree, where a type the author left to the compiler is not written. Such
     // types are written into a copy of the sources, which is opened as a snapshot of its own for the model to be
     // read from. Sources that say every type, and a copy that does not parse, are read as they are.
-    private @Nullable Snapshot annotated(Map<String, Object> session, Map<String, String> files, Map<String, String> all, List<TscSourceFile> parsed) {
+    private @Nullable Snapshot annotated(Map<String, Object> session, Map<String, String> all, List<TscSourceFile> parsed) {
         Map<String, String> inferred = new LinkedHashMap<>(InferredTypes.write(client, session, parsed));
-        inferred.keySet().retainAll(files.keySet());
+        inferred.keySet().retainAll(all.keySet());
         if (inferred.isEmpty()) {
             return null;
         }
@@ -270,19 +276,31 @@ public final class TypeScriptCompiler implements AutoCloseable {
      * What a compilation produces.
      *
      * @param modules The model of every source
+     * @param library The model of every source that was compiled before and that the sources may import from. No
+     *     JavaScript is emitted for those.
      * @param javaScript The module emitted for every source, by the absolute path it is imported by at run time, for
      *     example {@code /app/books.js}
      * @param sourceLines For every module, by the same path, which line of the source each line of the JavaScript
      *     was emitted for: the table the run time reads to name the TypeScript line in a stack trace
      */
-    public record Result(List<TypeScriptModel.Module> modules, Map<String, String> javaScript, Map<String, String> sourceLines) {
+    public record Result(List<TypeScriptModel.Module> modules, List<TypeScriptModel.Module> library, Map<String, String> javaScript,
+                         Map<String, String> sourceLines) {
 
         /**
          * @param modules The model of every source
          * @param javaScript The module emitted for every source
          */
         public Result(List<TypeScriptModel.Module> modules, Map<String, String> javaScript) {
-            this(modules, javaScript, Map.of());
+            this(modules, List.of(), javaScript, Map.of());
+        }
+
+        /**
+         * @param modules The model of every source
+         * @param javaScript The module emitted for every source
+         * @param sourceLines For every module, which line of the source each line of the JavaScript was emitted for
+         */
+        public Result(List<TypeScriptModel.Module> modules, Map<String, String> javaScript, Map<String, String> sourceLines) {
+            this(modules, List.of(), javaScript, sourceLines);
         }
     }
 }
