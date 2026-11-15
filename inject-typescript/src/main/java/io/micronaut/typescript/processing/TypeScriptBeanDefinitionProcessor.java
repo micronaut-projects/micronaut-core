@@ -377,6 +377,8 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
                     + property.getName() + "] holds an object of a class that is not data, which cannot be copied. Mark that class @Introspected, or keep the object out of the data", classElement);
             }
         }
+        // what a parameter declares private is kept by the copy too, where it is of a type a copy can hold
+        properties.addAll(TypeScriptStubGenerator.keptFields(current, classElement));
         Method constructor = TypeScriptModel.constructor(type, current.types());
         // the constructor of an error is given what it passes on to Error, which no property keeps
         if (constructor != null && !current.isException(type)) {

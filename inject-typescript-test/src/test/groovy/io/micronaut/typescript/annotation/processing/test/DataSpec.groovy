@@ -225,8 +225,13 @@ export class Crate extends Parcel {
         source.contains("public void setPages(int pages)")
         !source.contains("setTitle")
         !source.contains("setSlug")
-        !source.contains("describe")
-        !source.contains("opened")
+
+        and: "a field the class keeps to itself is kept and has neither, and a method runs on a JavaScript object created from the copy"
+        source.contains("protected Double opened;")
+        !source.contains("getOpened")
+        source.contains('JsRuntime.data(this, "/app/source.js", "Book").call("describe", java.lang.String.class, new Object[]{})')
+        source.contains("public void readPolyglotValue(Value object)")
+        sources["app.Medium"].contains("public abstract double length();")
 
         and: "a JavaScript object is read by the type of each property, constructor arguments first"
         source.contains("public static Book fromPolyglotValue(Value value)")
@@ -457,6 +462,148 @@ export class Shop {
 
         and: "a parameter that is a Map is given one"
         shop.total([a: 1.0d, b: 2.5d]) == 3.5d
+
+        cleanup:
+        context.close()
+    }
+
+    void "Java calls the methods of a data class, and the copy keeps what the class keeps to itself"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Singleton } from "java:jakarta.inject";
+import type { Function as JavaFunction } from "java:java.util.function";
+import type { int } from "micronaut";
+
+@Introspected
+export class Line {
+    constructor(readonly name: string, readonly price: number, readonly quantity: int) {
+    }
+
+    total(): number {
+        return this.price * this.quantity;
+    }
+}
+
+@Introspected
+export class Basket {
+    lines: Line[] = [];
+    note: string | null = null;
+    private discount = 0;
+    private fee = 1;
+
+    constructor(readonly owner: string, private factor: number) {
+    }
+
+    static empty(owner: string): Basket {
+        return new Basket(owner, 1);
+    }
+
+    add(line: Line): int {
+        this.lines.push(line);
+        return this.lines.length;
+    }
+
+    discounted(percent: number): void {
+        this.discount = percent;
+    }
+
+    total(): number {
+        const sum = this.lines.reduce((all, line) => all + line.total(), 0);
+        return sum * (1 - this.discount / 100) * this.factor + this.fee;
+    }
+
+    async checkout(): Promise<string> {
+        await Promise.resolve();
+        this.note = "paid";
+        return `${this.owner}: ${this.total()}`;
+    }
+
+    toString(): string {
+        return `Basket of ${this.owner}`;
+    }
+
+    hashCode(): number {
+        return 1;
+    }
+}
+
+@Singleton
+export class Till {
+    open(owner: string): Basket {
+        const basket = new Basket(owner, 2);
+        basket.discounted(50);
+        return basket;
+    }
+
+    ring(basket: Basket): number {
+        return basket.total();
+    }
+
+    onLoop(basket: Basket, totalOf: JavaFunction<Basket, number>): number {
+        return totalOf.apply(basket);
+    }
+}
+''')
+        def till = getBean(context, "app.Till")
+        Class<?> basketType = till.class.classLoader.loadClass("app.Basket")
+        Class<?> lineType = till.class.classLoader.loadClass("app.Line")
+
+        when: "a method of a data class is called by a thread that is no event loop"
+        def line = lineType.newInstance("tea", 4.0d, 2)
+
+        then: "it runs on an object of the class that is created from the copy"
+        line.total() == 8.0d
+
+        when: "an object comes from TypeScript with fields the class keeps to itself"
+        def basket = till.open("Ada")
+
+        then: "the copy has them, and nothing of Java reads them"
+        basketType.declaredFields*.name.containsAll(["discount", "fee", "factor"])
+        !basketType.methods*.name.any { it in ["getDiscount", "getFee", "getFactor", "setDiscount"] }
+
+        when: "a method assigns a property"
+        def count = basket.add(line)
+
+        then: "the copy has what it assigned"
+        count == 1
+        basket.lines.size() == 1
+        basket.lines[0].name == "tea"
+
+        and: "the private fields went to JavaScript and back with it"
+        basket.total() == 9.0d
+        till.ring(basket) == 9.0d
+
+        when: "a method assigns a field the class keeps to itself"
+        basket.discounted(25)
+
+        then:
+        basket.total() == 13.0d
+
+        when: "a method goes on after it returned a promise"
+        String receipt = basket.checkout().get(10, TimeUnit.SECONDS)
+
+        then: "what it assigned by the time the promise settled is in the copy"
+        receipt == "Ada: 13"
+        basket.note == "paid"
+
+        when: "the caller is an event loop"
+        def onLoop = till.onLoop(basket, { it.total() + 0.5d } as java.util.function.Function)
+
+        then: "the method runs there"
+        onLoop == 13.5d
+
+        and: "a static method is called on the class, and a method every Java object has is the one of TypeScript where it can be"
+        basketType.empty("Bob").owner == "Bob"
+        basket.toString() == "Basket of Ada"
+        !basketType.declaredMethods*.name.contains("hashCode")
+
+        when: "Java creates an object"
+        def made = basketType.newInstance("Eve", 3.0d)
+        made.add(lineType.newInstance("cocoa", 2.0d, 1))
+
+        then: "a field it cannot set starts as the class starts it"
+        made.total() == 7.0d
 
         cleanup:
         context.close()

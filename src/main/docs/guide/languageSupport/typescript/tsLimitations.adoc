@@ -7,8 +7,8 @@ TypeScript support is under development. This is what an application cannot do t
 
 == Data and exceptions
 
-* A property of type `Map` arrives from Java as a plain object.
-* The Java type of a data class has none of the methods of the class.
+* A field of a data class with a `#` name, and a private field that holds an object which is not data, is not copied to Java.
+* A method that Java calls on an object of a class the configuration is bound to changes the copy that one event loop has of it.
 * A checked Java exception stays wrapped when it passes through TypeScript.
 * A Java exception that passed through TypeScript shows no TypeScript frames.
 

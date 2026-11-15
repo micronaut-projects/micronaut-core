@@ -81,6 +81,8 @@ public final class JsBean {
     // The calls Micronaut made as it created the bean, before the bean had its loops: a method it injects, a method
     // that runs after injection. Written by the thread that creates the bean, and read by the loops once it is bound.
     private final List<CreationCall> creationCalls = new ArrayList<>();
+    // the Java object of a data class, for what calls one method of it on a JavaScript object created from it
+    private @Nullable JsDataObject data;
     // the one loop that runs what other threads call, for an object that is not one per loop
     private @Nullable JsEventLoop home;
     // one slot for each loop, written and read by that loop's thread alone
@@ -161,6 +163,15 @@ public final class JsBean {
         statics.classOnly = true;
         statics.bind(group);
         return statics;
+    }
+
+    // What calls a method of a data class for Java: the JavaScript object is created from the Java object on the
+    // loop that runs the call, and what the method assigned is read back into the Java object
+    static JsBean ofData(JsEventLoopGroup group, JsDataObject data, String module, String exportName) {
+        JsBean called = new JsBean(module, exportName);
+        called.data = data;
+        called.bind(group);
+        return called;
     }
 
     /**
@@ -737,6 +748,11 @@ public final class JsBean {
             instance = loop.exported(module, exportName);
             instances[loop.index()] = instance;
         }
+        JsDataObject copied = data;
+        if (instance == null && copied != null) {
+            instance = loop.dataObject(copied);
+            instances[loop.index()] = instance;
+        }
         if (instance == null && objectOnly) {
             throw new IllegalStateException("An object of the TypeScript class [" + exportName + "] of [" + module
                 + "] belongs to the event loop that created it, and is called on another: a JavaScript object does not leave its loop");
@@ -836,7 +852,22 @@ public final class JsBean {
 
     private Value invoke(JsEventLoop loop, String method, Object[] arguments) {
         Object[] given = prepared(loop, method, arguments);
-        return instance(loop).invokeMember(method, given);
+        Value instance = instance(loop);
+        Value result = instance.invokeMember(method, given);
+        JsDataObject copied = data;
+        if (copied != null) {
+            // What the method assigned, as far as it has run. A method that returns a promise goes on after it
+            // returned: what it has assigned by the time the promise settles is read before anyone is told.
+            copied.readPolyglotValue(instance);
+            if (result != null && !result.isHostObject() && result.canInvokeMember("then")) {
+                ProxyExecutable settled = ignored -> {
+                    copied.readPolyglotValue(instance);
+                    return null;
+                };
+                result.invokeMember("then", settled, settled);
+            }
+        }
+        return result;
     }
 
     // The arguments of a call as the loop is given them

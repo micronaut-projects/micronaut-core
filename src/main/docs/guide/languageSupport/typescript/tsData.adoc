@@ -8,11 +8,13 @@ include::test-suite-typescript/src/main/typescript/docs/books.ts[tags=data, inde
 ----
 <1> `@Serdeable` makes the class data, and lets Micronaut Serialization write and read it as JSON.
 <2> A constructor parameter with a modifier is a property. A `readonly` property has no setter in Java.
-<3> A method stays in TypeScript. The Java type of the class has the properties and none of the methods.
+<3> A method of the class is a method of the Java type as well, which Java can call.
 
 The build writes a Java bean for the class, with an introspection, and both copies: a JavaScript object is read into the Java bean as it leaves its event loop, and a JavaScript object is created from the bean, by the constructor of the class, as it enters one. So an object that arrives in TypeScript is an object of the class, with its methods, and Java code never holds a JavaScript object.
 
 Because the bean has an introspection, everything that works from introspections works for the class: JSON, validation and configuration binding.
+
+Java calls a method of the class on the bean. The bean is a copy and runs no JavaScript, so the method runs on a JavaScript object that is created from the bean for that call. It runs on the calling thread when that is an event loop. Any other thread waits while a loop of the application runs it. When the method returns, the properties it assigned are read back into the bean, and for a method that returns a promise they are read again when the promise settles. A static method is called on the class.
 
 [source,typescript]
 ----
@@ -33,7 +35,9 @@ An annotation that names a property in JSON is put on the property, or on the co
 == What to know
 
 * A copy is a copy. A change that Java makes to the bean does not reach the JavaScript object it was read from.
-* Private fields are not copied.
+* A field the class declares `private` or `protected` is copied with the object, and Java neither reads nor writes it. This holds for a field whose type is a value, an enum, data, or an array, a `Map` or a `Record` of those. A field of any other type, and a field with a `#` name, is not copied, and starts as the class starts it.
 * An object of a class that extends a data class is copied as the class it is.
-* A property of type `Map` arrives from Java as a plain object.
+* A property declared as a `Map` is a `Map` when it comes back from Java, and one declared as a `Record` is a plain object. Java has a `java.util.Map` for both.
+* Each call of a method from Java creates a JavaScript object. A method that returns `this` returns a new bean to Java.
+* A method is left out of the Java type, with a warning from the build, when its name is that of a getter or setter of a property, or when it is `hashCode`, or a `toString` or `equals` that Java could not declare.
 * A Java method that declares no type for what it is given, such as a generic method, is handed an object of an exported data class as the Java bean of the class. A plain object without a class arrives there as a view of the JavaScript object.

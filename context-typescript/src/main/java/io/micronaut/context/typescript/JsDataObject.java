@@ -39,4 +39,16 @@ public interface JsDataObject {
      * @return A new object of the class, which belongs to the loop
      */
     Value asPolyglotValue(JsEventLoop loop);
+
+    /**
+     * Reads what a JavaScript object of the class holds now into this object: the properties that can be assigned,
+     * and the private fields this object keeps. A method of the class that Java calls runs on a JavaScript object
+     * created from this one, and what the method assigned is read back here when it has returned. To be called on
+     * the thread of the loop the JavaScript object belongs to.
+     *
+     * @param object A JavaScript object of the class
+     */
+    default void readPolyglotValue(Value object) {
+        // a type that has no methods has nothing that changes it
+    }
 }

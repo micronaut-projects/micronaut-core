@@ -47,6 +47,7 @@ import io.micronaut.typescript.compiler.TypeScriptModel.Type;
 import io.micronaut.typescript.compiler.TypeScriptModel.TypeReference;
 import io.micronaut.typescript.processing.TypeScriptClassElement.JavaMethod;
 import io.micronaut.typescript.processing.TypeScriptFieldElement.FieldMember;
+import io.micronaut.typescript.processing.TypeScriptMethodElement.Member;
 import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.SourceVersion;
@@ -98,6 +99,12 @@ final class TypeScriptStubGenerator {
     // the names the Python generator gives the same two conversions
     private static final String FROM_POLYGLOT_VALUE = GuestConversions.FROM_POLYGLOT_VALUE;
     private static final String AS_POLYGLOT_VALUE = "asPolyglotValue";
+    private static final String READ_POLYGLOT_VALUE = "readPolyglotValue";
+    private static final String RESULT_FIELD = "micronautResult";
+    // the methods every Java object has that a method of TypeScript cannot stand in for, and those of an exception
+    private static final Set<String> OBJECT_METHODS = Set.of("getClass", "notify", "notifyAll", "wait", "finalize", "hashCode");
+    private static final Set<String> THROWABLE_METHODS = Set.of("getMessage", "getLocalizedMessage", "getCause", "initCause", "toString", "printStackTrace",
+        "fillInStackTrace", "getStackTrace", "setStackTrace", "addSuppressed", "getSuppressed", "getName", "micronautThrown", "micronautMessage");
     // the accessors of a polyglot value the run time has under the same name, answering for no value too
     private static final Set<String> NULL_SAFE_ACCESSORS = Set.of("asInt", "asLong", "asFloat", "asBoolean", "asDouble");
     private static final String CONVERTER_FIELD = "micronautConverter";
@@ -591,7 +598,7 @@ final class TypeScriptStubGenerator {
             builder.addMethod(MethodDef.builder(TypeScriptProcessingEnvironment.INJECTION_HOOK_NAME).addModifiers(Modifier.PUBLIC).returns(TypeDef.VOID)
                 .build((aThis, parameters) -> JS_RUNTIME.invokeStatic("dataInjected", TypeDef.VOID, aThis)));
         }
-        List<DataProperty> properties = dataProperties(element);
+        List<DataProperty> properties = dataProperties(environment, element);
         for (DataProperty property : properties) {
             if (!property.owner().equals(type)) {
                 continue;
@@ -601,6 +608,10 @@ final class TypeScriptStubGenerator {
             TypeDef fieldType = JavaSignatures.sourceSignatureType(property.type());
             // a subclass keeps the properties its constructor is given, and reads and writes all of them, so the field is open to it
             builder.addField(FieldDef.builder(name, fieldType).addModifiers(Modifier.PROTECTED).build());
+            if (property.hidden()) {
+                // what the class keeps to itself is kept for it, and is nothing Java reads or writes
+                continue;
+            }
             builder.addMethod(MethodDef.builder(TypeScriptPropertyElement.getter(field).name()).addModifiers(Modifier.PUBLIC).returns(fieldType)
                 .build((aThis, parameters) -> aThis.field(name, fieldType).returning()));
             if (!field.readonly()) {
@@ -609,6 +620,7 @@ final class TypeScriptStubGenerator {
                     .build((aThis, parameters) -> aThis.field(name, fieldType).assign(parameters.get(0))));
             }
         }
+        addDataMethods(builder, element, properties, exception);
         Map<String, DataProperty> byName = new LinkedHashMap<>();
         properties.forEach(property -> byName.put(property.field().name(), property));
         builder.addMethod(MethodDef.constructor()
@@ -689,6 +701,21 @@ final class TypeScriptStubGenerator {
                 );
                 return StatementDef.multi(body);
             }));
+        if (type.isClass() && properties.stream().anyMatch(property -> !property.field().readonly())) {
+            // What a method of the class assigned is read back when it has run: the method ran on a JavaScript object
+            // that was created from this one, which Java does not hold
+            builder.addMethod(MethodDef.builder(READ_POLYGLOT_VALUE).addModifiers(Modifier.PUBLIC).addParameter("object", VALUE).returns(TypeDef.VOID)
+                .build((aThis, parameters) -> {
+                    List<StatementDef> statements = new ArrayList<>();
+                    for (DataProperty property : properties) {
+                        if (!property.field().readonly()) {
+                            statements.add(aThis.field(property.javaName(), JavaSignatures.sourceSignatureType(property.type()))
+                                .assign(read(parameters.get(0), property.field().name(), property.type(), converters)));
+                        }
+                    }
+                    return StatementDef.multi(statements);
+                }));
+        }
         builder.addMethod(MethodDef.builder(AS_POLYGLOT_VALUE).addModifiers(Modifier.PUBLIC).addParameter("loop", JS_EVENT_LOOP).returns(VALUE)
             .build((aThis, parameters) -> {
                 ExpressionDef loop = parameters.get(0);
@@ -732,6 +759,96 @@ final class TypeScriptStubGenerator {
                     newObject);
             }));
         return builder.build();
+    }
+
+    /**
+     * The methods of a class whose objects are data. The Java object is a copy and runs no JavaScript, so each
+     * method runs on a JavaScript object of the class that the run time creates from the copy, on the calling event
+     * loop or, for a thread that is none, on a loop of the application. What the method assigned is read back into
+     * the copy. A static method is called on the class, as that of any class is.
+     */
+    private void addDataMethods(ClassDef.ClassDefBuilder builder, TypeScriptClassElement element, List<DataProperty> properties, boolean exception) {
+        Type type = element.getNativeType();
+        if (!type.isClass() || type.exportName() == null) {
+            // a shape has no methods, and a class the module keeps to itself fails the build
+            return;
+        }
+        Set<String> taken = new HashSet<>(Set.of(FROM_POLYGLOT_VALUE, AS_POLYGLOT_VALUE, READ_POLYGLOT_VALUE));
+        for (DataProperty property : properties) {
+            if (!property.hidden()) {
+                taken.add(TypeScriptPropertyElement.getter(property.field()).name());
+                taken.add(TypeScriptPropertyElement.setter(property.field()).name());
+            }
+        }
+        ExpressionDef modulePath = ExpressionDef.constant(environment.modulePath(element.getName()));
+        ExpressionDef exportName = ExpressionDef.constant(type.exportName());
+        int results = 0;
+        for (Method declared : type.methods()) {
+            if (declared.isProtected() || TypeScriptProcessingEnvironment.isInjectionHook(declared) || SourceVersion.isKeyword(declared.name())) {
+                continue;
+            }
+            MethodElement method = new TypeScriptMethodElement(environment, new Member(type, declared, false), element, element);
+            if (taken.contains(declared.name()) || exception && THROWABLE_METHODS.contains(declared.name()) || !isDeclarable(method)) {
+                environment.java().warn("The method [" + declared.name() + "] of the TypeScript class [" + element.getName()
+                    + "] is not one Java can call: the Java type of the class has a method of that name already", (io.micronaut.inject.ast.Element) null);
+                continue;
+            }
+            if (declared.isAbstract()) {
+                builder.addMethod(signature(method, Modifier.PUBLIC, Modifier.ABSTRACT).build());
+                continue;
+            }
+            // what is returned is copied to Java on the event loop, as what a method of a bean returns is
+            ClassElement returned = resultType(method.getReturnType());
+            ExpressionDef described;
+            if (isCopied(returned)) {
+                String field = RESULT_FIELD + results++;
+                builder.addField(FieldDef.builder(field, CONVERTER).addModifiers(Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL).initializer(converter(returned, 0)).build());
+                described = ClassTypeDef.of(element.getName()).getStaticField(field, CONVERTER);
+            } else {
+                described = null;
+            }
+            if (declared.isStatic()) {
+                builder.addMethod(signature(method, Modifier.PUBLIC, Modifier.STATIC).buildStatic(parameters -> call(method,
+                    JS_RUNTIME.invokeStatic("statics", JS_BEAN, modulePath, exportName), parameters, described)));
+            } else {
+                builder.addMethod(signature(method, Modifier.PUBLIC).build((aThis, parameters) -> call(method,
+                    JS_RUNTIME.invokeStatic("data", JS_BEAN, aThis, modulePath, exportName), parameters, described)));
+            }
+        }
+    }
+
+    // Whether Java can declare a method of TypeScript under its name: not where every Java object has a method of
+    // that name which the method cannot stand in for
+    private static boolean isDeclarable(MethodElement method) {
+        int parameters = method.getParameters().length;
+        return switch (method.getName()) {
+            case "toString" -> parameters != 0 || method.getReturnType().getName().equals(String.class.getName());
+            case "equals" -> parameters != 1 || method.getReturnType().getName().equals("boolean");
+            default -> !OBJECT_METHODS.contains(method.getName());
+        };
+    }
+
+    // Whether the Java copy of an object keeps a field the class keeps to itself: one of a type a copy can hold,
+    // which is a value, an enum, data, or a list, a map or an optional of those
+    private static boolean isKept(ClassElement type, int depth) {
+        if (type.getArrayDimensions() > 0 || type instanceof GenericPlaceholderElement || depth > 8) {
+            return false;
+        }
+        if (type.isPrimitive() || SCALARS.contains(type.getName())) {
+            return true;
+        }
+        if (type instanceof TypeScriptClassElement declared) {
+            return declared.isData() || declared.getNativeType().kind() == io.micronaut.typescript.compiler.TypeScriptModel.TypeKind.ENUM;
+        }
+        if (!CONTAINERS.contains(type.getName()) || type.getTypeArguments().isEmpty()) {
+            return false;
+        }
+        for (ClassElement argument : type.getTypeArguments().values()) {
+            if (!isKept(argument, depth + 1)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static boolean isMessage(ParameterElement parameter) {
@@ -904,7 +1021,7 @@ final class TypeScriptStubGenerator {
 
     // The properties of a data class, those of the first class of its chain first. They are read from the fields as
     // declared: the property elements cannot be asked while the Java types are still being written.
-    private List<DataProperty> dataProperties(TypeScriptClassElement element) {
+    private static List<DataProperty> dataProperties(TypeScriptProcessingEnvironment environment, TypeScriptClassElement element) {
         List<Type> chain = new ArrayList<>();
         Type current = element.getNativeType();
         for (int depth = 0; current != null && environment.isData(current) && depth < 64; depth++) {
@@ -916,13 +1033,39 @@ final class TypeScriptStubGenerator {
         for (Type declaring : chain) {
             TypeScriptClassElement declaringElement = declaring.equals(element.getNativeType()) ? element : environment.classElement(declaring);
             for (Field field : declaring.fields()) {
-                if (TypeScriptStubs.isProperty(field)) {
-                    ClassElement propertyType = new TypeScriptFieldElement(environment, new FieldMember(declaring, field), declaringElement, element).getType();
-                    properties.put(field.name(), new DataProperty(declaring, field, propertyType, TypeScriptStubs.javaFieldName(field)));
+                if (field.isStatic() || field.name().startsWith("#")) {
+                    // a private name is one nothing outside the class reads
+                    continue;
+                }
+                // A field the class keeps to itself is no property, and the copy keeps it all the same where it can:
+                // an object that came from JavaScript and goes back is then the object it was. Java cannot set such
+                // a field, so the copy has to tell a value from none: an object Java created has none, and its
+                // JavaScript object keeps what the class starts the field with.
+                boolean hidden = !TypeScriptStubs.isProperty(field);
+                Field typed = hidden ? new Field(field.name(), field.type().asNullable(), false, field.readonly(), false, field.reassigned(), field.parameter(), field.annotations())
+                    : field;
+                ClassElement propertyType = new TypeScriptFieldElement(environment, new FieldMember(declaring, typed), declaringElement, element).getType();
+                if (!hidden || isKept(propertyType, 0)) {
+                    properties.put(field.name(), new DataProperty(declaring, field, propertyType, TypeScriptStubs.javaFieldName(field), hidden));
                 }
             }
         }
         return List.copyOf(properties.values());
+    }
+
+    /**
+     * @param environment The types of the compilation
+     * @param element A class whose objects are data
+     * @return The names of the fields the class keeps to itself that the Java copy of an object keeps all the same
+     */
+    static Set<String> keptFields(TypeScriptProcessingEnvironment environment, TypeScriptClassElement element) {
+        Set<String> kept = new LinkedHashSet<>();
+        for (DataProperty property : dataProperties(environment, element)) {
+            if (property.hidden()) {
+                kept.add(property.field().name());
+            }
+        }
+        return kept;
     }
 
     // Keeps the converter of a property or a constructor parameter in a static field of the generated type
@@ -1625,13 +1768,15 @@ final class TypeScriptStubGenerator {
     }
 
     /**
-     * A property of a data class.
+     * What the Java copy of an object of a data class keeps: a property, or a field the class keeps to itself.
      *
      * @param owner The class that declares it
      * @param field The field
      * @param type Its type
      * @param javaName The name of the Java field that keeps it
+     * @param hidden Whether the class keeps it to itself: the copy keeps the value, and Java neither reads nor
+     *     writes it
      */
-    private record DataProperty(Type owner, Field field, ClassElement type, String javaName) {
+    private record DataProperty(Type owner, Field field, ClassElement type, String javaName, boolean hidden) {
     }
 }

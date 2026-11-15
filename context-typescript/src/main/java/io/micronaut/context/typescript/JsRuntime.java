@@ -106,19 +106,42 @@ public final class JsRuntime implements AutoCloseable {
      *     event loop of none of them
      */
     public static JsBean statics(String module, String exportName) {
+        return running("A static method", module, exportName).statics(module, exportName);
+    }
+
+    /**
+     * Gives what calls a method of a TypeScript class whose objects are data, for the Java type the build generates.
+     * The Java object is a copy and runs no JavaScript, so the method runs on a JavaScript object of the class that
+     * is created from the copy for the call, and what the method assigned is read back into the copy afterwards. The
+     * application is found as {@link #statics(String, String)} finds it. The call runs on the calling thread if that
+     * is an event loop, and on a loop of the application otherwise, which the caller waits for.
+     *
+     * @param data The object of the generated type
+     * @param module The absolute path of the module that exports the class
+     * @param exportName The name the class is exported with
+     * @return What calls one method on a JavaScript object created from the data
+     * @throws IllegalStateException If no application runs TypeScript, or several do and the calling thread is an
+     *     event loop of none of them
+     */
+    public static JsBean data(JsDataObject data, String module, String exportName) {
+        return JsBean.ofData(running("A method", module, exportName), data, module, exportName);
+    }
+
+    // The event loops of the application a call is for, which nothing but the calling thread says
+    private static JsEventLoopGroup running(String what, String module, String exportName) {
         JsRuntime only = null;
         int running = 0;
         for (JsRuntime runtime : RUNNING) {
             if (runtime.group.current() != null) {
-                return runtime.group.statics(module, exportName);
+                return runtime.group;
             }
             only = runtime;
             running++;
         }
         if (only != null && running == 1) {
-            return only.group.statics(module, exportName);
+            return only.group;
         }
-        throw new IllegalStateException("A static method of the TypeScript class [" + exportName + "] of [" + module + "] cannot run: "
+        throw new IllegalStateException(what + " of the TypeScript class [" + exportName + "] of [" + module + "] cannot run: "
             + (running == 0 ? "no application that has beans written in TypeScript is running"
             : running + " applications in this JVM run TypeScript, and the calling thread is an event loop of none of them. "
             + "Call the method from a TypeScript bean, or on an event loop of the application that is meant"));
