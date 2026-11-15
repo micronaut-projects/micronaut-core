@@ -996,7 +996,9 @@ final class TypeScriptStubGenerator {
     private MethodDef fromJavaScriptObject(TypeScriptClassElement element) {
         ClassTypeDef thisType = ClassTypeDef.of(element.getName());
         Type declared = element.getNativeType();
-        boolean created = declared.kind() != io.micronaut.typescript.compiler.TypeScriptModel.TypeKind.ABSTRACT_CLASS && declared.exportName() != null;
+        // A class its module keeps to itself cannot be asked whether an object is one of its own. An object a method
+        // declares to be of the class is taken to be one, which the compiler has checked.
+        boolean created = declared.kind() != io.micronaut.typescript.compiler.TypeScriptModel.TypeKind.ABSTRACT_CLASS;
         return MethodDef.builder(FROM_POLYGLOT_VALUE).addModifiers(Modifier.PUBLIC, Modifier.STATIC).addParameter(ParameterDef.of("value", VALUE)).returns(thisType)
             .buildStatic(parameters -> {
                 ExpressionDef value = parameters.get(0);
@@ -1017,7 +1019,8 @@ final class TypeScriptStubGenerator {
                 if (created) {
                     statements.add(thisType.instantiate(MARKER.getStaticField("BY_SUBCLASS", MARKER)).newLocal("standsFor", standsFor -> StatementDef.multi(
                         standsFor.field(BEAN, JS_BEAN).assign(JS_BEAN.invokeStatic("ofObject", JS_BEAN, value,
-                            ExpressionDef.constant(environment.modulePath(element.getName())), ExpressionDef.constant(declared.exportName()), standsFor)),
+                            ExpressionDef.constant(environment.modulePath(element.getName())),
+                            ExpressionDef.constant(declared.exportName() != null ? declared.exportName() : element.getSimpleName()), standsFor)),
                         standsFor.returning())));
                 } else {
                     // a class that cannot be created, or that its module keeps to itself: as the engine converts it
@@ -1242,9 +1245,11 @@ final class TypeScriptStubGenerator {
         return !(type.isPrimitive() || type instanceof GenericPlaceholderElement || SCALARS.contains(type.getName()));
     }
 
+    // Whether a value of the type is, or holds, what JavaScript has an object of its own for: data, which is copied,
+    // and an object of a class or an interface of the application, which stands for a JavaScript object
     private static boolean mentionsData(ClassElement type, int depth) {
         if (type instanceof TypeScriptClassElement declared) {
-            return declared.isData();
+            return declared.isData() || depth > 0 && declared.getNativeType().kind() != io.micronaut.typescript.compiler.TypeScriptModel.TypeKind.ENUM;
         }
         if (depth > 8 || type instanceof GenericPlaceholderElement || type.isPrimitive()) {
             return false;

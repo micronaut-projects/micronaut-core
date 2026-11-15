@@ -227,11 +227,42 @@ public final class JsBean {
             return loop;
         }
         for (Object argument : arguments) {
-            if (argument instanceof JsBeanHolder given && given.micronautJsBean().objectOnly && given.micronautJsBean().home != null) {
-                return given.micronautJsBean().home;
+            JsEventLoop owner = ownerOf(argument, 0);
+            if (owner != null) {
+                return owner;
             }
         }
         return group().next();
+    }
+
+    // The loop of the object an argument is or holds, if it is or holds one that JavaScript created on a loop
+    private static @Nullable JsEventLoop ownerOf(@Nullable Object argument, int depth) {
+        if (argument instanceof JsBeanHolder given) {
+            return given.micronautJsBean().objectOnly ? given.micronautJsBean().home : null;
+        }
+        if (argument instanceof Copied marked) {
+            return ownerOf(marked.value(), depth);
+        }
+        if (depth > 4) {
+            return null;
+        }
+        if (argument instanceof java.util.Optional<?> optional) {
+            return ownerOf(optional.orElse(null), depth + 1);
+        }
+        java.util.Collection<?> held = argument instanceof java.util.Collection<?> collection ? collection
+            : argument instanceof java.util.Map<?, ?> map ? map.values() : List.of();
+        for (Object element : held) {
+            JsEventLoop owner = ownerOf(element, depth + 1);
+            if (owner != null) {
+                return owner;
+            }
+        }
+        return null;
+    }
+
+    // Whether a call made on a loop runs there: not the call of an object that lives on another loop
+    private boolean runsOn(@Nullable JsEventLoop loop) {
+        return loop != null && (!objectOnly || loop == home);
     }
 
     /**
@@ -505,7 +536,9 @@ public final class JsBean {
      */
     public <T> CompletableFuture<T> callAsync(String method, PolyglotValueConverter<T> converter, Object... arguments) {
         JsEventLoop loop = group().current();
-        if (loop != null) {
+        // The object of another loop is not called here. What arrives later can still be asked for: the call is
+        // carried to the loop of the object, and nobody waits.
+        if (loop != null && runsOn(loop)) {
             try {
                 return loop.toCompletableFuture(invoke(loop, method, arguments), converter);
             } catch (RuntimeException e) {
@@ -530,7 +563,7 @@ public final class JsBean {
     public <T> Publisher<T> callPublisher(String method, PolyglotValueConverter<T> converter, Object... arguments) {
         return subscriber -> {
             JsEventLoop current = group().current();
-            JsEventLoop loop = current != null ? current : assigned(arguments);
+            JsEventLoop loop = current != null && runsOn(current) ? current : assigned(arguments);
             loop.execute(() -> {
                 Publisher<T> publisher;
                 try {

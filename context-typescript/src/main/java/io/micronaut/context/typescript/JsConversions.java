@@ -316,6 +316,10 @@ public final class JsConversions {
                 return thrown;
             }
         }
+        if (value instanceof JsBeanHolder holder) {
+            // the object of a bean on this loop, or the one object that Java was handed in its place
+            return holder.micronautJsBean().instance(loop);
+        }
         return value instanceof JsDataObject data ? loop.dataObject(data) : value;
     }
 
@@ -330,7 +334,7 @@ public final class JsConversions {
      * @return The value for JavaScript
      */
     public static @Nullable Object dataToJs(JsEventLoop loop, @Nullable Object value) {
-        if (value instanceof JsDataObject || value instanceof JsError) {
+        if (value instanceof JsDataObject || value instanceof JsError || value instanceof JsBeanHolder) {
             return toJs(loop, value);
         }
         if (value instanceof Optional<?> optional) {
@@ -352,7 +356,7 @@ public final class JsConversions {
     }
 
     private static boolean isData(@Nullable Object value) {
-        return value instanceof JsDataObject;
+        return value instanceof JsDataObject || value instanceof JsBeanHolder;
     }
 
     private static boolean holdsData(Collection<?> values) {
@@ -376,6 +380,9 @@ public final class JsConversions {
     public static @Nullable Object copyToJs(JsEventLoop loop, @Nullable Object value) {
         if (value instanceof JsDataObject data) {
             return loop.dataObject(data);
+        }
+        if (value instanceof JsBeanHolder holder) {
+            return holder.micronautJsBean().instance(loop);
         }
         if (value instanceof Optional<?> optional) {
             return copyToJs(loop, optional.orElse(null));

@@ -88,18 +88,18 @@ public final class JsEventLoop implements AutoCloseable {
     // what the function returns
     private static final String JAVA_BASE_FUNCTION = "__micronautJavaBase";
 
-    // A JavaScript object carries the Java object that stands for it under a symbol, where no code of an application
-    // finds it by chance. An object that cannot be given a property, a frozen one, simply does not carry it.
+    // The Java object that stands for a JavaScript object is kept beside the object and not in it: the object is
+    // left as the application made it, a frozen one too, and what is kept goes when the object does.
     private static final String JAVA_OBJECTS = """
         (function () {
-            const JAVA = Symbol.for("micronaut.java");
+            const known = new WeakMap();
             return {
                 get(object) {
-                    return object === null || typeof object !== "object" ? undefined : object[JAVA];
+                    return object === null || typeof object !== "object" ? undefined : known.get(object);
                 },
                 set(object, java) {
-                    if (object[JAVA] === undefined && Object.isExtensible(object)) {
-                        Object.defineProperty(object, JAVA, { value: java });
+                    if (!known.has(object)) {
+                        known.set(object, java);
                     }
                 },
             };

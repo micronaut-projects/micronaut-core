@@ -36,6 +36,20 @@ export class Cart {
     describe(): string {
         return `${this.owner}: ${this.items.join(", ")}`;
     }
+
+    async later(): Promise<string> {
+        await Promise.resolve();
+        return `later ${this.describe()}`;
+    }
+}
+
+class Receipt {
+    constructor(private readonly cart: Cart) {
+    }
+
+    text(): string {
+        return `receipt for ${this.cart.describe()}`;
+    }
 }
 
 export class GiftCart extends Cart {
@@ -57,6 +71,7 @@ export class Flat implements Priced {
 @Singleton
 export class Carts {
     private last: Cart | null = null;
+    private kept: Cart | null = null;
 
     constructor(private readonly untyped: Untyped) {
     }
@@ -93,6 +108,28 @@ export class Carts {
     typeOfSelf(): string {
         return this.untyped.typeOf(this);
     }
+
+    both(first: string, second: string): Cart[] {
+        return [new Cart(first), new GiftCart(second)];
+    }
+
+    owners(carts: Cart[]): string {
+        return carts.map(cart => cart.owner).join(" and ") + (Array.isArray(carts) ? ", in an array" : "");
+    }
+
+    receipt(cart: Cart): Receipt {
+        return new Receipt(cart);
+    }
+
+    frozen(): Cart {
+        let cart = this.kept;
+        if (cart === null) {
+            cart = new Cart("frozen");
+            Object.freeze(cart);
+            this.kept = cart;
+        }
+        return cart;
+    }
 }
 '''
 
@@ -124,6 +161,51 @@ export class Carts {
 
         and: "a bean that returns itself is that bean"
         carts.self().is(carts)
+
+        cleanup:
+        context.close()
+    }
+
+    void "a list of objects crosses as a list of the Java objects that stand for them, and back as an array"() {
+        given:
+        ApplicationContext context = buildContext(SOURCE)
+        context.registerSingleton(Untyped, new Untyped())
+        def carts = getBean(context, "app.Carts")
+
+        when:
+        List both = carts.both("Sam", "Alex")
+
+        then: "each is of the Java type of its class"
+        both*.getClass()*.name == ["app.Cart", "app.GiftCart"]
+        both[1].add("book").describe() == "a gift of Alex: book"
+
+        and: "handed back, TypeScript has an array of the objects, on the loop they live on"
+        (1..4).every { carts.owners(both) == "Sam and Alex, in an array" }
+
+        cleanup:
+        context.close()
+    }
+
+    void "a class its module keeps to itself, a frozen object and a call from another loop"() {
+        given:
+        ApplicationContext context = buildContext(SOURCE)
+        context.registerSingleton(Untyped, new Untyped())
+        def carts = getBean(context, "app.Carts")
+        def loops = eventLoops(context).loops()
+
+        when: "a method returns an object of a class that is not exported"
+        def cart = loops.get(1).submit { carts.open("Sam").add("tea") }.get(5, TimeUnit.SECONDS)
+        def receipt = carts.receipt(cart)
+
+        then: "it is of the Java type of the class the method declares"
+        receipt.getClass().name == "app.Receipt"
+        receipt.text() == "receipt for Sam: tea"
+
+        and: "an object that cannot be changed is still the same Java object each time"
+        loops.get(0).submit { carts.frozen().is(carts.frozen()) }.get(5, TimeUnit.SECONDS)
+
+        and: "another loop that asks for what arrives later is answered, on the loop of the object"
+        loops.get(0).submit { cart.later() }.get(5, TimeUnit.SECONDS).toCompletableFuture().get(5, TimeUnit.SECONDS) == "later Sam: tea"
 
         cleanup:
         context.close()
