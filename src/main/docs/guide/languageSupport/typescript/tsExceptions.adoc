@@ -18,9 +18,12 @@ include::test-suite-typescript/src/main/typescript/docs/books.ts[tags=controller
 
 In the other direction, a Java exception that TypeScript does not catch reaches the Java caller as the exception it is, not wrapped.
 
+A Java method can also throw the exception of an error class into TypeScript: one it was handed, one it caught from another TypeScript bean, or one it created. A `catch` block then catches an error of the class, so `e instanceof BookNotFound` holds and the properties are there. It is the error that was thrown, if it was thrown on the same event loop, and otherwise a new error made by the constructor of the class. Any other Java exception is caught as the Java exception.
+
 == What to know
 
 * The class has to be exported. An error of a class that a module keeps to itself arrives in Java as a plain `JsError`, and the build warns about it.
 * A TypeScript class cannot extend a Java exception.
 * A checked Java exception stays wrapped.
+* The build adds one call at the start of every `catch` block of the JavaScript it writes, which is how the block is handed an error of the class. A handler passed to `promise.catch()` is not a block: it is given what the promise was rejected with.
 * A Java exception that passed through TypeScript keeps its Java stack trace, in which the TypeScript frames it crossed do not appear.

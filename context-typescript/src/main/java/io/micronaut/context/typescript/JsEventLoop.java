@@ -88,6 +88,8 @@ public final class JsEventLoop implements AutoCloseable {
     // what the function returns
     private static final String JAVA_BASE_FUNCTION = "__micronautJavaBase";
     private static final String ADOPT_FUNCTION = "__micronautAdopt";
+    // The name of the function the build writes at the start of every catch block: what was caught goes through it
+    private static final String CAUGHT_FUNCTION = "__micronautCaught";
 
     // The Java object that stands for a JavaScript object is kept beside the object and not in it: the object is
     // left as the application made it, a frozen one too, and what is kept goes when the object does.
@@ -281,6 +283,16 @@ public final class JsEventLoop implements AutoCloseable {
             return null;
         });
         target.eval("js", "globalThis." + JAVA_BASE_FUNCTION + " = () => function (...args) { " + ADOPT_FUNCTION + "(this, new.target, args); };");
+        // What a catch block caught. A Java method that throws hands JavaScript the Java exception, whatever it is.
+        // The exception of an error class of TypeScript stands for an error: the one that was thrown, if it was
+        // thrown on this loop, and otherwise a new error of the class. Anything else is what it was.
+        global.putMember(CAUGHT_FUNCTION, (ProxyExecutable) arguments -> {
+            Value caught = arguments[0];
+            if (caught.isHostObject() && caught.asHostObject() instanceof JsError error && target.equals(context)) {
+                return JsConversions.toJs(this, error);
+            }
+            return caught;
+        });
         long created = System.nanoTime();
         target.eval("js", JsWebApis.SOURCE).executeVoid((ProxyExecutable) arguments -> (System.nanoTime() - created) / 1_000_000d);
     }

@@ -35,6 +35,7 @@ import io.micronaut.polyglot.processing.GuestTypeElementVisitors;
 import io.micronaut.sourcegen.generator.SourceGenerator;
 import io.micronaut.sourcegen.generator.SourceGenerators;
 import io.micronaut.sourcegen.model.ObjectDef;
+import io.micronaut.typescript.compiler.JavaScriptCatchBlocks;
 import io.micronaut.typescript.compiler.TypeScriptCompiler;
 import io.micronaut.typescript.compiler.TypeScriptModel.Field;
 import io.micronaut.typescript.compiler.TypeScriptModel;
@@ -85,6 +86,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     private static final String JAVA_IMPORTS = "micronaut/typescript/java.imports";
     // the function of the run time that gives what a class extends in place of a Java class
     private static final String JAVA_BASE_FUNCTION = "__micronautJavaBase";
+    private static final String CAUGHT_FUNCTION = "__micronautCaught";
     private static final String SINGLETON = "jakarta.inject.Singleton";
     private static final String DEFAULT_SCOPE = "io.micronaut.context.annotation.DefaultScope";
     private static final String ADVICE = "Keep state that every request must see in a Java bean. The option " + LOOP_STATE_MESSAGES + "=false stops these messages";
@@ -267,6 +269,19 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         return module;
     }
 
+    // A Java method that throws hands JavaScript the Java exception. Where that is the exception of an error class
+    // of TypeScript, the code that catches it expects an error of the class: what a catch block caught goes
+    // through a function of the run time, which the build writes at the start of the block.
+    private String convertingCaught(String path, String source) {
+        String converted = JavaScriptCatchBlocks.convert(source, CAUGHT_FUNCTION);
+        if (converted == null) {
+            javaVisitorContext.warn("The JavaScript the compiler emitted for [" + path + "] could not be read to its end, so its catch blocks are left as they are: "
+                + "where a Java method throws the exception of an error class of TypeScript, they catch the Java exception and not an error of the class", (io.micronaut.inject.ast.Element) null);
+            return source;
+        }
+        return converted;
+    }
+
     private void writeStubs(TypeScriptProcessingEnvironment current) {
         SourceGenerator generator = SourceGenerators.findByLanguage(VisitorContext.Language.JAVA)
             .orElseThrow(() -> new IllegalStateException("The Java source generator of Micronaut Sourcegen is not on the processor path"));
@@ -297,7 +312,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         if (javaScript.isEmpty()) {
             return;
         }
-        javaScript.forEach((path, source) -> writeResource(MODULES + path, extendingJavaBases(path, source, current)));
+        javaScript.forEach((path, source) -> writeResource(MODULES + path, convertingCaught(path, extendingJavaBases(path, source, current))));
         // beside each module, which line of the TypeScript every line of it was emitted for
         sourceLines.forEach((path, table) -> writeResource(MODULES + path + ".lines", table));
         Set<String> imports = new LinkedHashSet<>();

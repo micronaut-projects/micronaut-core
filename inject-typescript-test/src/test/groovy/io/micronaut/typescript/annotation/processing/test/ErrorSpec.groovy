@@ -19,6 +19,7 @@ import io.micronaut.context.ApplicationContext
 import io.micronaut.context.typescript.JsDataObject
 import io.micronaut.context.typescript.JsError
 import io.micronaut.context.typescript.JsEventLoop
+import io.micronaut.typescript.annotation.processing.test.fixture.Thrower
 
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
@@ -114,6 +115,80 @@ export class Stock {
         buildWarnings("app", STOCK).findAll { it.contains("extends Error") } ==
             ["app/source.ts:17: The class [app.Hidden] extends Error, but its module does not export it, so Java sees an error of the class as any other error of TypeScript. " +
                  "Declare it with export to have Java catch and handle it by its type"]
+    }
+
+    void "a Java method that throws the exception of an error class hands TypeScript an error of the class"() {
+        given:
+        ApplicationContext context = buildContext(STOCK + '''
+import type { Thrower } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+export class Desk {
+    constructor(private readonly thrower: Thrower, private readonly stock: Stock) {
+    }
+
+    private describe(e: unknown, thrown: unknown): string {
+        return e instanceof OutOfStock ? `${e === thrown} ${e.sku} ${e.wanted} ${e.message}` : `not the class: ${e}`;
+    }
+
+    handedBack(): string {
+        const thrown = new OutOfStock("widget", 3);
+        try {
+            return this.thrower.raise(thrown);
+        } catch (e) {
+            return this.describe(e, thrown);
+        }
+    }
+
+    madeByJava(): string {
+        try {
+            return this.thrower.raiseNext();
+        } catch (e) {
+            return this.describe(e, null);
+        }
+    }
+
+    throughJava(): string {
+        try {
+            return this.thrower.attempt(() => this.stock.take("axle", 1));
+        } catch (e) {
+            return this.describe(e, null);
+        }
+    }
+
+    ofJava(): string {
+        try {
+            return this.thrower.raiseNext();
+        } catch (e) {
+            return `${e instanceof Error} ${e}`;
+        }
+    }
+}
+''')
+        Thrower thrower = new Thrower()
+        context.registerSingleton(Thrower, thrower)
+        def desk = getBean(context, "app.Desk")
+
+        expect: "an error that Java was handed and throws is the error it was handed"
+        desk.handedBack() == "true widget 3 no widget left"
+
+        and: "one that TypeScript threw into a Java method that called it is the error that was thrown"
+        desk.throughJava() == "false axle 1 no axle left"
+
+        when: "Java created the exception"
+        thrower.next = context.classLoader.loadClass("app.OutOfStock").newInstance("bolt", 1)
+
+        then: "TypeScript catches a new error of the class, made by its constructor"
+        desk.madeByJava() == "false bolt 1 no bolt left"
+
+        when: "the exception is one of Java"
+        thrower.next = new IllegalStateException("of Java")
+
+        then: "it is the Java exception, which the engine shows as an error"
+        desk.ofJava() == "true java.lang.IllegalStateException: of Java"
+
+        cleanup:
+        context?.close()
     }
 
     void "an error thrown in TypeScript is the Java exception of its class"() {
