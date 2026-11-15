@@ -389,6 +389,8 @@ public final class JsEventLoop implements AutoCloseable {
         // to Java as itself, so only an object of that class will do.
         java.util.function.Predicate<Value> accepts = mapping instanceof JsClassMapping<T> known && JsBeanHolder.class.isAssignableFrom(mapping.targetType())
             ? value -> isObject(value) && known.isInstance(value)
+            // the member of an enum is a string or a number, and the constant that went to JavaScript came as one
+            : mapping instanceof JsEnumMapping<T> ? value -> value.isString() || value.isNumber()
             : JsEventLoop::isObject;
         builder.targetTypeMapping(Value.class, mapping.targetType(), accepts, mapping::convert);
         for (Class<?> assignable : mapping.assignableTargetTypes()) {

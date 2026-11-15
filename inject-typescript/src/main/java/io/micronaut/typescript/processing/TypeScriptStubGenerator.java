@@ -28,7 +28,6 @@ import io.micronaut.sourcegen.model.AnnotationDef;
 import io.micronaut.sourcegen.model.AnnotationObjectDef;
 import io.micronaut.sourcegen.model.ClassDef;
 import io.micronaut.sourcegen.model.ClassTypeDef;
-import io.micronaut.sourcegen.model.EnumDef;
 import io.micronaut.sourcegen.model.ExpressionDef;
 import io.micronaut.sourcegen.model.FieldDef;
 import io.micronaut.sourcegen.model.InterfaceDef;
@@ -153,8 +152,12 @@ final class TypeScriptStubGenerator {
                 continue;
             }
             TypeScriptClassElement element = environment.classElement(type);
+            if (type.kind() == io.micronaut.typescript.compiler.TypeScriptModel.TypeKind.ENUM) {
+                definitions.add(TypeScriptEnumStubs.enumType(type));
+                definitions.add(TypeScriptEnumStubs.mappingType(type));
+                continue;
+            }
             definitions.add(switch (type.kind()) {
-                case ENUM -> enumType(type);
                 // an interface that is data by its shape is written as a data class is
                 case INTERFACE -> environment.isData(type) ? dataType(element) : interfaceType(element);
                 default -> environment.isData(type) ? dataType(element) : classType(element);
@@ -166,12 +169,6 @@ final class TypeScriptStubGenerator {
             }
         }
         return definitions;
-    }
-
-    private EnumDef enumType(Type type) {
-        EnumDef.EnumDefBuilder builder = EnumDef.builder(type.qualifiedName()).addModifiers(Modifier.PUBLIC);
-        type.enumConstants().forEach(builder::addEnumConstant);
-        return builder.build();
     }
 
     private InterfaceDef interfaceType(TypeScriptClassElement element) {
@@ -1284,7 +1281,7 @@ final class TypeScriptStubGenerator {
             return runtimeConverter(type);
         }
         // which conversion a declared type gets is decided as for every guest language
-        return switch (GuestConversions.kindOf(type, declared -> isDataType(declared) || isHandedOver(declared))) {
+        return switch (GuestConversions.kindOf(type, declared -> isDataType(declared) || isHandedOver(declared) || isEnumType(declared))) {
             case GUEST -> GuestConversions.fromPolyglotValueConverter(CONVERTER, ClassTypeDef.of(type.getName()));
             case STRING -> JS_CONVERSIONS.getStaticField("STRING", CONVERTER);
             case BOXED -> switch (type.getName()) {
@@ -1307,6 +1304,12 @@ final class TypeScriptStubGenerator {
 
     private static boolean isDataType(ClassElement type) {
         return type instanceof TypeScriptClassElement declared && declared.isData();
+    }
+
+    // an enum of TypeScript, whose constant is found by the value JavaScript has for the member
+    private static boolean isEnumType(ClassElement type) {
+        return type instanceof TypeScriptClassElement declared && type.getArrayDimensions() == 0
+            && declared.getNativeType().kind() == io.micronaut.typescript.compiler.TypeScriptModel.TypeKind.ENUM;
     }
 
     /**
@@ -1640,7 +1643,8 @@ final class TypeScriptStubGenerator {
     // and an object of a class or an interface of the application, which stands for a JavaScript object
     private static boolean mentionsData(ClassElement type, int depth) {
         if (type instanceof TypeScriptClassElement declared) {
-            return declared.isData() || depth > 0 && declared.getNativeType().kind() != io.micronaut.typescript.compiler.TypeScriptModel.TypeKind.ENUM;
+            // a constant of an enum is the value of the member there, so what holds one is copied as well
+            return declared.isData() || depth > 0;
         }
         if (depth > 8 || type instanceof GenericPlaceholderElement || type.isPrimitive()) {
             return false;

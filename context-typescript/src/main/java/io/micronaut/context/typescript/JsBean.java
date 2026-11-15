@@ -941,7 +941,8 @@ public final class JsBean {
                 throw new IllegalArgumentException("A JavaScript object does not leave its event loop: an argument of [" + exportName + "." + method
                     + "] belongs to another loop. Pass a Java object, or copy the data");
             }
-            if (argument instanceof JsBeanHolder || argument instanceof JsDataObject || argument instanceof Copied || argument instanceof JsError) {
+            if (argument instanceof JsBeanHolder || argument instanceof JsDataObject || argument instanceof Copied || argument instanceof JsError
+                || argument instanceof JsEnum) {
                 if (!copied) {
                     given = arguments.clone();
                     copied = true;

@@ -10,7 +10,9 @@ TypeScript support is under development. This is what an application cannot do t
 * A field of a data class with a `#` name, and a private field that holds an object which is not data, is not copied to Java. The build warns about it.
 * A Java object reached through a static method, or through a method whose declared type does not name a data class, hands out the Java beans of data classes and not objects of the classes.
 * A method that declares a data class of one source set and returns an object of a class of a later source set that extends it gives Java a bean of the declared class.
-* An `enum` of TypeScript that Java hands to TypeScript arrives as the Java constant and not as the value of the `enum`, so it does not compare equal to a member of the `enum`. From TypeScript to Java a member arrives as the constant where its value is a string that is its name.
+* A member of an `enum` is written in a URL and in JSON by the name of its Java constant, and not by the value it has in TypeScript.
+* A Java method that takes a member of an `enum` by a type variable, or as an `Object`, is given the string or the number.
+* A union of string literals is an `Object` to Java.
 * A Java exception that passed through TypeScript shows no TypeScript frames.
 
 == Run time

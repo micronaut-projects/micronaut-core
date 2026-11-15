@@ -40,11 +40,11 @@ The build maps the types of a signature to Java types:
 |A Java bean
 |See <<tsShapes, Interfaces and Type Aliases>>
 
-|A union of string literals, an `enum`
+|An `enum`
 |A Java enum
-|
+|See <<tsEnums, Enums>> below
 
-|Other unions, conditional and mapped types, object types with more than properties
+|Other unions, a union of string literals among them, conditional and mapped types, object types with more than properties
 |`Object` or `Map`
 |A build error where a precise type is needed, such as an injection point
 |===
@@ -80,6 +80,38 @@ export class Shelf {
 <2> `setName(String)` in Java.
 
 So a class can implement the getter of a Java interface with an accessor. On a class whose objects are data an accessor runs in TypeScript, as a method of the class does, and it is not one of the properties that are copied or written as JSON.
+
+[[tsEnums]]
+== Enums
+
+An `enum` is a Java enum with a constant for every member. A member is a string or a number in TypeScript, and the constant in Java:
+
+[source,typescript]
+----
+export enum Size {
+    SMALL = "small",
+    LARGE = "large"
+}
+
+@Singleton
+export class Wardrobe {
+    fits(size: Size): boolean { // <1>
+        return size === Size.LARGE;
+    }
+
+    all(): Size[] { // <2>
+        return [Size.SMALL, Size.LARGE];
+    }
+}
+----
+<1> Java calls the method with `Size.LARGE`, and TypeScript is given `"large"`.
+<2> Java is given a list of the constants.
+
+This holds wherever a member passes between the two: as a parameter and as what a method returns, in an array and a `Map`, as a key of a `Map`, and as a property of a data class. A numeric `enum` works the same way, with the number the compiler gives a member. A value that is that of no member is refused with an `IllegalArgumentException`.
+
+In Java the constant has the method `jsValue()`, which returns the string or the number.
+
+A request and JSON name a member by the name of its constant, `LARGE`, and not by its value. An object that has the members as the names of its properties, a `Record<Size, number>`, is a `Map<String, Double>` to Java whose keys are the values.
 
 == Documentation comments
 

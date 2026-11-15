@@ -74,7 +74,8 @@ public final class JsRuntime implements AutoCloseable {
         try {
             // another language of the application may have mappings of its own, which say nothing about JavaScript
             List<TargetTypeMapping<?>> data = mappings.stream()
-                .filter(mapping -> JsDataObject.class.isAssignableFrom(mapping.targetType()) || JsBeanHolder.class.isAssignableFrom(mapping.targetType()))
+                .filter(mapping -> JsDataObject.class.isAssignableFrom(mapping.targetType()) || JsBeanHolder.class.isAssignableFrom(mapping.targetType())
+                    || mapping instanceof JsEnumMapping<?>)
                 .toList();
             this.group = JsEventLoopGroup.create(created, executors.executors(), modules,
                 JsEventLoop.hostAccess(data), blockingExecutor.isPresent() ? blockingExecutor.get() : null);

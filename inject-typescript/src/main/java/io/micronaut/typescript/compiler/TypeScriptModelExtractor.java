@@ -176,6 +176,13 @@ final class TypeScriptModelExtractor {
             case "TypeReference" -> lookup(file, file.child(node, "typeName"), false);
             case "ExpressionWithTypeArguments" -> lookup(file, file.child(node, "expression"), false);
             case "Decorator" -> decorator = true;
+            case "EnumMember" -> {
+                // the value of a member is what JavaScript has in its place, which the checker has worked out
+                int name = file.child(node, "name");
+                if (name != 0) {
+                    valueHandles.add(file.handle(name));
+                }
+            }
             case "CallExpression" -> {
                 int callee = file.child(node, "expression");
                 if (file.is(callee, "Identifier") && (ANNOTATION_FUNCTION.equals(file.text(callee)) || ANNOTATED_FUNCTION.equals(file.text(callee)))) {
@@ -242,6 +249,23 @@ final class TypeScriptModelExtractor {
     }
 
     private void resolve() {
+        resolveSymbols();
+        // A constant used as the value of an annotation member has a literal type, which carries its value, and so
+        // has the member of an enum
+        List<String> values = new ArrayList<>(valueHandles);
+        if (!values.isEmpty()) {
+            JsonNode types = client.request("getTypeAtLocations", params("locations", values));
+            for (int i = 0; i < values.size(); i++) {
+                JsonNode type = TscResponse.element(types, i);
+                JsonNode value = type == null ? null : TscResponse.optional(type, "value");
+                if (value != null && (value.isString() || value.isNumber() || value.isBoolean())) {
+                    literals.put(values.get(i), TscResponse.value(value));
+                }
+            }
+        }
+    }
+
+    private void resolveSymbols() {
         if (handles.isEmpty()) {
             return;
         }
@@ -288,19 +312,6 @@ final class TypeScriptModelExtractor {
             results[named.get(i)] = new Resolved(names.get(i).getStringValue(), flags[named.get(i)]);
         }
         resolved.addAll(java.util.Arrays.asList(results));
-
-        // A constant used as the value of an annotation member has a literal type, which carries its value
-        List<String> values = new ArrayList<>(valueHandles);
-        if (!values.isEmpty()) {
-            JsonNode types = client.request("getTypeAtLocations", params("locations", values));
-            for (int i = 0; i < values.size(); i++) {
-                JsonNode type = TscResponse.element(types, i);
-                JsonNode value = type == null ? null : TscResponse.optional(type, "value");
-                if (value != null && (value.isString() || value.isNumber() || value.isBoolean())) {
-                    literals.put(values.get(i), TscResponse.value(value));
-                }
-            }
-        }
     }
 
     private Map<String, Object> params(String name, Object value) {
@@ -710,14 +721,20 @@ final class TypeScriptModelExtractor {
 
         private Type enumType(int declaration, String name) {
             List<String> constants = new ArrayList<>();
+            Map<String, Object> values = new LinkedHashMap<>();
             for (int member : file.list(declaration, "members")) {
-                String constant = file.text(file.child(member, "name"));
+                int memberName = file.child(member, "name");
+                String constant = file.text(memberName);
                 if (constant != null) {
                     constants.add(constant);
+                    Object value = literals.get(file.handle(memberName));
+                    if (value instanceof String || value instanceof Number) {
+                        values.put(constant, value);
+                    }
                     document(name + "." + constant, member);
                 }
             }
-            return new Type(packageName, name, TypeKind.ENUM, List.of(), null, List.of(), List.of(), null, List.of(), constants, Map.of(), exportName(declaration, name), List.of());
+            return new Type(packageName, name, TypeKind.ENUM, List.of(), null, List.of(), List.of(), null, List.of(), constants, values, exportName(declaration, name), List.of());
         }
 
         private Type type(int declaration, String name) {

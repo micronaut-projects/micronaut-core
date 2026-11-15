@@ -224,6 +224,46 @@ public final class JsConversions {
     }
 
     /**
+     * Finds the constant of the Java enum that stands for a member of an {@code enum} of TypeScript.
+     *
+     * @param value A string or a number, as JavaScript has the member, or the constant itself where it passed
+     *     through JavaScript as it is
+     * @param constants The constants of the enum
+     * @param <T> The Java enum
+     * @return The constant, or null for no value
+     * @throws IllegalArgumentException If the value is that of no member
+     */
+    public static <T> @Nullable T enumOf(@Nullable Value value, T[] constants) {
+        if (isNull(value)) {
+            return null;
+        }
+        if (value.isHostObject()) {
+            Object host = value.asHostObject();
+            for (T constant : constants) {
+                if (constant == host) {
+                    return constant;
+                }
+            }
+        } else if (value.isString()) {
+            String text = value.asString();
+            for (T constant : constants) {
+                if (constant instanceof JsEnum member && text.equals(member.jsValue())) {
+                    return constant;
+                }
+            }
+        } else if (value.isNumber()) {
+            double number = value.asDouble();
+            for (T constant : constants) {
+                if (constant instanceof JsEnum member && member.jsValue() instanceof Number known && known.doubleValue() == number) {
+                    return constant;
+                }
+            }
+        }
+        throw new IllegalArgumentException("[" + value + "] is not the value of a member of the enum "
+            + (constants.length == 0 ? "" : constants[0].getClass().getName()));
+    }
+
+    /**
      * @param elements Converts an element
      * @param <T> The Java type of an element
      * @return A converter that copies an array, or anything that can be iterated, into a list
@@ -352,9 +392,13 @@ public final class JsConversions {
      *
      * @param loop The loop
      * @param value A Java value
-     * @return For an object of a data class a new JavaScript object of the class, and any other value as it is
+     * @return For an object of a data class a new JavaScript object of the class, for a constant of an enum of
+     *     TypeScript the value of the member, and any other value as it is
      */
     public static @Nullable Object toJs(JsEventLoop loop, @Nullable Object value) {
+        if (value instanceof JsEnum member) {
+            return member.jsValue();
+        }
         if (value instanceof JsError error) {
             // an error that was thrown on this loop is that error again
             Value thrown = error.micronautThrown(loop);
@@ -380,7 +424,7 @@ public final class JsConversions {
      * @return The value for JavaScript
      */
     public static @Nullable Object dataToJs(JsEventLoop loop, @Nullable Object value) {
-        if (value instanceof JsDataObject || value instanceof JsError || value instanceof JsBeanHolder) {
+        if (value instanceof JsDataObject || value instanceof JsError || value instanceof JsBeanHolder || value instanceof JsEnum) {
             return toJs(loop, value);
         }
         if (value instanceof JsBlockingMethods viewed) {
@@ -406,7 +450,7 @@ public final class JsConversions {
     }
 
     private static boolean isData(@Nullable Object value) {
-        return value instanceof JsDataObject || value instanceof JsBeanHolder;
+        return value instanceof JsDataObject || value instanceof JsBeanHolder || value instanceof JsEnum;
     }
 
     private static boolean holdsData(Collection<?> values) {
@@ -452,7 +496,7 @@ public final class JsConversions {
         if (value instanceof Map<?, ?> map && plan.kind() == 'R') {
             Value object = loop.newObject();
             for (Map.Entry<?, ?> entry : map.entrySet()) {
-                object.putMember(String.valueOf(entry.getKey()), copyToJs(loop, entry.getValue(), held));
+                object.putMember(memberName(entry.getKey()), copyToJs(loop, entry.getValue(), held));
             }
             return object;
         }
@@ -481,6 +525,9 @@ public final class JsConversions {
         if (value instanceof JsDataObject data) {
             return loop.dataObject(data);
         }
+        if (value instanceof JsEnum member) {
+            return member.jsValue();
+        }
         if (value instanceof JsBeanHolder holder) {
             return holder.micronautJsBean().instance(loop);
         }
@@ -506,11 +553,17 @@ public final class JsConversions {
         if (value instanceof Map<?, ?> map) {
             Value object = loop.newObject();
             for (Map.Entry<?, ?> entry : map.entrySet()) {
-                object.putMember(String.valueOf(entry.getKey()), copyToJs(loop, entry.getValue()));
+                object.putMember(memberName(entry.getKey()), copyToJs(loop, entry.getValue()));
             }
             return object;
         }
         return value;
+    }
+
+    // The name a key of a Java map has as the member of an object: that of a constant of an enum of TypeScript is
+    // the value of the member
+    private static String memberName(@Nullable Object key) {
+        return String.valueOf(key instanceof JsEnum member ? member.jsValue() : key);
     }
 
     /**

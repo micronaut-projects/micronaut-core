@@ -130,7 +130,8 @@ public final class TypeScriptModel {
      * @param constructor The constructor, if one is declared
      * @param methods The methods that are not private. The members of an annotation are methods without parameters.
      * @param enumConstants The names of the members of an enum
-     * @param memberDefaults The default values of the members of an annotation, by the name of the member
+     * @param memberDefaults The default values of the members of an annotation, by the name of the member. For an
+     *     enum, the value each member has in JavaScript, a string or a number, where the compiler knows it.
      * @param exportName The name the module exports the type with, {@code default} for the default export, or null
      *     if the module keeps it to itself
      * @param fields The fields of a class, private ones included, and the properties its constructor declares
