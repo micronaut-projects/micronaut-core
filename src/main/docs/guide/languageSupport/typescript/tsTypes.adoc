@@ -36,7 +36,7 @@ The build maps the types of a signature to Java types:
 |The Java class the build writes for it
 |
 
-|An interface or object type with only properties
+|An interface or object type with only properties, also one written in place
 |A Java bean
 |See <<tsShapes, Interfaces and Type Aliases>>
 
@@ -44,7 +44,7 @@ The build maps the types of a signature to Java types:
 |A Java enum
 |
 
-|Other unions, conditional and mapped types, object types written in place
+|Other unions, conditional and mapped types, object types with more than properties
 |`Object` or `Map`
 |A build error where a precise type is needed, such as an injection point
 |===

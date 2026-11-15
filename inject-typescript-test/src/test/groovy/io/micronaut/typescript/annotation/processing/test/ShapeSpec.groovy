@@ -156,6 +156,128 @@ export class Customers {
         context?.close()
     }
 
+    void "a shape that extends a generic shape has its properties with the types it names"() {
+        given:
+        String source = '''\
+import { Singleton } from "java:jakarta.inject";
+import type { int } from "micronaut";
+
+export interface Book {
+    title: string;
+}
+
+interface Page<T> {
+    items: T[];
+    first: T | null;
+    total: int;
+}
+
+export interface BookPage extends Page<Book> {
+    query: string;
+}
+
+interface Counted<T> extends Page<T> {
+    counts: Record<string, T>;
+}
+
+export interface Tally extends Counted<number> {
+}
+
+@Singleton
+export class Shelf {
+    page(query: string): BookPage {
+        const items = [{ title: `${query} one` }, { title: `${query} two` }];
+        return { items, first: items[0], total: items.length, query };
+    }
+
+    titles(page: BookPage): string {
+        return page.items.map(book => book.title).join(", ");
+    }
+
+    tally(): Tally {
+        return { items: [1, 2], first: 1, total: 2, counts: { a: 1 } };
+    }
+}
+'''
+        ApplicationContext context = buildContext(source)
+        def shelf = getBean(context, "app.Shelf")
+        Map<String, String> stubs = buildStubSources("app", source)
+
+        when:
+        def page = shelf.page("go")
+
+        then: "what the interface it extends declares with a type variable has the type the shape names for it"
+        page.items*.getClass()*.name == ["app.Book", "app.Book"]
+        page.first.title == "go one"
+        page.total == 2
+        shelf.titles(page) == "go one, go two"
+        stubs["app.BookPage"].contains("List<Book> items")
+        stubs["app.BookPage"].contains("Book first")
+
+        and: "through two interfaces, and for a number"
+        shelf.tally().items == [1.0d, 2.0d]
+        shelf.tally().counts == [a: 1.0d]
+        stubs["app.Tally"].contains("List<Double> items")
+
+        cleanup:
+        context.close()
+    }
+
+    void "an object type written in place is a shape, named after where it is written"() {
+        given:
+        String source = '''\
+import { Singleton } from "java:jakarta.inject";
+import type { int } from "micronaut";
+
+@Singleton
+export class Library {
+    private readonly titles = ["Go", "Rust"];
+
+    summary(): { total: int; newest: { title: string; pages?: int } | null } {
+        return { total: this.titles.length, newest: { title: this.titles[1] } };
+    }
+
+    search(filter: { text: string; limit?: int }): string[] {
+        return this.titles.filter(title => title.toLowerCase().includes(filter.text)).slice(0, filter.limit ?? 10);
+    }
+
+    async all(): Promise<{ title: string }[]> {
+        return this.titles.map(title => ({ title }));
+    }
+
+    untyped(): { [key: string]: string } {
+        return { a: "b" };
+    }
+}
+'''
+        ApplicationContext context = buildContext(source)
+        def library = getBean(context, "app.Library")
+        Map<String, String> stubs = buildStubSources("app", source)
+
+        when:
+        def summary = library.summary()
+
+        then: "what a method returns is a Java type of its own, and so is a type written inside it"
+        summary.getClass().name == "app.LibrarySummaryResult"
+        summary.total == 2
+        summary.newest.getClass().name == "app.LibrarySummaryResultNewest"
+        summary.newest.title == "Rust"
+        summary.newest.pages == null
+
+        and: "a parameter is one too, which Java creates and TypeScript reads as a plain object"
+        library.search(context.classLoader.loadClass("app.LibrarySearchFilter").newInstance("u", null)) == ["Rust"]
+
+        and: "inside a promise and a list"
+        library.all().toCompletableFuture().get(5, TimeUnit.SECONDS)*.title == ["Go", "Rust"]
+        stubs.keySet().containsAll(["app.LibrarySummaryResult", "app.LibrarySummaryResultNewest", "app.LibrarySearchFilter", "app.LibraryAllResult"])
+
+        and: "a type that is more than properties is left as it was"
+        library.untyped() == [a: "b"]
+
+        cleanup:
+        context.close()
+    }
+
     void "a controller takes and returns shapes as JSON"() {
         given:
         ApplicationContext context = buildContext('''\

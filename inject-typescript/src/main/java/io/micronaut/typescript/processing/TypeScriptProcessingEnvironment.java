@@ -312,10 +312,19 @@ final class TypeScriptProcessingEnvironment {
         for (TypeReference extended : type.interfaces()) {
             Type parent = types.get(extended.name());
             List<Field> inherited = parent == null ? null : shapeProperties(parent, visiting);
-            if (inherited == null) {
+            if (parent == null || inherited == null) {
                 return null;
             }
-            inherited.forEach(property -> properties.put(property.name(), property));
+            // what the type variables of the interface it extends stand for here: Page<Book> has a list of books
+            Map<String, TypeReference> arguments = new HashMap<>();
+            for (int i = 0; i < parent.typeParameters().size() && i < extended.arguments().size(); i++) {
+                arguments.put(parent.typeParameters().get(i).name(), extended.arguments().get(i));
+            }
+            for (Field property : inherited) {
+                properties.put(property.name(), arguments.isEmpty() ? property
+                    : new Field(property.name(), bound(property.type(), arguments), property.isStatic(), property.readonly(), property.isPublic(),
+                        property.reassigned(), property.parameter(), property.annotations()));
+            }
         }
         for (Field property : type.fields()) {
             if (!SourceVersion.isIdentifier(property.name())) {
@@ -326,6 +335,20 @@ final class TypeScriptProcessingEnvironment {
         }
         visiting.remove(type.qualifiedName());
         return List.copyOf(properties.values());
+    }
+
+    // A type with its type variables replaced by what they stand for
+    private static TypeReference bound(TypeReference type, Map<String, TypeReference> arguments) {
+        if (type.typeVariable()) {
+            TypeReference argument = arguments.get(type.name());
+            return argument == null ? type : type.nullable() ? argument.asNullable() : argument;
+        }
+        if (type.arguments().isEmpty()) {
+            return type;
+        }
+        List<TypeReference> replaced = new ArrayList<>();
+        type.arguments().forEach(argument -> replaced.add(bound(argument, arguments)));
+        return new TypeReference(type.name(), replaced, false, type.nullable());
     }
 
     private static void names(TypeReference reference, Deque<String> named) {

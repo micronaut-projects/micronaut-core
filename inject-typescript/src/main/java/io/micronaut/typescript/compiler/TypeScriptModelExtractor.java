@@ -35,6 +35,7 @@ import io.micronaut.typescript.compiler.api.TscResponse;
 import io.micronaut.typescript.compiler.api.TscSourceFile;
 import org.jspecify.annotations.Nullable;
 
+import javax.lang.model.SourceVersion;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -327,6 +328,7 @@ final class TypeScriptModelExtractor {
         private final TscSourceFile file;
         private final String packageName;
         private final Set<String> localTypes = new HashSet<>();
+        private final List<Type> inlineShapes = new ArrayList<>();
         // the calls that declare an annotation, by the name of the constant they are assigned to
         private final Map<String, Integer> annotationDeclarations = new LinkedHashMap<>();
         // the classes whose properties are the members of an annotation, by the name of the annotation
@@ -490,13 +492,93 @@ final class TypeScriptModelExtractor {
                     document(name, declaration);
                     if (file.is(declaration, "TypeAliasDeclaration")) {
                         types.add(new Type(packageName, name, TypeKind.INTERFACE, typeParameters(declaration), null, List.of(), List.of(), null, List.of(), List.of(), Map.of(),
-                            exportName(declaration, name), properties(file.child(declaration, "type"))));
+                            exportName(declaration, name), properties(file.child(declaration, "type"), name)));
                     } else {
                         types.add(file.is(declaration, "EnumDeclaration") ? enumType(declaration, name) : type(declaration, name));
                     }
                 }
             }
+            // the object types that signatures write in place, which the declarations above came across
+            types.addAll(inlineShapes);
             return new Module(file.fileName(), packageName, merged(types), reassignedVariables(), javaImports(), lines, superArguments, documentation);
+        }
+
+        /**
+         * An object type written in place, as in {@code find(): { title: string }}, is a shape as an interface or an
+         * alias is: data with the properties it declares. It has no name, so it is given one, from where it is
+         * written: the type that declares it, the method, then the parameter or {@code Result} for what the method
+         * returns, and the property for a type written inside another. A type with anything but properties, or one
+         * that names a type variable of what surrounds it, is left to be whatever the engine makes of it.
+         */
+        private TypeReference inlineShape(int node) {
+            List<Integer> members = file.list(node, "members");
+            if (members.isEmpty()) {
+                return TypeReference.OBJECT;
+            }
+            for (int member : members) {
+                int memberName = file.child(member, "name");
+                if (!file.is(member, "PropertySignature") || !(file.is(memberName, "Identifier") || file.is(memberName, "StringLiteral"))) {
+                    return TypeReference.OBJECT;
+                }
+            }
+            String name = inlineName(node);
+            if (name == null || !SourceVersion.isIdentifier(name)) {
+                return TypeReference.OBJECT;
+            }
+            String unique = name;
+            for (int number = 2; localTypes.contains(unique); number++) {
+                unique = name + number;
+            }
+            localTypes.add(unique);
+            List<Field> fields = properties(node, unique);
+            for (Field field : fields) {
+                if (mentionsTypeVariable(field.type())) {
+                    localTypes.remove(unique);
+                    return TypeReference.OBJECT;
+                }
+            }
+            mark(unique, node);
+            inlineShapes.add(new Type(packageName, unique, TypeKind.INTERFACE, List.of(), null, List.of(), List.of(), null, List.of(), List.of(), Map.of(), null, fields));
+            return TypeReference.of((packageName.isEmpty() ? "" : packageName + ".") + unique);
+        }
+
+        private static boolean mentionsTypeVariable(TypeReference type) {
+            return type.typeVariable() || type.arguments().stream().anyMatch(FileReader::mentionsTypeVariable);
+        }
+
+        // The name of an object type written in place, from the declarations it is written inside
+        private @Nullable String inlineName(int node) {
+            StringBuilder name = new StringBuilder();
+            int inner = node;
+            int current = file.parent(node);
+            for (int depth = 0; current > 0 && depth < 64; depth++) {
+                String kind = file.kindName(current);
+                if (kind != null) {
+                    switch (kind) {
+                        case "Parameter", "PropertySignature", "PropertyDeclaration" -> name.insert(0, capitalized(file.text(file.child(current, "name"))));
+                        case "MethodDeclaration", "MethodSignature" -> {
+                            if (file.child(current, "type") == inner) {
+                                name.insert(0, "Result");
+                            }
+                            name.insert(0, capitalized(file.text(file.child(current, "name"))));
+                        }
+                        case "ClassDeclaration", "InterfaceDeclaration", "TypeAliasDeclaration" -> {
+                            String declaring = file.text(file.child(current, "name"));
+                            return declaring == null ? null : declaring + name;
+                        }
+                        default -> {
+                            // what only wraps the type: an array, a union with null, a type argument
+                        }
+                    }
+                }
+                inner = current;
+                current = file.parent(current);
+            }
+            return null;
+        }
+
+        private static String capitalized(@Nullable String text) {
+            return text == null || text.isEmpty() ? "" : Character.toUpperCase(text.charAt(0)) + text.substring(1);
         }
 
         /**
@@ -616,14 +698,12 @@ final class TypeScriptModelExtractor {
             boolean isAbstractClass = has(declaration, "AbstractKeyword") || methods.stream().anyMatch(method -> method.isAbstract() && !method.isStatic());
             TypeKind kind = isInterface ? TypeKind.INTERFACE : isAbstractClass ? TypeKind.ABSTRACT_CLASS : TypeKind.CLASS;
             return new Type(packageName, name, kind, typeParameters(declaration), superclass, interfaces, annotations(declaration), constructor, methods, List.of(), Map.of(),
-                exportName(declaration, name), isInterface ? properties(declaration) : fields(declaration));
+                exportName(declaration, name), isInterface ? properties(declaration, name) : fields(declaration));
         }
 
         /** The properties an interface or an object type declares. A method written as a property is one too. */
-        private List<Field> properties(int declaration) {
+        private List<Field> properties(int declaration, String owner) {
             List<Field> properties = new ArrayList<>();
-            // an object type takes its name from the alias that declares it
-            String owner = file.text(file.child(file.is(declaration, "TypeLiteral") ? file.parent(declaration) : declaration, "name"));
             for (int member : file.list(declaration, "members")) {
                 int memberName = file.child(member, "name");
                 String name = file.is(member, "PropertySignature") && (file.is(memberName, "Identifier") || file.is(memberName, "StringLiteral")) ? file.text(memberName) : null;
@@ -1206,6 +1286,9 @@ final class TypeScriptModelExtractor {
                 }
                 case "ParenthesizedType" -> {
                     return type(file.child(node, "type"));
+                }
+                case "TypeLiteral" -> {
+                    return inlineShape(node);
                 }
                 case "TypeReference" -> {
                     TypeReference reference = named(file.child(node, "typeName"), file.list(node, "typeArguments"));

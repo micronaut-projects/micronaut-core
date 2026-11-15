@@ -8,9 +8,32 @@ include::test-suite-typescript/src/main/typescript/docs/books.ts[tags=shape, ind
 
 In TypeScript an object of the type is a plain object, in both directions. In Java it is a bean with all the properties, those of the interfaces it extends included, and it is serializable without being marked.
 
+== An object type written in place
+
+A signature can also write the type where it is used. It is a shape like any other, and since it has no name the build gives it one, from where it is written:
+
+[source,typescript]
+----
+@Singleton
+export class Library {
+    summary(): { total: int; newest: { title: string } | null } { // <1>
+        return { total: 2, newest: { title: "Go" } };
+    }
+
+    search(filter: { text: string; limit?: int }): string[] { // <2>
+        return [];
+    }
+}
+----
+<1> What a method returns is named after the class and the method: `LibrarySummaryResult`. A type written inside another adds the property: `LibrarySummaryResultNewest`.
+<2> A parameter adds its own name: `LibrarySearchFilter`.
+
+These are the names Java sees, and the names of the schemas in a document that describes the application. A type that is to keep its name when a method is renamed is better declared with one.
+
+A type written in place that has more than properties, an index signature for example, or that names a type variable of the class around it, is not a shape. It stays a `Map` to Java.
+
 == What to know
 
 * An interface with a method is not data. It is a contract, and a class that implements it can be injected by it.
 * A shape has no place for an annotation. Where a property needs a constraint or a name of its own in JSON, write a <<tsData, data class>>.
-* An object type written in place, without a name, is a `Map` to Java.
-* A generic shape that extends a generic shape takes the properties as declared, without the type arguments applied.
+* A shape that extends a generic shape has the properties of that shape with the types it names for them: `BookPage extends Page<Book>` has a list of books.
