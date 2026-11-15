@@ -31,6 +31,8 @@ put(key: string, count?: number): void { // implements put(String) and put(Strin
 }
 ----
 
+Where Java has several methods of the name with as many parameters, the method overrides the one whose parameters are closest to what the class wrote, and implements every abstract one. A method of that name that Java wrote itself, with other parameters, stays the method Java wrote.
+
 A default method belongs to the bean as it does in Java: it is a route where it carries `@Get`, it is intercepted where the class is, and Java calls it on the bean. It runs in Java and calls the TypeScript methods it needs.
 
 TypeScript does not know that the class has the default methods, since `Required` leaves them out. A class that calls one on itself says so with an interface of its own name, which the compiler merges into the class:

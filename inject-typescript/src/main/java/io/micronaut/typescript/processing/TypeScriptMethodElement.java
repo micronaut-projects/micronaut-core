@@ -165,12 +165,19 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
         if (found == null) {
             JavaMethod implemented = null;
             if (!member.constructor() && !isStatic()) {
-                int parameters = member.method().parameters().size();
+                // Where Java has several methods of the name with as many parameters, the method is the one whose
+                // parameters are closest to what the class wrote. Of two that are as close, an abstract method is
+                // the one the class has to implement, and otherwise it is the one declared first.
+                List<Parameter> written = member.method().parameters();
+                int closest = Integer.MIN_VALUE;
                 for (JavaMethod candidate : declaringType.javaMethods(getName())) {
-                    // an abstract method is the one the class has to implement
-                    if (candidate.method().getParameters().length == parameters
-                        && (implemented == null || candidate.method().isAbstract() && !implemented.method().isAbstract())) {
+                    if (candidate.method().getParameters().length != written.size()) {
+                        continue;
+                    }
+                    int fit = fit(candidate, written);
+                    if (implemented == null || fit > closest || fit == closest && candidate.method().isAbstract() && !implemented.method().isAbstract()) {
                         implemented = candidate;
+                        closest = fit;
                     }
                 }
             }
@@ -178,6 +185,32 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
             javaMethod = found;
         }
         return found.orElse(null);
+    }
+
+    // How close the parameters of a Java method are to the ones the class wrote: the same type, a number where both
+    // are numbers, a type the written one can be assigned to, or one of the two says nothing
+    private int fit(JavaMethod candidate, List<Parameter> written) {
+        ParameterElement[] declared = candidate.method().getParameters();
+        int fit = 0;
+        for (int i = 0; i < declared.length; i++) {
+            ClassElement java = candidate.bound(declared[i].getGenericType());
+            ClassElement own = environment.resolve(written.get(i).type(), variables(), false);
+            boolean anything = java.getName().equals(Object.class.getName()) || own.getName().equals(Object.class.getName());
+            if (java.getArrayDimensions() != own.getArrayDimensions()) {
+                fit += anything ? 1 : -4;
+            } else if (java.getName().equals(own.getName())) {
+                fit += 4;
+            } else if (JavaSuperConstructor.isNumber(java) && JavaSuperConstructor.isNumber(own)) {
+                fit += 3;
+            } else if (anything) {
+                fit += 1;
+            } else if (own.isAssignable(java.getName())) {
+                fit += 2;
+            } else {
+                fit -= 4;
+            }
+        }
+        return fit;
     }
 
     /**

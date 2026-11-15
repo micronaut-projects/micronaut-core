@@ -271,11 +271,20 @@ final class TypeScriptStubGenerator {
         }
         // the methods of the class, and of the classes it extends, that are left to the framework to implement
         Set<String> provided = new LinkedHashSet<>();
-        for (MethodElement method : element.getEnclosedElements(ElementQuery.ALL_METHODS)) {
+        List<MethodElement> members = element.getEnclosedElements(ElementQuery.ALL_METHODS);
+        // a name the class writes is the method of the class in JavaScript, which has one method of a name
+        Set<String> writtenNames = new HashSet<>();
+        for (MethodElement method : members) {
+            if (method instanceof TypeScriptMethodElement && !method.isAbstract()) {
+                writtenNames.add(method.getName());
+            }
+        }
+        for (MethodElement method : members) {
             // and a method a Java interface implements, which runs in Java: the JavaScript object is given it too,
             // so that the class calls it on itself
             boolean javaMethod = !(method instanceof TypeScriptMethodElement);
-            if ((method.isAbstract() || javaMethod) && !method.isStatic() && !SourceVersion.isKeyword(method.getName()) && !javaMethods.contains(method.getName())) {
+            if ((method.isAbstract() || javaMethod) && !method.isStatic() && !SourceVersion.isKeyword(method.getName()) && !javaMethods.contains(method.getName())
+                && !(javaMethod && writtenNames.contains(method.getName()))) {
                 provided.add(method.getName());
             }
         }
@@ -1150,8 +1159,10 @@ final class TypeScriptStubGenerator {
             // an async generator: it starts when Java subscribes
             return bean.invoke("callPublisher", described != null ? TypeDef.OBJECT : declared, name, described != null ? described : classLiteral(itemType(returnType)), arguments).cast(cast).returning();
         }
-        // a converter kept without its type argument returns an object, which is what the declared type says it is
-        return bean.invoke("call", described != null ? TypeDef.OBJECT : declared, name, described != null ? described : classLiteral(returnType), arguments).cast(cast).returning();
+        // A converter kept without its type argument returns an object, which is what the declared type says it is.
+        // So does a call for a type variable, which is asked for as an object.
+        boolean untyped = described != null || returnType instanceof GenericPlaceholderElement;
+        return bean.invoke("call", untyped ? TypeDef.OBJECT : declared, name, described != null ? described : classLiteral(returnType), arguments).cast(cast).returning();
     }
 
     // Whether a method is marked to run on every event loop. It has nothing to return then: each loop would give its

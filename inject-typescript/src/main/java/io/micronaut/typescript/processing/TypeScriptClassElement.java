@@ -346,8 +346,9 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
     /**
      * Adds the methods the class has from the Java class it extends and the Java interfaces it implements, and does
      * not write itself: a method with a body, which runs in Java, and an abstract method, which is left to the
-     * framework where the class is abstract. A TypeScript class has one implementation of a name, so a method it
-     * writes stands for every Java method of that name.
+     * framework where the class is abstract. A TypeScript class has one implementation of a name. A method it writes
+     * stands for the Java method it overrides and for every abstract Java method of that name. A Java method of the
+     * name that has a body and other parameters is still the method Java wrote.
      */
     @SuppressWarnings("unchecked")
     private <T extends Element> List<T> withJavaMethods(List<T> written, ElementQuery<T> query) {
@@ -362,16 +363,21 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
             return written;
         }
         // asked without the filters of the query: a method the class writes hides a Java one whatever the query selects
-        Set<String> names = new HashSet<>();
+        Map<String, Set<String>> overridden = new HashMap<>();
         for (MethodElement method : members.getEnclosedElements(this, ElementQuery.ALL_METHODS.includeHiddenElements().includeOverriddenMethods())) {
-            names.add(method.getName());
+            Set<String> signatures = overridden.computeIfAbsent(method.getName(), ignored -> new HashSet<>());
+            MethodElement implemented = method instanceof TypeScriptMethodElement own ? own.javaMethod() : null;
+            if (implemented != null) {
+                signatures.add(signature(implemented));
+            }
         }
         List<T> all = new ArrayList<>(written);
         Set<String> seen = new HashSet<>();
         for (ClassElement javaType : javaTypes) {
             for (Element member : javaType.getEnclosedElements((ElementQuery<Element>) query)) {
-                if (member instanceof MethodElement method && !method.isStatic() && !method.isPrivate() && !names.contains(method.getName())
-                    && seen.add(signature(method))) {
+                Set<String> byWritten = member instanceof MethodElement named ? overridden.get(named.getName()) : null;
+                if (member instanceof MethodElement method && !method.isStatic() && !method.isPrivate()
+                    && (byWritten == null || !method.isAbstract() && !byWritten.contains(signature(method))) && seen.add(signature(method))) {
                     all.add((T) ownedByThis(method));
                 } else if (member instanceof FieldElement field && !field.isStatic() && !javaType.isInterface()) {
                     // a field of the Java class the class extends, which Micronaut injects where it is marked so

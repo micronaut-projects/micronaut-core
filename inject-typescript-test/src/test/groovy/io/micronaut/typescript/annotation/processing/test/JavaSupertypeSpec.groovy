@@ -110,6 +110,84 @@ export class Shelf implements Measured.Required<string> {
         context?.close()
     }
 
+    void "of several Java methods of one name a class implements the abstract ones and overrides the one it writes"() {
+        given:
+        String source = '''\
+import { Controller } from "java:io.micronaut.http.annotation";
+import { Handled } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Controller
+export class Handler implements Handled.Required {
+    handle(value: string | number): string {
+        return typeof value === "number" ? `number ${value}` : `name ${value}`;
+    }
+
+    echo(value: string): string {
+        return `written in TypeScript for ${value}`;
+    }
+}
+'''
+        ApplicationContext context = buildContext(source)
+        def handler = getBean(context, "app.Handler")
+        def definition = context.getBeanDefinition(handler.getClass())
+        String stub = buildStubSources("app", source)["app.Handler"]
+
+        expect: "the one method stands for both that take one parameter, and the method Java wrote calls it"
+        handler.all() == "name a, number 2, name bname b, written in TypeScript for 5, written in TypeScript for text"
+
+        and: "the method Java wrote with other parameters is still a member of the bean, with its route"
+        definition.findMethod("handle", String, int).get().stringValue(Get).get() == "/handled/{name}/{times}"
+
+        and: "a method is the Java method its parameters are closest to: the one that takes a string, which Java wrote"
+        stub.contains("public String echo(String value)")
+        stub.contains("public String echo(Object value)")
+        stub.contains("public String handle(String value)")
+        stub.contains("public String handle(Integer number)")
+        !stub.contains("handle(String name, int times)")
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a class hands its own type parameter on to the Java interface it implements"() {
+        given:
+        String source = '''\
+import { Singleton } from "java:jakarta.inject";
+import { Lookup } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import type { int } from "micronaut";
+
+export class Kept<T> implements Lookup.Required<T> {
+    constructor(protected readonly kept: T) {
+    }
+
+    find(id: string): T {
+        return this.kept;
+    }
+
+    size(): int {
+        return 1;
+    }
+}
+
+@Singleton
+export class Word extends Kept<string> {
+    constructor() {
+        super("word");
+    }
+}
+'''
+        ApplicationContext context = buildContext(source)
+        def word = getBean(context, "app.Word")
+
+        expect:
+        word.find("1") == "word"
+        word.summary() == "1 in all, the first is word"
+        buildStubSources("app", source)["app.Kept"].contains("public T find(String id)")
+
+        cleanup:
+        context?.close()
+    }
+
     void "a Java interface reaches a class through a TypeScript interface and a TypeScript superclass"() {
         given:
         String source = '''\
