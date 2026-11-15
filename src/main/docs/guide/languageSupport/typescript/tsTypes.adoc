@@ -44,7 +44,15 @@ The build maps the types of a signature to Java types:
 |A Java enum
 |See <<tsEnums, Enums>> below
 
-|Other unions, a union of string literals among them, conditional and mapped types, object types with more than properties
+|A union of values of one type, such as `"fast" \| "slow"`
+|That type: a `String`, a `double` or a `boolean`
+|
+
+|An alias of a type that is no object type, such as `type Id = string` or `type Maybe<T> = T \| null`
+|The type it names
+|
+
+|Other unions, conditional and mapped types, object types with more than properties
 |`Object` or `Map`
 |A build error where a precise type is needed, such as an injection point
 |===
@@ -111,7 +119,11 @@ This holds wherever a member passes between the two: as a parameter and as what 
 
 In Java the constant has the method `jsValue()`, which returns the string or the number.
 
-A request and JSON name a member by the name of its constant, `LARGE`, and not by its value. An object that has the members as the names of its properties, a `Record<Size, number>`, is a `Map<String, Double>` to Java whose keys are the values.
+Outside the application a member is its value as well. JSON says `"large"` and is read by it, with Micronaut Serialization and with Jackson. A variable of a URL and a value of the configuration are converted by the value, `large`, and the name of the constant, `LARGE`, is accepted too. The constant as a string, which is what a client writes into a URL, is the value.
+
+The compiler has to know the value of a member. Where it is worked out only when the application runs, as in `SHORT = "ab".length`, Java takes the value to be the name of the member, and the build warns.
+
+An object that has the members as the names of its properties, a `Record<Size, number>`, is a `Map<String, Double>` to Java whose keys are the values.
 
 == Documentation comments
 

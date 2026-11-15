@@ -130,6 +130,9 @@ final class TypeScriptModelExtractor {
     private final Map<String, Object> literals = new HashMap<>();
     // The annotations the sources declare, by the name of their Java type
     private final Set<String> declaredAnnotations = new HashSet<>();
+    // The aliases the sources declare for a type that is no object type, by the name a Java type of theirs would have
+    private final Map<String, Alias> aliases = new HashMap<>();
+    private final Set<String> expanding = new HashSet<>();
 
     /**
      * @param client The compiler
@@ -152,8 +155,9 @@ final class TypeScriptModelExtractor {
         List<FileReader> readers = new ArrayList<>();
         for (TscSourceFile file : files) {
             FileReader reader = new FileReader(file);
-            // a decorator may name an annotation that another file declares
+            // a decorator may name an annotation that another file declares, and a signature an alias
             reader.findAnnotationDeclarations();
+            reader.findAliases();
             readers.add(reader);
         }
         List<Module> modules = new ArrayList<>();
@@ -323,6 +327,20 @@ final class TypeScriptModelExtractor {
     }
 
     /** The Java package of a file, from the directory it is in below the source root. */
+    // A type with its type variables replaced by what they stand for
+    private static TypeReference substituted(TypeReference type, Map<String, TypeReference> bound) {
+        if (type.typeVariable()) {
+            TypeReference argument = bound.get(type.name());
+            return argument == null ? type : type.nullable() ? argument.asNullable() : argument;
+        }
+        if (type.arguments().isEmpty()) {
+            return type;
+        }
+        List<TypeReference> arguments = new ArrayList<>();
+        type.arguments().forEach(argument -> arguments.add(substituted(argument, bound)));
+        return new TypeReference(type.name(), arguments, false, type.nullable(), type.keyed());
+    }
+
     private String packageOf(String fileName) {
         String lower = fileName.toLowerCase(Locale.ROOT);
         String root = sourceRoot.toLowerCase(Locale.ROOT);
@@ -347,6 +365,10 @@ final class TypeScriptModelExtractor {
     private record Resolved(String qualifiedName, long flags) {
     }
 
+    // The declaration of an alias, and the reader of the file it is written in
+    private record Alias(FileReader reader, int declaration) {
+    }
+
     /** Reads the types one file declares. */
     private final class FileReader {
         private final TscSourceFile file;
@@ -369,6 +391,57 @@ final class TypeScriptModelExtractor {
         FileReader(TscSourceFile file) {
             this.file = file;
             this.packageName = packageOf(file.fileName());
+        }
+
+        // An alias of an object type is a shape, which has a Java type. Any other alias is another way to write a
+        // type, and stands for that type where a signature names it.
+        void findAliases() {
+            for (int statement : file.list(file.root(), "statements")) {
+                String name = file.is(statement, "TypeAliasDeclaration") ? file.text(file.child(statement, "name")) : null;
+                if (name != null && !writesObjectType(file.child(statement, "type"))) {
+                    aliases.put(qualify(name), new Alias(this, statement));
+                }
+            }
+        }
+
+        // An object type written in place is named after where it is written, which an alias is not
+        private boolean writesObjectType(int node) {
+            if (file.is(node, "TypeLiteral")) {
+                return true;
+            }
+            for (int child : file.children(node)) {
+                if (writesObjectType(child)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /** The type an alias stands for with the given type arguments, or null if the name is that of no alias. */
+        private @Nullable TypeReference aliased(String name, List<TypeReference> arguments) {
+            Alias alias = aliases.get(name);
+            if (alias == null) {
+                return null;
+            }
+            if (!expanding.add(name)) {
+                // an alias that names itself
+                return TypeReference.OBJECT;
+            }
+            try {
+                FileReader declaring = alias.reader();
+                TypeReference written = declaring.type(declaring.file.child(alias.declaration(), "type"));
+                Map<String, TypeReference> bound = new HashMap<>();
+                List<Integer> parameters = declaring.file.list(alias.declaration(), "typeParameters");
+                for (int i = 0; i < parameters.size(); i++) {
+                    String parameter = declaring.file.text(declaring.file.child(parameters.get(i), "name"));
+                    if (parameter != null) {
+                        bound.put(parameter, i < arguments.size() ? arguments.get(i) : TypeReference.OBJECT);
+                    }
+                }
+                return bound.isEmpty() ? written : substituted(written, bound);
+            } finally {
+                expanding.remove(name);
+            }
         }
 
         void findAnnotationDeclarations() {
@@ -1373,6 +1446,10 @@ final class TypeScriptModelExtractor {
                 int end = qualified.lastIndexOf("\".");
                 String typePackage = packageOf(qualified.substring(1, end));
                 java = (typePackage.isEmpty() ? "" : typePackage + ".") + qualified.substring(end + 2);
+                TypeReference aliased = aliased(java, arguments);
+                if (aliased != null) {
+                    return aliased;
+                }
             } else if (localTypes.contains(qualified)) {
                 java = (packageName.isEmpty() ? "" : packageName + ".") + qualified;
             } else if (ASYNC_ITERABLES.contains(qualified)) {
@@ -1381,6 +1458,11 @@ final class TypeScriptModelExtractor {
             } else if (qualified.equals("Record")) {
                 return TypeReference.of("java.util.Map", TypeReference.of("java.lang.String"), arguments.size() > 1 ? arguments.get(1) : TypeReference.OBJECT);
             } else {
+                // an alias the module keeps to itself
+                TypeReference aliased = aliased(qualify(qualified), arguments);
+                if (aliased != null) {
+                    return aliased;
+                }
                 java = GLOBAL_TYPES.get(qualified);
             }
             return java == null ? null : new TypeReference(java, arguments, false, false, KEYED_TYPES.contains(qualified));
@@ -1416,20 +1498,31 @@ final class TypeScriptModelExtractor {
                     TypeReference reference = named(file.child(node, "typeName"), file.list(node, "typeArguments"));
                     return reference != null ? reference : TypeReference.OBJECT;
                 }
+                case "LiteralType" -> {
+                    // a type that is one value is to Java the type of that value
+                    return switch (file.kindName(file.child(node, "literal"))) {
+                        case "StringLiteral", "NoSubstitutionTemplateLiteral" -> TypeReference.of("java.lang.String");
+                        case "NumericLiteral", "PrefixUnaryExpression" -> TypeReference.of("double");
+                        case "TrueKeyword", "FalseKeyword" -> TypeReference.of("boolean");
+                        default -> TypeReference.OBJECT;
+                    };
+                }
                 case "UnionType" -> {
-                    // T | null and T | undefined are a nullable T, any other union is beyond what Java can say
+                    // T | null and T | undefined are a nullable T. A union of types that are one type to Java, as
+                    // one of string literals is, is that type. Any other union is beyond what Java can say.
                     TypeReference only = null;
-                    int others = 0;
+                    boolean same = true;
                     boolean nullable = false;
                     for (int member : file.list(node, "types")) {
                         if (isNull(member)) {
                             nullable = true;
                         } else {
-                            only = type(member);
-                            others++;
+                            TypeReference written = type(member);
+                            same &= only == null || only.equals(written);
+                            only = written;
                         }
                     }
-                    TypeReference union = others == 1 && only != null ? only : TypeReference.OBJECT;
+                    TypeReference union = same && only != null ? only : TypeReference.OBJECT;
                     return nullable ? union.asNullable() : union;
                 }
                 default -> {

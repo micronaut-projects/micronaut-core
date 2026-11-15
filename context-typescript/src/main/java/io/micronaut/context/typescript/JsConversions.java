@@ -277,6 +277,33 @@ public final class JsConversions {
     }
 
     /**
+     * Finds the constant of the Java enum that stands for a member of an {@code enum} of TypeScript, from text: a
+     * variable of a URL, or a value of the configuration.
+     *
+     * @param text The value of the member as text, or the name of the constant
+     * @param constants The constants of the enum
+     * @param <T> The Java enum
+     * @return The constant, or null if the text is neither
+     */
+    public static <T> @Nullable T enumOfText(@Nullable CharSequence text, T[] constants) {
+        if (text == null) {
+            return null;
+        }
+        String wanted = text.toString();
+        for (T constant : constants) {
+            if (constant instanceof JsEnum member && wanted.equals(String.valueOf(member.jsValue()))) {
+                return constant;
+            }
+        }
+        for (T constant : constants) {
+            if (constant instanceof Enum<?> named && wanted.equals(named.name())) {
+                return constant;
+            }
+        }
+        return null;
+    }
+
+    /**
      * @param elements Converts an element
      * @param <T> The Java type of an element
      * @return A converter that copies an array, or anything that can be iterated, into a list

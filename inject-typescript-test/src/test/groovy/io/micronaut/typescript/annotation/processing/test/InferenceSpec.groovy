@@ -25,6 +25,58 @@ import java.util.concurrent.TimeUnit
  */
 class InferenceSpec extends AbstractTypeScriptTypeElementSpec {
 
+    void "a union of values of one type is that type, and an alias stands for the type it names"() {
+        when:
+        Map<String, String> sources = buildStubSources(["app/modes.ts": '''\
+import { Singleton } from "java:jakarta.inject";
+import { Book, Id, Maybe, Titles } from "./types";
+
+type Mode = "fast" | "slow";
+type Step = 1 | 2 | 3;
+
+@Singleton
+export class Modes {
+    run(mode: Mode, step: Step, loud: true | false): "done" | "failed" | null {
+        return mode === "fast" && step === 1 && loud ? "done" : null;
+    }
+
+    find(id: Id): Maybe<Book> {
+        return null;
+    }
+
+    titles(written: "short" | "long"): Titles {
+        return [];
+    }
+
+    mixed(value: string | number): Mode | Step {
+        return "fast";
+    }
+}
+'''], ["app/types.ts": '''\
+import { Introspected } from "java:io.micronaut.core.annotation";
+
+@Introspected
+export class Book {
+    constructor(readonly title: string) {
+    }
+}
+
+export type Id = string;
+export type Maybe<T> = T | null;
+export type Titles = Maybe<string>[];
+'''])
+
+        then: "string literals are a string, numbers a number, and the two of a boolean a boolean"
+        sources["app.Modes"].contains("public String run(String mode, double step, boolean loud)")
+
+        and: "an alias is the type it names, with its type arguments, also where another file declares it"
+        sources["app.Modes"].contains("public Book find(String id)")
+        sources["app.Modes"].contains("public List<String> titles(String written)")
+
+        and: "a union of types that differ to Java is an object"
+        sources["app.Modes"].contains("public Object mixed(Object value)")
+    }
+
     private static final String SOURCE = '''\
 import { Introspected } from "java:io.micronaut.core.annotation";
 import { Singleton } from "java:jakarta.inject";

@@ -149,6 +149,104 @@ export class Wardrobe {
 
         and: "a bean tells the run time how a Java method that declares the enum is handed a member"
         sources["app.SizeTargetTypeMapping"].contains("implements JsEnumMapping<Size>")
+
+        and: "the value is what JSON says, what the constant is as a string, and what a piece of text is converted from"
+        sources["app.Size"].contains("@Serdeable")
+        sources["app.Size"].contains("@JsonValue")
+        sources["app.Size"].contains("public String jsValue()")
+        sources["app.Level"].contains("public Integer jsValue()")
+        sources["app.Ratio"].contains("public Number jsValue()")
+        sources["app.SizeTypeConverter"].contains("implements TypeConverter<CharSequence, Size>")
+        classLoader.loadClass("app.Size").LARGE.toString() == "large"
+        classLoader.loadClass("app.Level").TOP.toString() == "6"
+    }
+
+    void "a member in the configuration and in JSON is its value"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Value } from "java:io.micronaut.context.annotation";
+import { Serdeable } from "java:io.micronaut.serde.annotation";
+import { Singleton } from "java:jakarta.inject";
+
+export enum Size {
+    SMALL = "small",
+    LARGE = "extra-large"
+}
+
+export enum Level {
+    LOW,
+    HIGH = 5
+}
+
+export const enum Flag {
+    ON = "on",
+    OFF = "off"
+}
+
+@Serdeable
+export class Shirt {
+    constructor(readonly size: Size, readonly level: Level, readonly flags: Set<Flag>) {
+    }
+}
+
+@Singleton
+export class Wardrobe {
+    @Value("${wardrobe.size}")
+    private readonly preferred!: Size;
+
+    @Value("${wardrobe.level}")
+    private readonly level!: Level;
+
+    @Value("${wardrobe.fallback:SMALL}")
+    private readonly fallback!: Size;
+
+    configured(): string {
+        return `${this.preferred === Size.LARGE} ${this.level === Level.HIGH} ${this.fallback === Size.SMALL}`;
+    }
+
+    shirt(): Shirt {
+        return new Shirt(this.preferred, this.level, new Set([Flag.ON]));
+    }
+
+    flagged(flags: Set<Flag>): Flag[] {
+        return [...flags].filter(flag => flag === Flag.OFF);
+    }
+}
+''', ["wardrobe.size": "extra-large", "wardrobe.level": "5"], true)
+        CompiledIntrospections.register(context)
+        Class<?> flag = context.classLoader.loadClass("app.Flag")
+        def wardrobe = getBean(context, "app.Wardrobe")
+        def mapper = context.getBean(io.micronaut.json.JsonMapper)
+
+        expect: "a value of the configuration is converted by the value of the member, or by the name of the constant"
+        wardrobe.configured() == "true true true"
+
+        and: "a const enum is an enum, and a Set of members a set of constants, in both directions"
+        wardrobe.shirt().flags == [flag.ON] as Set
+        wardrobe.flagged([flag.OFF, flag.ON] as Set) == [flag.OFF]
+
+        and: "JSON says the value, and is read by it"
+        new String(mapper.writeValueAsBytes(wardrobe.shirt())) == '{"size":"extra-large","level":5,"flags":["on"]}'
+        mapper.readValue('{"size":"small","level":0,"flags":["off","on"]}', context.classLoader.loadClass("app.Shirt")).with {
+            [it.size.name(), it.level.name(), it.flags*.name() as Set]
+        } == ["SMALL", "LOW", ["OFF", "ON"] as Set]
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a member whose value the compiler does not know is warned about"() {
+        when:
+        List<String> warnings = buildWarnings("app", '''\
+export enum Length {
+    SHORT = "ab".length,
+    LONG = 10
+}
+''')
+
+        then:
+        warnings.findAll { it.contains("app.Length") }.size() == 1
+        warnings.any { it.contains("The member [SHORT] of the enum [app.Length] has a value the compiler works out only when the application runs") }
     }
 
     void "a constant is the value of the member in TypeScript, and a member is the constant in Java"() {

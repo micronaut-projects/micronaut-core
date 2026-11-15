@@ -30,9 +30,15 @@ export class ShirtsTest {
         Assertions.assertEquals("loose-fit 2 true true", `${shirt.fit} ${shirt.grade} ${shirt.fit === Fit.LOOSE} ${shirt.grade === Grade.SECOND}`);
     }
 
-    // Between the two a member is the Java constant, which a URL and JSON write by its name
+    // Between the two a member is the Java constant, which a URL and JSON write as the value of the member
     @Test
-    async aMemberTravelsByTheNameOfItsConstant(): Promise<void> {
-        Assertions.assertEquals('{"fit":"LOOSE","grade":"SECOND"}', await this.client.text("LOOSE", "SECOND"));
+    async aMemberTravelsAsItsValue(): Promise<void> {
+        Assertions.assertEquals('{"fit":"loose-fit","grade":2}', await this.client.text("loose-fit", "2"));
+    }
+
+    // A URL may also name the constant
+    @Test
+    async aUrlMayNameTheConstant(): Promise<void> {
+        Assertions.assertEquals('{"fit":"slim","grade":1}', await this.client.text("SLIM", "FIRST"));
     }
 }

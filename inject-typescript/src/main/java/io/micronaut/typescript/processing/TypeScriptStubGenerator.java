@@ -153,8 +153,9 @@ final class TypeScriptStubGenerator {
             }
             TypeScriptClassElement element = environment.classElement(type);
             if (type.kind() == io.micronaut.typescript.compiler.TypeScriptModel.TypeKind.ENUM) {
-                definitions.add(TypeScriptEnumStubs.enumType(type));
+                definitions.add(TypeScriptEnumStubs.enumType(type, environment));
                 definitions.add(TypeScriptEnumStubs.mappingType(type));
+                definitions.add(TypeScriptEnumStubs.converterType(type));
                 continue;
             }
             definitions.add(switch (type.kind()) {

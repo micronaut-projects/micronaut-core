@@ -43,24 +43,57 @@ final class TypeScriptEnumStubs {
     private static final ClassTypeDef JS_ENUM = ClassTypeDef.of(RUNTIME_PACKAGE + "JsEnum");
     private static final ClassTypeDef JS_ENUM_MAPPING = ClassTypeDef.of(RUNTIME_PACKAGE + "JsEnumMapping");
     private static final String JS_VALUE = "jsValue";
+    private static final String SERDEABLE = "io.micronaut.serde.annotation.Serdeable";
+    private static final String JSON_VALUE = "com.fasterxml.jackson.annotation.JsonValue";
+    private static final String SERDE_VALUE = "io.micronaut.serde.config.annotation.SerdeConfig$SerValue";
+    private static final String EXECUTABLE = "io.micronaut.context.annotation.Executable";
+    private static final ClassTypeDef TYPE_CONVERTER = ClassTypeDef.of("io.micronaut.core.convert.TypeConverter");
+    private static final ClassTypeDef CONVERSION_CONTEXT = ClassTypeDef.of("io.micronaut.core.convert.ConversionContext");
+    private static final ClassTypeDef CHAR_SEQUENCE = ClassTypeDef.of(CharSequence.class);
+    private static final ClassTypeDef OPTIONAL = ClassTypeDef.of(java.util.Optional.class);
 
     private TypeScriptEnumStubs() {
     }
 
     /**
+     * Writes the Java enum. The value of a member is also what stands for the constant outside the application: it
+     * is what JSON says, where the application writes JSON with Micronaut Serialization or with Jackson, and what
+     * the constant is as a string, which is how it is written into a URL.
+     *
      * @param type An enum of the sources
+     * @param environment The types of the compilation
      * @return The Java enum, whose constants keep the values of the members
      */
-    static EnumDef enumType(Type type) {
+    static EnumDef enumType(Type type, TypeScriptProcessingEnvironment environment) {
         ClassTypeDef thisType = ClassTypeDef.of(type.qualifiedName());
-        FieldDef value = FieldDef.builder(JS_VALUE, TypeDef.OBJECT).addModifiers(Modifier.PRIVATE, Modifier.FINAL).build();
+        TypeDef valueType = valueType(type);
+        FieldDef value = FieldDef.builder(JS_VALUE, valueType).addModifiers(Modifier.PRIVATE, Modifier.FINAL).build();
         EnumDef.EnumDefBuilder builder = EnumDef.builder(type.qualifiedName()).addModifiers(Modifier.PUBLIC).addSuperinterface(JS_ENUM)
             .addField(value).addAllFieldsConstructor(Modifier.PRIVATE);
         for (String constant : type.enumConstants()) {
+            if (!type.memberDefaults().containsKey(constant)) {
+                environment.java().warn("The member [" + constant + "] of the enum [" + type.qualifiedName() + "] has a value the compiler works out only when the "
+                    + "application runs. Java takes the value to be the name of the member, which is wrong unless it is. Give the member a value the compiler knows",
+                    (io.micronaut.inject.ast.Element) null);
+            }
             builder.addEnumConstant(constant, ExpressionDef.constant(value(type, constant)));
         }
-        builder.addMethod(MethodDef.builder(JS_VALUE).addModifiers(Modifier.PUBLIC).overrides().returns(TypeDef.OBJECT)
-            .build((aThis, parameters) -> aThis.field(value).returning()));
+        MethodDef.MethodDefBuilder read = MethodDef.builder(JS_VALUE).addModifiers(Modifier.PUBLIC).overrides().returns(valueType);
+        // The annotations are those of the generated type itself, which the Java compiler reads as it does those of
+        // a Java source: an enum of TypeScript has no place for a decorator, so there is nothing to carry over
+        if (environment.java().getClassElement(JSON_VALUE).isPresent()) {
+            read.addAnnotation(JSON_VALUE);
+        }
+        if (environment.java().getClassElement(SERDEABLE).isPresent() && environment.java().getClassElement(SERDE_VALUE).isPresent()) {
+            // What the processor of Micronaut Serialization makes of the annotation of Jackson, said here as well:
+            // the build of a TypeScript source set need not run that processor
+            builder.addAnnotation(SERDEABLE);
+            read.addAnnotation(EXECUTABLE);
+            read.addAnnotation(ClassTypeDef.of(SERDE_VALUE.replace('$', '.')));
+        }
+        builder.addMethod(read.build((aThis, parameters) -> aThis.field(value).returning()));
+        builder.addMethod(MethodDef.builder("toString").addModifiers(Modifier.PUBLIC).overrides().returns(TypeDef.STRING)
+            .build((aThis, parameters) -> ClassTypeDef.of(String.class).invokeStatic("valueOf", TypeDef.STRING, aThis.field(value).cast(TypeDef.OBJECT)).returning()));
         builder.addMethod(MethodDef.builder(GuestConversions.FROM_POLYGLOT_VALUE).addModifiers(Modifier.PUBLIC, Modifier.STATIC)
             .addParameter(ParameterDef.of("value", VALUE)).returns(thisType)
             .build((aThis, parameters) -> JS_CONVERSIONS.invokeStatic("enumOf", TypeDef.OBJECT, parameters.get(0), thisType.invokeStatic("values", thisType.array()))
@@ -74,6 +107,48 @@ final class TypeScriptEnumStubs {
      */
     static ClassDef mappingType(Type type) {
         return GuestConversions.targetTypeMapping(type.qualifiedName() + "TargetTypeMapping", JS_ENUM_MAPPING, ClassTypeDef.of(type.qualifiedName())).build();
+    }
+
+    /**
+     * @param type An enum of the sources
+     * @return The bean that finds the constant for a piece of text, such as a variable of a URL or a value of the
+     *     configuration: by the value of the member, and otherwise by the name of the constant
+     */
+    static ClassDef converterType(Type type) {
+        ClassTypeDef thisType = ClassTypeDef.of(type.qualifiedName());
+        TypeDef found = TypeDef.parameterized(OPTIONAL, thisType);
+        return ClassDef.builder(type.qualifiedName() + "TypeConverter").addModifiers(Modifier.PUBLIC, Modifier.FINAL)
+            .addAnnotation(ClassTypeDef.of("jakarta.inject.Singleton"))
+            .addSuperinterface(TypeDef.parameterized(TYPE_CONVERTER, CHAR_SEQUENCE, thisType))
+            .addMethod(MethodDef.builder("convert").addModifiers(Modifier.PUBLIC).overrides()
+                .addParameter(ParameterDef.of("text", CHAR_SEQUENCE))
+                .addParameter(ParameterDef.of("targetType", TypeDef.parameterized(ClassTypeDef.of(Class.class), thisType)))
+                .addParameter(ParameterDef.of("context", CONVERSION_CONTEXT))
+                .returns(found)
+                .build((aThis, parameters) -> OPTIONAL.invokeStatic("ofNullable", found,
+                    JS_CONVERSIONS.invokeStatic("enumOfText", TypeDef.OBJECT, parameters.get(0), thisType.invokeStatic("values", thisType.array())).cast(thisType)).returning()))
+            .build();
+    }
+
+    // The Java type of the values: a string or a whole number where every member is one, and otherwise any number
+    // or any value
+    private static TypeDef valueType(Type type) {
+        boolean strings = true;
+        boolean ints = true;
+        boolean numbers = true;
+        for (String constant : type.enumConstants()) {
+            Object value = value(type, constant);
+            strings &= value instanceof String;
+            ints &= value instanceof Integer;
+            numbers &= value instanceof Number;
+        }
+        if (strings) {
+            return TypeDef.STRING;
+        }
+        if (ints && !type.enumConstants().isEmpty()) {
+            return ClassTypeDef.of(Integer.class);
+        }
+        return numbers && !type.enumConstants().isEmpty() ? ClassTypeDef.of(Number.class) : TypeDef.OBJECT;
     }
 
     // What a member is in JavaScript: a string, or a number, which is an int where it is a whole one. A member whose
