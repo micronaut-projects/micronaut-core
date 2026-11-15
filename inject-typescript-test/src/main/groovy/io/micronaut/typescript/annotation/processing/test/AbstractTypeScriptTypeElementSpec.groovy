@@ -191,7 +191,15 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
      * @return The Java source of each type that was written for the sources, by its qualified name
      */
     protected Map<String, String> buildStubSources(Map<String, String> sources, Map<String, String> library, boolean libraryCompiled = true) {
+        compileBoth(sources, library, libraryCompiled)
+        return processor.stubSources
+    }
+
+    // Compiles the sources compiled before, and then the sources against their classes. Returns what each
+    // compilation wrote: the classes and the resources, the JavaScript among them.
+    private List<List<JavaFileObject>> compileBoth(Map<String, String> sources, Map<String, String> library, boolean libraryCompiled) {
         Path classes = Files.createTempDirectory("micronaut-typescript-library")
+        List<JavaFileObject> before = []
         if (libraryCompiled) {
             compiled = compiler().compile(library)
             AbstractAnnotationMetadataBuilder.clearMutated()
@@ -202,6 +210,7 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
                         Path target = classes.resolve(name.substring("/CLASS_OUTPUT/".length()))
                         Files.createDirectories(target.parent)
                         file.openInputStream().withCloseable { Files.copy(it, target) }
+                        before << file
                     }
                 }
             }
@@ -210,12 +219,11 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
         AbstractAnnotationMetadataBuilder.clearMutated()
         libraryClasses = classes
         try (def parser = newJavaParser()) {
-            parser.generate(JavaFileObjects.forSourceString(TRIGGER, TRIGGER_SOURCE))
+            return [before, parser.generate(JavaFileObjects.forSourceString(TRIGGER, TRIGGER_SOURCE)).toList()]
         } finally {
             libraryClasses = null
             classes.toFile().deleteDir()
         }
-        return processor.stubSources
     }
 
     /**
@@ -289,20 +297,31 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
     }
 
     /**
-     * Builds a context of the beans several TypeScript sources declare.
+     * Builds a context of the beans of sources that import from sources compiled before them, as the tests of an
+     * application do from the application, and of the beans of those. The sources compiled before are compiled
+     * first, and the sources against their classes; the context has what both compilations wrote.
      *
      * @param sources The sources by their path, such as {@code app/books.ts}: the directory is the Java package
-     * @param library Sources that are only read for what they declare, such as the declarations of a package
+     * @param library The sources compiled before, by their path
      * @param properties The configuration
      * @param includeAllBeans Whether the context also has every bean of the class path, a server among them
      * @return The context. Should be shutdown after use
      */
     ApplicationContext buildContext(Map<String, String> sources, Map<String, String> library, Map<String, Object> properties, boolean includeAllBeans = false) {
-        JavaFiles files = new JavaFiles()
-        TypeScriptCompiler.Result result = compiler().compile(sources, library)
-        files.add(TRIGGER, TRIGGER_SOURCE)
-        compiled = result
-        return buildContext(files, includeAllBeans, properties)
+        List<JavaFileObject> written = compileBoth(sources, library, true).flatten() as List<JavaFileObject>
+        ClassLoader classLoader = new JavaFileObjectClassLoader(written)
+        ApplicationContextBuilder builder = ApplicationContext.builder()
+        builder.classLoader(classLoader)
+        builder.environments("test")
+        builder.properties(properties)
+        configureContext(builder)
+        builder.beanDefinitionsProvider {
+            List<BeanDefinitionReference> references = written
+                .findAll { it.kind == JavaFileObject.Kind.CLASS && it.name.endsWith(BeanDefinitionWriter.CLASS_SUFFIX + ".class") }
+                .collect { (BeanDefinitionReference) classLoader.loadClass(it.name.substring("/CLASS_OUTPUT/".length()).replace('/', '.') - '.class').newInstance() }
+            return references + (includeAllBeans ? new io.micronaut.context.DefaultBeanDefinitionsProvider().provide(it) : getBuiltInBeanReferences())
+        }
+        return builder.build().start()
     }
 
     /**

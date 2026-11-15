@@ -40,6 +40,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -47,6 +48,8 @@ import java.util.Map;
 import java.util.ServiceLoader;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 
 /**
  * Compiles the TypeScript sources of one or more directories into a directory of classes: the Java types that stand
@@ -67,6 +70,13 @@ public final class TypeScriptCompile {
      * The packages whose Java types are declared for TypeScript when none are named.
      */
     public static final List<String> DEFAULT_PACKAGES = List.of("io.micronaut.", "jakarta.", "java.");
+
+    /**
+     * Where the TypeScript sources of a compilation are kept beside its classes, each by its path below the source
+     * directory. Sources that are compiled against those classes later, the tests of an application or an
+     * application that uses a library, import from them and have to know what they declare.
+     */
+    public static final String SOURCES = "META-INF/micronaut/typescript/sources/";
 
     // The classes of the JDK that are declared beside those of the class path, which cannot be listed for the JDK
     private static final List<String> JDK_CLASSES = List.of("java.lang.Runnable", "java.util.function.Function",
@@ -186,7 +196,10 @@ public final class TypeScriptCompile {
             if (sources.isEmpty()) {
                 return true;
             }
-            Map<String, String> library = sources(libraryDirectories);
+            // the sources that were compiled before: those kept beside the classes of the class path, and those of
+            // the directories that are named
+            Map<String, String> library = compiledBefore(classpath);
+            library.putAll(sources(libraryDirectories));
             // a source of the same path is the one being compiled
             library.keySet().removeAll(sources.keySet());
             Path project = Files.createDirectories(work).toRealPath();
@@ -209,10 +222,57 @@ public final class TypeScriptCompile {
                 e.getErrors().forEach(messages::println);
                 return false;
             }
-            return process(compiled, messages);
+            if (!process(compiled, messages)) {
+                return false;
+            }
+            keep(sources);
+            return true;
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    // Keeps the sources beside the classes that were written for them. A test file is no part of what others
+    // import from.
+    private void keep(Map<String, String> sources) throws IOException {
+        for (Map.Entry<String, String> source : sources.entrySet()) {
+            if (isVitestFile(source.getKey())) {
+                continue;
+            }
+            Path kept = output.resolve(SOURCES + source.getKey());
+            Files.createDirectories(kept.getParent());
+            Files.writeString(kept, source.getValue());
+        }
+    }
+
+    /**
+     * Reads the TypeScript sources that are kept beside the classes of a class path.
+     *
+     * @param classpath Jars and directories of classes
+     * @return The sources by their path below the source directory they were compiled from
+     * @throws IOException If an entry cannot be read
+     */
+    static Map<String, String> compiledBefore(List<Path> classpath) throws IOException {
+        Map<String, String> found = new LinkedHashMap<>();
+        for (Path entry : classpath) {
+            if (Files.isDirectory(entry)) {
+                Path kept = entry.resolve(SOURCES);
+                if (Files.isDirectory(kept)) {
+                    // the first entry of a class path that has a source is the one that counts, as for a class
+                    sources(List.of(kept)).forEach(found::putIfAbsent);
+                }
+            } else if (Files.isRegularFile(entry) && entry.getFileName().toString().endsWith(".jar")) {
+                try (ZipFile jar = new ZipFile(entry.toFile())) {
+                    for (ZipEntry file : jar.stream().filter(candidate -> !candidate.isDirectory() && candidate.getName().startsWith(SOURCES)
+                        && candidate.getName().endsWith(".ts")).sorted(Comparator.comparing(ZipEntry::getName)).toList()) {
+                        try (InputStream stream = jar.getInputStream(file)) {
+                            found.putIfAbsent(file.getName().substring(SOURCES.length()), new String(stream.readAllBytes(), StandardCharsets.UTF_8));
+                        }
+                    }
+                }
+            }
+        }
+        return found;
     }
 
     // The sources of every directory, by their path below it

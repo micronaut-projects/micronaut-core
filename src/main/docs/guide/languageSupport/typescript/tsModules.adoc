@@ -46,6 +46,16 @@ export class Reviews {
 
 The Java types of the application are written when the application is compiled. The build of the tests reads the sources of the application again to know what each type is, and writes nothing for them a second time.
 
+It finds those sources on its class path. A build keeps the TypeScript sources of a source set beside the classes it writes for them, under `META-INF/micronaut/typescript/sources`, and so they are part of a jar as well. An application that is compiled against the jar of a library written in TypeScript imports from its sources as the tests import from the application, by the path a source has below its source directory:
+
+[source,typescript]
+----
+import { Price } from "../pricing/prices"; // <1>
+----
+<1> The library declares `Price` in `pricing/prices.ts`, and the application imports it from a source in another directory.
+
+A library therefore ships its TypeScript sources. Test files are left out.
+
 A method that declares `Book` and returns a `SignedBook` gives Java a `SignedBook`, as it does where both classes are of one source set. The application was compiled before that class existed, so the class tells the run time which classes it extends.
 
 The classes of the application have to be on the class path the tests are compiled against. Where they are not, the build says so and names the types it misses.

@@ -15,6 +15,7 @@
  */
 package io.micronaut.typescript.annotation.processing.test
 
+import io.micronaut.context.ApplicationContext
 import io.micronaut.typescript.compiler.TypeScriptCompiler
 import io.micronaut.typescript.compiler.TypeScriptModel
 
@@ -132,6 +133,48 @@ export class Orders {
         and: "a shape that only these sources name is written with them, and so is a union of string literals"
         sources["shop.Basket"].contains("public class Basket implements JsDataObject")
         sources["shop.Wrapping"].contains("public enum Wrapping implements JsEnum")
+    }
+
+    void "the two run together: data, a shape and a union of the sources compiled before, and a class that extends one of theirs"() {
+        given:
+        ApplicationContext context = buildContext(["shop/orders.ts": ORDERS + '''
+@Singleton
+export class Upgrades {
+    upgrade(item: Item): Item {
+        return new Offer(item.name, item.price, 1, [item]);
+    }
+
+    describe(item: Item): string {
+        return `${item instanceof Offer} ${item.doubled().price}`;
+    }
+}
+'''], ["shop/shop.ts": SHOP], [:])
+        Class<?> item = context.classLoader.loadClass("shop.Item")
+        Class<?> wrapping = context.classLoader.loadClass("shop.Wrapping")
+        def orders = getBean(context, "shop.Orders")
+        def upgrades = getBean(context, "shop.Upgrades")
+        def dune = item.newInstance("Dune", 12.0d)
+
+        when:
+        def basket = orders.basket("Sam", [dune])
+        def upgraded = upgrades.upgrade(dune)
+
+        then: "a shape that only the later sources name, with data of the earlier ones"
+        basket.class.name == "shop.Basket"
+        basket.owner == "Sam"
+        basket.items*.name == ["Dune"]
+
+        and: "a union of string literals of the earlier sources"
+        orders.wrap(dune, wrapping.GIFT).is(wrapping.GIFT)
+
+        and: "an object of a class of the later sources where a class of the earlier ones is declared, in both directions"
+        upgraded.class.name == "shop.Offer"
+        upgraded.discount == 1.0d
+        upgrades.describe(upgraded) == "true 24"
+        upgrades.describe(dune) == "false 24"
+
+        cleanup:
+        context?.close()
     }
 
     void "sources that are not compiled against the classes of those they import from are told so"() {
