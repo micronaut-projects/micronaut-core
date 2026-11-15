@@ -37,6 +37,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiPredicate;
 import java.util.function.Predicate;
 
 /**
@@ -54,13 +55,15 @@ final class TypeScriptStubs {
     private final Predicate<Field> injected;
     private final Predicate<Annotation> injection;
     private final Predicate<Type> configuration;
+    private final BiPredicate<Type, Method> dataMethod;
     private final Map<Element, List<Annotation>> decorators = new HashMap<>();
     private final Set<Element> nullable = new HashSet<>();
 
     private boolean indexed;
 
     TypeScriptStubs(Elements elements, Map<String, Type> types, Predicate<Type> data, Predicate<Field> injected, Predicate<Annotation> injection,
-                    Predicate<Type> configuration) {
+                    Predicate<Type> configuration, BiPredicate<Type, Method> dataMethod) {
+        this.dataMethod = dataMethod;
         this.injection = injection;
         this.configuration = configuration;
         this.elements = elements;
@@ -91,7 +94,7 @@ final class TypeScriptStubs {
             index(constructor(type), constructor == null ? List.of() : constructor.parameters(), List.of());
         }
         if (data.test(type)) {
-            // the object is data: its Java type has the properties, and none of the methods
+            // the object is data: its Java type has the properties, and the methods Java can declare
             for (Field field : type.fields()) {
                 if (isProperty(field)) {
                     VariableElement variable = field(type, field);
@@ -111,6 +114,13 @@ final class TypeScriptStubs {
                 ExecutableElement hook = TypeScriptProcessingEnvironment.isInjectionHook(method) ? method(type, method) : null;
                 if (hook != null) {
                     decorators.put(hook, method.annotations());
+                }
+                ExecutableElement executable = dataMethod.test(type, method) ? method(type, method) : null;
+                if (executable != null) {
+                    index(executable, method.parameters(), method.annotations());
+                    if (method.returnType().nullable()) {
+                        nullable.add(executable);
+                    }
                 }
             }
             return;

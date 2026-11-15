@@ -303,6 +303,16 @@ public final class TypeScriptModel {
             return plan.contains("M") ? plan : null;
         }
 
+        /**
+         * @return How a value of the type is copied for JavaScript where it is always copied, as a property of data
+         *     is, and the type holds a map of either kind: the copy of a {@code Map} remembers what it was, and the
+         *     declared type decides all the same. Null where the type holds no map.
+         */
+        public @Nullable String propertyPlan() {
+            String plan = plan();
+            return plan.contains("M") || plan.contains("R") ? plan : null;
+        }
+
         private String plan() {
             return switch (name) {
                 case "java.util.Map" -> (keyed ? "M(" : "R(") + (arguments.size() > 1 ? arguments.get(1).plan() : ".") + ")";

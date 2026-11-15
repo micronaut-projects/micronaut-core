@@ -14,7 +14,9 @@ The build writes a Java bean for the class, with an introspection, and both copi
 
 Because the bean has an introspection, everything that works from introspections works for the class: JSON, validation and configuration binding.
 
-Java calls a method of the class on the bean. The bean is a copy and runs no JavaScript, so the method runs on a JavaScript object that is created from the bean for that call. It runs on the calling thread when that is an event loop. Any other thread waits while a loop of the application runs it. When the method returns, the properties it assigned are read back into the bean, and for a method that returns a promise they are read again when the promise settles. A static method is called on the class.
+Java calls a method of the class on the bean. The bean is a copy and runs no JavaScript, so the method runs on a JavaScript object that is created from the bean for that call. It runs on the calling thread when that is an event loop. Any other thread waits while a loop of the application runs it. When the method returns, the properties it assigned are read back into the bean. For a method that returns a promise they are read again when the promise settles, and for an async generator with each item. A static method is called on the class. A call costs about what a call of a bean costs.
+
+A method is an element of the class like any other, so an annotation on it is read: a method marked `@Executable` is a method of the introspection, which is how a page rendered by Micronaut Views calls a method of an object in its model.
 
 [source,typescript]
 ----
@@ -26,7 +28,7 @@ export class ShopConfiguration {
 }
 ----
 
-A class the configuration is bound to is a bean as well as data, and there is one object of it. An event loop therefore has one copy of that object, which every class on the loop is given. When the configuration changes and Micronaut binds the object again, the copies are brought up to date in place, so a class sees the configuration as it is, whether it took the object in its constructor or has it injected into a field.
+A class the configuration is bound to is a bean as well as data, and there is one object of it. An event loop therefore has one copy of that object, which every class on the loop is given. When the configuration changes and Micronaut binds the object again, the copies are brought up to date in place, so a class sees the configuration as it is, whether it took the object in its constructor or has it injected into a field. The same happens when Java calls a method of the class that assigns a property.
 
 The same holds for a class that is bound once for each name, with `@EachProperty`: each of its objects has one copy on a loop, and a class that takes all of them is given an array.
 
@@ -35,9 +37,9 @@ An annotation that names a property in JSON is put on the property, or on the co
 == What to know
 
 * A copy is a copy. A change that Java makes to the bean does not reach the JavaScript object it was read from.
-* A field the class declares `private` or `protected` is copied with the object, and Java neither reads nor writes it. This holds for a field whose type is a value, an enum, data, or an array, a `Map` or a `Record` of those. A field of any other type, and a field with a `#` name, is not copied, and starts as the class starts it.
+* A field the class declares `private` or `protected` is copied with the object, and Java neither reads nor writes it. This holds for a field whose type is a value, an enum, data, or an array, a `Map` or a `Record` of those. A field of any other type, and a field with a `#` name, is not copied, and starts as the class starts it. The build warns about such a field unless it is `readonly`.
 * An object of a class that extends a data class is copied as the class it is.
-* A property declared as a `Map` is a `Map` when it comes back from Java, and one declared as a `Record` is a plain object. Java has a `java.util.Map` for both.
+* A property declared as a `Map` is a `Map` when it comes back from Java, and one declared as a `Record` is a plain object. Java has a `java.util.Map` for both. Where the type is a type variable, a map that came from TypeScript goes back as what it was, and a map that Java created arrives as a plain object.
 * Each call of a method from Java creates a JavaScript object. A method that returns `this` returns a new bean to Java.
 * A method is left out of the Java type, with a warning from the build, when its name is that of a getter or setter of a property, or when it is `hashCode`, or a `toString` or `equals` that Java could not declare.
 * A Java method that declares no type for what it is given, such as a generic method, is handed an object of an exported data class as the Java bean of the class. A plain object without a class arrives there as a view of the JavaScript object.

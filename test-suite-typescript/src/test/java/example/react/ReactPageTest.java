@@ -83,6 +83,16 @@ class ReactPageTest {
     }
 
     @Test
+    void aPageReachesTheMethodsOfATypeScriptDataClassInItsProps() {
+        String page = client.toBlocking().retrieve("/pages/typed/Sam");
+
+        // the object in the props is the Java copy of a TypeScript object: the page reads its property, and calls
+        // its method, which runs in TypeScript on the event loop that renders the page
+        assertTrue(page.contains("Reading a property works: <!-- -->a typed property for Sam"), page);
+        assertTrue(page.contains("Calling a method works: <!-- -->Goodbye Bob, from TypeScript!"), page);
+    }
+
+    @Test
     void aRenderThatWaitsForATimerFinishesWhenJavaWaitsForIt() throws Exception {
         URL bundle = getClass().getClassLoader().getResource(BUNDLE);
         // A component that is loaded after a timer, inside a boundary that shows a placeholder until then. The

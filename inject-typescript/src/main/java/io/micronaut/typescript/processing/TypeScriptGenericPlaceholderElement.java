@@ -15,6 +15,7 @@
  */
 package io.micronaut.typescript.processing;
 
+import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.ast.ArrayableClassElement;
 import io.micronaut.inject.ast.ClassElement;
@@ -44,6 +45,7 @@ final class TypeScriptGenericPlaceholderElement implements GenericPlaceholderEle
     private final int arrayDimensions;
     // whether this stands for the variable inside its own bound, where it is followed no further
     private final boolean insideOwnBound;
+    private final AnnotationMetadata annotationMetadata;
     private @Nullable ClassElement bound;
 
     TypeScriptGenericPlaceholderElement(TypeScriptProcessingEnvironment environment, TypeParameter parameter, @Nullable Element declaringElement,
@@ -53,6 +55,13 @@ final class TypeScriptGenericPlaceholderElement implements GenericPlaceholderEle
 
     private TypeScriptGenericPlaceholderElement(TypeScriptProcessingEnvironment environment, TypeParameter parameter, @Nullable Element declaringElement,
                                                 Supplier<Map<String, ClassElement>> variables, int arrayDimensions, boolean insideOwnBound) {
+        this(environment, parameter, declaringElement, variables, arrayDimensions, insideOwnBound, AnnotationMetadata.EMPTY_METADATA);
+    }
+
+    private TypeScriptGenericPlaceholderElement(TypeScriptProcessingEnvironment environment, TypeParameter parameter, @Nullable Element declaringElement,
+                                                Supplier<Map<String, ClassElement>> variables, int arrayDimensions, boolean insideOwnBound,
+                                                AnnotationMetadata annotationMetadata) {
+        this.annotationMetadata = annotationMetadata;
         this.environment = environment;
         this.parameter = parameter;
         this.declaringElement = declaringElement;
@@ -69,6 +78,17 @@ final class TypeScriptGenericPlaceholderElement implements GenericPlaceholderEle
             bound = resolved;
         }
         return resolved;
+    }
+
+    @Override
+    public AnnotationMetadata getAnnotationMetadata() {
+        return annotationMetadata;
+    }
+
+    // A visitor asks for the type of a property with the annotations of the property, whatever the type is
+    @Override
+    public ClassElement withAnnotationMetadata(AnnotationMetadata metadata) {
+        return new TypeScriptGenericPlaceholderElement(environment, parameter, declaringElement, variables, arrayDimensions, insideOwnBound, metadata);
     }
 
     @Override

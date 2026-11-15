@@ -259,18 +259,19 @@ public final class JsConversions {
             if (host != null) {
                 return (Map<K, V>) host;
             }
-            Map<K, V> copy = new LinkedHashMap<>();
             if (value.hasHashEntries()) {
-                // a Map has members like any object, so it is read as a map first
+                // a Map has members like any object, so it is read as a map first, into a copy that says what it was
+                Map<K, V> copy = new JsKeyedMap<>();
                 Value entries = value.getHashEntriesIterator();
                 while (entries.hasIteratorNextElement()) {
                     Value entry = entries.getIteratorNextElement();
                     copy.put(keys.convert(entry.getArrayElement(0)), values.convert(entry.getArrayElement(1)));
                 }
-            } else {
-                for (String key : value.getMemberKeys()) {
-                    copy.put((K) key, values.convert(value.getMember(key)));
-                }
+                return copy;
+            }
+            Map<K, V> copy = new LinkedHashMap<>();
+            for (String key : value.getMemberKeys()) {
+                copy.put((K) key, values.convert(value.getMember(key)));
             }
             return copy;
         };
@@ -451,8 +452,8 @@ public final class JsConversions {
      * @param loop The loop
      * @param value A Java value
      * @return An object of a data class as a new JavaScript object of the class, a collection as an array, a map as a
-     *     plain object and an optional as its value or {@code null}, each with what it holds copied the same way; and
-     *     any other value as it is
+     *     plain object, or as a {@code Map} if it is the copy of one, and an optional as its value or {@code null},
+     *     each with what it holds copied the same way; and any other value as it is
      */
     public static @Nullable Object copyToJs(JsEventLoop loop, @Nullable Object value) {
         if (value instanceof JsDataObject data) {
@@ -471,6 +472,14 @@ public final class JsConversions {
                 array.setArrayElement(index++, copyToJs(loop, element));
             }
             return array;
+        }
+        if (value instanceof JsKeyedMap<?, ?> map) {
+            // nothing declares what it is, and it was a Map of JavaScript when it was read
+            Value copy = loop.newMap();
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                copy.invokeMember("set", copyToJs(loop, entry.getKey()), copyToJs(loop, entry.getValue()));
+            }
+            return copy;
         }
         if (value instanceof Map<?, ?> map) {
             Value object = loop.newObject();

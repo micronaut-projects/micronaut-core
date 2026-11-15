@@ -28,6 +28,8 @@ import io.micronaut.runtime.server.EmbeddedServer
 import io.micronaut.typescript.annotation.processing.test.fixture.Store
 import io.micronaut.typescript.annotation.processing.test.fixture.Untyped
 
+import reactor.core.publisher.Flux
+
 import java.util.concurrent.TimeUnit
 import java.util.function.Supplier
 
@@ -607,6 +609,172 @@ export class Till {
 
         cleanup:
         context.close()
+    }
+
+    void "what a method of a data class assigns later, or to a class the configuration is bound to, reaches the copy"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { ConfigurationProperties } from "java:io.micronaut.context.annotation";
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Singleton } from "java:jakarta.inject";
+import type { int } from "micronaut";
+
+@Introspected
+export class Counter {
+    count: int = 0;
+
+    async *upTo(limit: int): AsyncGenerator<int> {
+        while (this.count < limit) {
+            this.count++;
+            yield this.count;
+        }
+    }
+}
+
+@ConfigurationProperties("shop")
+export class ShopConfiguration {
+    name: string = "unnamed";
+
+    rename(name: string): void {
+        this.name = name;
+    }
+}
+
+@Singleton
+export class Front {
+    constructor(private readonly configuration: ShopConfiguration) {
+    }
+
+    sign(): string {
+        return this.configuration.name;
+    }
+}
+''', ["shop.name": "Corner"])
+        def front = getBean(context, "app.Front")
+        def loops = eventLoops(context).loops()
+        Closure<List> signs = { loops.collect { loop -> loop.submit { front.sign() }.get(5, TimeUnit.SECONDS) } }
+        def counter = context.classLoader.loadClass("app.Counter").newInstance()
+
+        expect: "an async generator runs as its items are asked for, and the copy has what it assigned with each item"
+        Flux.from(counter.upTo(3)).map { [it, counter.count] }.collectList().block() == [[1, 1], [2, 2], [3, 3]]
+        counter.count == 3
+
+        and: "every loop has its copy of the configuration"
+        signs() == ["Corner", "Corner"]
+
+        when: "Java calls a method of the class the configuration is bound to"
+        def configuration = context.getBean(context.classLoader.loadClass("app.ShopConfiguration"))
+        configuration.rename("Market")
+
+        then: "the bean has what the method assigned, and so has the copy of every loop"
+        configuration.name == "Market"
+        signs() == ["Market", "Market"]
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a Map behind a type variable goes back to TypeScript as the Map it was"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Singleton } from "java:jakarta.inject";
+
+@Introspected
+export class Box<T> {
+    constructor(readonly value: T) {
+    }
+}
+
+@Introspected
+export class Labels {
+    constructor(readonly byName: Record<string, string>) {
+    }
+}
+
+@Singleton
+export class Packer {
+    keyed(): Box<Map<string, number>> {
+        return new Box(new Map([["tea", 3]]));
+    }
+
+    plain(): Box<Record<string, number>> {
+        return new Box({ tea: 3 });
+    }
+
+    names(): Box<Map<string, string>> {
+        return new Box(new Map([["tea", "Tea"]]));
+    }
+
+    kind(box: Box<unknown>): string {
+        return box.value instanceof Map ? `map ${box.value.get("tea")}` : `${typeof box.value} ${(box.value as Record<string, number>).tea}`;
+    }
+
+    labelled(labels: Labels): string {
+        return labels.byName instanceof Map ? "map" : `object ${labels.byName.tea}`;
+    }
+}
+''')
+        def packer = getBean(context, "app.Packer")
+
+        when:
+        def keyed = packer.keyed()
+        def plain = packer.plain()
+
+        then: "Java has a map for both"
+        keyed.value == [tea: 3]
+        plain.value == [tea: 3]
+
+        and: "the source declares neither where the object goes back, and each is what it was"
+        packer.kind(keyed) == "map 3"
+        packer.kind(plain) == "object 3"
+
+        and: "where the source declares an object used as a map, a map that was a Map is one"
+        packer.labelled(context.classLoader.loadClass("app.Labels").newInstance(packer.names().value)) == "object Tea"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a method of a data class is an element of the class, with its annotations"() {
+        given:
+        String source = '''\
+import { Executable } from "java:io.micronaut.context.annotation";
+import { Introspected } from "java:io.micronaut.core.annotation";
+import type { int } from "micronaut";
+
+@Introspected
+export class Line {
+    constructor(readonly price: number, readonly quantity: int) {
+    }
+
+    @Executable
+    total(): number {
+        return this.price * this.quantity;
+    }
+
+    getPrice(): number {
+        return 0;
+    }
+
+    static free(): Line {
+        return new Line(0, 1);
+    }
+}
+'''
+
+        when:
+        List<String> methods = buildClassElement("app", source, "Line") { element ->
+            element.getEnclosedElements(io.micronaut.inject.ast.ElementQuery.ALL_METHODS)
+                .collect { "${it.name} ${it.static} ${it.hasAnnotation('io.micronaut.context.annotation.Executable')}".toString() }
+        }
+        BeanIntrospection introspection = buildBeanIntrospection("app", "Line", source)
+
+        then: "the methods Java can call are elements, and one named like the getter of a property is none"
+        methods.sort() == ["free true false", "total false true"]
+
+        and: "a method marked as executable is a method of the introspection"
+        introspection.beanMethods*.name == ["total"]
     }
 
     void "a controller takes and returns data as JSON"() {

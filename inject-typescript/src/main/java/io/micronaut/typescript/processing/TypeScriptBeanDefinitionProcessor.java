@@ -377,6 +377,10 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
                     + property.getName() + "] holds an object of a class that is not data, which cannot be copied. Mark that class @Introspected, or keep the object out of the data", classElement);
             }
         }
+        TypeScriptStubGenerator.lostFields(current, classElement).forEach((field, why) -> visitorContext.warn("The objects of [" + classElement.getName()
+            + "] are data, which is copied as it passes between Java and TypeScript, but the field [" + field + "] is not copied: " + why
+            + ". An object that comes back from Java has the field as the class starts it. Declare the field readonly if the class sets it once, "
+            + "or keep what changes in a property or in a field of a type that can be copied", classElement));
         // what a parameter declares private is kept by the copy too, where it is of a type a copy can hold
         properties.addAll(TypeScriptStubGenerator.keptFields(current, classElement));
         Method constructor = TypeScriptModel.constructor(type, current.types());

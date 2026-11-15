@@ -74,6 +74,12 @@ final class TypeScriptProcessingEnvironment {
         List.of(new Annotation("jakarta.inject.Inject", Map.of())));
     // what makes a method one that Micronaut calls while it creates a bean
     private static final Set<String> CREATION_STEREOTYPES = Set.of("jakarta.inject.Inject", POST_CONSTRUCT);
+    // the methods every Java object has that a method of TypeScript cannot stand in for, those the build writes for
+    // data, and those of an exception
+    private static final Set<String> OBJECT_METHODS = Set.of("getClass", "notify", "notifyAll", "wait", "finalize", "hashCode");
+    private static final Set<String> GENERATED_METHODS = Set.of("fromPolyglotValue", "asPolyglotValue", "readPolyglotValue");
+    private static final Set<String> THROWABLE_METHODS = Set.of("getMessage", "getLocalizedMessage", "getCause", "initCause", "toString", "printStackTrace",
+        "fillInStackTrace", "getStackTrace", "setStackTrace", "addSuppressed", "getSuppressed", "getName", "micronautThrown", "micronautMessage");
     // what makes a field of a Java class one that Micronaut injects
     private static final Set<String> INJECTED_STEREOTYPES = Set.of("jakarta.inject.Inject", "jakarta.inject.Qualifier",
         "io.micronaut.context.annotation.Value", "io.micronaut.context.annotation.Property");
@@ -131,7 +137,7 @@ final class TypeScriptProcessingEnvironment {
         }
         resolveShapes();
         addInjectionHooks();
-        this.stubs = new TypeScriptStubs(java.getElements(), types, this::isData, this::isInjected, this::isInjection, this::isConfiguration);
+        this.stubs = new TypeScriptStubs(java.getElements(), types, this::isData, this::isInjected, this::isInjection, this::isConfiguration, this::isDataMethod);
         this.metadataBuilder = new TypeScriptAnnotationMetadataBuilder(java, stubs);
         this.metadataFactory = new TypeScriptElementAnnotationMetadataFactory(false, metadataBuilder, java.getElementAnnotationMetadataFactory());
         this.visitorContext = new TypeScriptVisitorContext(this);
@@ -479,6 +485,45 @@ final class TypeScriptProcessingEnvironment {
      */
     boolean isConfiguration(Type type) {
         return type.isClass() && hasStereotype(type.annotations(), Set.of(CONFIGURATION_READER), new HashSet<>());
+    }
+
+    /**
+     * Whether the Java type of a class whose objects are data declares a method of the class. It does not where it
+     * has a method of that name already: the getter or setter of a property, a method every Java object has that the
+     * method cannot stand in for, or one of an exception. Such a method is called in TypeScript alone.
+     *
+     * @param type A class whose objects are data
+     * @param method A method the class declares
+     * @return Whether Java can call the method on an object of the generated type
+     */
+    boolean isDataMethod(Type type, Method method) {
+        if (!type.isClass() || type.exportName() == null || method.isProtected() || isInjectionHook(method) || SourceVersion.isKeyword(method.name())) {
+            return false;
+        }
+        String name = method.name();
+        int parameters = method.parameters().size();
+        TypeReference returned = method.returnType();
+        if (name.equals("toString") && parameters == 0) {
+            return returned.name().equals(String.class.getName());
+        }
+        if (name.equals("equals") && parameters == 1) {
+            return returned.name().equals("boolean") && !returned.nullable();
+        }
+        if (OBJECT_METHODS.contains(name) || GENERATED_METHODS.contains(name) || isException(type) && THROWABLE_METHODS.contains(name)) {
+            return false;
+        }
+        Type current = type;
+        for (int depth = 0; current != null && isData(current) && depth < 64; depth++) {
+            for (Field field : current.fields()) {
+                if (TypeScriptStubs.isProperty(field)
+                    && (name.equals(TypeScriptPropertyElement.getter(field).name()) || name.equals(TypeScriptPropertyElement.setter(field).name()))) {
+                    return false;
+                }
+            }
+            TypeReference superclass = current.superclass();
+            current = superclass == null ? null : types.get(superclass.name());
+        }
+        return true;
     }
 
     /**

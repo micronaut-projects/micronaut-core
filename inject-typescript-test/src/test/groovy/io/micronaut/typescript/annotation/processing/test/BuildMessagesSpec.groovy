@@ -191,6 +191,42 @@ export class Book {
         held.message.contains("the property [printers] holds an object of a class that is not data")
     }
 
+    void "a field of a data class that a copy does not keep is pointed out"() {
+        when:
+        List<String> warnings = buildWarnings("app", '''
+import { Introspected } from "java:io.micronaut.core.annotation";
+
+export class Printer {
+    print(): void {
+    }
+}
+
+@Introspected
+export class Book {
+    #opened = 0;
+    private notes: string[] = [];
+    private printer: Printer | null = null;
+    private readonly formatter = new Printer();
+    private listeners = new Map<string, () => void>();
+
+    constructor(readonly title: string) {
+    }
+
+    getTitle(): string {
+        return this.title.toUpperCase();
+    }
+}
+''').findAll { it.contains("[app.Book]") }
+
+        then: "a private name, and a field that holds what cannot be copied, unless the class sets it once"
+        warnings.findAll { it.contains("is not copied") }.collect { it.substring(it.indexOf("the field [") + 11, it.indexOf("] is not copied")) }.sort() == ["#opened", "listeners", "printer"]
+        warnings.find { it.contains("[#opened]") }.contains("nothing outside the class reads a private name")
+        warnings.find { it.contains("[printer]") }.contains("it holds what is neither a value nor data")
+
+        and: "a method Java cannot declare is pointed out too"
+        warnings.any { it.contains("The method [getTitle]") && it.contains("is not one Java can call") }
+    }
+
     void "a field of a singleton that a method assigns is pointed out"() {
         when:
         List<String> warnings = buildWarnings("app", '''

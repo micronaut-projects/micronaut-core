@@ -605,7 +605,14 @@ public final class JsBean {
                         failed.onError(e);
                     };
                 }
-                publisher.subscribe(subscriber);
+                JsDataObject copied = data;
+                if (copied == null) {
+                    publisher.subscribe(subscriber);
+                } else {
+                    // an async generator runs as its items are asked for: what it has assigned is read with each
+                    Value instance = instance(loop);
+                    publisher.subscribe(new ReadingBack<>(subscriber, () -> readBack(copied, instance)));
+                }
             });
         };
     }
@@ -858,16 +865,25 @@ public final class JsBean {
         if (copied != null) {
             // What the method assigned, as far as it has run. A method that returns a promise goes on after it
             // returned: what it has assigned by the time the promise settles is read before anyone is told.
-            copied.readPolyglotValue(instance);
+            readBack(copied, instance);
             if (result != null && !result.isHostObject() && result.canInvokeMember("then")) {
                 ProxyExecutable settled = ignored -> {
-                    copied.readPolyglotValue(instance);
+                    readBack(copied, instance);
                     return null;
                 };
                 result.invokeMember("then", settled, settled);
             }
         }
         return result;
+    }
+
+    // Reads what a method of a data class assigned into the Java object. A class the configuration is bound to has
+    // one object, of which every loop has a copy: the other loops are told, as when Micronaut binds the object again.
+    private void readBack(JsDataObject copied, Value instance) {
+        copied.readPolyglotValue(instance);
+        if (copied instanceof JsSharedData shared) {
+            group().dataInjected(shared);
+        }
     }
 
     // The arguments of a call as the loop is given them
@@ -964,6 +980,34 @@ public final class JsBean {
      * @param arguments The arguments
      */
     private record CreationCall(String method, Object[] arguments) {
+    }
+
+    // Passes on what a method of a data class publishes, after what the method assigned has been read. The signals
+    // arrive on the thread of the loop that runs the method.
+    private record ReadingBack<T>(org.reactivestreams.Subscriber<? super T> subscriber, Runnable read) implements org.reactivestreams.Subscriber<T> {
+
+        @Override
+        public void onSubscribe(org.reactivestreams.Subscription subscription) {
+            subscriber.onSubscribe(subscription);
+        }
+
+        @Override
+        public void onNext(T item) {
+            read.run();
+            subscriber.onNext(item);
+        }
+
+        @Override
+        public void onError(Throwable failure) {
+            read.run();
+            subscriber.onError(failure);
+        }
+
+        @Override
+        public void onComplete() {
+            read.run();
+            subscriber.onComplete();
+        }
     }
 
     private enum NoSubscription implements org.reactivestreams.Subscription {
