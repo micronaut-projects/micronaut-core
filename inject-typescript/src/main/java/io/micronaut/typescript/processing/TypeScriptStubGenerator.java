@@ -318,7 +318,7 @@ final class TypeScriptStubGenerator {
                         ExpressionDef value = aThis.field(field.javaName(), JavaSignatures.sourceSignatureType(field.type()));
                         List<BlockingCall> calls = fieldViews.get(field);
                         named.add(ExpressionDef.constant(field.name()));
-                        named.add(calls != null ? view(value, aThis, calls) : holdsObjects(field.type()) ? JS_BEAN.invokeStatic("copied", TypeDef.OBJECT, value) : value);
+                        named.add(calls != null ? view(value, aThis, calls) : field.plan() != null || holdsObjects(field.type()) ? copied(value, field.plan()) : value);
                     }
                     return OBJECT_ARRAY.instantiate(named).returning();
                 }));
@@ -351,9 +351,10 @@ final class TypeScriptStubGenerator {
                 }
                 List<ExpressionDef> dependencies = new ArrayList<>(parameters.subList(0, injected));
                 for (int i = 0; i < injected; i++) {
-                    if (holdsObjects(constructorParameters[i].getType())) {
+                    String plan = copyPlan(constructorParameters[i]);
+                    if (plan != null || holdsObjects(constructorParameters[i].getType())) {
                         // a list of data or of beans is an array of the objects JavaScript has for them
-                        dependencies.set(i, JS_BEAN.invokeStatic("copied", TypeDef.OBJECT, parameters.get(i)));
+                        dependencies.set(i, copied(parameters.get(i), plan));
                     }
                 }
                 blocking.forEach((position, calls) -> {
@@ -695,7 +696,8 @@ final class TypeScriptStubGenerator {
                 for (ParameterElement parameter : constructorParameters) {
                     DataProperty property = byName.get(parameter.getName());
                     if (property != null) {
-                        arguments.add(written(loop, aThis.field(property.javaName(), JavaSignatures.sourceSignatureType(property.type())), property.type()));
+                        arguments.add(written(loop, aThis.field(property.javaName(), JavaSignatures.sourceSignatureType(property.type())), property.type(),
+                            property.field().type().copyPlan()));
                     } else {
                         arguments.add(exception && isMessage(parameter) ? aThis.invoke("getMessage", TypeDef.STRING) : ExpressionDef.nullValue());
                     }
@@ -714,7 +716,7 @@ final class TypeScriptStubGenerator {
                                 continue;
                             }
                             ExpressionDef field = aThis.field(property.javaName(), JavaSignatures.sourceSignatureType(property.type()));
-                            StatementDef assign = object.invoke("putMember", TypeDef.VOID, ExpressionDef.constant(property.field().name()), written(loop, field, property.type()));
+                            StatementDef assign = object.invoke("putMember", TypeDef.VOID, ExpressionDef.constant(property.field().name()), written(loop, field, property.type(), property.field().type().copyPlan()));
                             // what Java does not have is left as the class starts it
                             statements.add(property.type().isPrimitive() ? assign : field.isNonNull().doIf(assign));
                         }
@@ -818,7 +820,7 @@ final class TypeScriptStubGenerator {
                 if (environment.isInjected(field)) {
                     ClassElement type = new TypeScriptFieldElement(environment, new FieldMember(declaring, field), declaringElement, element).getType();
                     fields.remove(field.name());
-                    fields.put(field.name(), new InjectedField(declaring, field.name(), TypeScriptStubs.javaFieldName(field), type));
+                    fields.put(field.name(), new InjectedField(declaring, field.name(), TypeScriptStubs.javaFieldName(field), type, field.type().copyPlan()));
                 }
             }
         }
@@ -951,11 +953,23 @@ final class TypeScriptStubGenerator {
     }
 
     // The value of a Java field, as JavaScript is given it: a value as it is, anything else copied with what it holds
-    private static ExpressionDef written(ExpressionDef loop, ExpressionDef field, ClassElement type) {
+    private static ExpressionDef written(ExpressionDef loop, ExpressionDef field, ClassElement type, @Nullable String plan) {
         if (type.isPrimitive() || SCALARS.contains(type.getName())) {
             return field;
         }
-        return JS_CONVERSIONS.invokeStatic("copyToJs", TypeDef.OBJECT, loop, field);
+        // Java has one map where TypeScript tells a Map from an object used as one: the declared type says which
+        return plan == null ? JS_CONVERSIONS.invokeStatic("copyToJs", TypeDef.OBJECT, loop, field)
+            : JS_CONVERSIONS.invokeStatic("copyToJs", TypeDef.OBJECT, loop, field, ExpressionDef.constant(plan));
+    }
+
+    // A value marked to be copied for JavaScript with what it holds, as the declared type says where it says more
+    // than the value does
+    private static ExpressionDef copied(ExpressionDef value, @Nullable String plan) {
+        return plan == null ? JS_BEAN.invokeStatic("copied", TypeDef.OBJECT, value) : JS_BEAN.invokeStatic("copied", TypeDef.OBJECT, value, ExpressionDef.constant(plan));
+    }
+
+    private static @Nullable String copyPlan(ParameterElement parameter) {
+        return parameter.getNativeType() instanceof io.micronaut.typescript.compiler.TypeScriptModel.Parameter written ? written.type().copyPlan() : null;
     }
 
     /**
@@ -1285,7 +1299,14 @@ final class TypeScriptStubGenerator {
         for (int i = 0; i < parameters.size(); i++) {
             types.add(declared[i].getGenericType());
         }
-        return given(types, parameters);
+        List<ExpressionDef> given = given(types, parameters);
+        for (int i = 0; i < parameters.size(); i++) {
+            String plan = copyPlan(declared[i]);
+            if (plan != null) {
+                given.set(i, copied(parameters.get(i), plan));
+            }
+        }
+        return given;
     }
 
     private static List<ExpressionDef> given(List<ClassElement> types, List<? extends ExpressionDef> parameters) {
@@ -1598,8 +1619,9 @@ final class TypeScriptStubGenerator {
      * @param name Its name in TypeScript
      * @param javaName The name of the Java field Micronaut sets
      * @param type Its type
+     * @param plan How its value is copied for JavaScript where the declared type says more than the value, or null
      */
-    private record InjectedField(Type declaring, String name, String javaName, ClassElement type) {
+    private record InjectedField(Type declaring, String name, String javaName, ClassElement type, @Nullable String plan) {
     }
 
     /**

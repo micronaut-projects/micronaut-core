@@ -264,8 +264,11 @@ public final class TypeScriptModel {
      * @param arguments The type arguments
      * @param typeVariable Whether the name is that of a type variable
      * @param nullable Whether the type includes null or undefined
+     * @param keyed Whether it is the {@code Map} of JavaScript. Java has one type for it and for an object that is
+     *     used as a map, which TypeScript writes as a {@code Record}: what is handed to TypeScript has to be the one
+     *     the source declares.
      */
-    public record TypeReference(String name, List<TypeReference> arguments, boolean typeVariable, boolean nullable) {
+    public record TypeReference(String name, List<TypeReference> arguments, boolean typeVariable, boolean nullable, boolean keyed) {
 
         /**
          * What a type the build cannot map stands for.
@@ -276,6 +279,38 @@ public final class TypeScriptModel {
          * No value.
          */
         public static final TypeReference VOID = of("void");
+
+        /**
+         * A type that is not the {@code Map} of JavaScript.
+         *
+         * @param name The name of the Java type, of a primitive, or of a type variable
+         * @param arguments The type arguments
+         * @param typeVariable Whether the name is that of a type variable
+         * @param nullable Whether the type includes null or undefined
+         */
+        public TypeReference(String name, List<TypeReference> arguments, boolean typeVariable, boolean nullable) {
+            this(name, arguments, typeVariable, nullable, false);
+        }
+
+        /**
+         * @return How a value of the type is copied for JavaScript where the type holds a {@code Map} of JavaScript
+         *     somewhere, or null where it holds none and the value says all there is to know: {@code M} for such a
+         *     map, {@code R} for an object used as one, {@code L} for a list, {@code O} for a value that may be
+         *     absent, each followed by what it holds in parentheses, and a dot for anything else
+         */
+        public @Nullable String copyPlan() {
+            String plan = plan();
+            return plan.contains("M") ? plan : null;
+        }
+
+        private String plan() {
+            return switch (name) {
+                case "java.util.Map" -> (keyed ? "M(" : "R(") + (arguments.size() > 1 ? arguments.get(1).plan() : ".") + ")";
+                case "java.util.List", "java.util.Set", "java.util.Collection", "java.lang.Iterable" -> "L(" + (arguments.isEmpty() ? "." : arguments.get(0).plan()) + ")";
+                case "java.util.Optional" -> "O(" + (arguments.isEmpty() ? "." : arguments.get(0).plan()) + ")";
+                default -> ".";
+            };
+        }
 
         /**
          * @param name The name of a Java type or of a primitive
@@ -290,7 +325,7 @@ public final class TypeScriptModel {
          * @return This type, including null
          */
         public TypeReference asNullable() {
-            return nullable ? this : new TypeReference(name, arguments, typeVariable, true);
+            return nullable ? this : new TypeReference(name, arguments, typeVariable, true, keyed);
         }
     }
 }

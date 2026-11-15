@@ -349,7 +349,19 @@ public final class JsBean {
      * @return The marked argument, to be given to a call
      */
     public static @Nullable Object copied(@Nullable Object value) {
-        return value == null ? null : new Copied(value);
+        return value == null ? null : new Copied(value, null);
+    }
+
+    /**
+     * Marks an argument to be copied for JavaScript as the source declares it, where it declares a {@code Map} of
+     * JavaScript: Java has one map for it and for an object that is used as one.
+     *
+     * @param value The argument
+     * @param plan What the build knows of the declared type, as {@link JsConversions#copyToJs(JsEventLoop, Object, String)} takes it
+     * @return The marked argument, to be given to a call
+     */
+    public static @Nullable Object copied(@Nullable Object value, String plan) {
+        return value == null ? null : new Copied(value, plan);
     }
 
     /**
@@ -854,7 +866,11 @@ public final class JsBean {
         if (value instanceof JsBeanHolder holder) {
             return holder.micronautJsBean().instance(loop);
         }
-        return value instanceof Copied marked ? JsConversions.copyToJs(loop, marked.value()) : JsConversions.toJs(loop, value);
+        if (value instanceof Copied marked) {
+            String plan = marked.plan();
+            return plan == null ? JsConversions.copyToJs(loop, marked.value()) : JsConversions.copyToJs(loop, marked.value(), plan);
+        }
+        return JsConversions.toJs(loop, value);
     }
 
     // A converter may give null, which the neutral interface does not say
@@ -905,8 +921,9 @@ public final class JsBean {
      * An argument to be copied with what it holds.
      *
      * @param value The argument
+     * @param plan How it is copied where the declared type says more than the value, or null
      */
-    private record Copied(Object value) {
+    private record Copied(Object value, @Nullable String plan) {
     }
 
     /**

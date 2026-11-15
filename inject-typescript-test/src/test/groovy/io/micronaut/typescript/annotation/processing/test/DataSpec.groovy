@@ -412,6 +412,56 @@ export class Shop {
         context?.close()
     }
 
+    void "a Map of TypeScript is a Map when it comes back from Java, and an object used as a map is an object"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Introspected } from "java:io.micronaut.core.annotation";
+
+@Introspected
+export class Catalogue {
+    constructor(readonly prices: Map<string, number>, readonly labels: Record<string, string>, readonly groups: Map<string, string[]>[]) {
+    }
+}
+
+@Singleton
+export class Shop {
+    make(): Catalogue {
+        return new Catalogue(new Map([["tea", 3]]), { tea: "Tea" }, [new Map([["hot", ["tea", "cocoa"]]])]);
+    }
+
+    read(catalogue: Catalogue): string {
+        return [catalogue.prices instanceof Map, catalogue.prices.get("tea"), catalogue.labels instanceof Map, catalogue.labels.tea,
+            catalogue.groups[0].get("hot")?.join("+")].join(" ");
+    }
+
+    total(prices: Map<string, number>): number {
+        let sum = 0;
+        prices.forEach(price => sum += price);
+        return sum;
+    }
+}
+''')
+        def shop = getBean(context, "app.Shop")
+
+        when:
+        def catalogue = shop.make()
+
+        then: "Java has a map for each"
+        catalogue.prices == [tea: 3.0d]
+        catalogue.labels == [tea: "Tea"]
+        catalogue.groups == [[hot: ["tea", "cocoa"]]]
+
+        and: "TypeScript is handed back what it declared: a Map, an object, and a Map inside an array"
+        shop.read(catalogue) == "true 3 false Tea tea+cocoa"
+
+        and: "a parameter that is a Map is given one"
+        shop.total([a: 1.0d, b: 2.5d]) == 3.5d
+
+        cleanup:
+        context.close()
+    }
+
     void "a controller takes and returns data as JSON"() {
         given:
         ApplicationContext context = buildContext('''\

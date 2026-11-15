@@ -348,7 +348,7 @@ final class TypeScriptProcessingEnvironment {
         }
         List<TypeReference> replaced = new ArrayList<>();
         type.arguments().forEach(argument -> replaced.add(bound(argument, arguments)));
-        return new TypeReference(type.name(), replaced, false, type.nullable());
+        return new TypeReference(type.name(), replaced, false, type.nullable(), type.keyed());
     }
 
     private static void names(TypeReference reference, Deque<String> named) {

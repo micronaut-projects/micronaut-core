@@ -66,6 +66,8 @@ public final class JsConversions {
     public static final PolyglotValueConverter<Object> ANY = JsConversions::any;
 
     private static final String PLAIN_OBJECT = "Object";
+    // the plans the generated types name, each parsed once
+    private static final Map<String, CopyPlan> PLANS = new java.util.concurrent.ConcurrentHashMap<>();
 
     private JsConversions() {
     }
@@ -394,6 +396,56 @@ public final class JsConversions {
     }
 
     /**
+     * Copies a Java value and what it holds for JavaScript as the source declares it. Java has one map where
+     * TypeScript tells a {@code Map} from an object that is used as one, so the build says which is meant. To be
+     * called on the loop's thread.
+     *
+     * @param loop The loop
+     * @param value A Java value
+     * @param plan What the build knows of the declared type: {@code M} for a {@code Map} of JavaScript, {@code R}
+     *     for an object used as a map, {@code L} for a list and {@code O} for a value that may be absent, each
+     *     followed by the plan of what it holds in parentheses, and a dot for anything else
+     * @return The copy
+     */
+    public static @Nullable Object copyToJs(JsEventLoop loop, @Nullable Object value, String plan) {
+        return copyToJs(loop, value, PLANS.computeIfAbsent(plan, written -> CopyPlan.parse(written, new int[1])));
+    }
+
+    private static @Nullable Object copyToJs(JsEventLoop loop, @Nullable Object value, CopyPlan plan) {
+        CopyPlan held = plan.held();
+        if (held == null) {
+            return copyToJs(loop, value);
+        }
+        if (value instanceof Optional<?> optional) {
+            return copyToJs(loop, optional.orElse(null), plan.kind() == 'O' ? held : plan);
+        }
+        if (value instanceof Map<?, ?> map && plan.kind() == 'M') {
+            Value copy = loop.newMap();
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                copy.invokeMember("set", copyToJs(loop, entry.getKey()), copyToJs(loop, entry.getValue(), held));
+            }
+            return copy;
+        }
+        if (value instanceof Map<?, ?> map && plan.kind() == 'R') {
+            Value object = loop.newObject();
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                object.putMember(String.valueOf(entry.getKey()), copyToJs(loop, entry.getValue(), held));
+            }
+            return object;
+        }
+        if (value instanceof Collection<?> collection && plan.kind() == 'L') {
+            Value array = loop.newArray();
+            long index = 0;
+            for (Object element : collection) {
+                array.setArrayElement(index++, copyToJs(loop, element, held));
+            }
+            return array;
+        }
+        // not what the type declared: as the value itself says
+        return copyToJs(loop, value);
+    }
+
+    /**
      * Copies a Java value and what it holds for JavaScript. To be called on the loop's thread.
      *
      * @param loop The loop
@@ -428,5 +480,27 @@ public final class JsConversions {
             return object;
         }
         return value;
+    }
+
+    /**
+     * How a value is copied for JavaScript.
+     *
+     * @param kind What it is: {@code M}, {@code R}, {@code L}, {@code O}, or a dot
+     * @param held The plan of what it holds, or null where the value says all there is to know
+     */
+    private record CopyPlan(char kind, @Nullable CopyPlan held) {
+
+        static CopyPlan parse(String plan, int[] position) {
+            char kind = position[0] < plan.length() ? plan.charAt(position[0]++) : '.';
+            if (kind == '.' || position[0] >= plan.length() || plan.charAt(position[0]) != '(') {
+                return new CopyPlan('.', null);
+            }
+            position[0]++;
+            CopyPlan held = parse(plan, position);
+            if (position[0] < plan.length() && plan.charAt(position[0]) == ')') {
+                position[0]++;
+            }
+            return new CopyPlan(kind, held);
+        }
     }
 }
