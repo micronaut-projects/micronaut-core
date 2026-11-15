@@ -124,8 +124,11 @@ class OtherSourceSetTest {
         assertEquals("Dune at 12", call("labelOf", offer));
 
         // The application was compiled before the tests declared a class that extends its class. Where a method
-        // declares the class of the application, that is the class of the copy Java is given.
-        assertSame(type("Item"), call("upgrade", item("Dune", 12)).getClass());
+        // declares the class of the application, Java is still given the class the object is of.
+        Object upgraded = call("upgrade", item("Dune", 12));
+        assertSame(type("Offer"), upgraded.getClass());
+        assertEquals(1, get(upgraded, "discount"));
+        assertSame(type("Offer"), ((List<?>) call("upgraded", List.of(item("Dune", 12), item("Emma", 7)))).get(1).getClass());
 
         Object created = type("Offer").getConstructor(String.class, int.class, int.class).newInstance("Emma", 7, 1);
         assertEquals("Emma at 7", call("labelOf", created));
@@ -176,6 +179,12 @@ class OtherSourceSetTest {
 
         assertSame(type("Counting"), pairs.getClass().getSuperclass());
         assertEquals(2, method(type("Counting"), "next").invoke(pairs));
+
+        // an object that is no bean, which a method declares as the class of the application
+        Object counter = call("counter");
+        assertSame(type("Pairs"), counter.getClass());
+        assertEquals(2, method(type("Counting"), "next").invoke(counter));
+        assertEquals(4, method(type("Counting"), "next").invoke(counter));
     }
 
     private Object item(String name, int price) throws Exception {

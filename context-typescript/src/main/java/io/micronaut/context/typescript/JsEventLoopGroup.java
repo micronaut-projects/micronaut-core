@@ -22,6 +22,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.Set;
 import java.util.List;
@@ -65,6 +66,39 @@ public final class JsEventLoopGroup implements AutoCloseable {
     void javaBases(List<JsJavaBaseMapping<?>> mappings) {
         List<JsJavaBaseMapping<?>> known = List.copyOf(mappings);
         loops.forEach(loop -> loop.javaBases(known));
+    }
+
+    /**
+     * Tells the loops which classes extend a class that was compiled before them. To be called before any module
+     * is loaded.
+     *
+     * @param mappings The mappings the build wrote for the classes of the application
+     */
+    void laterSubclasses(List<? extends JsClassMapping<?>> mappings) {
+        Map<Class<?>, List<JsClassMapping<?>>> later = new HashMap<>();
+        for (JsClassMapping<?> mapping : mappings) {
+            for (Class<?> extended : mapping.extendedBefore()) {
+                later.computeIfAbsent(extended, ignored -> new ArrayList<>()).add(mapping);
+            }
+        }
+        if (later.isEmpty()) {
+            return;
+        }
+        // the most derived class is asked first, since an object of it is one of every class it extends
+        later.values().forEach(subclasses -> subclasses.sort((left, right) -> depth(right, subclasses) - depth(left, subclasses)));
+        Map<Class<?>, List<JsClassMapping<?>>> known = Map.copyOf(later);
+        loops.forEach(loop -> loop.laterSubclasses(known));
+    }
+
+    // How many of the classes a class extends
+    private static int depth(JsClassMapping<?> mapping, List<JsClassMapping<?>> all) {
+        int depth = 0;
+        for (JsClassMapping<?> other : all) {
+            if (other != mapping && other.targetType().isAssignableFrom(mapping.targetType())) {
+                depth++;
+            }
+        }
+        return depth;
     }
 
     /**

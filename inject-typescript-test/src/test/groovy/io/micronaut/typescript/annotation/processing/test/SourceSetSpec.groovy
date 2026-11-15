@@ -52,10 +52,18 @@ export class OutOfStock extends Error {
 '''
 
     private static final String ORDERS = '''\
+import { Serdeable } from "java:io.micronaut.serde.annotation";
 import { Singleton } from "java:jakarta.inject";
 import { Basket, Featured, Item, OutOfStock } from "./shop";
 
 export class Discontinued extends OutOfStock {
+}
+
+@Serdeable
+export class Offer extends Item {
+    constructor(name: string, price: number, readonly discount: number, private readonly instead: Item[]) {
+        super(name, price);
+    }
 }
 
 @Singleton
@@ -74,7 +82,7 @@ export class Orders {
         Map<String, TypeScriptModel.Type> own = result.modules().collectMany { it.types() }.collectEntries { [(it.qualifiedName()): it] }
 
         then: "the types of each are apart"
-        own.keySet() == ["shop.Discontinued", "shop.Orders"] as Set
+        own.keySet() == ["shop.Discontinued", "shop.Offer", "shop.Orders"] as Set
         library.keySet().containsAll(["shop.Item", "shop.Basket", "shop.OutOfStock", "shop.Featured"])
 
         and: "a type compiled before is modelled as it was there: with its decorators, and with the types it left to the compiler"
@@ -89,5 +97,45 @@ export class Orders {
 
         and: "only the sources being compiled become JavaScript"
         result.javaScript().keySet() == ["/shop/orders.js"] as Set
+    }
+
+    void "a type compiled before is to the sources what it was there, and nothing is written for it again"() {
+        when:
+        Map<String, String> sources = buildStubSources(["shop/orders.ts": ORDERS], ["shop/shop.ts": SHOP])
+
+        then: "the Java types of the sources are written, and none of those compiled before"
+        sources.keySet().containsAll(["shop.Discontinued", "shop.Offer", "shop.Orders"])
+        !sources.containsKey("shop.Item")
+        !sources.containsKey("shop.OutOfStock")
+        !sources.containsKey("shop.Featured")
+
+        and: "a data class extends one compiled before with its properties, and keeps one in a private field"
+        sources["shop.Offer"].contains("public class Offer extends Item")
+        sources["shop.Offer"].contains("public Offer(String name, double price, double discount, List<Item> instead)")
+        sources["shop.Offer"].contains("this.name = name;")
+        sources["shop.Offer"].contains("protected List<Item> instead;")
+
+        and: "an error extends one compiled before"
+        sources["shop.Discontinued"].contains("public class Discontinued extends OutOfStock")
+
+        and: "the class tells the run time which classes could not know it, and every class asks for such a class"
+        sources["shop.OfferTargetTypeMapping"].contains("public Class[] extendedBefore()")
+        sources["shop.OfferTargetTypeMapping"].contains("Item.class")
+        sources["shop.Offer"].contains("JsConversions.laterSubclass(value, shop.Offer.class)")
+
+        and: "a shape that only these sources name is written with them"
+        sources["shop.Basket"].contains("public class Basket implements JsDataObject")
+    }
+
+    void "sources that are not compiled against the classes of those they import from are told so"() {
+        when:
+        buildStubSources(["shop/orders.ts": ORDERS], ["shop/shop.ts": SHOP], false)
+
+        then:
+        RuntimeException failed = thrown()
+        failed.message.contains("the Java types written for those are not on the class path: ")
+        failed.message.contains("shop.Item")
+        failed.message.contains("Compile those sources first")
+        !failed.message.contains("cannot find symbol")
     }
 }

@@ -195,6 +195,28 @@ final class TypeScriptProcessingEnvironment {
     }
 
     /**
+     * @param type A type
+     * @return Whether it is one of the sources compiled before, whose Java type is on the class path
+     */
+    boolean isCompiledBefore(Type type) {
+        return compiledBefore.contains(type.qualifiedName());
+    }
+
+    /**
+     * @return The types of the sources compiled before whose Java types are not on the class path, where they
+     *     should be: those sources were not compiled, or these are not compiled against their classes
+     */
+    List<String> missingJavaTypes() {
+        List<String> missing = new ArrayList<>();
+        for (Type type : types.values()) {
+            if (compiledBefore.contains(type.qualifiedName()) && hasJavaType(type) && java.getElements().getTypeElement(type.qualifiedName()) == null) {
+                missing.add(type.qualifiedName());
+            }
+        }
+        return missing;
+    }
+
+    /**
      * Where a declaration is written, for a message of the build to name.
      *
      * @param qualifiedName The name of a type of the sources

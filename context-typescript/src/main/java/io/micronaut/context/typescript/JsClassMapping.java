@@ -37,4 +37,15 @@ public interface JsClassMapping<T> extends TargetTypeMapping<T> {
      * @return Whether it is an object of the class, or of a class that extends it
      */
     boolean isInstance(Value value);
+
+    /**
+     * The classes this class extends that were compiled before it, as those of an application are before its tests.
+     * The Java type of such a class was written without knowing this one, so the run time is told: where one of
+     * them is declared and the object is of this class, Java is handed the Java type of this class.
+     *
+     * @return The Java types of those classes, none by default
+     */
+    default Class<?>[] extendedBefore() {
+        return new Class<?>[0];
+    }
 }

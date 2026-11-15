@@ -217,6 +217,8 @@ public final class JsEventLoop implements AutoCloseable {
     // the class Micronaut is creating an object of, where that class extends a Java class
     private @Nullable Value creating;
     private volatile List<JsJavaBaseMapping<?>> javaBases = List.of();
+    // the classes that extend a class compiled before them, by the Java type of that class, the most derived first
+    private volatile Map<Class<?>, List<JsClassMapping<?>>> laterSubclasses = Map.of();
     private final Map<Value, Optional<JsJavaBaseMapping<?>>> adopters = new HashMap<>();
     // reads and writes the Java object a JavaScript object carries, evaluated when first needed
     private @Nullable Value javaObjects;
@@ -374,12 +376,14 @@ public final class JsEventLoop implements AutoCloseable {
             return null;
         }
         return loop.classMappings.computeIfAbsent(constructor, ignored -> {
+            // an object of a class is one of every class it extends: it is known by the most derived of them
+            JsClassMapping<?> found = null;
             for (JsClassMapping<?> candidate : classes) {
-                if (candidate.isInstance(value)) {
-                    return Optional.of(candidate);
+                if ((found == null || found.targetType().isAssignableFrom(candidate.targetType())) && candidate.isInstance(value)) {
+                    found = candidate;
                 }
             }
-            return Optional.empty();
+            return Optional.ofNullable(found);
         }).orElse(null);
     }
 
@@ -812,6 +816,31 @@ public final class JsEventLoop implements AutoCloseable {
     // The group tells its loops how the classes that extend a Java class are given a Java object
     void javaBases(List<JsJavaBaseMapping<?>> mappings) {
         this.javaBases = mappings;
+    }
+
+    // The group tells its loops which classes extend a class that was compiled before them
+    void laterSubclasses(Map<Class<?>, List<JsClassMapping<?>>> subclasses) {
+        this.laterSubclasses = subclasses;
+    }
+
+    /**
+     * Converts an object of a class that extends a class compiled before it, which the Java type of that class does
+     * not know of. To be called on the loop's thread.
+     *
+     * @param value An object of this loop
+     * @param type The Java type of a class
+     * @return The Java type of the class that extends it and that the object is of, or null if it is of none
+     */
+    @Nullable Object laterSubclass(Value value, Class<?> type) {
+        List<JsClassMapping<?>> subclasses = laterSubclasses.get(type);
+        if (subclasses != null) {
+            for (JsClassMapping<?> subclass : subclasses) {
+                if (subclass.isInstance(value)) {
+                    return subclass.convert(value);
+                }
+            }
+        }
+        return null;
     }
 
     // Called as the constructor of a class that extends a Java class calls super()

@@ -102,6 +102,14 @@ export class Orders {
         return new Offer(item.name, item.price, 1);
     }
 
+    upgraded(items: Item[]): Item[] {
+        return items.map((item) => this.upgrade(item));
+    }
+
+    counter(): Counting {
+        return new Pairs();
+    }
+
     box(item: Item): Box<Item> {
         return new Box(item);
     }

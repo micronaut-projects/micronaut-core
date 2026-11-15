@@ -941,6 +941,7 @@ final class TypeScriptStubGenerator {
                 .build((aThis, parameters) -> JS_CONVERSIONS.invokeStatic("isInstance", TypeDef.Primitive.BOOLEAN, parameters.get(0),
                     ExpressionDef.constant(environment.modulePath(element.getName())),
                     ExpressionDef.constant(declared.exportName() != null ? declared.exportName() : element.getSimpleName())).returning()));
+            TypeScriptLaterSubclasses.declare(mapping, declared, environment);
         }
         return mapping.build();
     }
@@ -961,6 +962,7 @@ final class TypeScriptStubGenerator {
                     ExpressionDef.constant(declared.exportName() != null ? declared.exportName() : subclass.getSimpleName()))
                 .isTrue().doIf(subclassType.invokeStatic(FROM_POLYGLOT_VALUE, subclassType, value).returning()));
         }
+        statements.add(TypeScriptLaterSubclasses.asked(value, thisType));
         return statements;
     }
 
@@ -1356,6 +1358,7 @@ final class TypeScriptStubGenerator {
             mapping.addMethod(MethodDef.builder("assignableTargetTypes").addModifiers(Modifier.PUBLIC).returns(CLASS.array())
                 .build((aThis, parameters) -> CLASS.array().instantiate(literals).returning()));
         }
+        TypeScriptLaterSubclasses.declare(mapping, declared, environment);
         return mapping.build();
     }
 
@@ -1393,6 +1396,7 @@ final class TypeScriptStubGenerator {
                             ExpressionDef.constant(environment.modulePath(subclass.getName())), ExpressionDef.constant(extending.exportName()))
                         .isTrue().doIf(subclassType.invokeStatic(FROM_POLYGLOT_VALUE, subclassType, value).returning()));
                 }
+                statements.add(TypeScriptLaterSubclasses.asked(value, thisType));
                 if (created) {
                     statements.add(thisType.instantiate(MARKER.getStaticField("BY_SUBCLASS", MARKER)).newLocal("standsFor", standsFor -> StatementDef.multi(
                         standsFor.field(BEAN, JS_BEAN).assign(JS_BEAN.invokeStatic("ofObject", JS_BEAN, value,

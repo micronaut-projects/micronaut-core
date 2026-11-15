@@ -46,7 +46,9 @@ export class Reviews {
 
 The Java types of the application are written when the application is compiled. The build of the tests reads the sources of the application again to know what each type is, and writes nothing for them a second time.
 
-A method of the application that declares `Book` gives Java a `Book`, also where the object it returns is a `SignedBook`: the application was compiled before that class existed. A method that declares `SignedBook` gives Java a `SignedBook`.
+A method that declares `Book` and returns a `SignedBook` gives Java a `SignedBook`, as it does where both classes are of one source set. The application was compiled before that class existed, so the class tells the run time which classes it extends.
+
+The classes of the application have to be on the class path the tests are compiled against. Where they are not, the build says so and names the types it misses.
 
 == The `micronaut` module
 

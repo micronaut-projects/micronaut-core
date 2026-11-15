@@ -85,6 +85,9 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
     // what the compilation that ran last warned about
     private List<String> warnings = []
 
+    // a directory of classes the next compilation is compiled against, beside the class path of the tests
+    private Path libraryClasses
+
     /**
      * @return The compiler all specifications of a JVM share, in a project whose declarations describe the Micronaut
      * and Jakarta API of the test class path
@@ -174,6 +177,44 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
      */
     protected Map<String, String> buildStubSources(String packageName, String typeScript) {
         compile(packageName, typeScript)
+        return processor.stubSources
+    }
+
+    /**
+     * Compiles sources that import from sources compiled before them, as the tests of an application do from the
+     * application, and returns the Java types that were written for them. The sources compiled before are compiled
+     * first, and the sources against their classes.
+     *
+     * @param sources The sources by their path, such as {@code app/orders.ts}: the directory is the Java package
+     * @param library The sources compiled before, by their path
+     * @param libraryCompiled Whether the classes of the sources compiled before are on the class path
+     * @return The Java source of each type that was written for the sources, by its qualified name
+     */
+    protected Map<String, String> buildStubSources(Map<String, String> sources, Map<String, String> library, boolean libraryCompiled = true) {
+        Path classes = Files.createTempDirectory("micronaut-typescript-library")
+        if (libraryCompiled) {
+            compiled = compiler().compile(library)
+            AbstractAnnotationMetadataBuilder.clearMutated()
+            try (def parser = newJavaParser()) {
+                parser.generate(JavaFileObjects.forSourceString(TRIGGER, TRIGGER_SOURCE)).each { JavaFileObject file ->
+                    String name = file.name
+                    if (name.startsWith("/CLASS_OUTPUT/") && !name.endsWith("/" + TRIGGER.substring(TRIGGER.lastIndexOf('.') + 1) + ".class")) {
+                        Path target = classes.resolve(name.substring("/CLASS_OUTPUT/".length()))
+                        Files.createDirectories(target.parent)
+                        file.openInputStream().withCloseable { Files.copy(it, target) }
+                    }
+                }
+            }
+        }
+        compiled = compiler().compile(sources, library)
+        AbstractAnnotationMetadataBuilder.clearMutated()
+        libraryClasses = classes
+        try (def parser = newJavaParser()) {
+            parser.generate(JavaFileObjects.forSourceString(TRIGGER, TRIGGER_SOURCE))
+        } finally {
+            libraryClasses = null
+            classes.toFile().deleteDir()
+        }
         return processor.stubSources
     }
 
@@ -301,11 +342,16 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
         TypeScriptCompiler.Result current = compiled
         Consumer<ClassElement> callback = classElements
         Map<String, String> options = processorOptions
+        Path library = libraryClasses
         return new JavaParser() {
             @Override
             protected Set<String> getCompilerOptions() {
                 Set<String> compilerOptions = new LinkedHashSet<>(super.getCompilerOptions())
                 options.each { String name, String value -> compilerOptions.add("-A" + name + "=" + value) }
+                if (library != null) {
+                    compilerOptions.add("-classpath")
+                    compilerOptions.add(System.getProperty("java.class.path") + File.pathSeparator + library)
+                }
                 return compilerOptions
             }
 

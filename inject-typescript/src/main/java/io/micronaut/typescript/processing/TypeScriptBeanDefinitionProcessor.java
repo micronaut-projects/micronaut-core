@@ -151,6 +151,16 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         if (current == null) {
             current = new TypeScriptProcessingEnvironment(javaVisitorContext, modules, library);
             environment = current;
+            List<String> missing = current.missingJavaTypes();
+            if (!missing.isEmpty()) {
+                // nothing can be written against types that are not there, and the Java compiler would only say so
+                // once for every place that names one
+                processed = true;
+                javaVisitorContext.fail("The sources import from sources that were compiled before, but the Java types written for those are not on the class path: "
+                    + String.join(", ", missing.subList(0, Math.min(missing.size(), 5))) + (missing.size() > 5 ? " and " + (missing.size() - 5) + " more" : "")
+                    + ". Compile those sources first, and compile these against their classes", null);
+                return false;
+            }
             checkJavaBases(current);
             writeStubs(current);
             writeModules(current);

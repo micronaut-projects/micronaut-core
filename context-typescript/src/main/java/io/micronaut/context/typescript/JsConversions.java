@@ -162,6 +162,19 @@ public final class JsConversions {
     }
 
     /**
+     * Converts an object of a class that extends a class compiled before it, as a class of the tests extends one of
+     * the application. The Java type of the class that is extended was written without knowing the other, so it asks.
+     *
+     * @param value A value of the loop the calling thread runs
+     * @param type The Java type of a class
+     * @return The Java type of the class that extends it and that the object is of, or null if it is of none
+     */
+    public static @Nullable Object laterSubclass(Value value, Class<?> type) {
+        JsEventLoop loop = JsEventLoop.current();
+        return loop == null ? null : loop.laterSubclass(value, type);
+    }
+
+    /**
      * @param value A number, or nothing
      * @return The number, zero for nothing
      */
