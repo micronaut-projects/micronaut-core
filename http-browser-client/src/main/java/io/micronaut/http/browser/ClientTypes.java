@@ -17,6 +17,7 @@ package io.micronaut.http.browser;
 
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.ast.ClassElement;
+import io.micronaut.inject.ast.EnumConstantElement;
 import io.micronaut.inject.ast.EnumElement;
 import io.micronaut.inject.ast.PropertyElement;
 import org.jspecify.annotations.Nullable;
@@ -157,7 +158,13 @@ final class ClientTypes {
             return type.getFirstTypeArgument().map(this::type).orElse("unknown");
         }
         if (type instanceof EnumElement constants) {
-            return constants.values().stream().map(constant -> "\"" + constant + "\"").collect(Collectors.joining(" | "));
+            // A constant is its name in JSON, unless the element says what value stands for it: the member of an
+            // enum of TypeScript is a string or a number there
+            List<EnumConstantElement> elements = constants.elements();
+            if (elements.size() == constants.values().size()) {
+                return elements.stream().map(ClientTypes::literal).collect(Collectors.joining(" | "));
+            }
+            return constants.values().stream().map(ClientTypes::quoted).collect(Collectors.joining(" | "));
         }
         return declared(type);
     }
@@ -249,6 +256,20 @@ final class ClientTypes {
             }
         }
         return separatedName.toString();
+    }
+
+    // A constant of an enum as the value that stands for it in JSON: its name, unless it has a value of its own
+    private static String literal(EnumConstantElement constant) {
+        Object value = constant.getConstantValue();
+        if (value instanceof Number number) {
+            return number.doubleValue() == Math.rint(number.doubleValue()) && !Double.isInfinite(number.doubleValue())
+                ? String.valueOf(number.longValue()) : String.valueOf(number.doubleValue());
+        }
+        return quoted(value instanceof String text ? text : constant.getName());
+    }
+
+    private static String quoted(String text) {
+        return "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
     }
 
     private static String array(String item) {

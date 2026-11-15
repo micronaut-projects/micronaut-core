@@ -327,6 +327,33 @@ final class TypeScriptModelExtractor {
     }
 
     /** The Java package of a file, from the directory it is in below the source root. */
+    /**
+     * @param value The value of a member of a union of string literals
+     * @return The name of the constant of a Java enum that stands for it, or null if it has none
+     */
+    static @Nullable String constantName(String value) {
+        StringBuilder name = new StringBuilder();
+        for (int i = 0; i < value.length(); i++) {
+            char character = value.charAt(i);
+            if (Character.isLetterOrDigit(character) && character < 128) {
+                // a word that starts inside a name, as in looseFit, starts a word of the constant
+                if (Character.isUpperCase(character) && i > 0 && Character.isLowerCase(value.charAt(i - 1))) {
+                    name.append('_');
+                }
+                name.append(Character.toUpperCase(character));
+            } else if (!name.isEmpty() && name.charAt(name.length() - 1) != '_') {
+                name.append('_');
+            }
+        }
+        while (!name.isEmpty() && name.charAt(name.length() - 1) == '_') {
+            name.setLength(name.length() - 1);
+        }
+        if (name.isEmpty()) {
+            return null;
+        }
+        return Character.isDigit(name.charAt(0)) ? "_" + name : name.toString();
+    }
+
     // A type with its type variables replaced by what they stand for
     private static TypeReference substituted(TypeReference type, Map<String, TypeReference> bound) {
         if (type.typeVariable()) {
@@ -398,10 +425,36 @@ final class TypeScriptModelExtractor {
         void findAliases() {
             for (int statement : file.list(file.root(), "statements")) {
                 String name = file.is(statement, "TypeAliasDeclaration") ? file.text(file.child(statement, "name")) : null;
-                if (name != null && !writesObjectType(file.child(statement, "type"))) {
+                if (name != null && !writesObjectType(file.child(statement, "type")) && stringUnion(statement) == null) {
                     aliases.put(qualify(name), new Alias(this, statement));
                 }
             }
+        }
+
+        /**
+         * The values of an alias of a union of string literals, by the names of the constants that stand for them.
+         * Such an alias is an enum to Java, as an enum with those values is. A value has the name Java would give a
+         * constant: {@code loose-fit} is {@code LOOSE_FIT}. Null for any other declaration, and for a union whose
+         * values have no names of their own, which is a string to Java.
+         */
+        private @Nullable Map<String, Object> stringUnion(int declaration) {
+            if (!file.is(declaration, "TypeAliasDeclaration") || !file.list(declaration, "typeParameters").isEmpty()) {
+                return null;
+            }
+            int union = file.child(declaration, "type");
+            if (!file.is(union, "UnionType")) {
+                return null;
+            }
+            Map<String, Object> values = new LinkedHashMap<>();
+            for (int member : file.list(union, "types")) {
+                int literal = file.is(member, "LiteralType") ? file.child(member, "literal") : 0;
+                String value = literal != 0 && (file.is(literal, "StringLiteral") || file.is(literal, "NoSubstitutionTemplateLiteral")) ? file.text(literal) : null;
+                String constant = value == null ? null : constantName(value);
+                if (constant == null || values.putIfAbsent(constant, value) != null) {
+                    return null;
+                }
+            }
+            return values.size() < 2 ? null : values;
         }
 
         // An object type written in place is named after where it is written, which an alias is not
@@ -572,9 +625,11 @@ final class TypeScriptModelExtractor {
                     // the declaration of an annotation, not a type of the application
                     continue;
                 }
-                // an alias of an object type is a shape with a name, as an interface is
+                // an alias of an object type is a shape with a name, as an interface is, and one of a union of
+                // string literals is an enum
                 boolean shapeAlias = file.is(statement, "TypeAliasDeclaration") && file.is(file.child(statement, "type"), "TypeLiteral");
-                if (file.is(statement, "ClassDeclaration") || file.is(statement, "InterfaceDeclaration") || file.is(statement, "EnumDeclaration") || shapeAlias) {
+                if (file.is(statement, "ClassDeclaration") || file.is(statement, "InterfaceDeclaration") || file.is(statement, "EnumDeclaration") || shapeAlias
+                    || stringUnion(statement) != null) {
                     declarations.add(statement);
                     String name = file.text(file.child(statement, "name"));
                     if (name != null) {
@@ -590,7 +645,11 @@ final class TypeScriptModelExtractor {
                 if (name != null) {
                     mark(name, file.child(declaration, "name"));
                     document(name, declaration);
-                    if (file.is(declaration, "TypeAliasDeclaration")) {
+                    Map<String, Object> union = stringUnion(declaration);
+                    if (union != null) {
+                        types.add(new Type(packageName, name, TypeKind.UNION, List.of(), null, List.of(), List.of(), null, List.of(), List.copyOf(union.keySet()), union,
+                            exportName(declaration, name), List.of()));
+                    } else if (file.is(declaration, "TypeAliasDeclaration")) {
                         types.add(new Type(packageName, name, TypeKind.INTERFACE, typeParameters(declaration), null, List.of(), shapeAnnotations(name, List.of()), null,
                             List.of(), List.of(), Map.of(), exportName(declaration, name), properties(file.child(declaration, "type"), name)));
                     } else {

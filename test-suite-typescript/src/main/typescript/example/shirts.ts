@@ -13,6 +13,8 @@ export enum Grade {
     SECOND
 }
 
+export type Cut = "regular" | "extra-long";
+
 @Serdeable
 export class Shirt {
     constructor(readonly fit: Fit, readonly grade: Grade) {
@@ -24,5 +26,10 @@ export class ShirtController {
     @Get("/{fit}/{grade}")
     find(fit: Fit, grade: Grade): Shirt {
         return new Shirt(fit, grade);
+    }
+
+    @Get("/cuts/{cut}")
+    longer(cut: Cut): Cut[] {
+        return cut === "regular" ? ["regular", "extra-long"] : ["extra-long"];
     }
 }

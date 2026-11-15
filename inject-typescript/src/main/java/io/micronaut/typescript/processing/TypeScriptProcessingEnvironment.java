@@ -104,6 +104,8 @@ final class TypeScriptProcessingEnvironment {
     private final Set<String> shapes = new LinkedHashSet<>();
     // the interfaces and object type aliases that have nothing but properties, whether they are data or not
     private final Set<String> propertiesOnly = new HashSet<>();
+    // the aliases of unions of string literals that a signature names, which are enums to Java
+    private final Set<String> unions = new HashSet<>();
     // the types of sources that were compiled before, whose Java types are on the class path
     private final Set<String> compiledBefore = new HashSet<>();
     private final TypeScriptStubs stubs;
@@ -155,7 +157,7 @@ final class TypeScriptProcessingEnvironment {
         resolveShapes();
         // A shape has a Java type from the moment a signature names it. One that the sources compiled before declare
         // and that only these sources name has none yet, so it is written with the types of these sources.
-        compiledBefore.removeIf(name -> shapes.contains(name) && java.getElements().getTypeElement(name) == null);
+        compiledBefore.removeIf(name -> (shapes.contains(name) || unions.contains(name)) && java.getElements().getTypeElement(name) == null);
         addInjectionHooks();
         // a type whose Java type is not where it should be is left to the Java compiler to miss, where it is named
         this.stubs = new TypeScriptStubs(java.getElements(), types, this::isData, this::isInjected, this::isInjection, this::isConfiguration, this::isDataMethod,
@@ -177,11 +179,16 @@ final class TypeScriptProcessingEnvironment {
      * Whether a type has a Java type. An interface or an alias of an object type that has nothing but properties has
      * one where it is data, which is when a signature names it. Before that Java sees nothing of it: a Java
      * interface without methods would be in the way of the data class a later source set needs under that name.
+     * An alias of a union of string literals is an enum to Java from the moment a signature names it, in the same
+     * way: nothing of it exists in JavaScript, so until then there is nothing for Java to have.
      *
      * @param type A type of the sources, or of the sources compiled before
      * @return Whether a Java type stands for it
      */
     boolean hasJavaType(Type type) {
+        if (type.kind() == TypeKind.UNION) {
+            return unions.contains(type.qualifiedName());
+        }
         return !propertiesOnly.contains(type.qualifiedName()) || shapes.contains(type.qualifiedName());
     }
 
@@ -368,6 +375,10 @@ final class TypeScriptProcessingEnvironment {
             if (properties != null && shapes.add(name)) {
                 // what a shape holds is data with it
                 properties.forEach(property -> names(property.type(), named));
+            }
+            Type union = properties == null ? types.get(name) : null;
+            if (union != null && union.kind() == TypeKind.UNION) {
+                unions.add(name);
             }
         }
         for (String name : shapes) {
@@ -678,7 +689,7 @@ final class TypeScriptProcessingEnvironment {
      * @return Its element, with its type parameters unbound
      */
     TypeScriptClassElement classElement(Type type) {
-        return classes.computeIfAbsent(type.qualifiedName(), ignored -> new TypeScriptClassElement(this, type, null, 0));
+        return classes.computeIfAbsent(type.qualifiedName(), ignored -> TypeScriptClassElement.of(this, type, null, 0));
     }
 
     /**
@@ -719,7 +730,7 @@ final class TypeScriptProcessingEnvironment {
         TypeScriptClassElement declared = findClassElement(name);
         if (declared != null && !hasJavaType(declared.getNativeType())) {
             // nothing of Java stands for it
-            return javaType(Object.class.getName());
+            return javaType(declared.getNativeType().kind() == TypeKind.UNION ? String.class.getName() : Object.class.getName());
         }
         ClassElement element = declared != null ? declared : javaType(name);
         if (arguments.isEmpty()) {

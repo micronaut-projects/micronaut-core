@@ -62,7 +62,7 @@ import java.util.Set;
  * A class, interface or enum of a TypeScript source.
  */
 @Internal
-final class TypeScriptClassElement extends AbstractTypeScriptElement implements ArrayableClassElement, GuestClassElement {
+class TypeScriptClassElement extends AbstractTypeScriptElement implements ArrayableClassElement, GuestClassElement {
 
     static final String JS_BEAN_HOLDER = "io.micronaut.context.typescript.JsBeanHolder";
 
@@ -83,6 +83,18 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
         this.type = type;
         this.boundTypeArguments = boundTypeArguments;
         this.arrayDimensions = arrayDimensions;
+    }
+
+    /**
+     * @param environment The types of the compilation
+     * @param type A type of the sources
+     * @param boundTypeArguments What its type variables stand for, or null for the declaration itself
+     * @param arrayDimensions How many times it is an array
+     * @return The element of the type: that of an enum says what its constants are
+     */
+    static TypeScriptClassElement of(TypeScriptProcessingEnvironment environment, Type type, @Nullable Map<String, ClassElement> boundTypeArguments, int arrayDimensions) {
+        return type.isEnum() && arrayDimensions == 0 ? new TypeScriptEnumElement(environment, type)
+            : new TypeScriptClassElement(environment, type, boundTypeArguments, arrayDimensions);
     }
 
     @Override
@@ -118,7 +130,7 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
 
     @Override
     public boolean isEnum() {
-        return type.kind() == TypeKind.ENUM;
+        return type.isEnum();
     }
 
     @Override
@@ -133,7 +145,7 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
 
     @Override
     public ClassElement withArrayDimensions(int dimensions) {
-        return new TypeScriptClassElement(environment, type, boundTypeArguments, dimensions);
+        return of(environment, type, boundTypeArguments, dimensions);
     }
 
     @Override
@@ -183,7 +195,7 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
 
     @Override
     public ClassElement withTypeArguments(Map<String, ClassElement> newTypeArguments) {
-        return new TypeScriptClassElement(environment, type, newTypeArguments, arrayDimensions);
+        return of(environment, type, newTypeArguments, arrayDimensions);
     }
 
     @Override
@@ -474,7 +486,7 @@ final class TypeScriptClassElement extends AbstractTypeScriptElement implements 
 
     @Override
     protected TypeScriptClassElement copyThis() {
-        return new TypeScriptClassElement(environment, type, boundTypeArguments, arrayDimensions);
+        return of(environment, type, boundTypeArguments, arrayDimensions);
     }
 
     @Override

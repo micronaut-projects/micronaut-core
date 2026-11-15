@@ -44,7 +44,11 @@ The build maps the types of a signature to Java types:
 |A Java enum
 |See <<tsEnums, Enums>> below
 
-|A union of values of one type, such as `"fast" \| "slow"`
+|An alias of a union of string literals, such as `type Mode = "fast" \| "slow"`
+|A Java enum
+|See <<tsEnums, Enums>> below
+
+|A union of values of one type that is written in place, such as `"fast" \| "slow"`
 |That type: a `String`, a `double` or a `boolean`
 |
 
@@ -124,6 +128,26 @@ Outside the application a member is its value as well. JSON says `"large"` and i
 The compiler has to know the value of a member. Where it is worked out only when the application runs, as in `SHORT = "ab".length`, Java takes the value to be the name of the member, and the build warns.
 
 An object that has the members as the names of its properties, a `Record<Size, number>`, is a `Map<String, Double>` to Java whose keys are the values.
+
+=== A union of string literals
+
+Most TypeScript writes such a set of values as a union and not as an `enum`. A union of string literals that has a name is an enum to Java as well, from the moment a signature names it:
+
+[source,typescript]
+----
+export type Mode = "fast" | "slow" | "very-slow";
+
+@Singleton
+export class Runner {
+    next(mode: Mode): Mode {
+        return mode === "fast" ? "slow" : "very-slow";
+    }
+}
+----
+
+The Java enum `Mode` has the constants `FAST`, `SLOW` and `VERY_SLOW`, named after the values as Java names a constant. In TypeScript the values stay strings. Everything above holds for it: JSON and a URL say `very-slow`, and a value the union does not have is refused.
+
+A union that is written in place, without a name, is a `String` to Java. So is one whose values would share a constant, such as `"a-b" | "a+b"`.
 
 == Documentation comments
 

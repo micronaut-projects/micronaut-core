@@ -152,7 +152,7 @@ final class TypeScriptStubGenerator {
                 continue;
             }
             TypeScriptClassElement element = environment.classElement(type);
-            if (type.kind() == io.micronaut.typescript.compiler.TypeScriptModel.TypeKind.ENUM) {
+            if (type.isEnum()) {
                 definitions.add(TypeScriptEnumStubs.enumType(type, environment));
                 definitions.add(TypeScriptEnumStubs.mappingType(type));
                 definitions.add(TypeScriptEnumStubs.converterType(type));
@@ -905,7 +905,7 @@ final class TypeScriptStubGenerator {
             return true;
         }
         if (type instanceof TypeScriptClassElement declared) {
-            return declared.isData() || declared.getNativeType().kind() == io.micronaut.typescript.compiler.TypeScriptModel.TypeKind.ENUM;
+            return declared.isData() || declared.getNativeType().isEnum();
         }
         if (!CONTAINERS.contains(type.getName()) || type.getTypeArguments().isEmpty()) {
             return false;
@@ -1312,7 +1312,7 @@ final class TypeScriptStubGenerator {
     // an enum of TypeScript, whose constant is found by the value JavaScript has for the member
     private static boolean isEnumType(ClassElement type) {
         return type instanceof TypeScriptClassElement declared && type.getArrayDimensions() == 0
-            && declared.getNativeType().kind() == io.micronaut.typescript.compiler.TypeScriptModel.TypeKind.ENUM;
+            && declared.getNativeType().isEnum();
     }
 
     /**

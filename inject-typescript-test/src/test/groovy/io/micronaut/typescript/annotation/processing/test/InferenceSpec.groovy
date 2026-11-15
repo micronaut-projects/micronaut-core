@@ -66,8 +66,11 @@ export type Maybe<T> = T | null;
 export type Titles = Maybe<string>[];
 '''])
 
-        then: "string literals are a string, numbers a number, and the two of a boolean a boolean"
-        sources["app.Modes"].contains("public String run(String mode, double step, boolean loud)")
+        then: "string literals written in place are a string, numbers a number, and the two of a boolean a boolean"
+        sources["app.Modes"].contains("public String run(Mode mode, double step, boolean loud)")
+
+        and: "an alias of string literals is an enum of its own"
+        sources["app.Mode"].contains("public enum Mode implements JsEnum")
 
         and: "an alias is the type it names, with its type arguments, also where another file declares it"
         sources["app.Modes"].contains("public Book find(String id)")

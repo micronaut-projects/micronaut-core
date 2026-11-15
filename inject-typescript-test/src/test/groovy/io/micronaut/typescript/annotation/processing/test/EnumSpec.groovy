@@ -235,6 +235,97 @@ export class Wardrobe {
         context?.close()
     }
 
+    void "an alias of a union of string literals is an enum to Java"() {
+        given:
+        String source = '''\
+import { Serdeable } from "java:io.micronaut.serde.annotation";
+import { Singleton } from "java:jakarta.inject";
+
+export type Mode = "fast" | "slow" | "very-slow" | "stepByStep";
+
+type Unused = "on" | "off";
+
+type Ambiguous = "a-b" | "a+b";
+
+@Serdeable
+export class Job {
+    constructor(readonly mode: Mode, readonly after: Mode | null) {
+    }
+}
+
+@Singleton
+export class Runner {
+    describe(mode: Mode): string {
+        return `${typeof mode} ${mode === "very-slow"}`;
+    }
+
+    next(mode: Mode): Mode {
+        return mode === "fast" ? "slow" : "stepByStep";
+    }
+
+    job(mode: Mode): Job {
+        return new Job(mode, null);
+    }
+
+    all(): Mode[] {
+        return ["fast", "slow"];
+    }
+
+    pick(value: Ambiguous): Ambiguous {
+        return value;
+    }
+
+    other(): Mode {
+        return "medium" as Mode;
+    }
+}
+'''
+
+        when:
+        Map<String, String> sources = buildStubSources("app", source)
+
+        then: "it is an enum with a constant for every value, named as Java names a constant"
+        sources["app.Mode"].contains("public enum Mode implements JsEnum")
+        sources["app.Mode"].contains('FAST("fast")')
+        sources["app.Mode"].contains('VERY_SLOW("very-slow")')
+        sources["app.Mode"].contains('STEP_BY_STEP("stepByStep")')
+        sources["app.Runner"].contains("public Mode next(Mode mode)")
+
+        and: "it has no Java type until a signature names it"
+        !sources.containsKey("app.Unused")
+
+        and: "values that would be one constant are strings"
+        !sources.containsKey("app.Ambiguous")
+        sources["app.Runner"].contains("public String pick(String value)")
+
+        when:
+        ApplicationContext context = buildContext(source, [:], true)
+        CompiledIntrospections.register(context)
+        Class<?> mode = context.classLoader.loadClass("app.Mode")
+        def runner = getBean(context, "app.Runner")
+        def mapper = context.getBean(io.micronaut.json.JsonMapper)
+
+        then: "TypeScript is handed the string, and Java the constant"
+        runner.describe(mode.VERY_SLOW) == "string true"
+        runner.next(mode.FAST).is(mode.SLOW)
+        runner.next(mode.SLOW).is(mode.STEP_BY_STEP)
+        runner.all() == [mode.FAST, mode.SLOW]
+
+        and: "JSON says the value"
+        new String(mapper.writeValueAsBytes(runner.job(mode.VERY_SLOW))) == '{"mode":"very-slow"}'
+        mapper.readValue('{"mode":"stepByStep","after":"fast"}', context.classLoader.loadClass("app.Job")).with { [it.mode, it.after] } == [mode.STEP_BY_STEP, mode.FAST]
+
+        when: "TypeScript returns a string that the union does not have"
+        runner.other()
+
+        then:
+        IllegalArgumentException refused = thrown()
+        refused.message.contains("medium")
+
+        cleanup:
+        context?.close()
+    }
+
     void "a member whose value the compiler does not know is warned about"() {
         when:
         List<String> warnings = buildWarnings("app", '''\

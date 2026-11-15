@@ -153,7 +153,7 @@ final class TypeScriptEnumStubs {
 
     // What a member is in JavaScript: a string, or a number, which is an int where it is a whole one. A member whose
     // value the compiler does not know at build time is taken to be its name.
-    private static Object value(Type type, String constant) {
+    static Object value(Type type, String constant) {
         Object value = type.memberDefaults().get(constant);
         if (value instanceof Number number) {
             double asDouble = number.doubleValue();

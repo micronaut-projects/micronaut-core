@@ -35,7 +35,9 @@ public final class TypeScriptModel {
      * How a TypeScript type is declared.
      */
     public enum TypeKind {
-        CLASS, ABSTRACT_CLASS, INTERFACE, ENUM, ANNOTATION
+        CLASS, ABSTRACT_CLASS, INTERFACE, ENUM, ANNOTATION,
+        /** An alias of a union of string literals, which is an enum to Java: nothing of it exists in JavaScript. */
+        UNION
     }
 
     /**
@@ -146,6 +148,13 @@ public final class TypeScriptModel {
          */
         public boolean isClass() {
             return kind == TypeKind.CLASS || kind == TypeKind.ABSTRACT_CLASS;
+        }
+
+        /**
+         * @return Whether it is an enum to Java: an enum, or an alias of a union of string literals
+         */
+        public boolean isEnum() {
+            return kind == TypeKind.ENUM || kind == TypeKind.UNION;
         }
 
         /**

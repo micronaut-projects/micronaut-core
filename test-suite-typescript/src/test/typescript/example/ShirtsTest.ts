@@ -3,7 +3,7 @@ import { Client } from "java:io.micronaut.http.client.annotation";
 import { MicronautTest } from "java:io.micronaut.test.extensions.junit5.annotation";
 import { Assertions, Test } from "java:org.junit.jupiter.api";
 import { provided } from "micronaut";
-import { Fit, Grade, Shirt } from "./shirts";
+import { Cut, Fit, Grade, Shirt } from "./shirts";
 
 @Client("/shirts")
 export class ShirtClient {
@@ -14,6 +14,16 @@ export class ShirtClient {
 
     @Get("/{fit}/{grade}")
     typed(fit: Fit, grade: Grade): Promise<Shirt> {
+        return provided();
+    }
+
+    @Get("/cuts/{cut}")
+    longer(cut: Cut): Promise<Cut[]> {
+        return provided();
+    }
+
+    @Get("/cuts/{cut}")
+    longerText(cut: string): Promise<string> {
         return provided();
     }
 }
@@ -34,6 +44,14 @@ export class ShirtsTest {
     @Test
     async aMemberTravelsAsItsValue(): Promise<void> {
         Assertions.assertEquals('{"fit":"loose-fit","grade":2}', await this.client.text("loose-fit", "2"));
+    }
+
+    // A union of string literals with a name is checked as an enum is, and travels as its strings
+    @Test
+    async aUnionOfStringsTravelsAsItsStrings(): Promise<void> {
+        const cut: Cut = "regular";
+        Assertions.assertEquals("regular,extra-long", (await this.client.longer(cut)).join(","));
+        Assertions.assertEquals('["extra-long"]', await this.client.longerText("extra-long"));
     }
 
     // A URL may also name the constant

@@ -122,6 +122,12 @@ class BrowserClientTest {
         assertTrue(client.contains("request(\"GET\", `/books/shelves/${encodeURIComponent(String(name))}`"), client);
         // the handler of an error is no route
         assertTrue(!client.contains("notFound("), client);
+        // an enum is the values its members have in TypeScript, which is what JSON and a URL say
+        assertTrue(client.contains("export interface Shirt {\n    fit: \"slim\" | \"loose-fit\";\n    grade: 1 | 2;\n}"), client);
+        assertTrue(client.contains("    find(fit: \"slim\" | \"loose-fit\", grade: 1 | 2): Promise<Shirt> {"), client);
+        assertTrue(!client.contains("interface Fit"), client);
+        // and a union of string literals is that union again
+        assertTrue(client.contains("    longer(cut: \"regular\" | \"extra-long\"): Promise<(\"regular\" | \"extra-long\")[]> {"), client);
     }
 
     @Test

@@ -47,6 +47,8 @@ export interface Basket {
     items: Item[];
 }
 
+export type Wrapping = "plain" | "gift";
+
 export class OutOfStock extends Error {
 }
 '''
@@ -54,7 +56,7 @@ export class OutOfStock extends Error {
     private static final String ORDERS = '''\
 import { Serdeable } from "java:io.micronaut.serde.annotation";
 import { Singleton } from "java:jakarta.inject";
-import { Basket, Featured, Item, OutOfStock } from "./shop";
+import { Basket, Featured, Item, OutOfStock, Wrapping } from "./shop";
 
 export class Discontinued extends OutOfStock {
 }
@@ -71,6 +73,10 @@ export class Offer extends Item {
 export class Orders {
     basket(owner: string, items: Item[]): Basket {
         return { owner, items };
+    }
+
+    wrap(item: Item, wrapping: Wrapping): Wrapping {
+        return wrapping;
     }
 }
 '''
@@ -123,8 +129,9 @@ export class Orders {
         sources["shop.OfferTargetTypeMapping"].contains("Item.class")
         sources["shop.Offer"].contains("JsConversions.laterSubclass(value, shop.Offer.class)")
 
-        and: "a shape that only these sources name is written with them"
+        and: "a shape that only these sources name is written with them, and so is a union of string literals"
         sources["shop.Basket"].contains("public class Basket implements JsDataObject")
+        sources["shop.Wrapping"].contains("public enum Wrapping implements JsEnum")
     }
 
     void "sources that are not compiled against the classes of those they import from are told so"() {
