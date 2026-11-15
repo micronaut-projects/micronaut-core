@@ -1,0 +1,177 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.typescript.annotation.processing.test
+
+import io.micronaut.context.ApplicationContext
+
+import java.util.concurrent.TimeUnit
+
+/**
+ * What the build makes of what TypeScript leaves unsaid: a method or a field without a type, and a property that is
+ * written as an accessor.
+ */
+class InferenceSpec extends AbstractTypeScriptTypeElementSpec {
+
+    private static final String SOURCE = '''\
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Singleton } from "java:jakarta.inject";
+import type { int } from "micronaut";
+
+@Introspected
+export class Book {
+    tags = ["new"];
+    copies = 1;
+    sold = false;
+    note = "none";
+
+    constructor(readonly title: string, readonly pages: int) {
+    }
+
+    get label(): string {
+        return `${this.title} (${this.pages})`;
+    }
+
+    get shortTitle() {
+        return this.title.substring(0, 3);
+    }
+
+    set firstTag(tag: string) {
+        this.tags[0] = tag;
+    }
+}
+
+@Singleton
+export class Shelf {
+    private readonly books = [new Book("Dune", 412), new Book("Emma", 474)];
+    private prefix = "Shelf";
+
+    get size(): int {
+        return this.books.length;
+    }
+
+    get name() {
+        return `${this.prefix} of ${this.books.length}`;
+    }
+
+    set name(value: string) {
+        this.prefix = value;
+    }
+
+    first() {
+        return this.books[0];
+    }
+
+    titles() {
+        return this.books.map(book => book.title);
+    }
+
+    count() {
+        return this.books.length;
+    }
+
+    has(title: string) {
+        return this.books.some(book => book.title === title);
+    }
+
+    async later(title: string) {
+        await Promise.resolve();
+        return this.books.find(book => book.title === title) ?? null;
+    }
+
+    clear() {
+        this.books.length = 0;
+    }
+}
+'''
+
+    void "a type that is left to the compiler is the type it infers"() {
+        when:
+        Map<String, String> sources = buildStubSources("app", SOURCE)
+        String shelf = sources["app.Shelf"]
+        String book = sources["app.Book"]
+
+        then: "a method returns what the compiler worked out, an async one a stage of it, and one that returns nothing is void"
+        shelf.contains("public Book first()")
+        shelf.contains("public List<String> titles()")
+        shelf.contains("public double count()")
+        shelf.contains("public boolean has(String title)")
+        shelf.contains("public CompletionStage<Book> later(String title)")
+        shelf.contains("public void clear()")
+
+        and: "a field holds what it starts as"
+        book.contains("protected List<String> tags;")
+        book.contains("protected double copies;")
+        book.contains("protected boolean sold;")
+        book.contains("protected String note;")
+
+        when:
+        ApplicationContext context = buildContext(SOURCE)
+        def bean = getBean(context, "app.Shelf")
+        def first = bean.first()
+
+        then: "and Java is handed what the types say"
+        first.class.name == "app.Book"
+        first.title == "Dune"
+        first.tags == ["new"]
+        bean.titles() == ["Dune", "Emma"]
+        bean.count() == 2.0d
+        bean.has("Emma")
+        !bean.has("Ulysses")
+        bean.later("Emma").toCompletableFuture().get(5, TimeUnit.SECONDS).pages == 474
+        bean.later("Ulysses").toCompletableFuture().get(5, TimeUnit.SECONDS) == null
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a property written as an accessor is a getter and a setter to Java"() {
+        when:
+        Map<String, String> sources = buildStubSources("app", SOURCE)
+        String shelf = sources["app.Shelf"]
+        String book = sources["app.Book"]
+
+        then: "named as Java names them, with the type the accessor says or the compiler infers"
+        shelf.contains("public int getSize()")
+        shelf.contains("public String getName()")
+        shelf.contains("public void setName(String value)")
+        book.contains("public String getLabel()")
+        book.contains("public String getShortTitle()")
+        book.contains("public void setFirstTag(String tag)")
+
+        when:
+        ApplicationContext context = buildContext(SOURCE)
+        def bean = getBean(context, "app.Shelf")
+        def loop = eventLoops(context).loops()[0]
+
+        then: "the getter reads the property of the object, and the setter writes it"
+        bean.size == 2
+        bean.name == "Shelf of 2"
+        loop.submit { bean.name = "Rack"; bean.name }.get(5, TimeUnit.SECONDS) == "Rack of 2"
+
+        when: "the class is data"
+        def dune = context.classLoader.loadClass("app.Book").newInstance("Dune", 412)
+        dune.tags = ["old"]
+        dune.firstTag = "classic"
+
+        then: "an accessor runs on an object created from the copy, as a method does, and what it assigned is read back"
+        dune.label == "Dune (412)"
+        dune.shortTitle == "Dun"
+        dune.tags == ["classic"]
+
+        cleanup:
+        context?.close()
+    }
+}

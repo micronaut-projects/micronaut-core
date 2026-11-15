@@ -21,6 +21,7 @@ import io.micronaut.typescript.compiler.api.TscApiClient;
 import io.micronaut.typescript.compiler.api.TscResponse;
 import io.micronaut.typescript.compiler.api.TscSourceFile;
 import io.micronaut.typescript.compiler.api.TscSyntax;
+import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -157,9 +158,50 @@ public final class TypeScriptCompiler implements AutoCloseable {
             parsed.add(new TscSourceFile(client.requestBinary("getSourceFile", params), syntax));
         }
         String sourceRoot = project.resolve(SOURCE_DIRECTORY).toString();
-        List<TypeScriptModel.Module> modules = new TypeScriptModelExtractor(client, snapshotId, projectId, sourceRoot).extract(parsed);
+        // the JavaScript is emitted from the sources as they were written
         Map<String, String> sourceLines = new LinkedHashMap<>();
-        return new Result(modules, emit(session, sources, sourceLines), sourceLines);
+        Map<String, String> javaScript = emit(session, sources, sourceLines);
+        Snapshot copy = annotated(session, files, all, parsed);
+        if (copy == null) {
+            return new Result(new TypeScriptModelExtractor(client, snapshotId, projectId, sourceRoot).extract(parsed), javaScript, sourceLines);
+        }
+        List<TscSourceFile> annotated = new ArrayList<>();
+        for (String file : files.keySet()) {
+            Map<String, Object> params = copy.params();
+            params.put("file", file);
+            annotated.add(new TscSourceFile(client.requestBinary("getSourceFile", params), syntax));
+        }
+        return new Result(new TypeScriptModelExtractor(client, copy.id(), copy.project(), sourceRoot).extract(annotated), javaScript, sourceLines);
+    }
+
+    // The model is read from the syntax tree, where a type the author left to the compiler is not written. Such
+    // types are written into a copy of the sources, which is opened as a snapshot of its own for the model to be
+    // read from. Sources that say every type, and a copy that does not parse, are read as they are.
+    private @Nullable Snapshot annotated(Map<String, Object> session, Map<String, String> files, Map<String, String> all, List<TscSourceFile> parsed) {
+        Map<String, String> inferred = new LinkedHashMap<>(InferredTypes.write(client, session, parsed));
+        inferred.keySet().retainAll(files.keySet());
+        if (inferred.isEmpty()) {
+            return null;
+        }
+        Map<String, String> copy = new LinkedHashMap<>(all);
+        copy.putAll(inferred);
+        Map<String, Object> request = new LinkedHashMap<>();
+        request.put("openProjects", List.of(project.resolve("tsconfig.json").toString()));
+        request.put("fileSystem", Map.of("kind", "layer", "files", copy));
+        JsonNode snapshot = client.request("createSnapshot", request);
+        JsonNode opened = TscResponse.element(TscResponse.member(snapshot, "projects"), 0);
+        if (opened == null) {
+            return null;
+        }
+        Snapshot second = new Snapshot(TscResponse.member(snapshot, "snapshot").getLongValue(), TscResponse.member(opened, "id").getStringValue());
+        Map<String, Object> params = second.params();
+        params.put("files", List.copyOf(inferred.keySet()));
+        for (JsonNode diagnostic : client.request("getSyntacticDiagnostics", params).values()) {
+            if (TscResponse.member(diagnostic, "category").getIntValue() == CATEGORY_ERROR) {
+                return null;
+            }
+        }
+        return second;
     }
 
     // Asks the compiler for the JavaScript of the sources. It writes the modules below the output directory of the
@@ -206,6 +248,22 @@ public final class TypeScriptCompiler implements AutoCloseable {
             + (TscResponse.member(start, "character").getIntValue() + 1) + ")";
         String name = file == null ? "" : project.relativize(Path.of(file.getStringValue())) + position + ": ";
         return name + "TS" + TscResponse.member(diagnostic, "code").getIntValue() + ": " + TscResponse.member(diagnostic, "text").getStringValue();
+    }
+
+    /**
+     * A snapshot of the project as the compiler opened it.
+     *
+     * @param id The snapshot
+     * @param project The project in it
+     */
+    private record Snapshot(long id, String project) {
+
+        Map<String, Object> params() {
+            Map<String, Object> params = new LinkedHashMap<>();
+            params.put("snapshot", id);
+            params.put("project", project);
+            return params;
+        }
     }
 
     /**

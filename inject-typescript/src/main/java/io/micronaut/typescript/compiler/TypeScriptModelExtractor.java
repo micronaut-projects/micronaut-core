@@ -16,6 +16,7 @@
 package io.micronaut.typescript.compiler;
 
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.naming.NameUtils;
 import io.micronaut.json.tree.JsonNode;
 import io.micronaut.typescript.compiler.TypeScriptModel.Annotation;
 import io.micronaut.typescript.compiler.TypeScriptModel.ClassValue;
@@ -742,6 +743,7 @@ final class TypeScriptModelExtractor {
             }
             Method constructor = null;
             List<Method> methods = new ArrayList<>();
+            List<Method> accessors = new ArrayList<>();
             for (int member : file.list(declaration, "members")) {
                 // A protected method is kept for the case that it overrides a method of a Java class, which Java
                 // then calls. Nothing else that is private or protected is of interest to Java.
@@ -771,6 +773,27 @@ final class TypeScriptModelExtractor {
                         mark(name + "." + text, methodName);
                         documentCallable(name + "." + text, member);
                     }
+                } else if (file.is(member, "GetAccessor") || file.is(member, "SetAccessor")) {
+                    // A property written as an accessor is a method to Java, named as Java names the getter or the
+                    // setter of the property, which reads or writes the property of the JavaScript object
+                    int accessorName = file.child(member, "name");
+                    String text = file.is(accessorName, "Identifier") ? file.text(accessorName) : null;
+                    if (text != null) {
+                        boolean getter = file.is(member, "GetAccessor");
+                        Method written = method(member, text, isInterface);
+                        TypeReference read = written.returnType();
+                        String javaName = getter ? NameUtils.getterNameFor(text, read.name().equals("boolean") && !read.nullable()) : NameUtils.setterNameFor(text);
+                        accessors.add(new Method(javaName, written.isStatic(), written.isAbstract(), List.of(), written.parameters(),
+                            getter ? read : TypeReference.VOID, written.annotations(), false, text));
+                        mark(name + "." + javaName, accessorName);
+                        documentCallable(name + "." + javaName, member);
+                    }
+                }
+            }
+            for (Method accessor : accessors) {
+                // a method the class writes under the name Java gives the accessor is the method of that name
+                if (methods.stream().noneMatch(method -> method.name().equals(accessor.name()) && method.parameters().size() == accessor.parameters().size())) {
+                    methods.add(accessor);
                 }
             }
             // a class with a method the framework provides is not complete without the framework

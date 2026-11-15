@@ -58,6 +58,9 @@ public final class JsBean {
 
     @SuppressWarnings("NullAway")
     private static final PolyglotValueConverter<Object> NOTHING = value -> null;
+    // how the build names the call of an accessor, as JavaScript names the function of one
+    private static final String GETTER = "get ";
+    private static final String SETTER = "set ";
 
     // whether the calls go to the class itself, which are those of its static methods, and no object is created
     private boolean classOnly;
@@ -893,7 +896,16 @@ public final class JsBean {
     private Value invoke(JsEventLoop loop, String method, Object[] arguments) {
         Object[] given = prepared(loop, method, arguments);
         Value instance = instance(loop);
-        Value result = instance.invokeMember(method, given);
+        Value result;
+        if (method.startsWith(GETTER)) {
+            // a property that TypeScript writes as an accessor: Java calls a method, and the property is read
+            result = instance.getMember(method.substring(GETTER.length()));
+        } else if (method.startsWith(SETTER)) {
+            instance.putMember(method.substring(SETTER.length()), given.length > 0 ? given[0] : null);
+            result = Value.asValue(null);
+        } else {
+            result = instance.invokeMember(method, given);
+        }
         JsDataObject copied = data;
         if (copied != null) {
             // What the method assigned, as far as it has run. A method that returns a promise goes on after it

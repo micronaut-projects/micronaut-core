@@ -199,9 +199,30 @@ public final class TypeScriptModel {
      * @param annotations The decorators that are Java annotations
      * @param isProtected Whether it is declared {@code protected}. Such a method is one Java knows of only where it
      *     overrides a method of a Java class.
+     * @param property The name of the property it reads or writes, where TypeScript writes it as an accessor:
+     *     {@code get title()} is the method {@code getTitle} to Java, and reads the property {@code title}. Null
+     *     for a method.
      */
     public record Method(String name, boolean isStatic, boolean isAbstract, List<TypeParameter> typeParameters,
-                         List<Parameter> parameters, TypeReference returnType, List<Annotation> annotations, boolean isProtected) {
+                         List<Parameter> parameters, TypeReference returnType, List<Annotation> annotations, boolean isProtected,
+                         @Nullable String property) {
+
+        /**
+         * A method that is no accessor.
+         *
+         * @param name The name, {@code constructor} for a constructor
+         * @param isStatic Whether it is static
+         * @param isAbstract Whether it has no body
+         * @param typeParameters The type parameters
+         * @param parameters The parameters
+         * @param returnType The return type
+         * @param annotations The decorators that are Java annotations
+         * @param isProtected Whether it is declared {@code protected}
+         */
+        public Method(String name, boolean isStatic, boolean isAbstract, List<TypeParameter> typeParameters,
+                      List<Parameter> parameters, TypeReference returnType, List<Annotation> annotations, boolean isProtected) {
+            this(name, isStatic, isAbstract, typeParameters, parameters, returnType, annotations, isProtected, null);
+        }
 
         /**
          * A method that is not protected.

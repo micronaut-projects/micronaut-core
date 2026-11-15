@@ -632,7 +632,7 @@ final class TypeScriptStubGenerator {
                         } else {
                             converts = null;
                         }
-                        builder.addMethod(javaSignature(overload).build((aThis, parameters) -> call(javaMethod.getName(), returnType,
+                        builder.addMethod(javaSignature(overload).build((aThis, parameters) -> call(jsName(method), returnType,
                             !javaMethod.getDeclaredTypeVariables().isEmpty(), given(parameterTypes, parameters), aThis.field(BEAN, JS_BEAN), converts)));
                     }
                 }
@@ -1511,7 +1511,17 @@ final class TypeScriptStubGenerator {
     private static StatementDef call(MethodElement method, ExpressionDef bean, List<? extends ExpressionDef> parameters, @Nullable ExpressionDef described) {
         MethodElement implemented = method instanceof TypeScriptMethodElement written ? written.javaMethod() : null;
         boolean typeVariables = !method.getDeclaredTypeVariables().isEmpty() || implemented != null && !implemented.getDeclaredTypeVariables().isEmpty();
-        return call(method.getName(), method.getGenericReturnType(), typeVariables, given(method, parameters), bean, described);
+        return call(jsName(method), method.getGenericReturnType(), typeVariables, given(method, parameters), bean, described);
+    }
+
+    // What a method is called by on the JavaScript object. A property that TypeScript writes as an accessor is a
+    // method to Java, and is read or written there: the run time knows such a call by how JavaScript names the
+    // function of an accessor.
+    private static String jsName(MethodElement method) {
+        if (method.getNativeType() instanceof Method declared && declared.property() != null) {
+            return (declared.returnType().name().equals("void") && declared.parameters().size() == 1 ? "set " : "get ") + declared.property();
+        }
+        return method.getName();
     }
 
     private static StatementDef call(String method, ClassElement returnType, boolean typeVariables, List<ExpressionDef> given, ExpressionDef bean, @Nullable ExpressionDef described) {

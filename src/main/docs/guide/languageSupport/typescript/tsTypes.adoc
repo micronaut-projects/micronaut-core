@@ -51,6 +51,36 @@ The build maps the types of a signature to Java types:
 
 The directory of a source file is the Java package of its types: the class `Book` of `docs/books.ts` is the Java class `docs.Book`.
 
+== Types that are not written
+
+A method may leave out what it returns, and a field what it holds: `async find(title: string) { ... }`, `tags = ["new"]`. The build takes the type the compiler infers, so the Java method returns `CompletionStage<Book>` and the field is a `List<String>`, as if the type had been written. A parameter that has a default value is treated the same way.
+
+The inferred type is written as the compiler prints it. Where it names a type that the module does not import, or is too long for the compiler to print in full, Java sees `Object`. A signature that other code depends on is clearer with its type written out.
+
+== Accessors
+
+A property that a class writes as an accessor is a method to Java, named as Java names a getter and a setter:
+
+[source,typescript]
+----
+@Singleton
+export class Shelf {
+    private prefix = "Shelf";
+
+    get name(): string { // <1>
+        return this.prefix;
+    }
+
+    set name(value: string) { // <2>
+        this.prefix = value;
+    }
+}
+----
+<1> `getName()` in Java. A getter of a `boolean` is `isName()`.
+<2> `setName(String)` in Java.
+
+So a class can implement the getter of a Java interface with an accessor. On a class whose objects are data an accessor runs in TypeScript, as a method of the class does, and it is not one of the properties that are copied or written as JSON.
+
 == Documentation comments
 
 A comment that starts with `/**` is the documentation of the declaration that follows it, as a Javadoc comment is in Java. The build hands it to whatever describes the application, such as the tools that write an OpenAPI document or a JSON schema: the comment of a class describes the type, the comment of a method the operation, and a parameter is described by its `@param` tag or by a comment of its own. A property of a data class is described by the comment of its field, or of the constructor parameter that declares it.
