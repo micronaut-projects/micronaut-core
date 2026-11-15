@@ -74,10 +74,54 @@ class JavaBaseTest {
                             new Sales() instanceof Plain, ({}) instanceof Report, new Quarterly() instanceof Sales].join();
                     }
                     ofJava(value) { return value instanceof Report; }
+                    created() {
+                        const sales = new Quarterly();
+                        sales.add();
+                        return sales.describe();
+                    }
                 }
                 """.formatted(FIXTURES));
         modules.javaModule(FIXTURES).type("Report").type("Plain");
         group = JsEventLoopGroup.create(engine, netty, modules, JsEventLoop.hostAccess(List.of()), null);
+        group.javaBases(List.of(mapping("Sales"), mapping("Quarterly")));
+    }
+
+    // What the build would write for the run time to create the Java object of a class JavaScript creates with new
+    private JsJavaBaseMapping<SalesType> mapping(String exported) {
+        return new JsJavaBaseMapping<>() {
+            @Override
+            public Class<SalesType> targetType() {
+                return SalesType.class;
+            }
+
+            @Override
+            public SalesType convert(Value value) {
+                return (SalesType) JsConversions.javaObject(value, SalesType.class);
+            }
+
+            @Override
+            public boolean isInstance(Value value) {
+                return JsConversions.isInstance(value, "/app/sales.js", exported);
+            }
+
+            @Override
+            public boolean isClass(Value type) {
+                return JsConversions.isClass(type, "/app/sales.js", exported);
+            }
+
+            @Override
+            public SalesType adopt(Value object, Value arguments) {
+                return new SalesType(object, exported);
+            }
+        };
+    }
+
+    @Test
+    void anObjectJavaScriptCreatesWithNewIsGivenItsJavaObjectAsItCallsSuper() {
+        JsBean checks = new JsBean(group, "/app/sales.js", "Checks").onOneLoop();
+
+        // the method it inherits runs in Java, which calls what the classes of JavaScript override
+        assertEquals("described: Quarterly. Report by Kim, for sales: total 4", checks.call("created", STRING));
     }
 
     @AfterEach
@@ -140,6 +184,11 @@ class JavaBaseTest {
         SalesType(String exported) {
             super("Sam");
             this.bean = new JsBean(group, "/app/sales.js", exported).extending(this, "title", "render");
+        }
+
+        SalesType(Value object, String exported) {
+            super("Kim");
+            this.bean = JsBean.ofObject(object, "/app/sales.js", exported, this).extending(this, "title", "render");
         }
 
         @Override

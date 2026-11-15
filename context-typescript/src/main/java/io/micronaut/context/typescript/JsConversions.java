@@ -112,6 +112,31 @@ public final class JsConversions {
     }
 
     /**
+     * @param type A class of the loop the calling thread runs
+     * @param module The absolute path of a module
+     * @param exportName The name a class is exported with
+     * @return Whether it is that class
+     */
+    public static boolean isClass(Value type, String module, String exportName) {
+        JsEventLoop loop = JsEventLoop.current();
+        return loop != null && loop.exported(module, exportName).equals(type);
+    }
+
+    /**
+     * @param arguments An array of JavaScript
+     * @param index The position of an argument
+     * @param type The Java type a constructor takes there
+     * @return The argument as that type, or nothing if the array has no such argument
+     */
+    public static @Nullable Object argument(Value arguments, int index, Class<?> type) {
+        if (index >= arguments.getArraySize()) {
+            return type.isPrimitive() ? arguments.getContext().asValue(0).as(type) : null;
+        }
+        Value argument = arguments.getArrayElement(index);
+        return argument.isNull() && !type.isPrimitive() ? null : argument.as(type);
+    }
+
+    /**
      * Converts an object of a class the build cannot create a Java object for, as the engine converts it.
      *
      * @param value The value

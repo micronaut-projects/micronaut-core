@@ -92,6 +92,8 @@ final class TypeScriptStubGenerator {
     private static final ClassTypeDef TARGET_TYPE_MAPPING = ClassTypeDef.of("io.micronaut.context.polyglot.TargetTypeMapping");
     private static final ClassTypeDef JS_ERROR = ClassTypeDef.of(RUNTIME_PACKAGE + "JsError");
     private static final ClassTypeDef JS_EXCEPTION_MAPPING = ClassTypeDef.of(RUNTIME_PACKAGE + "JsExceptionMapping");
+    private static final String ADOPT = "micronautAdopt";
+    private static final ClassTypeDef JS_JAVA_BASE_MAPPING = ClassTypeDef.of(RUNTIME_PACKAGE + "JsJavaBaseMapping");
     private static final ClassTypeDef JS_CLASS_MAPPING = ClassTypeDef.of(RUNTIME_PACKAGE + "JsClassMapping");
     // the names the Python generator gives the same two conversions
     private static final String FROM_POLYGLOT_VALUE = GuestConversions.FROM_POLYGLOT_VALUE;
@@ -416,6 +418,31 @@ final class TypeScriptStubGenerator {
         }
         if (isHandedOver(element)) {
             builder.addMethod(fromJavaScriptObject(element));
+        }
+        if (!test && javaBase != null && !element.isAbstract() && declared != null && declared.exportName() != null) {
+            // Where TypeScript creates an object of the class with new, the JavaScript object comes first. Its Java
+            // object is created as the constructor calls super(), with what the constructor passes: the constructor
+            // of the Java class is the one the build chose, and is handed the values as it takes them.
+            ClassTypeDef thisType = ClassTypeDef.of(element.getName());
+            builder.addMethod(MethodDef.builder(ADOPT).addModifiers(Modifier.PUBLIC, Modifier.STATIC)
+                .addParameter(ParameterDef.of("object", VALUE)).addParameter(ParameterDef.of("arguments", VALUE)).returns(thisType)
+                .buildStatic(parameters -> {
+                    List<ExpressionDef> values = new ArrayList<>();
+                    values.add(MARKER.getStaticField("BY_SUBCLASS", MARKER));
+                    for (int i = 0; i < javaParameterTypes.size(); i++) {
+                        values.add(JS_CONVERSIONS.invokeStatic("argument", TypeDef.OBJECT, parameters.get(1), ExpressionDef.constant(i), classLiteral(javaParameterTypes.get(i)))
+                            .cast(javaParameterDefs.get(i)));
+                    }
+                    List<ExpressionDef> named = new ArrayList<>();
+                    return thisType.instantiate(values).newLocal("adopted", adopted -> {
+                        named.add(adopted);
+                        javaMethods.forEach(name -> named.add(ExpressionDef.constant(name)));
+                        return StatementDef.multi(
+                            adopted.field(BEAN, JS_BEAN).assign(JS_BEAN.invokeStatic("ofObject", JS_BEAN, parameters.get(0),
+                                ExpressionDef.constant(modulePath), ExpressionDef.constant(exportName), adopted).invoke("extending", JS_BEAN, named)),
+                            adopted.returning());
+                    });
+                }));
         }
         int converterFields = 0;
         for (MethodElement method : declaredMethods(element)) {
@@ -968,12 +995,12 @@ final class TypeScriptStubGenerator {
 
     /**
      * Whether an object of a class that JavaScript created reaches Java as an object of the generated type that
-     * stands for it: a class that is not data, which would be copied. A test is created by JUnit alone. And the
-     * Java object of a class that extends a Java class has to be created before the JavaScript object, by Micronaut.
+     * stands for it: a class that is not data, which would be copied. A test is created by JUnit alone. An object of
+     * a class that extends a Java class has its Java object from the moment it is created, by whoever creates it.
      */
     private boolean isHandedOver(ClassElement type) {
         return type instanceof TypeScriptClassElement declared && type.getArrayDimensions() == 0 && declared.getNativeType().isClass() && !declared.isData()
-            && !environment.isTest(declared.getNativeType()) && declared.javaBase() == null;
+            && !environment.isTest(declared.getNativeType());
     }
 
     /**
@@ -985,7 +1012,17 @@ final class TypeScriptStubGenerator {
     private ClassDef objectMappingType(TypeScriptClassElement element) {
         ClassTypeDef type = ClassTypeDef.of(element.getName());
         Type declared = element.getNativeType();
-        ClassDef.ClassDefBuilder mapping = GuestConversions.targetTypeMapping(element.getName() + "TargetTypeMapping", JS_CLASS_MAPPING, type);
+        boolean adopts = element.javaBase() != null && !element.isAbstract();
+        ClassDef.ClassDefBuilder mapping = GuestConversions.targetTypeMapping(element.getName() + "TargetTypeMapping", adopts ? JS_JAVA_BASE_MAPPING : JS_CLASS_MAPPING, type);
+        if (adopts) {
+            // how TypeScript creates an object of the class with new: the Java object is created for it
+            mapping.addMethod(MethodDef.builder("isClass").addModifiers(Modifier.PUBLIC).addParameter(ParameterDef.of("type", VALUE)).returns(TypeDef.Primitive.BOOLEAN)
+                .build((aThis, parameters) -> JS_CONVERSIONS.invokeStatic("isClass", TypeDef.Primitive.BOOLEAN, parameters.get(0),
+                    ExpressionDef.constant(environment.modulePath(element.getName())), ExpressionDef.constant(declared.exportName())).returning()));
+            mapping.addMethod(MethodDef.builder("adopt").addModifiers(Modifier.PUBLIC)
+                .addParameter(ParameterDef.of("object", VALUE)).addParameter(ParameterDef.of("arguments", VALUE)).returns(type)
+                .build((aThis, parameters) -> type.invokeStatic(ADOPT, type, parameters.get(0), parameters.get(1)).returning()));
+        }
         mapping.addMethod(MethodDef.builder("isInstance").addModifiers(Modifier.PUBLIC).addParameter(ParameterDef.of("value", VALUE)).returns(TypeDef.Primitive.BOOLEAN)
             .build((aThis, parameters) -> JS_CONVERSIONS.invokeStatic("isInstance", TypeDef.Primitive.BOOLEAN, parameters.get(0),
                 ExpressionDef.constant(environment.modulePath(element.getName())),
@@ -1018,7 +1055,8 @@ final class TypeScriptStubGenerator {
         Type declared = element.getNativeType();
         // A class its module keeps to itself cannot be asked whether an object is one of its own. An object a method
         // declares to be of the class is taken to be one, which the compiler has checked.
-        boolean created = declared.kind() != io.micronaut.typescript.compiler.TypeScriptModel.TypeKind.ABSTRACT_CLASS;
+        // An object of a class that extends a Java class is never without its Java object, so none is created here.
+        boolean created = declared.kind() != io.micronaut.typescript.compiler.TypeScriptModel.TypeKind.ABSTRACT_CLASS && element.javaBase() == null;
         return MethodDef.builder(FROM_POLYGLOT_VALUE).addModifiers(Modifier.PUBLIC, Modifier.STATIC).addParameter(ParameterDef.of("value", VALUE)).returns(thisType)
             .buildStatic(parameters -> {
                 ExpressionDef value = parameters.get(0);

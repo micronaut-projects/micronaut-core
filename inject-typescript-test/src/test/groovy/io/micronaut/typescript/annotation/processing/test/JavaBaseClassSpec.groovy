@@ -218,6 +218,72 @@ export class Entries extends Report<Entry> {
         context.close()
     }
 
+    void "TypeScript creates an object of a class that extends a Java class with new"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Report } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import type { JavaList } from "micronaut";
+
+export class Memo extends Report<string> {
+    readonly early: string;
+
+    constructor(private readonly text: string, author: string) {
+        super(author, 2);
+        this.early = this.title();
+    }
+
+    lines(): JavaList<string> {
+        return [this.text] as unknown as JavaList<string>;
+    }
+}
+
+export class Urgent extends Memo {
+    constructor(text: string) {
+        super(text, "Kim");
+    }
+
+    title(): string {
+        return `URGENT. ${super.title()}`;
+    }
+}
+
+@Singleton
+export class Memos {
+    write(text: string, author: string): Memo {
+        return new Memo(text, author);
+    }
+
+    urgent(text: string): Memo {
+        return new Urgent(text);
+    }
+
+    read(memo: Memo): string {
+        return `${memo.early} / ${memo.render()}`;
+    }
+}
+''')
+        def memos = getBean(context, "app.Memos")
+
+        when:
+        def memo = memos.write("hello", "Sam")
+
+        then: "Java is given the Java object that was created for it, with what its constructor passed to super()"
+        memo instanceof Report
+        memo.getClass().name == "app.Memo"
+        memo.render() == "Report by Sam: - hello"
+
+        and: "the object had its Java object as soon as it had called super(), and is the object it was when handed back"
+        memos.read(memo) == "Report by Sam / Report by Sam: - hello"
+
+        and: "a class that extends such a class hands on what the Java class takes"
+        memos.urgent("now").getClass().name == "app.Urgent"
+        memos.read(memos.urgent("now")) == "URGENT. Report by Kim / URGENT. Report by Kim: - now"
+
+        cleanup:
+        context.close()
+    }
+
     void "what a Java class cannot be extended for is said by the build"() {
         when:
         buildContext("""

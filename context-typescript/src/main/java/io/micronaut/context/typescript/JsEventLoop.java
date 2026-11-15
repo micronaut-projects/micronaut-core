@@ -87,6 +87,7 @@ public final class JsEventLoop implements AutoCloseable {
     // The name of the function the build writes into a module where a class extends a Java class: the class extends
     // what the function returns
     private static final String JAVA_BASE_FUNCTION = "__micronautJavaBase";
+    private static final String ADOPT_FUNCTION = "__micronautAdopt";
 
     // The Java object that stands for a JavaScript object is kept beside the object and not in it: the object is
     // left as the application made it, a frozen one too, and what is kept goes when the object does.
@@ -210,6 +211,10 @@ public final class JsEventLoop implements AutoCloseable {
     private final Map<Object, Value> sharedData = new IdentityHashMap<>();
     private volatile @Nullable Set<Object> sharedByGroup;
     private volatile @Nullable JsEventLoopGroup group;
+    // the class Micronaut is creating an object of, where that class extends a Java class
+    private @Nullable Value creating;
+    private volatile List<JsJavaBaseMapping<?>> javaBases = List.of();
+    private final Map<Value, Optional<JsJavaBaseMapping<?>>> adopters = new HashMap<>();
     // reads and writes the Java object a JavaScript object carries, evaluated when first needed
     private @Nullable Value javaObjects;
     // ties an object of a class that extends a Java class to its Java object, evaluated when first needed
@@ -267,7 +272,13 @@ public final class JsEventLoop implements AutoCloseable {
         // What a class extends in place of a Java class, which JavaScript cannot extend: the build writes the call
         // into the module. A constructor with a prototype of its own, which creates an ordinary object and takes no
         // part in creating the Java object: that one exists before any JavaScript object does.
-        target.eval("js", "globalThis." + JAVA_BASE_FUNCTION + " = () => function () {};");
+        // The constructor is where super() of such a class ends up. Where TypeScript wrote new, no Java object
+        // exists yet, and the object is given one here.
+        global.putMember(ADOPT_FUNCTION, (ProxyExecutable) arguments -> {
+            adopt(arguments[0], arguments[1], arguments[2]);
+            return null;
+        });
+        target.eval("js", "globalThis." + JAVA_BASE_FUNCTION + " = () => function (...args) { " + ADOPT_FUNCTION + "(this, new.target, args); };");
         long created = System.nanoTime();
         target.eval("js", JsWebApis.SOURCE).executeVoid((ProxyExecutable) arguments -> (System.nanoTime() - created) / 1_000_000d);
     }
@@ -764,6 +775,40 @@ public final class JsEventLoop implements AutoCloseable {
             // A scheduled task that throws is never run again, and nothing else would report the failure
             uncaughtErrorHandler.accept(e);
         }
+    }
+
+    // Micronaut is about to create the object of a bean whose class extends a Java class: its Java object exists
+    void creating(@Nullable Value type) {
+        this.creating = type;
+    }
+
+    // The group tells its loops how the classes that extend a Java class are given a Java object
+    void javaBases(List<JsJavaBaseMapping<?>> mappings) {
+        this.javaBases = mappings;
+    }
+
+    // Called as the constructor of a class that extends a Java class calls super()
+    private void adopt(Value object, Value newTarget, Value arguments) {
+        Value byMicronaut = creating;
+        if (byMicronaut != null && byMicronaut.equals(newTarget)) {
+            // the object of a bean, which has its Java object already
+            creating = null;
+            return;
+        }
+        JsJavaBaseMapping<?> mapping = adopters.computeIfAbsent(newTarget, type -> {
+            for (JsJavaBaseMapping<?> candidate : javaBases) {
+                if (candidate.isClass(type)) {
+                    return Optional.of(candidate);
+                }
+            }
+            return Optional.empty();
+        }).orElse(null);
+        if (mapping == null) {
+            Value name = newTarget.getMember("name");
+            throw new IllegalStateException("The class [" + (name == null ? "?" : name.asString()) + "] extends a Java class and is created with new, "
+                + "but the build wrote no Java type to create for it: the class has to be exported by its module");
+        }
+        mapping.adopt(object, arguments);
     }
 
     /**

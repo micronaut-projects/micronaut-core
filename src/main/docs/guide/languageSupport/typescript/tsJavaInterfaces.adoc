@@ -70,10 +70,12 @@ JavaScript cannot extend a Java class, so two objects stand for the bean. The Ja
 What follows from that:
 
 * `super()` is passed parameters of the constructor and literals, and nothing that is computed: `super(name, 3)`, not `super(name.trim())`. The Java object exists before the constructor of the TypeScript class runs, so the build passes the same values to the constructor of the Java class. A number is passed as the kind of number that constructor takes.
-* A method of the Java class cannot be called in the constructor of the TypeScript class.
+* A method of the Java class cannot be called in the constructor of a bean, which Micronaut creates.
 * `instanceof` with the Java class is `false` for an object of the TypeScript class in TypeScript. Java sees the bean as an object of the Java class.
 * The fields of the Java class are reached through its methods only.
 * A protected method of the Java class is called and overridden as in Java, and the override may be `protected` too.
 * A final class, an inner class and a Java exception cannot be extended. An exception of TypeScript extends `Error`; see <<tsExceptions, Exceptions>>.
 
 The members of the Java class are members of the bean, as they are for a Java subclass: a route it declares is served, and a field or a method Micronaut injects is injected. What a method of the Java class returns arrives as TypeScript declares it, data as an object of its class.
+
+A class that extends a Java class and is no bean is created with `new`, as any class is. The JavaScript object then comes first, and its Java object is created as the constructor calls `super()`, with what it passes. From there on the object has the methods it inherits, in the rest of its constructor too, and it is the object of the Java class wherever it is handed to Java. Such a class has to be exported.

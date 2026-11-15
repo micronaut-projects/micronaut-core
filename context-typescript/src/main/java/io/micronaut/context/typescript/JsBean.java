@@ -191,6 +191,14 @@ public final class JsBean {
     public JsBean extending(Object javaObject, String... methods) {
         this.javaObject = javaObject;
         this.javaMethods = methods.clone();
+        JsEventLoop owner = home;
+        if (objectOnly && owner != null) {
+            // an object TypeScript created is there already: it is tied to the Java object that was created for it
+            Value object = instances[owner.index()];
+            if (object != null) {
+                owner.extend(object, javaObject, javaMethods);
+            }
+        }
         return this;
     }
 
@@ -731,7 +739,15 @@ public final class JsBean {
             if (type == null || !type.canInstantiate()) {
                 throw new IllegalStateException("The module [" + module + "] exports no class named [" + exportName + "]");
             }
-            instance = type.newInstance(arguments);
+            if (javaObject != null) {
+                // the constructor of the class calls super(), which asks whether the object has a Java object
+                loop.creating(type);
+            }
+            try {
+                instance = type.newInstance(arguments);
+            } finally {
+                loop.creating(null);
+            }
             // Kept before the fields are assigned: where Micronaut permits two classes to hold each other, the
             // second finds the object of the first here, and not another one in the making
             instances[loop.index()] = instance;

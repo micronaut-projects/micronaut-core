@@ -57,6 +57,17 @@ public final class JsEventLoopGroup implements AutoCloseable {
     }
 
     /**
+     * Tells the loops how an object of a class that extends a Java class is given its Java object where TypeScript
+     * creates it. To be called before any module is loaded.
+     *
+     * @param mappings The mappings the build wrote for those classes
+     */
+    void javaBases(List<JsJavaBaseMapping<?>> mappings) {
+        List<JsJavaBaseMapping<?>> known = List.copyOf(mappings);
+        loops.forEach(loop -> loop.javaBases(known));
+    }
+
+    /**
      * Brings the copies the loops have of a shared object up to date: Micronaut has injected the Java object again,
      * as it does when the configuration it is bound to changes. A thread that is no event loop waits until every
      * loop has done so. An event loop brings its own copy up to date and does not wait for the others.

@@ -82,6 +82,13 @@ public final class JsRuntime implements AutoCloseable {
             created.close();
             throw e;
         }
+        List<JsJavaBaseMapping<?>> javaBases = new ArrayList<>();
+        for (TargetTypeMapping<?> mapping : mappings) {
+            if (mapping instanceof JsJavaBaseMapping<?> javaBase) {
+                javaBases.add(javaBase);
+            }
+        }
+        this.group.javaBases(javaBases);
         this.engine = created;
         this.modules = modules;
         RUNNING.add(this);
