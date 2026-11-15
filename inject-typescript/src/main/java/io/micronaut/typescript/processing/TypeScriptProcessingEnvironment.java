@@ -67,6 +67,8 @@ final class TypeScriptProcessingEnvironment {
     private static final String CONFIGURATION_READER = "io.micronaut.context.annotation.ConfigurationReader";
     private static final Set<String> DATA_STEREOTYPES = Set.of(INTROSPECTED, CONFIGURATION_READER);
     private static final String POST_CONSTRUCT = "jakarta.annotation.PostConstruct";
+    private static final Set<String> PARAMETER_INJECTION_STEREOTYPES = Set.of("jakarta.inject.Inject", "jakarta.inject.Qualifier",
+        "io.micronaut.context.annotation.Value", "io.micronaut.context.annotation.Property", "io.micronaut.context.annotation.Parameter");
     // injected last by a class that has injected fields: see addInjectionHooks
     private static final Method INJECTION_HOOK = new Method(INJECTION_HOOK_NAME, false, false, List.of(), List.of(), TypeReference.VOID,
         List.of(new Annotation("jakarta.inject.Inject", Map.of())));
@@ -129,7 +131,7 @@ final class TypeScriptProcessingEnvironment {
         }
         resolveShapes();
         addInjectionHooks();
-        this.stubs = new TypeScriptStubs(java.getElements(), types, this::isData, this::isInjected);
+        this.stubs = new TypeScriptStubs(java.getElements(), types, this::isData, this::isInjected, this::isInjection, this::isConfiguration);
         this.metadataBuilder = new TypeScriptAnnotationMetadataBuilder(java, stubs);
         this.metadataFactory = new TypeScriptElementAnnotationMetadataFactory(false, metadataBuilder, java.getElementAnnotationMetadataFactory());
         this.visitorContext = new TypeScriptVisitorContext(this);
@@ -462,6 +464,15 @@ final class TypeScriptProcessingEnvironment {
      */
     static boolean isInjectionHook(Method method) {
         return method == INJECTION_HOOK;
+    }
+
+    /**
+     * @param annotation A decorator
+     * @return Whether it says how a field or a parameter is injected: it marks it to be injected, to be given a
+     *     value of the configuration or the name a bean is bound for, or it is a qualifier
+     */
+    boolean isInjection(Annotation annotation) {
+        return hasStereotype(List.of(annotation), PARAMETER_INJECTION_STEREOTYPES, new HashSet<>());
     }
 
     // Whether one of the annotations is one of the named ones, or carries one of them

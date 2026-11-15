@@ -18,6 +18,7 @@ package io.micronaut.typescript.annotation.processing.test
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.ApplicationContextBuilder
 import io.micronaut.context.env.PropertySource
+import io.micronaut.runtime.context.scope.refresh.RefreshEvent
 import io.micronaut.typescript.annotation.processing.test.fixture.Recorder
 import spock.util.concurrent.PollingConditions
 
@@ -249,6 +250,101 @@ export class Back {
 
         then: "the class that took it in its constructor and the one that has it injected both see it"
         signs() == [["Market (40)", "open+late Market (40)"]]
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a refresh of a running application reaches the configuration a TypeScript class holds"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { ConfigurationProperties } from "java:io.micronaut.context.annotation";
+import type { int } from "micronaut";
+
+@ConfigurationProperties("shop")
+export class ShopConfiguration {
+    name: string = "unnamed";
+    limit: int = 10;
+}
+
+@Singleton
+export class Front {
+    constructor(private readonly configuration: ShopConfiguration) {
+    }
+
+    sign(): string {
+        return `${this.configuration.name} (${this.configuration.limit})`;
+    }
+}
+''', ["micronaut.server.port": -1, "micronaut.netty.event-loops.default.num-threads": 2, "shop.name": "Corner", "shop.limit": 25], true)
+        def front = getBean(context, "app.Front")
+        def loops = eventLoops(context).loops()
+        Closure<List> signs = { loops.collect { loop -> loop.submit { front.sign() }.get(5, TimeUnit.SECONDS) }.unique() }
+
+        expect:
+        signs() == ["Corner (25)"]
+
+        when: "the configuration changes and the application is told to refresh, as its refresh endpoint tells it"
+        context.environment.addPropertySource(PropertySource.of("later", ["shop.name": "Market", "shop.limit": 40]))
+        context.environment.refresh()
+        context.publishEvent(new RefreshEvent(["shop.name": "Market", "shop.limit": 40]))
+
+        then: "every loop sees it in the object it has held since it was created"
+        new PollingConditions(timeout: 5).eventually {
+            assert signs() == ["Market (40)"]
+        }
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a class that is bound once for each name is one object for each on a loop"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Named, Singleton } from "java:jakarta.inject";
+import { EachProperty, Parameter } from "java:io.micronaut.context.annotation";
+
+@EachProperty("branches")
+export class Branch {
+    city: string = "nowhere";
+
+    constructor(@Parameter readonly name: string) {
+    }
+
+    label(): string {
+        return `${this.name} in ${this.city}`;
+    }
+}
+
+@Singleton
+export class Branches {
+    constructor(private readonly all: Branch[], @Named("north") private readonly north: Branch) {
+    }
+
+    labels(): string {
+        return this.all.map(branch => branch.label()).sort().join(", ");
+    }
+
+    northIsOneOfThem(): boolean {
+        return this.all.includes(this.north);
+    }
+}
+''', ["branches.north.city": "Oslo", "branches.south.city": "Rome"])
+        def branches = getBean(context, "app.Branches")
+        def loops = eventLoops(context).loops()
+
+        expect: "each is bound, and the one asked for by name is the object the list has"
+        loops.collect { loop -> loop.submit { [branches.labels(), branches.northIsOneOfThem()] }.get(5, TimeUnit.SECONDS) }.unique() == [["north in Oslo, south in Rome", true]]
+
+        when: "the configuration of one changes"
+        context.environment.addPropertySource(PropertySource.of("later", ["branches.north.city": "Bergen"]))
+        context.environment.refresh()
+        def north = context.getBean(context.classLoader.loadClass("app.Branch"), io.micronaut.inject.qualifiers.Qualifiers.byName("north"))
+        context.refreshBean(context.findBeanRegistration(north).get())
+
+        then:
+        loops.collect { loop -> loop.submit { branches.labels() }.get(5, TimeUnit.SECONDS) }.unique() == ["north in Bergen, south in Rome"]
 
         cleanup:
         context?.close()

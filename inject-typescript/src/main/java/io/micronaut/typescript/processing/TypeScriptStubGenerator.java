@@ -102,6 +102,8 @@ final class TypeScriptStubGenerator {
     private static final Set<String> SCALARS = Set.of("java.lang.String", "java.lang.Integer", "java.lang.Long", "java.lang.Double", "java.lang.Float",
         "java.lang.Short", "java.lang.Byte", "java.lang.Boolean", "java.lang.Character", "java.lang.Void", "java.math.BigInteger");
     private static final String BEAN = "micronautJsBean";
+    private static final Set<String> CONTAINERS = Set.of("java.util.List", "java.util.Collection", "java.util.Set", "java.util.Map", "java.util.Optional",
+        "java.lang.Iterable");
     private static final Map<String, String> PRIMITIVES = Map.of("java.lang.Byte", "byte", "java.lang.Short", "short", "java.lang.Integer", "int",
         "java.lang.Long", "long", "java.lang.Float", "float", "java.lang.Double", "double");
     private static final String SUPER_PREFIX = "micronautSuper$";
@@ -299,7 +301,7 @@ final class TypeScriptStubGenerator {
             if (field.declaring().equals(element.getNativeType())) {
                 builder.addField(FieldDef.builder(field.javaName(), JavaSignatures.sourceSignatureType(field.type())).addModifiers(Modifier.PUBLIC).build());
             }
-            List<BlockingCall> calls = viewCalls(field.type(), field.javaName(), blockingCalls);
+            List<BlockingCall> calls = isContainer(field.type()) ? List.of() : viewCalls(field.type(), field.javaName(), blockingCalls);
             if (!calls.isEmpty()) {
                 fieldViews.put(field, calls);
             }
@@ -314,7 +316,7 @@ final class TypeScriptStubGenerator {
                         ExpressionDef value = aThis.field(field.javaName(), JavaSignatures.sourceSignatureType(field.type()));
                         List<BlockingCall> calls = fieldViews.get(field);
                         named.add(ExpressionDef.constant(field.name()));
-                        named.add(calls == null ? value : view(value, aThis, calls));
+                        named.add(calls != null ? view(value, aThis, calls) : holdsObjects(field.type()) ? JS_BEAN.invokeStatic("copied", TypeDef.OBJECT, value) : value);
                     }
                     return OBJECT_ARRAY.instantiate(named).returning();
                 }));
@@ -328,7 +330,8 @@ final class TypeScriptStubGenerator {
             // by the position of the parameter: the field that keeps the Java object, and its blocking methods
             Map<Integer, List<BlockingCall>> blocking = new LinkedHashMap<>();
             for (int i = 0; i < injected; i++) {
-                List<BlockingCall> calls = viewCalls(constructorParameters[i].getType(), BLOCKING_FIELD + blockingCalls.size(), blockingCalls);
+                List<BlockingCall> calls = isContainer(constructorParameters[i].getType()) ? List.of()
+                    : viewCalls(constructorParameters[i].getType(), BLOCKING_FIELD + blockingCalls.size(), blockingCalls);
                 if (!calls.isEmpty()) {
                     blocking.put(i, calls);
                 }
@@ -345,6 +348,12 @@ final class TypeScriptStubGenerator {
                         javaArguments(javaConstructor.arguments(), javaParameterTypes, constructorParameters, parameters)));
                 }
                 List<ExpressionDef> dependencies = new ArrayList<>(parameters.subList(0, injected));
+                for (int i = 0; i < injected; i++) {
+                    if (holdsObjects(constructorParameters[i].getType())) {
+                        // a list of data or of beans is an array of the objects JavaScript has for them
+                        dependencies.set(i, JS_BEAN.invokeStatic("copied", TypeDef.OBJECT, parameters.get(i)));
+                    }
+                }
                 blocking.forEach((position, calls) -> {
                     ExpressionDef dependency = parameters.get(position);
                     statements.add(aThis.field(calls.get(0).field(), calls.get(0).fieldType()).assign(dependency));
@@ -814,6 +823,17 @@ final class TypeScriptStubGenerator {
             signature.append(parameter.getType().getName()).append(parameter.getType().getArrayDimensions()).append(',');
         }
         return signature.append(')').toString();
+    }
+
+    // Whether a type only holds other values: a collection, a map, an optional or an array. JavaScript is given it
+    // as it is, or as a copy that holds the objects JavaScript has for what it holds, and never as a view whose
+    // methods are called in Java: a list is an array to TypeScript.
+    private static boolean isContainer(ClassElement type) {
+        return type.isArray() || CONTAINERS.contains(type.getName());
+    }
+
+    private static boolean holdsObjects(ClassElement type) {
+        return isContainer(type) && mentionsData(type, 0);
     }
 
     // The methods of a Java object that JavaScript calls through a view of it: the blocking ones, which the view

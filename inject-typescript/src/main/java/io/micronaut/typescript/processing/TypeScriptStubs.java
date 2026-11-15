@@ -52,12 +52,17 @@ final class TypeScriptStubs {
     private final Map<String, Type> types;
     private final Predicate<Type> data;
     private final Predicate<Field> injected;
+    private final Predicate<Annotation> injection;
+    private final Predicate<Type> configuration;
     private final Map<Element, List<Annotation>> decorators = new HashMap<>();
     private final Set<Element> nullable = new HashSet<>();
 
     private boolean indexed;
 
-    TypeScriptStubs(Elements elements, Map<String, Type> types, Predicate<Type> data, Predicate<Field> injected) {
+    TypeScriptStubs(Elements elements, Map<String, Type> types, Predicate<Type> data, Predicate<Field> injected, Predicate<Annotation> injection,
+                    Predicate<Type> configuration) {
+        this.injection = injection;
+        this.configuration = configuration;
         this.elements = elements;
         this.types = types;
         this.data = data;
@@ -90,7 +95,12 @@ final class TypeScriptStubs {
             for (Field field : type.fields()) {
                 if (isProperty(field)) {
                     VariableElement variable = field(type, field);
-                    decorators.put(variable, field.annotations());
+                    // A decorator of a constructor parameter that declares a property is one of the property too,
+                    // as one that names it in JSON is. In a class the configuration is bound to, which is a bean,
+                    // one that says how the parameter is injected is not: the constructor is given the value, and
+                    // Micronaut would take the field for one it has to inject as well.
+                    decorators.put(variable, field.parameter() && configuration.test(type)
+                        ? field.annotations().stream().filter(injection.negate()).toList() : field.annotations());
                     if (field.type().nullable()) {
                         nullable.add(variable);
                     }

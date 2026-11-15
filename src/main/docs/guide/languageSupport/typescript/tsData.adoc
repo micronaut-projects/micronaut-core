@@ -26,6 +26,8 @@ export class ShopConfiguration {
 
 A class the configuration is bound to is a bean as well as data, and there is one object of it. An event loop therefore has one copy of that object, which every class on the loop is given. When the configuration changes and Micronaut binds the object again, the copies are brought up to date in place, so a class sees the configuration as it is, whether it took the object in its constructor or has it injected into a field.
 
+The same holds for a class that is bound once for each name, with `@EachProperty`: each of its objects has one copy on a loop, and a class that takes all of them is given an array.
+
 An annotation that names a property in JSON is put on the property, or on the constructor parameter that declares it: `constructor(@JsonProperty("display_name") readonly displayName: string)`.
 
 == What to know
