@@ -62,6 +62,7 @@ final class TypeScriptModelExtractor {
     private static final String JAVA_SCHEME = "java:";
     private static final String HELPER_MODULE = "\"micronaut\".";
     private static final String ANNOTATION_FUNCTION = "annotation";
+    private static final String ANNOTATED_FUNCTION = "annotated";
     private static final String HELPER_MODULE_NAME = "micronaut";
     private static final String PROVIDED_FUNCTION = "provided";
 
@@ -174,7 +175,7 @@ final class TypeScriptModelExtractor {
             case "Decorator" -> decorator = true;
             case "CallExpression" -> {
                 int callee = file.child(node, "expression");
-                if (file.is(callee, "Identifier") && ANNOTATION_FUNCTION.equals(file.text(callee))) {
+                if (file.is(callee, "Identifier") && (ANNOTATION_FUNCTION.equals(file.text(callee)) || ANNOTATED_FUNCTION.equals(file.text(callee)))) {
                     decorator = true;
                 }
             }
@@ -319,6 +320,15 @@ final class TypeScriptModelExtractor {
         return directory < 0 ? "" : relative.substring(0, directory).replace('/', '.');
     }
 
+    /**
+     * The annotations a module puts on an interface or an alias of an object type.
+     *
+     * @param ofType Those of the type
+     * @param ofProperties Those of its properties, by the name of the property
+     */
+    private record ShapeAnnotations(List<Annotation> ofType, Map<String, List<Annotation>> ofProperties) {
+    }
+
     // What a name refers to: the fully qualified name the checker gives its symbol, and the flags of the symbol.
     private record Resolved(String qualifiedName, long flags) {
     }
@@ -329,6 +339,8 @@ final class TypeScriptModelExtractor {
         private final String packageName;
         private final Set<String> localTypes = new HashSet<>();
         private final List<Type> inlineShapes = new ArrayList<>();
+        // the annotations a module puts on an interface or an alias of an object type, by the name of the type
+        private final Map<String, ShapeAnnotations> shapeAnnotations = new HashMap<>();
         // the calls that declare an annotation, by the name of the constant they are assigned to
         private final Map<String, Integer> annotationDeclarations = new LinkedHashMap<>();
         // the classes whose properties are the members of an annotation, by the name of the annotation
@@ -483,6 +495,7 @@ final class TypeScriptModelExtractor {
                     }
                 }
             }
+            findShapeAnnotations();
             List<Type> types = new ArrayList<>();
             annotationDeclarations.forEach((name, call) -> types.add(annotationType(name, call)));
             for (int declaration : declarations) {
@@ -491,8 +504,8 @@ final class TypeScriptModelExtractor {
                     mark(name, file.child(declaration, "name"));
                     document(name, declaration);
                     if (file.is(declaration, "TypeAliasDeclaration")) {
-                        types.add(new Type(packageName, name, TypeKind.INTERFACE, typeParameters(declaration), null, List.of(), List.of(), null, List.of(), List.of(), Map.of(),
-                            exportName(declaration, name), properties(file.child(declaration, "type"), name)));
+                        types.add(new Type(packageName, name, TypeKind.INTERFACE, typeParameters(declaration), null, List.of(), shapeAnnotations(name, List.of()), null,
+                            List.of(), List.of(), Map.of(), exportName(declaration, name), properties(file.child(declaration, "type"), name)));
                     } else {
                         types.add(file.is(declaration, "EnumDeclaration") ? enumType(declaration, name) : type(declaration, name));
                     }
@@ -501,6 +514,70 @@ final class TypeScriptModelExtractor {
             // the object types that signatures write in place, which the declarations above came across
             types.addAll(inlineShapes);
             return new Module(file.fileName(), packageName, merged(types), reassignedVariables(), javaImports(), lines, superArguments, documentation);
+        }
+
+        /**
+         * Reads the calls that put annotations on an interface or an alias of an object type, which can carry no
+         * decorator: {@code annotated<Book>({ title: NotBlank })}, a statement at the top of the module, with the
+         * annotations of the type before those of its properties where it has any.
+         */
+        private void findShapeAnnotations() {
+            for (int statement : file.list(file.root(), "statements")) {
+                int call = file.is(statement, "ExpressionStatement") ? file.child(statement, "expression") : 0;
+                Resolved callee = file.is(call, "CallExpression") ? resolved(file.child(call, "expression")) : null;
+                List<Integer> typeArguments = file.list(call, "typeArguments");
+                if (callee == null || !callee.qualifiedName().equals(HELPER_MODULE + ANNOTATED_FUNCTION) || typeArguments.size() != 1
+                    || !file.is(typeArguments.get(0), "TypeReference")) {
+                    continue;
+                }
+                String name = file.text(file.child(typeArguments.get(0), "typeName"));
+                if (name == null) {
+                    continue;
+                }
+                List<Annotation> ofType = new ArrayList<>();
+                Map<String, List<Annotation>> ofProperties = new LinkedHashMap<>();
+                for (int argument : file.list(call, "arguments")) {
+                    if (!file.is(argument, "ObjectLiteralExpression")) {
+                        ofType.addAll(annotationsOf(argument));
+                        continue;
+                    }
+                    for (int property : file.list(argument, "properties")) {
+                        String propertyName = file.is(property, "PropertyAssignment") ? file.text(file.child(property, "name")) : null;
+                        if (propertyName != null) {
+                            ofProperties.computeIfAbsent(propertyName, ignored -> new ArrayList<>()).addAll(annotationsOf(file.child(property, "initializer")));
+                        }
+                    }
+                }
+                ShapeAnnotations known = shapeAnnotations.get(name);
+                if (known != null) {
+                    // a second call for the type adds to the first
+                    ofType.addAll(0, known.ofType());
+                    known.ofProperties().forEach((property, annotations) -> ofProperties.computeIfAbsent(property, ignored -> new ArrayList<>()).addAll(0, annotations));
+                }
+                shapeAnnotations.put(name, new ShapeAnnotations(ofType, ofProperties));
+            }
+        }
+
+        // One annotation, or several in an array
+        private List<Annotation> annotationsOf(int expression) {
+            List<Annotation> annotations = new ArrayList<>();
+            for (int written : file.is(expression, "ArrayLiteralExpression") ? file.list(expression, "elements") : List.of(expression)) {
+                Annotation annotation = annotation(written);
+                if (annotation != null) {
+                    annotations.add(annotation);
+                }
+            }
+            return annotations;
+        }
+
+        private List<Annotation> shapeAnnotations(String name, List<Annotation> written) {
+            ShapeAnnotations added = shapeAnnotations.get(name);
+            if (added == null || added.ofType().isEmpty()) {
+                return written;
+            }
+            List<Annotation> all = new ArrayList<>(written);
+            all.addAll(added.ofType());
+            return all;
         }
 
         /**
@@ -697,7 +774,8 @@ final class TypeScriptModelExtractor {
             // a class with a method the framework provides is not complete without the framework
             boolean isAbstractClass = has(declaration, "AbstractKeyword") || methods.stream().anyMatch(method -> method.isAbstract() && !method.isStatic());
             TypeKind kind = isInterface ? TypeKind.INTERFACE : isAbstractClass ? TypeKind.ABSTRACT_CLASS : TypeKind.CLASS;
-            return new Type(packageName, name, kind, typeParameters(declaration), superclass, interfaces, annotations(declaration), constructor, methods, List.of(), Map.of(),
+            return new Type(packageName, name, kind, typeParameters(declaration), superclass, interfaces,
+                isInterface ? shapeAnnotations(name, annotations(declaration)) : annotations(declaration), constructor, methods, List.of(), Map.of(),
                 exportName(declaration, name), isInterface ? properties(declaration, name) : fields(declaration));
         }
 
@@ -709,7 +787,9 @@ final class TypeScriptModelExtractor {
                 String name = file.is(member, "PropertySignature") && (file.is(memberName, "Identifier") || file.is(memberName, "StringLiteral")) ? file.text(memberName) : null;
                 if (name != null) {
                     document(owner + "." + name, member);
-                    properties.add(new Field(name, fieldType(member), false, has(member, "ReadonlyKeyword"), true, false, false, List.of()));
+                    ShapeAnnotations added = shapeAnnotations.get(owner);
+                    properties.add(new Field(name, fieldType(member), false, has(member, "ReadonlyKeyword"), true, false, false,
+                        added == null ? List.of() : List.copyOf(added.ofProperties().getOrDefault(name, List.of()))));
                 }
             }
             return properties;

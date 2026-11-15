@@ -149,4 +149,35 @@ declare module "micronaut" {
      * nothing for the method, calling it fails.
      */
     export function provided(): never;
+
+    /**
+     * An annotation as it is put on a property or on a type: imported from Java or declared with `annotation`, as it
+     * is or called with its members.
+     */
+    export type Annotation = (...args: any[]) => unknown;
+
+    /**
+     * Puts annotations on an interface or an alias of an object type that is data, and on its properties. Neither
+     * can carry a decorator, so the annotations are named here, in a call the build reads:
+     *
+     * ```
+     * export interface NewBook {
+     *     title: string;
+     *     pages: int;
+     * }
+     * annotated<NewBook>({ title: [NotBlank, JsonProperty("book_title")], pages: Min(1) });
+     * ```
+     *
+     * The call has to be a statement at the top of the module that declares the type. It does nothing when it
+     * runs.
+     */
+    export function annotated<T extends object>(properties: { [P in keyof T]?: Annotation | Annotation[] }): void;
+    /**
+     * Puts annotations on the type itself as well:
+     *
+     * ```
+     * annotated<NewBook>(JsonNaming({ value: SnakeCaseStrategy }), { title: NotBlank });
+     * ```
+     */
+    export function annotated<T extends object>(type: Annotation | Annotation[], properties?: { [P in keyof T]?: Annotation | Annotation[] }): void;
 }

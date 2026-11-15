@@ -9,7 +9,6 @@ TypeScript support is under development. This is what an application cannot do t
 
 * A property of type `Map` arrives from Java as a plain object.
 * The Java type of a data class has none of the methods of the class.
-* An interface or object type that is data cannot carry an annotation.
 * A checked Java exception stays wrapped when it passes through TypeScript.
 * A Java exception that passed through TypeScript shows no TypeScript frames.
 

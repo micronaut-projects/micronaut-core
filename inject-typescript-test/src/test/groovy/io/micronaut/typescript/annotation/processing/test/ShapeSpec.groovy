@@ -18,6 +18,7 @@ package io.micronaut.typescript.annotation.processing.test
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.typescript.JsDataObject
 import io.micronaut.core.beans.BeanIntrospection
+import jakarta.validation.ConstraintViolationException
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.client.BlockingHttpClient
 import io.micronaut.http.client.HttpClient
@@ -276,6 +277,78 @@ export class Library {
 
         cleanup:
         context.close()
+    }
+
+    void "a shape carries the annotations a call puts on it and on its properties"() {
+        given:
+        String source = '''\
+import { Singleton, Named } from "java:jakarta.inject";
+import { Valid } from "java:jakarta.validation";
+import { Min, NotBlank, Size } from "java:jakarta.validation.constraints";
+import { annotated } from "micronaut";
+import type { int } from "micronaut";
+
+interface Titled {
+    title: string;
+}
+
+export interface NewBook extends Titled {
+    pages: int;
+    tags: string[];
+}
+
+export type Loan = {
+    reader: string;
+    days: int;
+};
+
+annotated<Titled>({ title: [NotBlank, Named("book_title")] });
+annotated<NewBook>(Named("book"), { pages: Min(1), tags: Size({ max: 2 }) });
+annotated<Loan>({ reader: NotBlank, days: [Min(1)] });
+
+@Singleton
+export class Desk {
+    describe(@Valid book: NewBook): string {
+        return `${book.title} (${book.pages})`;
+    }
+
+    lend(@Valid loan: Loan): string {
+        return `${loan.reader} for ${loan.days}`;
+    }
+}
+'''
+        ApplicationContext context = buildContext(source, [:], true)
+        CompiledIntrospections.register(context)
+        def desk = getBean(context, "app.Desk")
+        Class<?> book = context.classLoader.loadClass("app.NewBook")
+        Class<?> loan = context.classLoader.loadClass("app.Loan")
+        BeanIntrospection introspection = buildBeanIntrospection("app", "NewBook", source)
+
+        expect: "the annotations are those of the type and of its properties, also of one the shape has from another"
+        introspection.stringValue("jakarta.inject.Named").get() == "book"
+        introspection.getRequiredProperty("title", String).stringValue("jakarta.inject.Named").get() == "book_title"
+        introspection.getRequiredProperty("pages", int).hasStereotype("jakarta.validation.Constraint")
+
+        and: "data that keeps to the constraints reaches TypeScript"
+        desk.describe(book.newInstance("Dune", 412, ["a"])) == "Dune (412)"
+        desk.lend(loan.newInstance("Sam", 7)) == "Sam for 7"
+
+        when: "a shape breaks them"
+        desk.describe(book.newInstance(" ", 0, ["a", "b", "c"]))
+
+        then: "the call is refused before any TypeScript runs"
+        ConstraintViolationException refused = thrown()
+        refused.constraintViolations*.propertyPath*.toString().sort() == ["describe.book.pages", "describe.book.tags", "describe.book.title"]
+
+        when: "and an alias of an object type"
+        desk.lend(loan.newInstance("", 0))
+
+        then:
+        ConstraintViolationException alias = thrown()
+        alias.constraintViolations*.propertyPath*.toString().sort() == ["lend.loan.days", "lend.loan.reader"]
+
+        cleanup:
+        context?.close()
     }
 
     void "a controller takes and returns shapes as JSON"() {
