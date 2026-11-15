@@ -430,7 +430,7 @@ export class Prices {
         prices.storeName() == "rates"
 
         and: "the view is of the field Micronaut set"
-        buildStubSources("app", source)["app.Prices"].contains('return this.store.findRate((String) arguments.get(0));')
+        buildStubSources("app", source)["app.Prices"].contains('return ((RateStore) target).findRate((String) arguments.get(0));')
 
         cleanup:
         context.close()

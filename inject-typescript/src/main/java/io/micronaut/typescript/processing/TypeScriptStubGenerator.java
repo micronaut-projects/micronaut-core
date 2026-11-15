@@ -125,6 +125,9 @@ final class TypeScriptStubGenerator {
     private static final ClassTypeDef JS_BLOCKING_METHODS = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBlockingMethods");
     private static final ClassTypeDef JS_BLOCKING_BUILDER = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBlockingMethods.Builder");
     private static final String BLOCKING_FIELD = "micronautBlocking";
+    private static final String ARGUMENT_FIELD = "micronautArgument";
+    private static final ClassTypeDef JS_PROVIDED_CALLS = ClassTypeDef.of(RUNTIME_PACKAGE + "JsProvidedCalls");
+    private static final int MAX_RESULT_VIEWS = 32;
     private static final TypeDef ARGUMENT_LIST = TypeDef.parameterized(java.util.List.class, TypeDef.wildcard());
     private static final ClassTypeDef MARKER = ClassTypeDef.of(RUNTIME_PACKAGE + "JsConstruction");
     private static final String LIST = "java.util.List";
@@ -279,6 +282,10 @@ final class TypeScriptStubGenerator {
         }
         // the methods of the class, and of the classes it extends, that are left to the framework to implement
         Set<String> provided = new LinkedHashSet<>();
+        // Those of them that are given data, or a list or a map. The engine would hand the implementation a view of
+        // a JavaScript array or map, which is good on the event loop alone; the generated type calls these itself,
+        // with each argument copied to Java as its type says.
+        Map<String, MethodElement> converted = new LinkedHashMap<>();
         List<MethodElement> members = element.getEnclosedElements(ElementQuery.ALL_METHODS);
         // a name the class writes is the method of the class in JavaScript, which has one method of a name
         Set<String> writtenNames = new HashSet<>();
@@ -294,10 +301,15 @@ final class TypeScriptStubGenerator {
             if ((method.isAbstract() || javaMethod) && !method.isStatic() && !SourceVersion.isKeyword(method.getName()) && !javaMethods.contains(method.getName())
                 && !(javaMethod && writtenNames.contains(method.getName()))) {
                 provided.add(method.getName());
+                if (!javaMethod && method.isAbstract() && takesCopies(method)) {
+                    converted.putIfAbsent(method.getName(), method);
+                }
             }
         }
         // The blocking methods of the Java objects the class is given, numbered across the class
         List<BlockingCall> blockingCalls = new ArrayList<>();
+        // and the types those methods return whose objects hand out data in turn, each with its methods
+        List<ResultView> resultViews = new ArrayList<>();
         // The fields Micronaut injects, of the class and of the classes it extends. The Java type has a field for each
         // that it declares, which Micronaut sets as it sets the field of a Java class. The JavaScript object of an
         // event loop is assigned what the fields hold when the loop creates it.
@@ -307,7 +319,7 @@ final class TypeScriptStubGenerator {
             if (field.declaring().equals(element.getNativeType())) {
                 builder.addField(FieldDef.builder(field.javaName(), JavaSignatures.sourceSignatureType(field.type())).addModifiers(Modifier.PUBLIC).build());
             }
-            List<BlockingCall> calls = isContainer(field.type()) ? List.of() : viewCalls(field.type(), field.javaName(), blockingCalls);
+            List<BlockingCall> calls = isContainer(field.type()) ? List.of() : viewCalls(field.type(), field.javaName(), blockingCalls, resultViews);
             if (!calls.isEmpty()) {
                 fieldViews.put(field, calls);
             }
@@ -337,7 +349,7 @@ final class TypeScriptStubGenerator {
             Map<Integer, List<BlockingCall>> blocking = new LinkedHashMap<>();
             for (int i = 0; i < injected; i++) {
                 List<BlockingCall> calls = isContainer(constructorParameters[i].getType()) ? List.of()
-                    : viewCalls(constructorParameters[i].getType(), BLOCKING_FIELD + blockingCalls.size(), blockingCalls);
+                    : viewCalls(constructorParameters[i].getType(), BLOCKING_FIELD + blockingCalls.size(), blockingCalls, resultViews);
                 if (!calls.isEmpty()) {
                     blocking.put(i, calls);
                 }
@@ -380,6 +392,9 @@ final class TypeScriptStubGenerator {
                     named.add(aThis);
                     provided.forEach(name -> named.add(ExpressionDef.constant(name)));
                     bean = bean.invoke("provided", JS_BEAN, named);
+                    if (!converted.isEmpty()) {
+                        bean = bean.invoke("converted", JS_BEAN, converted.keySet().stream().map(name -> (ExpressionDef) ExpressionDef.constant(name)).toList());
+                    }
                 }
                 if (!injectedFields.isEmpty()) {
                     bean = bean.invoke("injected", JS_BEAN, aThis);
@@ -400,6 +415,7 @@ final class TypeScriptStubGenerator {
             builder.addSuperinterface(JS_BLOCKING_CALLS);
             builder.addMethod(MethodDef.builder("blockingCall").addModifiers(Modifier.PUBLIC).returns(TypeDef.OBJECT)
                 .addParameter("method", TypeDef.primitive("int"))
+                .addParameter("target", TypeDef.OBJECT)
                 .addParameter("arguments", ARGUMENT_LIST)
                 .addThrows(ClassTypeDef.of(Exception.class))
                 .build((aThis, parameters) -> {
@@ -408,9 +424,10 @@ final class TypeScriptStubGenerator {
                         List<ExpressionDef> arguments = new ArrayList<>();
                         ParameterElement[] methodParameters = call.method().getParameters();
                         for (int i = 0; i < methodParameters.length; i++) {
-                            arguments.add(parameters.get(1).invoke("get", TypeDef.OBJECT, ExpressionDef.constant(i)).cast(literalType(methodParameters[i].getGenericType())));
+                            arguments.add(parameters.get(2).invoke("get", TypeDef.OBJECT, ExpressionDef.constant(i)).cast(literalType(methodParameters[i].getGenericType())));
                         }
-                        ExpressionDef.InvokeInstanceMethod invocation = aThis.field(call.field(), call.fieldType())
+                        // the object the class was given, or one that a method of such an object returned
+                        ExpressionDef.InvokeInstanceMethod invocation = parameters.get(1).cast(call.fieldType())
                             .invoke(call.method().getName(), JavaSignatures.sourceSignatureType(call.method().getReturnType()), arguments);
                         StatementDef body = call.method().getReturnType().isVoid()
                             ? StatementDef.multi(invocation, ExpressionDef.nullValue().returning())
@@ -418,6 +435,75 @@ final class TypeScriptStubGenerator {
                         statements.add(parameters.get(0).compare(ExpressionDef.ComparisonOperation.OpType.EQUAL_TO, ExpressionDef.constant(call.number())).doIf(body));
                     }
                     statements.add(ClassTypeDef.of(IllegalArgumentException.class).instantiate(ExpressionDef.constant("Not a blocking method of " + element.getName())).doThrow());
+                    return StatementDef.multi(statements);
+                }));
+        }
+        if (!converted.isEmpty()) {
+            builder.addSuperinterface(JS_PROVIDED_CALLS);
+            ClassTypeDef thisType = ClassTypeDef.of(element.getName());
+            // how each argument becomes Java, decided from the declared type and kept once for the class
+            List<MethodElement> convertedMethods = List.copyOf(converted.values());
+            List<List<ExpressionDef>> converters = new ArrayList<>();
+            int fields = 0;
+            for (MethodElement method : convertedMethods) {
+                List<ExpressionDef> ofMethod = new ArrayList<>();
+                for (ParameterElement parameter : method.getParameters()) {
+                    ClassElement type = parameter.getGenericType();
+                    if (type.isPrimitive()) {
+                        ofMethod.add(ExpressionDef.nullValue());
+                        continue;
+                    }
+                    String field = ARGUMENT_FIELD + fields++;
+                    builder.addField(FieldDef.builder(field, CONVERTER).addModifiers(Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL).initializer(converter(type, 0)).build());
+                    ofMethod.add(thisType.getStaticField(field, CONVERTER));
+                }
+                converters.add(ofMethod);
+            }
+            builder.addMethod(MethodDef.builder("providedCall").addModifiers(Modifier.PUBLIC).returns(TypeDef.OBJECT)
+                .addParameter("method", TypeDef.primitive("int"))
+                .addParameter("arguments", VALUE.array())
+                .addThrows(ClassTypeDef.of(Exception.class))
+                .build((aThis, parameters) -> {
+                    List<StatementDef> statements = new ArrayList<>();
+                    for (int number = 0; number < convertedMethods.size(); number++) {
+                        MethodElement method = convertedMethods.get(number);
+                        List<ExpressionDef> ofMethod = converters.get(number);
+                        ParameterElement[] methodParameters = method.getParameters();
+                        List<ExpressionDef> arguments = new ArrayList<>();
+                        for (int i = 0; i < methodParameters.length; i++) {
+                            ClassElement type = methodParameters[i].getGenericType();
+                            ExpressionDef given = JS_CONVERSIONS.invokeStatic("at", VALUE, parameters.get(1), ExpressionDef.constant(i));
+                            if (type.isPrimitive()) {
+                                String accessor = GuestConversions.valueAccessor(type.getName());
+                                String conversion = accessor != null && NULL_SAFE_ACCESSORS.contains(accessor) ? accessor : "asDouble";
+                                arguments.add(JS_CONVERSIONS.invokeStatic(conversion, TypeDef.primitive(type.getName()), given));
+                            } else {
+                                arguments.add(ofMethod.get(i).invoke("convert", TypeDef.OBJECT, given).cast(literalType(type)));
+                            }
+                        }
+                        ExpressionDef.InvokeInstanceMethod invocation = aThis.invoke(method.getName(), JavaSignatures.sourceSignatureType(method.getReturnType()), arguments);
+                        StatementDef body = method.getReturnType().isVoid()
+                            ? StatementDef.multi(invocation, ExpressionDef.nullValue().returning())
+                            : invocation.returning();
+                        statements.add(parameters.get(0).compare(ExpressionDef.ComparisonOperation.OpType.EQUAL_TO, ExpressionDef.constant(number)).doIf(body));
+                    }
+                    statements.add(ClassTypeDef.of(IllegalArgumentException.class).instantiate(ExpressionDef.constant("Not a method the framework implements for " + element.getName())).doThrow());
+                    return StatementDef.multi(statements);
+                }));
+        }
+        if (!resultViews.isEmpty()) {
+            // What a method returned, with the methods of the type the method declares: TypeScript is given a view
+            // of the object, so that the data it hands out is converted as the data the bean itself hands out is
+            builder.addMethod(MethodDef.builder("blockingView").addModifiers(Modifier.PUBLIC).returns(JS_BLOCKING_METHODS)
+                .addParameter("view", TypeDef.primitive("int"))
+                .addParameter("target", TypeDef.OBJECT)
+                .build((aThis, parameters) -> {
+                    List<StatementDef> statements = new ArrayList<>();
+                    for (int i = 0; i < resultViews.size(); i++) {
+                        statements.add(parameters.get(0).compare(ExpressionDef.ComparisonOperation.OpType.EQUAL_TO, ExpressionDef.constant(i))
+                            .doIf(view(parameters.get(1), aThis, resultViews.get(i).calls()).returning()));
+                    }
+                    statements.add(ClassTypeDef.of(IllegalArgumentException.class).instantiate(ExpressionDef.constant("Not a view of " + element.getName())).doThrow());
                     return StatementDef.multi(statements);
                 }));
         }
@@ -964,22 +1050,83 @@ final class TypeScriptStubGenerator {
     // The methods of a Java object that JavaScript calls through a view of it: the blocking ones, which the view
     // answers with a promise, and those that are given or return data. They are added to the calls of the class,
     // which numbers them. The field is the one of the generated type that keeps the object.
-    private static List<BlockingCall> viewCalls(ClassElement dependency, String field, List<BlockingCall> blockingCalls) {
+    private static List<BlockingCall> viewCalls(ClassElement dependency, String field, List<BlockingCall> blockingCalls, List<ResultView> views) {
         List<BlockingCall> calls = new ArrayList<>();
         List<MethodElement> blockingMethods = blockingMethods(dependency);
         for (MethodElement method : blockingMethods) {
-            calls.add(new BlockingCall(blockingCalls.size() + calls.size(), field, JavaSignatures.sourceSignatureType(dependency), method, false));
+            calls.add(new BlockingCall(blockingCalls.size() + calls.size(), field, JavaSignatures.sourceSignatureType(dependency), method, false, -1));
         }
         // A method that is given or returns data is called through the generated type too, on the loop: the
         // build knows the types a generic method only declares as type variables, so a JavaScript object
         // arrives as the Java type of its class and what is returned goes back as a JavaScript object
         for (MethodElement method : dataMethods(dependency)) {
             if (!blockingMethods.contains(method)) {
-                calls.add(new BlockingCall(blockingCalls.size() + calls.size(), field, JavaSignatures.sourceSignatureType(dependency), method, true));
+                calls.add(new BlockingCall(blockingCalls.size() + calls.size(), field, JavaSignatures.sourceSignatureType(dependency), method, true, -1));
             }
         }
         blockingCalls.addAll(calls);
+        // A method may return a Java object that hands out data in turn, as a repository returns a page. The type
+        // the method declares names the data class, so its methods are numbered too, and TypeScript is given a
+        // view of what was returned. The number of a call is its place among the calls of the class.
+        for (int i = 0; i < calls.size(); i++) {
+            BlockingCall call = calls.get(i);
+            int view = resultView(call.method().getGenericReturnType(), blockingCalls, views);
+            if (view >= 0) {
+                BlockingCall viewed = new BlockingCall(call.number(), call.field(), call.fieldType(), call.method(), call.direct(), view);
+                calls.set(i, viewed);
+                blockingCalls.set(call.number(), viewed);
+            }
+        }
         return calls;
+    }
+
+    // The number of the view of what a method returns, or -1 where TypeScript is handed the value as it is: data and
+    // what holds it are converted, and an object of a type that names no data class hands none out
+    private static int resultView(ClassElement returned, List<BlockingCall> blockingCalls, List<ResultView> views) {
+        String name = returned.getName();
+        if (returned instanceof TypeScriptClassElement || returned instanceof GenericPlaceholderElement || returned.isPrimitive() || returned.isArray()
+            || isContainer(returned) || SCALARS.contains(name) || name.equals(Object.class.getName())
+            || name.equals(COMPLETION_STAGE) || name.equals(COMPLETABLE_FUTURE) || name.equals(PUBLISHER) || !mentionsData(returned, 0)) {
+            return -1;
+        }
+        String signature = signature(returned, 0);
+        for (int i = 0; i < views.size(); i++) {
+            if (views.get(i).signature().equals(signature)) {
+                // also while its methods are still being numbered: a type whose method returns the type again
+                return i;
+            }
+        }
+        if (views.size() >= MAX_RESULT_VIEWS || blockingMethods(returned).isEmpty() && dataMethods(returned).isEmpty()) {
+            return -1;
+        }
+        ResultView view = new ResultView(signature, new ArrayList<>());
+        views.add(view);
+        view.calls().addAll(viewCalls(returned, "", blockingCalls, views));
+        return views.indexOf(view);
+    }
+
+    private static String signature(ClassElement type, int depth) {
+        StringBuilder text = new StringBuilder(type.getName());
+        if (depth < 8 && !type.getTypeArguments().isEmpty()) {
+            text.append('<');
+            for (ClassElement argument : type.getTypeArguments().values()) {
+                text.append(signature(argument, depth + 1)).append(',');
+            }
+            text.append('>');
+        }
+        return text.toString();
+    }
+
+    // Whether a method the framework implements is given what the engine would hand over as a view of a JavaScript
+    // object: data, a list, a map, or an optional
+    private static boolean takesCopies(MethodElement method) {
+        for (ParameterElement parameter : method.getParameters()) {
+            ClassElement type = parameter.getGenericType();
+            if (isContainer(type) || mentionsData(type, 0)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // What JavaScript is given for a Java object: a view of it whose blocking methods return promises, and whose
@@ -994,6 +1141,9 @@ final class TypeScriptStubGenerator {
                 description.add(classLiteral(parameter.getGenericType()));
             }
             view = view.invoke(call.direct() ? "direct" : "method", JS_BLOCKING_BUILDER, description);
+            if (call.view() >= 0) {
+                view = view.invoke("viewed", JS_BLOCKING_BUILDER, ExpressionDef.constant(call.number()), ExpressionDef.constant(call.view()));
+            }
         }
         return view.invoke("build", JS_BLOCKING_METHODS);
     }
@@ -1756,8 +1906,19 @@ final class TypeScriptStubGenerator {
      * @param method The method
      * @param direct Whether the method runs on the event loop, because it does not block and is only called through
      *     the generated type for the data it is given or returns
+     * @param view The number of the view TypeScript is given of what the method returns, or -1 where it is handed
+     *     the value
      */
-    private record BlockingCall(int number, String field, TypeDef fieldType, MethodElement method, boolean direct) {
+    private record BlockingCall(int number, String field, TypeDef fieldType, MethodElement method, boolean direct, int view) {
+    }
+
+    /**
+     * A type that a method of a Java object returns, whose objects hand out data in turn.
+     *
+     * @param signature The type with its type arguments, which tells it from the same type with others
+     * @param calls The methods of the type that TypeScript calls through a view of the object
+     */
+    private record ResultView(String signature, List<BlockingCall> calls) {
     }
 
     /**

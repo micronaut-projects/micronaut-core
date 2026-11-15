@@ -17,3 +17,5 @@ include::test-suite-typescript/src/test/typescript/docs/clients.ts[tags=abstract
 ----
 
 Either way the class has an abstract Java type, which the framework extends. The JavaScript object of the class is given the implemented methods, so TypeScript code that calls its own client reaches the implementation, and what a method returns arrives as objects of the TypeScript classes it names.
+
+What a method is given is copied to Java before the implementation runs: an array as a list, a `Map` or an object used as one as a map, and an object of a data class as its Java bean. The implementation can therefore read it on any thread.

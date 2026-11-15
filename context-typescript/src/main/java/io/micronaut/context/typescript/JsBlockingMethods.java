@@ -132,6 +132,23 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
         }
 
         /**
+         * Says that what a method returns is a Java object which hands out data in turn, so that TypeScript is
+         * given a view of it and not the object itself.
+         *
+         * @param number The number of the method
+         * @param view The number {@link JsBlockingCalls#blockingView} knows the returned type by
+         * @return This builder
+         */
+        public Builder viewed(int number, int view) {
+            for (Map<String, List<Overload>> named : List.of(overloads, direct)) {
+                for (List<Overload> candidates : named.values()) {
+                    candidates.replaceAll(candidate -> candidate.number == number ? new Overload(number, candidate.parameterTypes, view) : candidate);
+                }
+            }
+            return this;
+        }
+
+        /**
          * @return The Java object with its blocking methods
          */
         public JsBlockingMethods build() {
@@ -152,12 +169,24 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
                     Object[] converted = new Object[arguments.length];
                     for (int i = 0; i < converted.length; i++) {
                         // what stays on the loop may be anything GraalJS converts, a view of a JavaScript object included
-                        converted[i] = leavesLoop ? argument(arguments[i], candidate.parameterTypes.get(i)) : arguments[i].as(candidate.parameterTypes.get(i));
+                        Class<?> type = candidate.parameterTypes.get(i);
+                        Object viewed = arguments[i].isProxyObject() && arguments[i].asProxyObject() instanceof JsBlockingView view ? view.target() : null;
+                        if (viewed != null && type.isInstance(viewed)) {
+                            // a view of a Java object goes back to Java as the object
+                            converted[i] = viewed;
+                        } else {
+                            converted[i] = leavesLoop ? argument(arguments[i], type) : arguments[i].as(type);
+                        }
                     }
                     int number = candidate.number;
+                    int view = candidate.view;
                     // a list that may hold null
                     List<Object> given = Collections.unmodifiableList(Arrays.asList(converted));
-                    return () -> calls.blockingCall(number, given);
+                    return () -> {
+                        Object result = calls.blockingCall(number, target, given);
+                        // the description of a view is all Java: the loop makes the view of it as it hands it over
+                        return result == null || view < 0 ? result : calls.blockingView(view, result);
+                    };
                 } catch (ClassCastException | IllegalArgumentException | NullPointerException e) {
                     refused = refused == null ? e : refused;
                 }
@@ -166,7 +195,11 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
                 + arguments.length + " argument(s) given" + (refused == null ? "" : ": " + refused.getMessage()), refused);
         }
 
-        private record Overload(int number, List<Class<?>> parameterTypes) {
+        private record Overload(int number, List<Class<?>> parameterTypes, int view) {
+
+            Overload(int number, List<Class<?>> parameterTypes) {
+                this(number, parameterTypes, -1);
+            }
         }
     }
 

@@ -27,4 +27,12 @@ public final class Untyped {
     public String typeOf(Object value) {
         return value.getClass().getName();
     }
+
+    /**
+     * @param value Anything
+     * @return The name of the Java class it arrived as, and what it holds
+     */
+    public String describe(Object value) {
+        return value.getClass().getName() + " " + value;
+    }
 }

@@ -59,6 +59,10 @@ public class Store<T> {
         return all().get(index);
     }
 
+    public synchronized Slice<T> slice() {
+        return new Slice<>(items, 0);
+    }
+
     public synchronized int size() {
         return items.size();
     }

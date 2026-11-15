@@ -73,6 +73,8 @@ public final class JsBean {
     // the Java object that implements the methods the framework provides, and their names
     private @Nullable Object implementation;
     private String[] providedMethods = new String[0];
+    // those of them the generated type calls itself, with the arguments copied as their types say, by their number
+    private String[] convertedMethods = new String[0];
     // the Java object of a class that extends a Java class, and the names of the methods of that class
     private @Nullable Object javaObject;
     private String[] javaMethods = new String[0];
@@ -186,6 +188,18 @@ public final class JsBean {
     public JsBean provided(Object implementation, String... methods) {
         this.implementation = implementation;
         this.providedMethods = methods.clone();
+        return this;
+    }
+
+    /**
+     * Names the methods the framework implements that are given data, or a list or a map. The generated type calls
+     * them itself, as a {@link JsProvidedCalls}, with each argument copied to Java as its type says.
+     *
+     * @param methods The names of the methods, each at the place of its number
+     * @return This bean
+     */
+    public JsBean converted(String... methods) {
+        this.convertedMethods = methods.clone();
         return this;
     }
 
@@ -826,6 +840,12 @@ public final class JsBean {
                 // what Java implements is called there, and the data it returns comes back as TypeScript declares it
                 Value host = loop.context().asValue(implemented);
                 for (String name : providedMethods) {
+                    int number = java.util.Arrays.asList(convertedMethods).indexOf(name);
+                    if (number >= 0 && implemented instanceof JsProvidedCalls calls) {
+                        // what is given is copied on the loop, so that the implementation may read it on any thread
+                        instance.putMember(name, (ProxyExecutable) given -> JsConversions.dataToJs(loop, providedCall(calls, number, given)));
+                        continue;
+                    }
                     Value method = host.getMember(name);
                     if (method != null && method.canExecute()) {
                         instance.putMember(name, (ProxyExecutable) given -> {
@@ -837,6 +857,16 @@ public final class JsBean {
             }
         }
         return instance;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <E extends Throwable> @Nullable Object providedCall(JsProvidedCalls calls, int number, Value[] arguments) throws E {
+        try {
+            return calls.providedCall(number, arguments);
+        } catch (Exception e) {
+            // as the method threw it, a checked exception included: TypeScript catches what Java threw
+            throw (E) e;
+        }
     }
 
     // What the class is given for a Java object it is injected with

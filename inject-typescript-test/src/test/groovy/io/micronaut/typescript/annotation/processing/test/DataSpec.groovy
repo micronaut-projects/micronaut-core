@@ -894,9 +894,9 @@ export class Desk {
         types[1] == "app.Novel"
         types[2] == "app.Lost"
 
-        and: "an object of a class that is no data, and one of no class, arrive as the engine hands them over"
+        and: "an object of a class that is no data arrives as the engine hands it over, and one of no class as a copy"
         types[3].contains("Polyglot")
-        types[4].contains("Polyglot")
+        types[4] == "java.util.LinkedHashMap"
         types[5] == "java.lang.String"
 
         cleanup:

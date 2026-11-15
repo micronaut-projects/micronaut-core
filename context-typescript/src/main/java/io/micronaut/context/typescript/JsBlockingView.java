@@ -84,6 +84,10 @@ final class JsBlockingView implements ProxyObject {
         host().putMember(key, value);
     }
 
+    Object target() {
+        return methods.target();
+    }
+
     private Value host() {
         Value value = host;
         if (value == null) {

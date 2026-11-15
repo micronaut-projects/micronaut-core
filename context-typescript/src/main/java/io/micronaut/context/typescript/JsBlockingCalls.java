@@ -21,20 +21,36 @@ import org.jspecify.annotations.Nullable;
 import java.util.List;
 
 /**
- * Implemented by the Java type generated for a TypeScript class that is given a Java object with blocking methods.
- * The build numbers those methods and writes the call of each, so that nothing is found by reflection when the
- * application runs.
+ * Implemented by the Java type generated for a TypeScript class that is given a Java object with blocking methods,
+ * or with methods that are given data or return it. The build numbers those methods and writes the call of each, so
+ * that nothing is found by reflection when the application runs.
+ *
+ * <p>A method may return a Java object that hands out data in turn, as a repository returns a page. The build knows
+ * the type the method declares, with its type arguments, so it numbers the methods of that type as well, and what
+ * the method returned is given to TypeScript as a view of it.</p>
  */
 @Experimental
 public interface JsBlockingCalls {
 
     /**
-     * Calls a blocking method. Runs on a thread that may block, never on an event loop.
+     * Calls a method of a Java object. A blocking method runs on a thread that may block, never on an event loop.
      *
      * @param method The number the build gave the method
+     * @param target The Java object: one the class was given, or one a method of such an object returned
      * @param arguments The arguments, already converted to the types the method declares
      * @return What the method returned
      * @throws Exception What the method threw
      */
-    @Nullable Object blockingCall(int method, List<?> arguments) throws Exception;
+    @Nullable Object blockingCall(int method, Object target, List<?> arguments) throws Exception;
+
+    /**
+     * Describes the methods of a Java object that a method returned, for the view TypeScript is given of it.
+     *
+     * @param view The number the build gave the type the method declares to return
+     * @param target The object the method returned
+     * @return The object with its methods
+     */
+    default JsBlockingMethods blockingView(int view, Object target) {
+        throw new IllegalArgumentException("Not a view of " + getClass().getName() + ": " + view);
+    }
 }

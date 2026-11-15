@@ -34,6 +34,8 @@ The same holds for a class that is bound once for each name, with `@EachProperty
 
 An annotation that names a property in JSON is put on the property, or on the constructor parameter that declares it: `constructor(@JsonProperty("display_name") readonly displayName: string)`.
 
+A Java bean that a TypeScript class is given, through its constructor or an injected field, hands data over the same way. Where the type of the bean names the class, as `Repository<Book>` does, a method that returns a book returns an object of the TypeScript class, and a method that takes a book is given the Java bean. The same holds for a Java object that such a method returns, where the type the method declares names the class: a page of books hands out objects of the class.
+
 == What to know
 
 * A copy is a copy. A change that Java makes to the bean does not reach the JavaScript object it was read from.
@@ -42,4 +44,5 @@ An annotation that names a property in JSON is put on the property, or on the co
 * A property declared as a `Map` is a `Map` when it comes back from Java, and one declared as a `Record` is a plain object. Java has a `java.util.Map` for both. Where the type is a type variable, a map that came from TypeScript goes back as what it was, and a map that Java created arrives as a plain object.
 * Each call of a method from Java creates a JavaScript object. A method that returns `this` returns a new bean to Java.
 * A method is left out of the Java type, with a warning from the build, when its name is that of a getter or setter of a property, or when it is `hashCode`, or a `toString` or `equals` that Java could not declare.
-* A Java method that declares no type for what it is given, such as a generic method, is handed an object of an exported data class as the Java bean of the class. A plain object without a class arrives there as a view of the JavaScript object.
+* A Java method that declares no type for what it is given, such as a generic method, is handed an object of an exported data class as the Java bean of the class. A plain object, an array and a `Map` arrive there as copies: a `java.util.Map` and a `java.util.List`, with what they hold copied the same way.
+* A Java object that is reached another way, through a static method or through a method whose declared type does not name the class, is handed over as it is. An object of a data class that it hands out is the Java bean: its methods can be called, and it is not an object of the class.

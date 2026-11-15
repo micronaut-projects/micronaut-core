@@ -289,6 +289,11 @@ export class BookController {
     save(@Body book: Book): Book {
         return new Book(book.title.toUpperCase(), book.pages);
     }
+
+    @Post("/all")
+    saveAll(@Body books: Book[]): Book[] {
+        return books.map(book => new Book(book.title.toUpperCase(), book.pages + 1));
+    }
 }
 
 @Client("/books")
@@ -300,6 +305,11 @@ export class BookClient {
 
     @Post("/")
     save(@Body book: Book): Promise<Book> {
+        return provided();
+    }
+
+    @Post("/all")
+    saveAll(@Body books: Book[]): Promise<Book[]> {
         return provided();
     }
 
@@ -338,6 +348,11 @@ export class Reader {
     label(title: string): Promise<string> {
         return this.client.labelOf(title);
     }
+
+    async publishAll(): Promise<string> {
+        const saved = await this.client.saveAll([new Book("Dune", 412), new Book("Emma", 474)]);
+        return saved.map(book => `${book instanceof Book} ${book.label()}`).join(", ");
+    }
 }
 ''', ["micronaut.server.port": -1, "micronaut.netty.event-loops.default.num-threads": 2], true)
         CompiledIntrospections.register(context)
@@ -359,6 +374,9 @@ export class Reader {
 
         and: "with a body, which the client sends as JSON"
         after(reader.publish("Emma", 474)) == "EMMA (474)"
+
+        and: "a list of data is sent as copies, and what comes back is a list of objects of the class"
+        after(reader.publishAll()) == "true DUNE (413), true EMMA (475)"
 
         and: "a method the class writes itself calls one the framework implements"
         after(reader.label("Dune")) == "Dune (412)"

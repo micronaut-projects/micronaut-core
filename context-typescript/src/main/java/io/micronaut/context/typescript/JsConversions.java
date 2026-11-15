@@ -323,6 +323,24 @@ public final class JsConversions {
         return value.as(Object.class);
     }
 
+    /**
+     * @param arguments The arguments of a call, as JavaScript gave them
+     * @param index The place of an argument
+     * @return The argument, or null where the call gave fewer
+     */
+    public static @Nullable Value at(Value[] arguments, int index) {
+        return index < arguments.length ? arguments[index] : null;
+    }
+
+    // What a Java method that declares no type is handed a copy of: an array, a Map, and an object of no class.
+    // An object of a class, a function, and a Java object passing through are handed over as they are.
+    static boolean isCopiedUntyped(Value value) {
+        if (value.isHostObject() || value.isProxyObject() || value.canExecute() || !value.hasMembers()) {
+            return false;
+        }
+        return value.hasArrayElements() || value.hasHashEntries() || isPlain(value);
+    }
+
     // An object written as a literal or built up by assignment, and not an object of a class: its values are all it is
     private static boolean isPlain(Value value) {
         Value meta = value.getMetaObject();
@@ -364,6 +382,10 @@ public final class JsConversions {
     public static @Nullable Object dataToJs(JsEventLoop loop, @Nullable Object value) {
         if (value instanceof JsDataObject || value instanceof JsError || value instanceof JsBeanHolder) {
             return toJs(loop, value);
+        }
+        if (value instanceof JsBlockingMethods viewed) {
+            // a Java object that hands out data in turn: TypeScript is given a view of it that converts the data
+            return loop.blockingView(viewed);
         }
         if (value instanceof Optional<?> optional) {
             return optional.isPresent() && isData(optional.get()) ? Optional.ofNullable(toJs(loop, optional.get())) : value;

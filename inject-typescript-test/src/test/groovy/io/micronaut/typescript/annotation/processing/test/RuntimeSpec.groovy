@@ -367,7 +367,7 @@ export class Prices {
 
         then: "the build wrote the calls, numbered"
         stub.contains('JsBlockingMethods.of(store, this).method("findRate", 0, java.lang.String.class).method("record", 1, java.lang.String.class, int.class).build()')
-        stub.contains('return this.micronautBlocking0.findRate((String) arguments.get(0));')
+        stub.contains('return ((RateStore) target).findRate((String) arguments.get(0));')
 
         cleanup:
         blocking.close()

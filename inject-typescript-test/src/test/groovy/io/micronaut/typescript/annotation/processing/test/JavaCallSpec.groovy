@@ -1,0 +1,186 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.typescript.annotation.processing.test
+
+import io.micronaut.context.ApplicationContext
+import io.micronaut.context.RuntimeBeanDefinition
+import io.micronaut.core.type.Argument
+import io.micronaut.typescript.annotation.processing.test.fixture.ElsewhereInterceptor
+import io.micronaut.typescript.annotation.processing.test.fixture.Store
+import io.micronaut.typescript.annotation.processing.test.fixture.Untyped
+
+import java.util.concurrent.TimeUnit
+import java.util.function.Supplier
+
+/**
+ * What passes between TypeScript and a Java object it calls: an object a Java method returns, and what a Java method
+ * that declares no type is handed.
+ */
+class JavaCallSpec extends AbstractTypeScriptTypeElementSpec {
+
+    void "a Java object that a Java method returns hands data over as the method of the bean does"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Singleton } from "java:jakarta.inject";
+import type { Store } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import type { int } from "micronaut";
+
+@Introspected
+export class Book {
+    constructor(readonly title: string, public pages: int) {
+    }
+
+    label(): string {
+        return `${this.title} (${this.pages})`;
+    }
+
+    toString(): string {
+        return this.title;
+    }
+}
+
+@Singleton
+export class Library {
+    constructor(private readonly store: Store<Book>) {
+        store.save(new Book("Dune", 412));
+        store.save(new Book("Emma", 474));
+    }
+
+    labels(): string[] {
+        const slice = this.store.slice();
+        return [slice.first().label(), slice.last().get().label(), slice.getContent().get(1).label()];
+    }
+
+    further(): string {
+        const next = this.store.slice().next();
+        return `${next.getNumber()} ${next.first() instanceof Book} ${next.first().label()}`;
+    }
+
+    given(): string {
+        return this.store.slice().describe(new Book("Emma", 474));
+    }
+}
+''', [:])
+        Store store = new Store()
+        context.registerBeanDefinition(RuntimeBeanDefinition.builder(Argument.of(Store, context.classLoader.loadClass("app.Book")), { store } as Supplier)
+            .singleton(true).build())
+        def library = getBean(context, "app.Library")
+
+        expect: "what the returned object hands out is an object of the TypeScript class"
+        library.labels() == ["Dune (412)", "Emma (474)", "Emma (474)"]
+
+        and: "so is what an object returns that the returned object returned"
+        library.further() == "1 true Dune (412)"
+
+        and: "an object of TypeScript that it is given is the Java type of its class"
+        library.given() == "app.Book true"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a method the framework implements is given copies that any thread may read"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Singleton } from "java:jakarta.inject";
+import { Elsewhere } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import { provided } from "micronaut";
+import type { int } from "micronaut";
+
+@Introspected
+export class Book {
+    constructor(readonly title: string, public pages: int) {
+    }
+
+    toString(): string {
+        return this.title;
+    }
+}
+
+@Elsewhere
+export class Archive {
+    keep(books: Book[], byTitle: Map<string, Book>, first: Book, count: int, note: string | null): Promise<string> {
+        return provided();
+    }
+}
+
+@Singleton
+export class Clerk {
+    constructor(private readonly archive: Archive) {
+    }
+
+    file(): Promise<string> {
+        const dune = new Book("Dune", 412);
+        return this.archive.keep([dune, new Book("Emma", 474)], new Map([["Dune", dune]]), dune, 2, null);
+    }
+}
+''')
+        context.registerSingleton(new ElsewhereInterceptor())
+        def clerk = getBean(context, "app.Clerk")
+
+        when: "the implementation reads what it was given on a thread of its own"
+        String kept = clerk.file().toCompletableFuture().get(10, TimeUnit.SECONDS)
+
+        then: "a list, a map and an object of a data class are Java's own, with what they hold copied"
+        kept == "java.util.ArrayList [Dune, Emma]; io.micronaut.context.typescript.JsKeyedMap {Dune=Dune}; app.Book Dune; java.lang.Integer 2; nothing; "
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a Java method that declares no type is handed a copy of a plain object and of an array"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import type { Untyped } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+export class Desk {
+    constructor(private readonly untyped: Untyped) {
+    }
+
+    types(): string[] {
+        return [
+            this.untyped.describe({ title: "no class", tags: ["a"], inner: { pages: 1 } }),
+            this.untyped.describe(["a", { title: "in a list" }]),
+            this.untyped.describe(new Map([["a", 1]])),
+            this.untyped.typeOf(() => 1),
+            this.untyped.describe("text")
+        ];
+    }
+}
+''', [:])
+        context.registerSingleton(Untyped, new Untyped())
+
+        when:
+        List<String> types = getBean(context, "app.Desk").types()
+
+        then: "an object, an array and a Map arrive as Java's own map and list, with what they hold copied"
+        types[0] == "java.util.LinkedHashMap {title=no class, tags=[a], inner={pages=1}}"
+        types[1] == "java.util.ArrayList [a, {title=in a list}]"
+        types[2].endsWith("{a=1}")
+        !types[2].contains("Polyglot")
+
+        and: "a function is still what the engine hands over, and a value is a value"
+        types[3].contains("Polyglot")
+        types[4] == "java.lang.String text"
+
+        cleanup:
+        context?.close()
+    }
+}

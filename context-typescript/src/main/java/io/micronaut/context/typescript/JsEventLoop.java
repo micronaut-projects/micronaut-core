@@ -344,6 +344,10 @@ public final class JsEventLoop implements AutoCloseable {
                     return mapping == null ? value : mapping.convert(value);
                 });
         }
+        // And it is handed a copy of what has no class: a plain object and a Map as a map, an array as a list, each
+        // with what it holds copied the same way. A view of the JavaScript object would be good on this thread only,
+        // and only until the loop goes on.
+        builder.targetTypeMapping(Value.class, Object.class, JsConversions::isCopiedUntyped, JsConversions.ANY::convert);
         return builder.build();
     }
 
