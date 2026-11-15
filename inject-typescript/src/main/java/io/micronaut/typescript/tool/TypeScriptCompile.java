@@ -18,6 +18,7 @@ package io.micronaut.typescript.tool;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.typescript.compiler.TypeScriptCompilationException;
 import io.micronaut.typescript.compiler.TypeScriptCompiler;
+import io.micronaut.typescript.compiler.api.TscApiClient;
 import io.micronaut.typescript.processing.TypeScriptBeanDefinitionProcessor;
 import io.micronaut.typescript.typings.JavaApiTypings;
 import org.jspecify.annotations.Nullable;
@@ -34,6 +35,8 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintStream;
+import java.io.Reader;
+import java.io.StringReader;
 import java.io.UncheckedIOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -45,6 +48,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Properties;
 import java.util.ServiceLoader;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
@@ -77,6 +81,18 @@ public final class TypeScriptCompile {
      * application that uses a library, import from them and have to know what they declare.
      */
     public static final String SOURCES = "META-INF/micronaut/typescript/sources/";
+
+    /**
+     * What is written beside the classes about the compilation that wrote them: under {@link #COMPILER}, the release
+     * of the TypeScript compiler. A later compilation reads the sources that are kept with its own compiler, and
+     * says so where that is another one.
+     */
+    public static final String COMPILED_WITH = "META-INF/micronaut/typescript/compiled.properties";
+
+    /**
+     * The name the release of the TypeScript compiler is written under.
+     */
+    public static final String COMPILER = "typescript";
 
     // The classes of the JDK that are declared beside those of the class path, which cannot be listed for the JDK
     private static final List<String> JDK_CLASSES = List.of("java.lang.Runnable", "java.util.function.Function",
@@ -198,7 +214,9 @@ public final class TypeScriptCompile {
             }
             // the sources that were compiled before: those kept beside the classes of the class path, and those of
             // the directories that are named
-            Map<String, String> library = compiledBefore(classpath);
+            List<String> warnings = new ArrayList<>();
+            Map<String, String> library = compiledBefore(classpath, TscApiClient.COMPILER_VERSION, warnings);
+            warnings.forEach(warning -> messages.println("warning: " + warning));
             library.putAll(sources(libraryDirectories));
             // a source of the same path is the one being compiled
             library.keySet().removeAll(sources.keySet());
@@ -243,36 +261,95 @@ public final class TypeScriptCompile {
             Files.createDirectories(kept.getParent());
             Files.writeString(kept, source.getValue());
         }
+        Path compiledWith = output.resolve(COMPILED_WITH);
+        Files.createDirectories(compiledWith.getParent());
+        Files.writeString(compiledWith, COMPILER + "=" + TscApiClient.COMPILER_VERSION + "\n");
     }
 
     /**
      * Reads the TypeScript sources that are kept beside the classes of a class path.
      *
      * @param classpath Jars and directories of classes
+     * @param compiler The release of the TypeScript compiler that is to read the sources
+     * @param warnings Receives what the build is to be told: an entry that was compiled with another release of the
+     *     compiler, and a source that two entries have and that is not the same in both
      * @return The sources by their path below the source directory they were compiled from
      * @throws IOException If an entry cannot be read
      */
-    static Map<String, String> compiledBefore(List<Path> classpath) throws IOException {
+    static Map<String, String> compiledBefore(List<Path> classpath, String compiler, List<String> warnings) throws IOException {
         Map<String, String> found = new LinkedHashMap<>();
+        Map<String, Path> origins = new LinkedHashMap<>();
         for (Path entry : classpath) {
-            if (Files.isDirectory(entry)) {
-                Path kept = entry.resolve(SOURCES);
-                if (Files.isDirectory(kept)) {
-                    // the first entry of a class path that has a source is the one that counts, as for a class
-                    sources(List.of(kept)).forEach(found::putIfAbsent);
+            Kept kept = kept(entry);
+            if (kept.sources().isEmpty()) {
+                continue;
+            }
+            if (kept.compiler() != null && !release(kept.compiler()).equals(release(compiler))) {
+                warnings.add(entry.getFileName() + " was compiled with TypeScript " + kept.compiler() + ", and its TypeScript sources are read with TypeScript "
+                    + compiler + ": a type they leave to the compiler may be read as another one than its Java type was written for");
+            }
+            // the first entry of a class path that has a source is the one that counts, as for a class
+            Map<Path, List<String>> different = new LinkedHashMap<>();
+            kept.sources().forEach((path, text) -> {
+                String first = found.putIfAbsent(path, text);
+                if (first == null) {
+                    origins.put(path, entry);
+                } else if (!first.equals(text)) {
+                    different.computeIfAbsent(origins.get(path), ignored -> new ArrayList<>()).add(path);
                 }
-            } else if (Files.isRegularFile(entry) && entry.getFileName().toString().endsWith(".jar")) {
-                try (ZipFile jar = new ZipFile(entry.toFile())) {
-                    for (ZipEntry file : jar.stream().filter(candidate -> !candidate.isDirectory() && candidate.getName().startsWith(SOURCES)
-                        && candidate.getName().endsWith(".ts")).sorted(Comparator.comparing(ZipEntry::getName)).toList()) {
-                        try (InputStream stream = jar.getInputStream(file)) {
-                            found.putIfAbsent(file.getName().substring(SOURCES.length()), new String(stream.readAllBytes(), StandardCharsets.UTF_8));
-                        }
-                    }
+            });
+            different.forEach((first, paths) -> warnings.add(first.getFileName() + " and " + entry.getFileName() + " both have the TypeScript source "
+                + paths.get(0) + (paths.size() > 1 ? " and " + (paths.size() - 1) + " more" : "") + ", and not the same: the one of " + first.getFileName()
+                + " is read, which is first on the class path"));
+        }
+        return found;
+    }
+
+    // What one entry of a class path keeps: a directory of classes, or a jar
+    private static Kept kept(Path entry) throws IOException {
+        if (Files.isDirectory(entry)) {
+            Path kept = entry.resolve(SOURCES);
+            if (!Files.isDirectory(kept)) {
+                return Kept.NONE;
+            }
+            Path compiledWith = entry.resolve(COMPILED_WITH);
+            return new Kept(sources(List.of(kept)), Files.isRegularFile(compiledWith) ? compiler(Files.readString(compiledWith)) : null);
+        }
+        if (!Files.isRegularFile(entry) || !entry.getFileName().toString().endsWith(".jar")) {
+            return Kept.NONE;
+        }
+        Map<String, String> sources = new LinkedHashMap<>();
+        String compiler = null;
+        try (ZipFile jar = new ZipFile(entry.toFile())) {
+            for (ZipEntry file : jar.stream().filter(candidate -> !candidate.isDirectory() && candidate.getName().startsWith(SOURCES)
+                && candidate.getName().endsWith(".ts")).sorted(Comparator.comparing(ZipEntry::getName)).toList()) {
+                try (InputStream stream = jar.getInputStream(file)) {
+                    sources.put(file.getName().substring(SOURCES.length()), new String(stream.readAllBytes(), StandardCharsets.UTF_8));
+                }
+            }
+            ZipEntry compiledWith = jar.getEntry(COMPILED_WITH);
+            if (compiledWith != null) {
+                try (InputStream stream = jar.getInputStream(compiledWith)) {
+                    compiler = compiler(new String(stream.readAllBytes(), StandardCharsets.UTF_8));
                 }
             }
         }
-        return found;
+        return new Kept(sources, compiler);
+    }
+
+    private static @Nullable String compiler(String compiledWith) throws IOException {
+        Properties properties = new Properties();
+        try (Reader reader = new StringReader(compiledWith)) {
+            properties.load(reader);
+        }
+        return properties.getProperty(COMPILER);
+    }
+
+    // The release a version is of, as far as it decides what the compiler infers: 7.1 of 7.1.0-beta and of 7.1.3
+    private static String release(String version) {
+        int minor = version.indexOf('.');
+        int patch = minor < 0 ? -1 : version.indexOf('.', minor + 1);
+        return patch < 0 ? version : version.substring(0, patch);
     }
 
     // The sources of every directory, by their path below it
@@ -391,6 +468,16 @@ public final class TypeScriptCompile {
     private static void fail(String message) {
         System.err.println(message);
         System.exit(2);
+    }
+
+    /**
+     * What an entry of a class path keeps of the compilation that wrote its classes.
+     *
+     * @param sources The TypeScript sources, by their path below the source directory
+     * @param compiler The release of the TypeScript compiler they were compiled with, where it is written
+     */
+    private record Kept(Map<String, String> sources, @Nullable String compiler) {
+        static final Kept NONE = new Kept(Map.of(), null);
     }
 
     // The one Java source of a compilation

@@ -1,0 +1,281 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.typescript.annotation.processing.test
+
+import io.micronaut.context.ApplicationContext
+import io.micronaut.typescript.tool.TypeScriptCompile
+import spock.lang.Requires
+import spock.lang.Specification
+import spock.lang.TempDir
+
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.jar.JarEntry
+import java.util.jar.JarOutputStream
+
+/**
+ * A library written in TypeScript, as a build makes one: its sources are compiled into a directory of classes, that
+ * directory is packed as a jar, and an application is compiled against the jar and run with it. The build tool is
+ * the one a task of Gradle or Maven starts.
+ */
+@Requires({ System.getProperty("micronaut.typescript.tsc") })
+class LibraryJarSpec extends Specification {
+
+    private static final String SHOP = '''\
+import { Serdeable } from "java:io.micronaut.serde.annotation";
+import { Singleton } from "java:jakarta.inject";
+
+@Serdeable
+export class Item {
+    constructor(readonly name: string, readonly price: number) {
+    }
+
+    doubled() {
+        return new Item(this.name, this.price * 2);
+    }
+}
+
+export enum Wrapping {
+    Plain = "plain",
+    Gift = "gift",
+}
+
+export interface Basket {
+    owner: string;
+    items: Item[];
+}
+
+export class OutOfStock extends Error {
+}
+
+@Singleton
+export class Stock {
+    private readonly items = [new Item("shirt", 20), new Item("hat", 5)];
+
+    find(name: string) {
+        const item = this.items.find(candidate => candidate.name === name);
+        if (!item) {
+            throw new OutOfStock(name);
+        }
+        return item;
+    }
+}
+'''
+
+    private static final String ORDERS = '''\
+import { Singleton } from "java:jakarta.inject";
+import { Basket, Item, OutOfStock, Stock, Wrapping } from "../shop/items";
+
+export class Offer extends Item {
+    constructor(name: string, price: number, readonly discount: number) {
+        super(name, price);
+    }
+}
+
+@Singleton
+export class Orders {
+    constructor(private readonly stock: Stock) {
+    }
+
+    basket(owner: string, name: string): Basket {
+        return { owner, items: [this.stock.find(name).doubled()] };
+    }
+
+    offer(name: string): Item {
+        const item = this.stock.find(name);
+        return new Offer(item.name, item.price, 2);
+    }
+
+    wrapped(wrapping: Wrapping): Wrapping {
+        return wrapping === Wrapping.Gift ? Wrapping.Plain : Wrapping.Gift;
+    }
+
+    missing(name: string): string {
+        try {
+            this.stock.find(name);
+            return "found";
+        } catch (e) {
+            return e instanceof OutOfStock ? "out of stock: " + e.message : "failed";
+        }
+    }
+}
+'''
+
+    @TempDir
+    Path directory
+
+    void "an application is compiled against the jar of a library and runs with it"() {
+        given:
+        Path library = compile("library", ["shop/items.ts": SHOP], [])
+        Path jar = jar(library, "shop-1.0.jar")
+        library.toFile().deleteDir()
+
+        when: "the application is compiled with nothing of the library but its jar"
+        Path application = compile("application", ["orders/orders.ts": ORDERS], [jar])
+
+        then: "it has the classes of its own sources, and of the library only the shape it is the first to name"
+        Files.exists(application.resolve("orders/Orders.class"))
+        Files.exists(application.resolve("orders/Offer.class"))
+        application.resolve("shop").toFile().list().findAll { !it.contains('$') }.sort() == ["Basket.class", "BasketTargetTypeMapping.class"]
+        Files.exists(application.resolve(TypeScriptCompile.SOURCES + "orders/orders.ts"))
+        !Files.exists(application.resolve(TypeScriptCompile.SOURCES + "shop/items.ts"))
+
+        when: "the application runs with its classes and the jar"
+        ClassLoader loader = new URLClassLoader([application.toUri().toURL(), jar.toUri().toURL()] as URL[], getClass().classLoader)
+        ApplicationContext context = ApplicationContext.builder().classLoader(loader).properties(["micronaut.typescript.event-loops": 2]).start()
+        def orders = context.getBean(loader.loadClass("orders.Orders"))
+        def basket = orders.basket("Ada", "shirt")
+        def offer = orders.offer("hat")
+
+        then: "a shape of the library, written by the application that names it first, holds data of the library"
+        basket.owner == "Ada"
+        basket.items*.name == ["shirt"]
+        basket.items*.price == [40d]
+        basket.items[0].getClass() == loader.loadClass("shop.Item")
+
+        and: "a class of the application that extends one of the library arrives as itself"
+        offer.getClass() == loader.loadClass("orders.Offer")
+        offer.discount == 2d
+
+        and: "an enum and an error of the library are what they were there"
+        orders.wrapped(loader.loadClass("shop.Wrapping").enumConstants.find { it.name() == "GIFT" }).name() == "PLAIN"
+        orders.missing("coat") == "out of stock: coat"
+
+        cleanup:
+        context?.close()
+        loader?.close()
+    }
+
+    void "two libraries that each write the Java type of a shape of a third are used together"() {
+        given: "a library whose shape no signature of its own names"
+        Path shapes = jar(compile("shapes", ["geometry/shapes.ts": '''\
+export interface Point {
+    x: number;
+    y: number;
+}
+'''], []), "shapes.jar")
+
+        and: "two libraries that name it, neither of which knows the other"
+        Path lines = jar(compile("lines", ["lines/lines.ts": '''\
+import { Singleton } from "java:jakarta.inject";
+import { Point } from "../geometry/shapes";
+
+@Singleton
+export class Lines {
+    start(): Point {
+        return { x: 1, y: 2 };
+    }
+}
+'''], [shapes]), "lines.jar")
+        Path circles = jar(compile("circles", ["circles/circles.ts": '''\
+import { Singleton } from "java:jakarta.inject";
+import { Point } from "../geometry/shapes";
+
+@Singleton
+export class Circles {
+    radius(centre: Point, edge: Point): number {
+        return Math.abs(edge.x - centre.x);
+    }
+}
+'''], [shapes]), "circles.jar")
+
+        when: "an application uses both"
+        Path application = compile("application", ["app/drawing.ts": '''\
+import { Singleton } from "java:jakarta.inject";
+import { Point } from "../geometry/shapes";
+import { Circles } from "../circles/circles";
+import { Lines } from "../lines/lines";
+
+@Singleton
+export class Drawing {
+    constructor(private readonly lines: Lines, private readonly circles: Circles) {
+    }
+
+    origin(): Point {
+        return this.lines.start();
+    }
+
+    radius(): number {
+        return this.circles.radius(this.lines.start(), { x: 5, y: 2 });
+    }
+}
+'''], [shapes, lines, circles])
+        ClassLoader loader = new URLClassLoader([application, shapes, lines, circles].collect { it.toUri().toURL() } as URL[], getClass().classLoader)
+        ApplicationContext context = ApplicationContext.builder().classLoader(loader).properties(["micronaut.typescript.event-loops": 2]).start()
+        def drawing = context.getBean(loader.loadClass("app.Drawing"))
+
+        then: "each of the two wrote the Java type, alike, and the application did not"
+        entries(lines).contains("geometry/Point.class")
+        entries(circles).contains("geometry/Point.class")
+        !entries(shapes).contains("geometry/Point.class")
+        !Files.exists(application.resolve("geometry"))
+        bytes(lines, "geometry/Point.class") == bytes(circles, "geometry/Point.class")
+
+        and: "the application runs with the one that is first on its class path, and with one bean that converts it"
+        drawing.origin().x == 1d
+        drawing.radius() == 4d
+        drawing.origin().getClass() == loader.loadClass("geometry.Point")
+        loader.loadClass("geometry.Point").protectionDomain.codeSource.location.path.endsWith("lines.jar")
+        context.getBeansOfType(loader.loadClass("geometry.PointTargetTypeMapping")).size() == 1
+
+        cleanup:
+        context?.close()
+        loader?.close()
+    }
+
+    // Compiles sources as a task of a build does, against the class path of the tests and what is named
+    private Path compile(String name, Map<String, String> sources, List<Path> against) {
+        Path source = directory.resolve(name + "/src")
+        sources.each { String path, String text ->
+            Path file = source.resolve(path)
+            Files.createDirectories(file.parent)
+            Files.writeString(file, text)
+        }
+        Path output = directory.resolve(name + "/classes")
+        List<Path> classpath = against + System.getProperty("java.class.path").split(File.pathSeparator).collect { Path.of(it) }
+        ByteArrayOutputStream messages = new ByteArrayOutputStream()
+        boolean compiled = new TypeScriptCompile(Path.of(System.getProperty("micronaut.typescript.tsc")), [source], [], classpath, output,
+            directory.resolve(name + "/work"), TypeScriptCompile.DEFAULT_PACKAGES, []).run(new PrintStream(messages, true))
+        assert compiled: messages.toString()
+        return output
+    }
+
+    private static Path jar(Path classes, String name) {
+        Path jar = classes.parent.resolve(name)
+        new JarOutputStream(Files.newOutputStream(jar)).withCloseable { JarOutputStream out ->
+            Files.walk(classes).withCloseable { files ->
+                // with its directories, as a build writes a jar: the services of a jar are found by their directory
+                files.filter { it != classes }.sorted().forEach { Path file ->
+                    String entry = classes.relativize(file).toString().replace(File.separatorChar, (char) '/')
+                    out.putNextEntry(new JarEntry(Files.isDirectory(file) ? entry + "/" : entry))
+                    if (Files.isRegularFile(file)) {
+                        out.write(Files.readAllBytes(file))
+                    }
+                    out.closeEntry()
+                }
+            }
+        }
+        return jar
+    }
+
+    private static List<String> entries(Path jar) {
+        new java.util.jar.JarFile(jar.toFile()).withCloseable { it.entries().collect { it.name } }
+    }
+
+    private static byte[] bytes(Path jar, String entry) {
+        new java.util.jar.JarFile(jar.toFile()).withCloseable { it.getInputStream(it.getEntry(entry)).bytes }
+    }
+}

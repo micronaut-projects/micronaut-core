@@ -56,6 +56,12 @@ import { Price } from "../pricing/prices"; // <1>
 
 A library therefore ships its TypeScript sources. Test files are left out.
 
+Beside the sources the build writes which release of the TypeScript compiler it ran, in `META-INF/micronaut/typescript/compiled.properties`. The build that uses the library reads its sources with its own compiler. Where that is another release, 7.2 for a library of 7.1, the build warns: a type the library leaves to the compiler could be read as another one than its Java type was written for. A library that says the types of what it exports is not affected.
+
+Two entries of the class path can have a source of the same path. The first one counts, as it does for a class, and the build warns where the two are not the same.
+
+An interface that has only properties gets its Java type from the first source set that names it in a signature. Two libraries that both name such an interface of a third each write the Java type, the same one, and an application that uses both runs with the one that is first on its class path.
+
 A method that declares `Book` and returns a `SignedBook` gives Java a `SignedBook`, as it does where both classes are of one source set. The application was compiled before that class existed, so the class tells the run time which classes it extends.
 
 The classes of the application have to be on the class path the tests are compiled against. Where they are not, the build says so and names the types it misses.
