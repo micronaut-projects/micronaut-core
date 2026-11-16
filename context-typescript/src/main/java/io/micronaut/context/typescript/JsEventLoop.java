@@ -90,6 +90,7 @@ public final class JsEventLoop implements AutoCloseable {
     private static final String ADOPT_FUNCTION = "__micronautAdopt";
     // The name of the function the build writes at the start of every catch block: what was caught goes through it
     private static final String CAUGHT_FUNCTION = "__micronautCaught";
+    private static final String PROTOTYPE = "prototype";
 
     // The Java object that stands for a JavaScript object is kept beside the object and not in it: the object is
     // left as the application made it, a frozen one too, and what is kept goes when the object does.
@@ -204,6 +205,7 @@ public final class JsEventLoop implements AutoCloseable {
     private final Executor blockingExecutor;
     private final Value promiseFactory;
     private final Value asyncIterator;
+    private final Value objectOf;
     private final Value instanceOf;
     private final Value arrayFactory;
     private final Value objectFactory;
@@ -247,6 +249,7 @@ public final class JsEventLoop implements AutoCloseable {
             .build();
         this.promiseFactory = context.eval("js", "(register) => new Promise((resolve, reject) => { register(resolve, reject); })");
         this.asyncIterator = context.eval("js", "(value) => value != null && typeof value[Symbol.asyncIterator] === 'function' ? value[Symbol.asyncIterator]() : null");
+        this.objectOf = context.eval("js", "(prototype) => Object.create(prototype)");
         this.instanceOf = context.eval("js", "(value, type) => value instanceof type");
         this.arrayFactory = context.eval("js", "() => []");
         this.objectFactory = context.eval("js", "() => ({})");
@@ -357,12 +360,28 @@ public final class JsEventLoop implements AutoCloseable {
                     JsClassMapping<?> mapping = classMapping(classes, value);
                     return mapping == null ? value : mapping.convert(value);
                 });
+            // A class of TypeScript that has a Java type is that type where a Java method takes a class, as the
+            // type of a body: client.exchange(request, Person)
+            builder.targetTypeMapping(Value.class, Class.class,
+                value -> javaType(classes, value) != null,
+                value -> javaType(classes, value));
         }
         // And it is handed a copy of what has no class: a plain object and a Map as a map, an array as a list, each
         // with what it holds copied the same way. A view of the JavaScript object would be good on this thread only,
         // and only until the loop goes on.
         builder.targetTypeMapping(Value.class, Object.class, JsConversions::isCopiedUntyped, JsConversions.ANY::convert);
         return builder.build();
+    }
+
+    // The Java type of a class of JavaScript, if it has one: that of the mapping an object of the class is known by
+    private static @Nullable Class<?> javaType(List<JsClassMapping<?>> classes, Value type) {
+        JsEventLoop loop = CURRENT.get();
+        if (loop == null || type.isHostObject() || !type.canInstantiate() || !type.hasMember(PROTOTYPE)) {
+            return null;
+        }
+        // an object of the class that no constructor ran for, which is all a mapping asks about
+        JsClassMapping<?> mapping = classMapping(classes, loop.objectOf.execute(type.getMember(PROTOTYPE)));
+        return mapping == null ? null : mapping.targetType();
     }
 
     // The mapping of the class an object is of, found once for each class on each loop

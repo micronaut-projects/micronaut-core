@@ -176,8 +176,21 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
             return new JsBlockingMethods(target, methods, directMethods);
         }
 
-        private Callable<?> prepare(String name, List<Overload> candidates, Value[] arguments, boolean leavesLoop) {
+        private Callable<?> prepare(String name, List<Overload> declared, Value[] arguments, boolean leavesLoop) {
             RuntimeException refused = null;
+            // A class of JavaScript is a class to Java before it is anything else: the engine would also hand it
+            // over as an object of any interface, an Argument for example, which it is not
+            List<Overload> candidates = new ArrayList<>(declared.size());
+            for (Overload candidate : declared) {
+                if (takesClasses(candidate, arguments)) {
+                    candidates.add(candidate);
+                }
+            }
+            for (Overload candidate : declared) {
+                if (!candidates.contains(candidate)) {
+                    candidates.add(candidate);
+                }
+            }
             for (Overload candidate : candidates) {
                 if (candidate.parameterTypes.size() != arguments.length) {
                     continue;
@@ -214,6 +227,21 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
             }
             throw new IllegalArgumentException("No method [" + name + "] of [" + target.getClass().getName() + "] takes the "
                 + arguments.length + " argument(s) given" + (refused == null ? "" : ": " + refused.getMessage()), refused);
+        }
+
+        // Whether a method declares a class wherever it is given a class of JavaScript, and is given one
+        private static boolean takesClasses(Overload candidate, Value[] arguments) {
+            boolean any = false;
+            for (int i = 0; i < arguments.length && i < candidate.parameterTypes.size(); i++) {
+                Value argument = arguments[i];
+                if (!argument.isHostObject() && argument.canInstantiate() && argument.hasMember("prototype")) {
+                    if (candidate.parameterTypes.get(i) != Class.class) {
+                        return false;
+                    }
+                    any = true;
+                }
+            }
+            return any && candidate.parameterTypes.size() == arguments.length;
         }
 
         private record Overload(int number, List<Class<?>> parameterTypes, int view, boolean single) {

@@ -20,6 +20,12 @@ declare module "micronaut" {
         getSimpleName(): string;
     }
 
+    /**
+     * A class where a Java method takes one: a java.lang.Class, the declaration of a Java type that is imported, or
+     * a class of the application that has a Java type, as a data class has.
+     */
+    export type JavaClassOf<T = any> = JavaClass<T> | { readonly prototype: T };
+
     /** A class where an annotation takes one: a class of the application, or the declaration of a Java type. */
     export type JavaClassLiteral = JavaClass<any> | Function;
 

@@ -184,6 +184,67 @@ export class Caller {
         context?.close()
     }
 
+    void "a class of TypeScript is its Java type where a Java method takes a class"() {
+        given: "a class that asks the client for a body of a data class"
+        ApplicationContext context = buildContext('''
+import { HttpRequest } from "java:io.micronaut.http";
+import { Controller, Get } from "java:io.micronaut.http.annotation";
+import { HttpClient } from "java:io.micronaut.http.client";
+import { Client } from "java:io.micronaut.http.client.annotation";
+import { Argument } from "java:io.micronaut.core.type";
+import { Serdeable } from "java:io.micronaut.serde.annotation";
+import { Singleton } from "java:jakarta.inject";
+import type { int } from "micronaut";
+
+@Serdeable
+export class Parcel {
+    constructor(readonly label: string, readonly weight: int) {
+    }
+}
+
+@Controller("/parcels")
+export class Parcels {
+    @Get("/{label}")
+    find(label: string): Parcel {
+        return new Parcel(label, 3);
+    }
+}
+
+@Singleton
+export class Sender {
+    constructor(@Client("/") private readonly client: HttpClient) {
+    }
+
+    async retrieved(label: string): Promise<string> {
+        const parcel = await this.client.retrieve(HttpRequest.GET(`/parcels/${label}`), Parcel);
+        return `${parcel instanceof Parcel} ${parcel!.label} ${parcel!.weight}`;
+    }
+
+    async status(label: string): Promise<int> {
+        const response = await this.client.exchange(HttpRequest.GET(`/parcels/${label}`), Parcel);
+        return response!.code();
+    }
+
+    argument(): string {
+        return Argument.of(Parcel).getType().getName();
+    }
+}
+''', ["micronaut.server.port": -1, "micronaut.netty.event-loops.default.num-threads": 2], true)
+        CompiledIntrospections.register(context)
+        context.getBean(EmbeddedServer).start()
+        def sender = getBean(context, "app.Sender")
+
+        expect: "the body is read as the class, and TypeScript is handed an object of it"
+        sender.retrieved("books").toCompletableFuture().get(10, TimeUnit.SECONDS) == "true books 3"
+        sender.status("books").toCompletableFuture().get(10, TimeUnit.SECONDS) == 200
+
+        and: "an argument of the class names its Java type"
+        sender.argument() == "app.Parcel"
+
+        cleanup:
+        context?.close()
+    }
+
     void "exceptions cross between Java and TypeScript as the exceptions they are"() {
         given:
         ApplicationContext context = buildContext('''\

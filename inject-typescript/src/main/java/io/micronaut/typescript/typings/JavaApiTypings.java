@@ -98,6 +98,7 @@ public final class JavaApiTypings {
     private static final String BLOCKING = "Lio/micronaut/core/annotation/Blocking;";
     private static final String SINGLE_RESULT = "Lio/micronaut/core/async/annotation/SingleResult;";
     private static final String PUBLISHER_OF = "JavaPublisher<";
+    private static final String CLASS_OF = "JavaClass<";
     private static final String SINGLE_PUBLISHER_OF = "JavaSinglePublisher<";
     private static final String ANY = "any";
     private static final Set<String> OBJECT_METHODS = Set.of("equals(Ljava/lang/Object;)", "hashCode()", "toString()");
@@ -1162,6 +1163,10 @@ public final class JavaApiTypings {
                     } else if (function != null) {
                         parameterType = parameterType + " | (" + function + ")";
                     }
+                }
+                if (parameterType.startsWith(CLASS_OF)) {
+                    // where Java takes a class, TypeScript may hand over one of its own, or a Java type it imports
+                    parameterType = helper("JavaClassOf") + parameterType.substring(CLASS_OF.length() - 1);
                 }
                 if (!rest && isNullable(method, TypeAnnotation.TargetType.METHOD_FORMAL_PARAMETER, i) && !parameterType.equals(ANY)) {
                     parameterType = union(parameterType) + " | null";
