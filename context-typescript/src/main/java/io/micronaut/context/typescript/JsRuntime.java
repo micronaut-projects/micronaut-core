@@ -56,11 +56,14 @@ public final class JsRuntime implements AutoCloseable {
      * @param blockingExecutor Runs the blocking calls of Java. Each gets a virtual thread when there is none.
      * @param mappings How an object of JavaScript handed to a Java method becomes the Java type the method declares.
      *     The build writes one for every TypeScript class whose objects are data.
+     * @param functions The functional interfaces of Java that TypeScript may hand a function to, which the build
+     *     lists for every compilation
      */
     JsRuntime(JsEventLoopExecutors executors,
               BeanContext beanContext,
               @Named(TaskExecutors.BLOCKING) BeanProvider<ExecutorService> blockingExecutor,
-              List<TargetTypeMapping<?>> mappings) {
+              List<TargetTypeMapping<?>> mappings,
+              List<JsFunctionTypes> functions) {
         // A Java exception that only passed through JavaScript arrives as the exception it is, and an error of
         // JavaScript as the Java exception the build wrote for its class
         List<JsExceptionMapping<?>> errors = new ArrayList<>();
@@ -78,7 +81,7 @@ public final class JsRuntime implements AutoCloseable {
                     || mapping instanceof JsEnumMapping<?>)
                 .toList();
             this.group = JsEventLoopGroup.create(created, executors.executors(), modules,
-                JsEventLoop.hostAccess(data), blockingExecutor.isPresent() ? blockingExecutor.get() : null);
+                JsEventLoop.hostAccess(data, functions), blockingExecutor.isPresent() ? blockingExecutor.get() : null);
         } catch (RuntimeException e) {
             created.close();
             throw e;

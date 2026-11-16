@@ -98,6 +98,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     private final @Nullable Consumer<ClassElement> classElements;
     private final Set<String> written = new HashSet<>();
     private final Map<String, String> stubSources = new LinkedHashMap<>();
+    private Map<String, String> functionTypes = Map.of();
     private @Nullable TypeScriptProcessingEnvironment environment;
     private boolean processed;
 
@@ -127,6 +128,18 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         this.javaScript = compiled.javaScript();
         this.sourceLines = compiled.sourceLines();
         this.classElements = classElements;
+    }
+
+    /**
+     * Names the functional interfaces of Java that the sources may hand a function to, which the declarations of
+     * the Java types were written with. The processor writes the list the run time is given.
+     *
+     * @param functions The interfaces by binary name, with the binary name of the type their method returns
+     * @return This processor
+     */
+    public TypeScriptBeanDefinitionProcessor functionTypes(Map<String, String> functions) {
+        this.functionTypes = Map.copyOf(functions);
+        return this;
     }
 
     @Override
@@ -302,12 +315,19 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         Set<String> typeNames = new HashSet<>();
         definitions.forEach(definition -> typeNames.add(definition.getName()));
         definitions.addAll(TypeScriptTestFiles.generate(modules, typeNames, javaVisitorContext));
+        // and the list of the functional interfaces a function may be handed to, which stands for no type
+        ObjectDef functions = functionTypes.isEmpty() || modules.isEmpty() ? null : TypeScriptFunctionTypes.generate(functionTypes);
+        if (functions != null) {
+            definitions.add(functions);
+        }
         for (ObjectDef definition : definitions) {
             try {
                 StringWriter source = new StringWriter();
                 generator.write(definition, source);
                 String text = source.toString();
-                stubSources.put(definition.getName(), text);
+                if (definition != functions) {
+                    stubSources.put(definition.getName(), text);
+                }
                 Optional<GeneratedFile> file = javaVisitorContext.visitGeneratedSourceFile(definition.getPackageName(), definition.getSimpleName());
                 if (file.isPresent()) {
                     file.get().write(writer -> writer.write(text));

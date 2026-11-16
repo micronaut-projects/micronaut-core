@@ -237,7 +237,7 @@ public final class TypeScriptCompile {
             }
             List<String> texts = new ArrayList<>(sources.values());
             texts.addAll(library.values());
-            declareJavaApi(project, texts);
+            Map<String, String> functionTypes = declareJavaApi(project, texts);
             if (packages != null && Files.isDirectory(packages.resolve("vitest"))) {
                 JavaApiTypings.writeTestModule(declarations);
             }
@@ -248,7 +248,7 @@ public final class TypeScriptCompile {
                 e.getErrors().forEach(messages::println);
                 return false;
             }
-            if (!process(compiled, messages)) {
+            if (!process(compiled, functionTypes, messages)) {
                 return false;
             }
             keep(sources, compiled, project);
@@ -410,18 +410,21 @@ public final class TypeScriptCompile {
 
     // Writes the declarations of the Java types TypeScript can import, where the configuration of the project
     // includes them
-    private void declareJavaApi(Path project, Collection<String> sources) throws IOException {
+    private Map<String, String> declareJavaApi(Path project, Collection<String> sources) throws IOException {
         // of the JDK, the types the sources import and a few that every application meets
         List<byte[]> jdk = List.copyOf(JavaApiTypings.jdkTypes(sources, JDK_CLASSES).values());
         // a prefix selects the package it names and the ones below it
         Predicate<String> selected = name -> packages.stream().anyMatch(prefix -> (name + ".").startsWith(prefix.endsWith(".") ? prefix : prefix + "."));
         List<Path> present = classpath.stream().filter(Files::exists).toList();
-        JavaApiTypings.generate(present, jdk, selected, Map.of()).writeTo(project.resolve(".micronaut/types"));
+        JavaApiTypings.Result declared = JavaApiTypings.generate(present, jdk, selected, Map.of());
+        declared.writeTo(project.resolve(".micronaut/types"));
+        // the functional interfaces these declare a function for, which the run time is told of
+        return declared.functions();
     }
 
     // Runs the Java compiler on nothing but a source to start on, with the processors of the class path and the one
     // that writes the Java types of the TypeScript sources
-    private boolean process(TypeScriptCompiler.Result compiled, PrintStream messages) throws IOException {
+    private boolean process(TypeScriptCompiler.Result compiled, Map<String, String> functionTypes, PrintStream messages) throws IOException {
         JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
         if (compiler == null) {
             messages.println("The TypeScript sources are compiled with the Java compiler, which this Java runtime does not have");
@@ -432,7 +435,7 @@ public final class TypeScriptCompile {
         Path generated = Files.createDirectories(work.resolve("java"));
         List<Processor> processors = new ArrayList<>();
         ServiceLoader.load(Processor.class, TypeScriptCompile.class.getClassLoader()).forEach(processors::add);
-        processors.add(new TypeScriptBeanDefinitionProcessor(compiled, null));
+        processors.add(new TypeScriptBeanDefinitionProcessor(compiled, null).functionTypes(functionTypes));
         List<String> arguments = new ArrayList<>(List.of("-d", output.toString(), "-s", generated.toString(), "-parameters", "-nowarn"));
         if (!classpath.isEmpty()) {
             arguments.add("-classpath");

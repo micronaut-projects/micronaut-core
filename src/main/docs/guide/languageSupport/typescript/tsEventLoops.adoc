@@ -82,4 +82,29 @@ The object stays on its loop. Another event loop that calls it is refused, since
 
 A list of such objects that a method returns is a Java list of the objects that stand for them, and a Java list that is handed to a method is an array of the JavaScript objects. The same holds for a list of beans.
 
+== A function stays on its loop too
+
+A function that TypeScript hands to a Java method, such as the handler of a route or a callback, belongs to the event loop it was created on. Java keeps it and may call it from any thread:
+
+[source,typescript]
+----
+@Singleton
+export class HelloRoutes implements HttpRoutes.Required {
+    routes(routes: HttpRouteBuilder): void {
+        routes.GET("/hello/{name}", (request, pathVariables) => // <1>
+            HttpResponse.ok("Hello " + pathVariables.getString("name")));
+        routes.GET("/reports/{id}").handleAsync(async (request, pathVariables) => { // <2>
+            const text = await this.reports.generate(pathVariables.getString("id"));
+            return HttpResponse.ok(text);
+        });
+    }
+}
+----
+<1> The server calls the handler on the loop of each connection, and the call is carried to the loop that created the function. The caller waits for the response.
+<2> Where the Java method takes a function that returns a `CompletionStage`, hand it an `async` function. The caller is handed the stage and does not wait.
+
+Every call of the function runs on its own loop: at once when the caller is that loop, and carried there otherwise. What the function closes over is therefore one copy, whichever loop a request arrives on. It also means that routes registered this way are all served by one loop, while a route that is a method of a controller runs on the loop of each request.
+
+An `async` function is refused where Java takes the result at once, since Java would be handed a promise. What a function returns to another thread is a Java object, a value, or data, which is copied.
+
 A class its module does not export crosses where a method declares it as what it returns. A Java method that declares no type is only given the Java type of an exported class, since the run time has to ask the class whether an object is one of its own. A class that extends a Java class has to be exported to be created with `new`, since its Java object is created with it.

@@ -70,6 +70,9 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
 
     private static TypeScriptCompiler compiler
 
+    // the functional interfaces the declarations of the Java types offer a function for
+    private static Map<String, String> functionTypes = [:]
+
     // what the TypeScript compiler made of the sources of the compilation that is running
     private TypeScriptCompiler.Result compiled = new TypeScriptCompiler.Result([], [:])
 
@@ -108,8 +111,9 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
                     files.filter { it.toString().endsWith(".class") && it.toString().contains("/fixture/") }.forEach { jdk.add(Files.readAllBytes(it)) }
                 }
             }
-            JavaApiTypings.generate(classpath, jdk, { String name -> name.startsWith("io.micronaut") || name.startsWith("jakarta.") || name.startsWith("java.") }, [:])
-                .writeTo(project.resolve(".micronaut/types"))
+            JavaApiTypings.Result declared = JavaApiTypings.generate(classpath, jdk, { String name -> name.startsWith("io.micronaut") || name.startsWith("jakarta.") || name.startsWith("java.") }, [:])
+            declared.writeTo(project.resolve(".micronaut/types"))
+            functionTypes = declared.functions()
             // npm packages a specification imports are resolved where a project has them, for their declarations
             String nodeModules = System.getProperty("micronaut.typescript.node-modules")
             if (nodeModules) {
@@ -377,7 +381,7 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
             @Override
             protected List<Processor> getAnnotationProcessors() {
                 List<Processor> processors = super.getAnnotationProcessors()
-                processor = new TypeScriptBeanDefinitionProcessor(current, callback)
+                processor = new TypeScriptBeanDefinitionProcessor(current, callback).functionTypes(functionTypes)
                 processors.add(processor)
                 return processors
             }

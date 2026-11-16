@@ -200,6 +200,7 @@ public final class JsEventLoop implements AutoCloseable {
     private final HostAccess hostAccess;
     // the contexts created beside the one of the application, closed with the loop
     private final List<Context> ownedContexts = new ArrayList<>();
+    private @Nullable Context bridge;
     private final Thread thread;
     private final int index;
     private final Executor blockingExecutor;
@@ -336,9 +337,21 @@ public final class JsEventLoop implements AutoCloseable {
      * @param mappings How a JavaScript object handed to a Java method becomes the Java type the method declares
      * @return The host access, to create every event loop of the engine with
      */
-    @SuppressWarnings("unchecked")
     public static HostAccess hostAccess(Collection<? extends TargetTypeMapping<?>> mappings) {
+        return hostAccess(mappings, List.of());
+    }
+
+    /**
+     * Builds the host access of the event loops of an engine.
+     *
+     * @param mappings How a JavaScript object handed to a Java method becomes the Java type the method declares
+     * @param functions The functional interfaces that a function is handed to, beside those of the JDK
+     * @return The host access, to create every event loop of the engine with
+     */
+    @SuppressWarnings("unchecked")
+    public static HostAccess hostAccess(Collection<? extends TargetTypeMapping<?>> mappings, Collection<? extends JsFunctionTypes> functions) {
         HostAccess.Builder builder = HostAccess.newBuilder(HostAccess.ALL);
+        JsFunctions.register(builder, functions);
         for (Class<?> type : Publishers.getKnownReactiveTypes()) {
             if (OPAQUE_TYPES.contains(type.getName())) {
                 builder.denyAccess(type);
@@ -957,6 +970,24 @@ public final class JsEventLoop implements AutoCloseable {
      */
     @Nullable JsEventLoopGroup group() {
         return group;
+    }
+
+    /**
+     * A context that runs no JavaScript, which any thread may therefore enter. The object Java is handed for a
+     * function is made in it, so that a call of that object reaches Java code first, on whichever thread makes it,
+     * and is carried to this loop from there. To be called on the loop's thread.
+     *
+     * @return The context
+     */
+    Context bridge() {
+        requireEventLoop();
+        Context created = bridge;
+        if (created == null) {
+            created = Context.newBuilder().engine(engine).allowHostAccess(hostAccess).build();
+            ownedContexts.add(created);
+            bridge = created;
+        }
+        return created;
     }
 
     /**

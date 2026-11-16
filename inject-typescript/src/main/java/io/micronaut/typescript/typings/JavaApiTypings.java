@@ -181,6 +181,8 @@ public final class JavaApiTypings {
     private final Map<String, ClassModel> classes = new TreeMap<>();
     private final Map<String, Map<String, String>> documentation;
     private final Map<String, Boolean> functional = new HashMap<>();
+    // the functional interfaces a function is offered for, with the type their method returns
+    private final Map<String, String> functions = new TreeMap<>();
     private final Set<String> leftOut = new TreeSet<>();
     private final Set<String> narrowed = new TreeSet<>();
     private int members;
@@ -351,7 +353,7 @@ public final class JavaApiTypings {
             }
             files.put("java/" + entry.getKey() + ".d.ts", module.finish());
         }
-        return new Result(files, byPackage.size(), classes.size(), members, List.copyOf(leftOut), List.copyOf(narrowed));
+        return new Result(files, byPackage.size(), classes.size(), members, List.copyOf(leftOut), List.copyOf(narrowed), Map.copyOf(functions));
     }
 
     private static String packageOf(String name) {
@@ -417,6 +419,35 @@ public final class JavaApiTypings {
         return count;
     }
 
+    // Whether generated Java code can name a type: it and the types it is nested in are public
+    private boolean isPublic(String name) {
+        for (String current = name; ; current = current.substring(0, current.lastIndexOf('$'))) {
+            ClassModel model = classes.get(current);
+            if (model == null || !model.flags().has(AccessFlag.PUBLIC)) {
+                return false;
+            }
+            if (current.indexOf('$') < 0) {
+                return true;
+            }
+            // the flags of a nested class say public for a protected one: what it was declared as is said beside
+            String internalName = current.replace('.', '/');
+            boolean declaredPublic = model.findAttribute(java.lang.classfile.Attributes.innerClasses())
+                .map(inner -> inner.classes().stream().anyMatch(info -> info.innerClass().asInternalName().equals(internalName) && info.has(AccessFlag.PUBLIC)))
+                .orElse(false);
+            if (!declaredPublic) {
+                return false;
+            }
+        }
+    }
+
+    private static String erasure(java.lang.constant.ClassDesc type) {
+        if (type.isPrimitive()) {
+            return type.displayName();
+        }
+        String descriptor = type.descriptorString();
+        return type.isArray() ? descriptor.replace('/', '.') : descriptor.substring(1, descriptor.length() - 1).replace('/', '.');
+    }
+
     private static @Nullable MethodModel singleAbstractMethod(ClassModel model) {
         MethodModel found = null;
         for (MethodModel method : model.methods()) {
@@ -479,9 +510,12 @@ public final class JavaApiTypings {
      * @param memberCount The number of constructors, methods and fields declared
      * @param overloadsLeftOut The overloads that are not declared, because GraalJS gives a function to another one
      * @param overloadsNarrowed The overloads that are declared without the function they would otherwise take
+     * @param functions The functional interfaces a parameter is declared to take a function for, by binary name,
+     *     with the binary name of the type their method returns, without type arguments, or {@code void}. The run
+     *     time hands a function to each of them as an object that calls it on its event loop.
      */
     public record Result(Map<String, String> files, int packageCount, int typeCount, int memberCount,
-                         List<String> overloadsLeftOut, List<String> overloadsNarrowed) {
+                         List<String> overloadsLeftOut, List<String> overloadsNarrowed, Map<String, String> functions) {
 
         /**
          * Writes the files, and the helper module beside them.
@@ -1090,7 +1124,16 @@ public final class JavaApiTypings {
             functionDepth++;
             try {
                 String rendered = parameters(method, signature, functionScope, null);
-                return rendered == null ? null : "(" + rendered + ") => " + type(signature.result(), functionScope);
+                if (rendered == null) {
+                    return null;
+                }
+                if (isPublic(name)) {
+                    functions.put(name, erasure(method.methodTypeSymbol().returnType()));
+                }
+                String returned = type(signature.result(), functionScope);
+                // a function that gives its result later may be an async one: Java is handed a stage for its promise
+                String future = "JavaFuture<";
+                return "(" + rendered + ") => " + (returned.startsWith(future) ? "PromiseLike<" + returned.substring(future.length()) : returned);
             } finally {
                 functionDepth--;
             }

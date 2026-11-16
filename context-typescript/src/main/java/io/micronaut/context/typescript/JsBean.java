@@ -1014,7 +1014,7 @@ public final class JsBean {
         return value.isNull() || value.isString() || value.isNumber() || value.isBoolean();
     }
 
-    private static RuntimeException rethrow(CompletionException e) {
+    static RuntimeException rethrow(CompletionException e) {
         Throwable cause = JsEventLoop.unwrap(e);
         if (cause instanceof RuntimeException runtime) {
             return runtime;
