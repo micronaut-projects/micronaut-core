@@ -3,6 +3,7 @@ import { Client } from "java:io.micronaut.http.client.annotation";
 import { MicronautTest } from "java:io.micronaut.test.extensions.junit5.annotation";
 import { WebSocketClient } from "java:io.micronaut.websocket";
 import { Inject } from "java:jakarta.inject";
+import { Map as JavaMap } from "java:java.util";
 import { Assertions, Test } from "java:org.junit.jupiter.api";
 import { Message } from "./Message";
 import { PojoChatClientWebSocket } from "./PojoChatClientWebSocket";
@@ -18,7 +19,7 @@ export class PojoWebSocketSpec {
     async testPojoWebsocketExchange(): Promise<void> {
         // a websocket connection is established
         const fred = await first(this.wsClient.connect(PojoChatClientWebSocket, "/pojo/chat/stuff/fred"));
-        const bob = await first(this.wsClient.connect(PojoChatClientWebSocket, new Map([["topic", "stuff"], ["username", "bob"]])));
+        const bob = await first(this.wsClient.connect(PojoChatClientWebSocket, JavaMap.of("topic", "stuff", "username", "bob")));
 
         // a session is established
         Assertions.assertEquals("stuff", fred.getTopic());

@@ -6,6 +6,7 @@ import { WebSocketClient, WebSocketSession } from "java:io.micronaut.websocket";
 import { ClientWebSocket, OnMessage, OnOpen } from "java:io.micronaut.websocket.annotation";
 import { Inject } from "java:jakarta.inject";
 import { AutoCloseable } from "java:java.lang";
+import { Map as JavaMap } from "java:java.util";
 import { Assertions, Test } from "java:org.junit.jupiter.api";
 
 // The client of the test. It keeps its session and what it received in fields, which every event loop has for
@@ -71,7 +72,7 @@ export class SimpleTextWebSocketSpec {
     async testSimpleTextWebsocketExchange(): Promise<void> {
         // a websocket connection is established
         const fred = await first(this.wsClient.connect(ChatClient, "/chat/stuff/fred"));
-        const bob = await first(this.wsClient.connect(ChatClient, new Map([["topic", "stuff"], ["username", "bob"]])));
+        const bob = await first(this.wsClient.connect(ChatClient, JavaMap.of("topic", "stuff", "username", "bob")));
 
         // a session is established
         Assertions.assertNotNull(fred.getSession());
