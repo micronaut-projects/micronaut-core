@@ -234,7 +234,10 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
             boolean any = false;
             for (int i = 0; i < arguments.length && i < candidate.parameterTypes.size(); i++) {
                 Value argument = arguments[i];
-                if (!argument.isHostObject() && argument.canInstantiate() && argument.hasMember("prototype")) {
+                // a class of JavaScript, or a Java type that TypeScript imported
+                boolean isClass = argument.isHostObject() ? argument.asHostObject() instanceof Class<?>
+                    : argument.canInstantiate() && argument.hasMember("prototype");
+                if (isClass) {
                     if (candidate.parameterTypes.get(i) != Class.class) {
                         return false;
                     }
