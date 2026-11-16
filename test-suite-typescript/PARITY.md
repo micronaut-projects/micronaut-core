@@ -76,9 +76,9 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/http/client/loadbalance` | 2 | 2 | 2 | 2 | 0 | yes | candidate | Client-side load balancing with a discovery client. |
 | `io/micronaut/docs/http/client/proxy` | 3 | 1 | 1 | 1 | 0 | yes | candidate | ProxyHttpClient used in a server filter. |
 | `io/micronaut/docs/http/client/raw` | 2 | 1 | 1 | 1 | 0 | yes | candidate | RawHttpClient usage. |
-| `io/micronaut/docs/http/server/bind` | 1 | 1 | 1 | 1 | 0 | no | candidate | Test shared by the server argument binder examples. |
+| `io/micronaut/docs/http/server/bind` | 1 | 1 | 1 | 1 | 1 | no | partial | Test shared by the server argument binder examples; it asks the typed binder only, the annotated one waits for an annotation declared in TypeScript that carries @Bindable (BL106). |
 | `io/micronaut/docs/http/server/bind/annotation` | 3 | 3 | 3 | 3 | 0 | yes | candidate | AnnotatedRequestArgumentBinder with a custom annotation. |
-| `io/micronaut/docs/http/server/bind/type` | 3 | 3 | 3 | 3 | 0 | yes | candidate | TypedRequestArgumentBinder. |
+| `io/micronaut/docs/http/server/bind/type` | 3 | 3 | 3 | 3 | 3 | yes | covered | TypedRequestArgumentBinder. |
 | `io/micronaut/docs/http/server/cors` | 2 | 2 | 2 | 2 | 2 | yes | covered | @CrossOrigin on a controller. |
 | `io/micronaut/docs/http/server/executeon` | 1 | 1 | 1 | 1 | 0 | yes | candidate | @ExecuteOn; TS always runs on an event loop, so the example may be pointless. Verify. |
 | `io/micronaut/docs/http/server/netty/websocket` | 7 | 7 | 5 | 7 | 0 | yes | candidate | @ServerWebSocket chat and @ClientWebSocket; websockets untested in TS; client must be an abstract class. |
@@ -141,7 +141,7 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/requires` | 4 | 4 | 4 | 3 | 0 | yes | candidate | @Requires conditions and a custom condition annotation; @Requires used in TS specs. |
 | `io/micronaut/docs/resources` | 2 | 2 | 2 | 2 | 0 | yes | candidate | Custom ResourceLoader. |
 | `io/micronaut/docs/respondingnotfound` | 2 | 2 | 1 | 2 | 2 | yes | covered | Returning null or empty for a 404. |
-| `io/micronaut/docs/server/asyncbody` | 5 | 5 | 5 | 5 | 2 | yes | partial | Asynchronous request body handling with CompletableFuture and Publisher. |
+| `io/micronaut/docs/server/asyncbody` | 5 | 5 | 5 | 5 | 6 | yes | covered | A body read asynchronously, a body decoded into a class and a filter that reads a copy of the body; Person is a file of its own. |
 | `io/micronaut/docs/server/binding` | 11 | 11 | 11 | 11 | 5 | yes | partial | Request binding: headers, cookies, query values, POJO binding. |
 | `io/micronaut/docs/server/body` | 5 | 4 | 4 | 5 | 5 | yes | covered | @Body binding and ByteBody logging filter. |
 | `io/micronaut/docs/server/callbacks` | 3 | 3 | 3 | 3 | 0 | yes | candidate | Functional route callbacks and server events. |
@@ -149,9 +149,9 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/server/defaults` | 0 | 0 | 2 | 0 | 0 | no | not-applicable | Kotlin default parameter values in routes; Kotlin-only package, not in guide. TS defaults untested. |
 | `io/micronaut/docs/server/defaults_intercepted` | 0 | 0 | 2 | 0 | 0 | no | not-applicable | Kotlin default parameters on an intercepted controller; Kotlin-only package. |
 | `io/micronaut/docs/server/endpoint` | 6 | 6 | 6 | 6 | 0 | yes | candidate | Management @Endpoint with @Read/@Write/@Delete; needs micronaut-management dependency. |
-| `io/micronaut/docs/server/exception` | 4 | 4 | 4 | 4 | 0 | yes | candidate | Custom ExceptionHandler; analogue local @Error handler in docs/books.ts. |
+| `io/micronaut/docs/server/exception` | 4 | 4 | 4 | 4 | 4 | yes | covered | Custom ExceptionHandler for an exception written in TypeScript. |
 | `io/micronaut/docs/server/filters` | 5 | 5 | 5 | 5 | 3 | yes | partial | HttpServerFilter and response header populator; filters untested in TS. |
-| `io/micronaut/docs/server/filters/bodybuffer` | 3 | 3 | 3 | 3 | 0 | yes | candidate | Filter that buffers the request body. |
+| `io/micronaut/docs/server/filters/bodybuffer` | 3 | 3 | 3 | 3 | 3 | yes | covered | Filter that buffers the request body and answers with a promise. |
 | `io/micronaut/docs/server/filters/filtermethods` | 3 | 3 | 3 | 3 | 3 | yes | covered | @ServerFilter with @RequestFilter/@ResponseFilter methods. |
 | `io/micronaut/docs/server/filters/filtermethods/continuations` | 2 | 2 | 2 | 2 | 2 | yes | covered | Filter continuations; blocking continuation must not run on an event loop. |
 | `io/micronaut/docs/server/form` | 5 | 4 | 4 | 3 | 3 | yes | covered | Form binding to parameters and objects. |
@@ -233,18 +233,18 @@ References the `snippet::` macro resolves to a source, for each language.
 | `httpClient/rawClient.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
 | `httpServer.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `httpServer/apiVersioning.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
-| `httpServer/asyncRequestBody.adoc` | 5 | 5 | 5 | 5 | 5 | 1 |
+| `httpServer/asyncRequestBody.adoc` | 5 | 5 | 5 | 5 | 5 | 5 |
 | `httpServer/binding.adoc` | 10 | 10 | 10 | 10 | 10 | 6 |
 | `httpServer/byteBody/byteBodyExample.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
 | `httpServer/consumesAnnotation.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `httpServer/contentDispositionAnnotation.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
-| `httpServer/customArgumentBinding.adoc` | 6 | 6 | 6 | 6 | 6 | 0 |
+| `httpServer/customArgumentBinding.adoc` | 6 | 6 | 6 | 6 | 6 | 3 |
 | `httpServer/datavalidation.adoc` | 5 | 5 | 5 | 5 | 5 | 0 |
 | `httpServer/datavalidation/validationGroups.adoc` | 5 | 5 | 5 | 5 | 5 | 0 |
-| `httpServer/errorHandling/exceptionHandler/customExceptionHandler.adoc` | 3 | 3 | 3 | 3 | 3 | 0 |
+| `httpServer/errorHandling/exceptionHandler/customExceptionHandler.adoc` | 3 | 3 | 3 | 3 | 3 | 3 |
 | `httpServer/errorHandling/globalErrorHandling.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
 | `httpServer/errorHandling/localErrorHandling.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
-| `httpServer/filters/filterBodyBuffer.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `httpServer/filters/filterBodyBuffer.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
 | `httpServer/filters/filtermethods/continuations.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `httpServer/filters/filtermethods/filtermethodsexample.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
 | `httpServer/filters/httpServerFilter/httpServerFilterExample.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
@@ -508,9 +508,9 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.http.server.bind.annotation.ShoppingCartController` (Python: yes, TypeScript: no): httpServer/customArgumentBinding.adoc
 - `io.micronaut.docs.http.server.bind.annotation.ShoppingCartRequestArgumentBinder` (Python: yes, TypeScript: no): httpServer/customArgumentBinding.adoc
 - `io.micronaut.docs.http.server.bind.annotation.ShoppingCart` (Python: yes, TypeScript: no): httpServer/customArgumentBinding.adoc
-- `io.micronaut.docs.http.server.bind.type.ShoppingCartController` (Python: yes, TypeScript: no): httpServer/customArgumentBinding.adoc
-- `io.micronaut.docs.http.server.bind.type.ShoppingCartRequestArgumentBinder` (Python: yes, TypeScript: no): httpServer/customArgumentBinding.adoc
-- `io.micronaut.docs.http.server.bind.type.ShoppingCart` (Python: yes, TypeScript: no): httpServer/customArgumentBinding.adoc
+- `io.micronaut.docs.http.server.bind.type.ShoppingCartController` (Python: yes, TypeScript: yes): httpServer/customArgumentBinding.adoc
+- `io.micronaut.docs.http.server.bind.type.ShoppingCartRequestArgumentBinder` (Python: yes, TypeScript: yes): httpServer/customArgumentBinding.adoc
+- `io.micronaut.docs.http.server.bind.type.ShoppingCart` (Python: yes, TypeScript: yes): httpServer/customArgumentBinding.adoc
 - `io.micronaut.docs.http.server.cors.CorsController` (Python: yes, TypeScript: yes): httpServer/serverConfiguration/cors/annotationBasedCors.adoc
 - `io.micronaut.docs.http.server.executeon.PersonController` (Python: yes, TypeScript: no): httpServer/reactiveServer.adoc
 - `io.micronaut.docs.http.server.netty.websocket.ChatClientWebSocket` (Python: yes, TypeScript: no): httpServer/websocket/websocketClient.adoc
@@ -627,8 +627,8 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.resources.MyResourceLoader` (Python: yes, TypeScript: no): resources.adoc
 - `io.micronaut.docs.respondingnotfound.BooksController` (Python: yes, TypeScript: yes): httpServer/serverIO.adoc
 - `io.micronaut.docs.server.asyncbody.MessageController` (Python: yes, TypeScript: yes): httpServer/asyncRequestBody.adoc
-- `io.micronaut.docs.server.asyncbody.PeopleController` (Python: yes, TypeScript: no): httpServer/asyncRequestBody.adoc, httpServer/asyncRequestBody.adoc, httpServer/asyncRequestBody.adoc
-- `io.micronaut.docs.server.asyncbody.SpamFilter` (Python: yes, TypeScript: no): httpServer/asyncRequestBody.adoc
+- `io.micronaut.docs.server.asyncbody.PeopleController` (Python: yes, TypeScript: yes): httpServer/asyncRequestBody.adoc, httpServer/asyncRequestBody.adoc, httpServer/asyncRequestBody.adoc
+- `io.micronaut.docs.server.asyncbody.SpamFilter` (Python: yes, TypeScript: yes): httpServer/asyncRequestBody.adoc
 - `io.micronaut.docs.server.binding.BindingController` (Python: yes, TypeScript: yes): httpServer/binding.adoc, httpServer/binding.adoc, httpServer/binding.adoc, httpServer/binding.adoc, httpServer/binding.adoc
 - `io.micronaut.docs.server.binding.BookmarkController` (Python: yes, TypeScript: no): httpServer/binding.adoc
 - `io.micronaut.docs.server.binding.MovieTicketBean` (Python: yes, TypeScript: no): httpServer/binding.adoc
@@ -642,14 +642,14 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.server.endpoint.AlertsEndpoint` (Python: yes, TypeScript: no): management/buildingEndpoints/endpointSensitivity.adoc
 - `io.micronaut.docs.server.endpoint.CurrentDateEndpoint` (Python: yes, TypeScript: no): management/buildingEndpoints/endpointAnnotation.adoc, management/buildingEndpoints/endpointMethod.adoc, management/buildingEndpoints/endpointMethod.adoc, management/buildingEndpoints/endpointMethod.adoc
 - `io.micronaut.docs.server.endpoint.MessageEndpoint` (Python: yes, TypeScript: no): management/buildingEndpoints/endpointMethod.adoc, management/buildingEndpoints/endpointMethod.adoc
-- `io.micronaut.docs.server.exception.BookController` (Python: yes, TypeScript: no): httpServer/errorHandling/exceptionHandler/customExceptionHandler.adoc
-- `io.micronaut.docs.server.exception.OutOfStockExceptionHandler` (Python: yes, TypeScript: no): httpServer/errorHandling/exceptionHandler/customExceptionHandler.adoc
-- `io.micronaut.docs.server.exception.OutOfStockException` (Python: yes, TypeScript: no): httpServer/errorHandling/exceptionHandler/customExceptionHandler.adoc
+- `io.micronaut.docs.server.exception.BookController` (Python: yes, TypeScript: yes): httpServer/errorHandling/exceptionHandler/customExceptionHandler.adoc
+- `io.micronaut.docs.server.exception.OutOfStockExceptionHandler` (Python: yes, TypeScript: yes): httpServer/errorHandling/exceptionHandler/customExceptionHandler.adoc
+- `io.micronaut.docs.server.exception.OutOfStockException` (Python: yes, TypeScript: yes): httpServer/errorHandling/exceptionHandler/customExceptionHandler.adoc
 - `io.micronaut.docs.server.filters.SecurityHeaderPopulator` (Python: yes, TypeScript: no): httpServer/filters/responseHeaderPopulator.adoc
 - `io.micronaut.docs.server.filters.TraceFilter` (Python: yes, TypeScript: yes): httpServer/filters/httpServerFilter/httpServerFilterExample.adoc
 - `io.micronaut.docs.server.filters.TraceService` (Python: yes, TypeScript: yes): httpServer/filters/httpServerFilter/httpServerFilterExample.adoc
-- `io.micronaut.docs.server.filters.bodybuffer.ChecksumController` (Python: yes, TypeScript: no): httpServer/filters/filterBodyBuffer.adoc
-- `io.micronaut.docs.server.filters.bodybuffer.ChecksumFilter` (Python: yes, TypeScript: no): httpServer/filters/filterBodyBuffer.adoc
+- `io.micronaut.docs.server.filters.bodybuffer.ChecksumController` (Python: yes, TypeScript: yes): httpServer/filters/filterBodyBuffer.adoc
+- `io.micronaut.docs.server.filters.bodybuffer.ChecksumFilter` (Python: yes, TypeScript: yes): httpServer/filters/filterBodyBuffer.adoc
 - `io.micronaut.docs.server.filters.filtermethods.TraceFilter` (Python: yes, TypeScript: yes): httpServer/filters/filtermethods/filtermethodsexample.adoc
 - `io.micronaut.docs.server.filters.filtermethods.TraceService` (Python: yes, TypeScript: yes): httpServer/filters/filtermethods/filtermethodsexample.adoc
 - `io.micronaut.docs.server.filters.filtermethods.continuations.TraceFilter` (Python: yes, TypeScript: yes): httpServer/filters/filtermethods/continuations.adoc
