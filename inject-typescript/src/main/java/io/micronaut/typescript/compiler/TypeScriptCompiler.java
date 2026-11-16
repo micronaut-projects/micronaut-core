@@ -50,6 +50,8 @@ public final class TypeScriptCompiler implements AutoCloseable {
     public static final String SOURCE_DIRECTORY = "src";
 
     private static final String OUTPUT_DIRECTORY = "dist";
+    // where the declarations the compiler emitted are opened to be parsed: a directory the project includes
+    private static final String EMITTED_DIRECTORY = ".micronaut/types/emitted";
 
     private static final String TSCONFIG = """
         {
@@ -223,7 +225,12 @@ public final class TypeScriptCompiler implements AutoCloseable {
     // types are written into a copy of the sources, which is opened as a snapshot of its own for the model to be
     // read from. Sources that say every type, and a copy that does not parse, are read as they are.
     private @Nullable Snapshot annotated(Map<String, Object> session, Map<String, String> all, List<TscSourceFile> parsed) {
-        Map<String, String> inferred = new LinkedHashMap<>(InferredTypes.write(client, session, parsed));
+        List<InferredTypes.Missing> missing = InferredTypes.missing(parsed);
+        missing.removeIf(declaration -> !all.containsKey(declaration.file().fileName()));
+        if (missing.isEmpty()) {
+            return null;
+        }
+        Map<String, String> inferred = new LinkedHashMap<>(InferredTypes.write(client, session, missing, emitted(all, missing)));
         inferred.keySet().retainAll(all.keySet());
         if (inferred.isEmpty()) {
             return null;
@@ -247,6 +254,54 @@ public final class TypeScriptCompiler implements AutoCloseable {
             }
         }
         return second;
+    }
+
+    // The declarations the compiler emitted for the sources that leave a type out, parsed, by the name of the file
+    // of the source. The compiler parses a file of the project, so they are opened as files of a snapshot of their
+    // own, in a directory the project includes. A source for which there are none is not among them.
+    private Map<String, TscSourceFile> emitted(Map<String, String> all, List<InferredTypes.Missing> missing) {
+        Path sourceRoot = project.resolve(SOURCE_DIRECTORY);
+        Map<String, String> sources = new LinkedHashMap<>();
+        Map<String, String> files = new LinkedHashMap<>(all);
+        for (InferredTypes.Missing declaration : missing) {
+            String source = declaration.file().fileName();
+            if (sources.containsKey(source) || source.endsWith(".d.ts")) {
+                continue;
+            }
+            String path = declarationPath(sourceRoot.relativize(Path.of(source)).toString().replace(File.separatorChar, '/'));
+            Path file = project.resolve(OUTPUT_DIRECTORY).resolve(path);
+            if (Files.exists(file)) {
+                String opened = project.resolve(EMITTED_DIRECTORY).resolve(path).toString();
+                try {
+                    files.put(opened, Files.readString(file));
+                    sources.put(source, opened);
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+            }
+        }
+        Map<String, TscSourceFile> declarations = new LinkedHashMap<>();
+        if (sources.isEmpty()) {
+            return declarations;
+        }
+        Map<String, Object> request = new LinkedHashMap<>();
+        request.put("openProjects", List.of(project.resolve("tsconfig.json").toString()));
+        request.put("fileSystem", Map.of("kind", "layer", "files", files));
+        JsonNode snapshot = client.request("createSnapshot", request);
+        JsonNode opened = TscResponse.element(TscResponse.member(snapshot, "projects"), 0);
+        if (opened == null) {
+            return declarations;
+        }
+        Snapshot third = new Snapshot(TscResponse.member(snapshot, "snapshot").getLongValue(), TscResponse.member(opened, "id").getStringValue());
+        sources.forEach((source, file) -> {
+            Map<String, Object> params = third.params();
+            params.put("file", file);
+            byte[] encoded = client.requestBinary("getSourceFile", params);
+            if (encoded.length > 0) {
+                declarations.put(source, new TscSourceFile(encoded, syntax));
+            }
+        });
+        return declarations;
     }
 
     // Asks the compiler for the JavaScript of the sources, and for their declarations. It writes both below the

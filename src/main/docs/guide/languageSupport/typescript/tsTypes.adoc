@@ -65,9 +65,11 @@ The directory of a source file is the Java package of its types: the class `Book
 
 == Types that are not written
 
-A method may leave out what it returns, and a field what it holds: `async find(title: string) { ... }`, `tags = ["new"]`. The build takes the type the compiler infers, so the Java method returns `CompletionStage<Book>` and the field is a `List<String>`, as if the type had been written. A parameter that has a default value is treated the same way.
+A method may leave out what it returns, and a field what it holds: `async find(title: string) { ... }`, `tags = ["new"]`. The build takes the type the compiler infers, so the Java method returns `CompletionStage<Book>` and the field is a `List<String>`, as if the type had been written. A parameter that has a default value is treated the same way, and so is what an accessor is assigned where its getter says the type.
 
-The inferred type is written as the compiler prints it. Where it names a type that the module does not import, or is too long for the compiler to print in full, Java sees `Object`. A signature that other code depends on is clearer with its type written out.
+The build reads the inferred type from the declarations the compiler writes for the source, the same ones that go into the jar. So the type is the whole type, however long, and it may be one the module does not import: a method that returns what another module's method returns has that type in Java too.
+
+The declarations say nothing of the type of a private field. For that the build asks the compiler to print the type, and a printed type that names something the module does not import, or that the compiler cuts short, is `Object` to Java. This matters only where a data class keeps data in a private field. A signature that other code depends on is clearer with its type written out in any case.
 
 == Accessors
 
@@ -91,7 +93,7 @@ export class Shelf {
 <1> `getName()` in Java. A getter of a `boolean` is `isName()`.
 <2> `setName(String)` in Java.
 
-So a class can implement the getter of a Java interface with an accessor. On a class whose objects are data an accessor runs in TypeScript, as a method of the class does, and it is not one of the properties that are copied or written as JSON.
+So a class can implement the getter of a Java interface with an accessor. On a class whose objects are data an accessor runs in TypeScript, as a method of the class does, and it is not one of the properties that are copied or written as JSON. `JSON.stringify` leaves an accessor of a class out as well.
 
 [[tsEnums]]
 == Enums

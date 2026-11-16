@@ -192,6 +192,148 @@ export class Shelf {
         context?.close()
     }
 
+    void "an inferred type that the source has no name for is the type all the same"() {
+        given: "a class whose methods return what another module declares, which it does not import"
+        Map<String, String> sources = [
+            "app/books.ts": '''\
+import { Serdeable } from "java:io.micronaut.serde.annotation";
+import { Singleton } from "java:jakarta.inject";
+import type { int } from "micronaut";
+
+@Serdeable
+export class Book {
+    constructor(readonly title: string, readonly pages: int) {
+    }
+}
+
+export enum Genre {
+    Novel = "novel",
+    Essay = "essay"
+}
+
+@Singleton
+export class Library {
+    private readonly books = [new Book("Dune", 412), new Book("Emma", 474)];
+
+    first() {
+        return this.books[0];
+    }
+
+    byTitle() {
+        return new Map(this.books.map(book => [book.title, book]));
+    }
+
+    genre(title: string) {
+        return title === "Dune" ? Genre.Novel : Genre.Essay;
+    }
+
+    pages(): int {
+        return this.books.length;
+    }
+}
+''',
+            "app/desk.ts": '''\
+import { Singleton } from "java:jakarta.inject";
+import { Library } from "./books";
+
+class Slip {
+    constructor(readonly title: string) {
+    }
+}
+
+@Singleton
+export class Desk {
+    private readonly open = Desk.most() > 0;
+    static readonly limit = Desk.most();
+
+    constructor(private readonly library: Library, readonly greeting = ["Good", "day"].join(" ")) {
+    }
+
+    static most() {
+        return 3 * 2;
+    }
+
+    lend() {
+        return this.library.first();
+    }
+
+    index() {
+        return this.library.byTitle();
+    }
+
+    genre(title: string) {
+        return this.library.genre(title);
+    }
+
+    later(title: string, copies = this.library.pages()) {
+        return Promise.resolve(copies > 0 ? this.library.first() : null);
+    }
+
+    get busiest() {
+        return this.library.first();
+    }
+
+    set busiest(book) {
+        this.library.first();
+    }
+
+    private helper() {
+        return this.library.byTitle();
+    }
+
+    slip() {
+        return new Slip(this.library.first().title);
+    }
+
+    isOpen() {
+        return this.open;
+    }
+}
+''']
+
+        when:
+        String desk = buildStubSources(sources, [:])["app.Desk"]
+
+        then: "a type of another module is the type, in a map, in a promise and as it is"
+        desk.contains("public Book lend()")
+        desk.contains("public Map<String, Book> index()")
+        desk.contains("public Genre genre(String title)")
+        desk.contains("public CompletionStage<Book> later(String title, double copies)")
+        desk.contains("public Book getBusiest()")
+        desk.contains("public void setBusiest(Book book)")
+
+        and: "so is one the module declares and does not export, a static method, and what is private"
+        desk.contains("public Slip slip()")
+        desk.contains("public static double most()")
+        desk.contains("public boolean isOpen()")
+    }
+
+    void "an inferred type that is long is written in full"() {
+        given:
+        String names = ("a".."z").collect { "p" + it }.join(", ")
+        String source = """\
+import { Singleton } from "java:jakarta.inject";
+
+@Singleton
+export class Wide {
+    all() {
+        ${("a".."z").collect { "const p$it = \"$it\";" }.join(" ")}
+        return { $names };
+    }
+}
+"""
+
+        when:
+        Map<String, String> sources = buildStubSources("app", source)
+        String shape = sources.find { name, text -> text.contains("getPz()") }?.value
+
+        then: "an object of twenty-six properties is a shape with all of them, where the checker prints the first few"
+        shape != null
+        ("a".."z").every { shape.contains("public String getP$it()") }
+        sources["app.Wide"].contains(" all()")
+        !sources["app.Wide"].contains("Object all()")
+    }
+
     void "a property written as an accessor is a getter and a setter to Java"() {
         when:
         Map<String, String> sources = buildStubSources("app", SOURCE)

@@ -188,6 +188,8 @@ final class TypeScriptModelExtractor {
                 }
             }
             case "TypeReference" -> lookup(file, file.child(node, "typeName"), false);
+            // a type named by the module that exports it, import("./books").Book
+            case "ImportType" -> lookup(file, file.child(node, "qualifier"), false);
             case "ExpressionWithTypeArguments" -> lookup(file, file.child(node, "expression"), false);
             case "Decorator" -> decorator = true;
             case "EnumMember" -> {
@@ -1581,6 +1583,13 @@ final class TypeScriptModelExtractor {
                 }
                 case "TypeReference" -> {
                     TypeReference reference = named(file.child(node, "typeName"), file.list(node, "typeArguments"));
+                    return reference != null ? reference : TypeReference.OBJECT;
+                }
+                case "ImportType" -> {
+                    // the type a module exports, named without importing it: how the compiler writes a type it
+                    // inferred that the source has no name for
+                    int qualifier = file.child(node, "qualifier");
+                    TypeReference reference = qualifier == 0 ? null : named(qualifier, file.list(node, "typeArguments"));
                     return reference != null ? reference : TypeReference.OBJECT;
                 }
                 case "LiteralType" -> {
