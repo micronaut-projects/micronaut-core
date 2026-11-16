@@ -1,7 +1,7 @@
 # TypeScript parity inventory: examples and the guide
 
 The examples of the guide in each language's test suite, and the guide's snippets, with what TypeScript has of them.
-Generated on 16 November 2026 from the checkout; the study of the TypeScript support holds the plan this file belongs to.
+Generated from the checkout; the study of the TypeScript support holds the plan this file belongs to.
 Keep it current: an entry changes in the commit that ports or settles it.
 
 ## Packages of examples below io.micronaut.docs
@@ -157,7 +157,7 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/server/form` | 5 | 4 | 4 | 3 | 0 | yes | candidate | Form binding to parameters and objects. |
 | `io/micronaut/docs/server/formdata` | 4 | 4 | 4 | 4 | 0 | yes | candidate | Form data and multipart with a filter. |
 | `io/micronaut/docs/server/functional` | 35 | 34 | 36 | 33 | 0 | yes | candidate | Functional routes; largest package, 33 Python files; guide references 16 classes. |
-| `io/micronaut/docs/server/intro` | 5 | 5 | 5 | 5 | 0 | yes | candidate | HelloController, client and test; analogue example/hello.ts and HelloControllerTest.ts under another name. |
+| `io/micronaut/docs/server/intro` | 5 | 5 | 5 | 5 | 3 | yes | partial | HelloController, HelloClient and HelloClientSpec are ported. HelloControllerSpec waits for BL96, the low-level client; Application has no TypeScript form. |
 | `io/micronaut/docs/server/json` | 3 | 3 | 3 | 3 | 0 | yes | candidate | JSON body binding, local and global error handling. |
 | `io/micronaut/docs/server/pathvariables` | 3 | 3 | 3 | 3 | 0 | no | candidate | URI path variables; enum variables shown in example/shirts.ts. |
 | `io/micronaut/docs/server/reactive` | 2 | 0 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Java-only Reactor/RxJava controller test. |
@@ -197,7 +197,7 @@ References the `snippet::` macro resolves to a source, for each language.
 | `aop/retry.adoc` | 16 | 16 | 16 | 16 | 16 | 0 |
 | `aop/scheduling.adoc` | 6 | 6 | 6 | 6 | 6 | 0 |
 | `appendix/architecture/aopArch.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
-| `appendix/architecture/httpServerArch.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `appendix/architecture/httpServerArch.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `appendix/architecture/introspectionArch.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
 | `appendix/architecture/iocArch.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
 | `appendix/breaks.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
@@ -231,7 +231,7 @@ References the `snippet::` macro resolves to a source, for each language.
 | `httpClient/lowLevelHttpClient/clientUploads.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
 | `httpClient/proxyClient.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
 | `httpClient/rawClient.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
-| `httpServer.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpServer.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `httpServer/apiVersioning.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
 | `httpServer/asyncRequestBody.adoc` | 5 | 5 | 5 | 5 | 5 | 0 |
 | `httpServer/binding.adoc` | 10 | 10 | 10 | 10 | 10 | 0 |
@@ -336,374 +336,392 @@ References the `snippet::` macro resolves to a source, for each language.
 | `languageSupport/python/moduleScripts.adoc` | 1 | 0 | 0 | 0 | 1 | 0 |
 | `languageSupport/python/moduleScripts/testing.adoc` | 1 | 0 | 0 | 0 | 1 | 0 |
 | `languageSupport/python/sourceRoots.adoc` | 1 | 0 | 0 | 0 | 1 | 0 |
+| `languageSupport/typescript/tsAsync.adoc` | 1 | 0 | 0 | 0 | 0 | 1 |
+| `languageSupport/typescript/tsData.adoc` | 1 | 0 | 0 | 0 | 0 | 1 |
+| `languageSupport/typescript/tsDecorators.adoc` | 1 | 0 | 0 | 0 | 0 | 1 |
+| `languageSupport/typescript/tsEventLoops.adoc` | 1 | 0 | 0 | 0 | 0 | 1 |
+| `languageSupport/typescript/tsExceptions.adoc` | 2 | 0 | 0 | 0 | 0 | 2 |
+| `languageSupport/typescript/tsJavaInterfaces.adoc` | 3 | 1 | 0 | 0 | 0 | 2 |
+| `languageSupport/typescript/tsProvided.adoc` | 2 | 0 | 0 | 0 | 0 | 2 |
+| `languageSupport/typescript/tsShapes.adoc` | 2 | 0 | 0 | 0 | 0 | 2 |
+| `languageSupport/typescript/tsTesting.adoc` | 2 | 0 | 0 | 0 | 0 | 2 |
 | `management/buildingEndpoints/endpointAnnotation.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
 | `management/buildingEndpoints/endpointMethod.adoc` | 5 | 5 | 5 | 5 | 5 | 0 |
 | `management/buildingEndpoints/endpointSensitivity.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
-| `quickStart/creatingClient.adoc` | 3 | 3 | 3 | 3 | 3 | 0 |
-| `quickStart/creatingServer.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `quickStart/creatingClient.adoc` | 3 | 3 | 3 | 3 | 3 | 2 |
+| `quickStart/creatingServer.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `quickStart/ideSetup.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
 | `resources.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
 
-## Snippet classes without a TypeScript source
+## Snippet classes and their TypeScript source
 
-Every class the guide names, with the pages that name it. None has a TypeScript source yet.
+Every class the guide names, with the pages that name it.
 
-- `example.ModuleSpec` (Python: yes): languageSupport/python/moduleScripts/testing.adoc
-- `example.module_routes` (Python: yes): languageSupport/python/moduleScripts.adoc
-- `io.micronaut.docs.annotation.PetClient` (Python: yes): httpClient/clientAnnotation.adoc
-- `io.micronaut.docs.annotation.PetController` (Python: yes): httpClient/clientAnnotation.adoc
-- `io.micronaut.docs.annotation.PetOperations` (Python: yes): httpClient/clientAnnotation.adoc
-- `io.micronaut.docs.annotation.Pet` (Python: yes): httpClient/clientAnnotation.adoc
-- `io.micronaut.docs.annotation.headers.PetClient` (Python: yes): httpClient/clientAnnotation/clientHeaders.adoc
-- `io.micronaut.docs.annotation.retry.PetClient` (Python: yes): httpClient/clientAnnotation/clientRetry.adoc
-- `io.micronaut.docs.annotation.retry.PetFallback` (Python: yes): httpClient/clientAnnotation/clientFallback.adoc
-- `io.micronaut.docs.aop.advice.method.MyFactory` (Python: yes): aop/aroundAdvice.adoc
-- `io.micronaut.docs.aop.advice.type.MyFactory` (Python: yes): aop/aroundAdvice.adoc
-- `io.micronaut.docs.aop.around.AroundSpec` (Python: yes): aop/aroundAdvice.adoc
-- `io.micronaut.docs.aop.around.NotNullExample` (Python: yes): aop/aroundAdvice.adoc, appendix/architecture/aopArch.adoc
-- `io.micronaut.docs.aop.around.NotNullInterceptor` (Python: yes): aop/aroundAdvice.adoc
-- `io.micronaut.docs.aop.around.NotNull` (Python: yes): aop/aroundAdvice.adoc, appendix/architecture/aopArch.adoc
-- `io.micronaut.docs.aop.binding.AuditBindingSpec` (Python: yes): aop/aroundAdvice.adoc
-- `io.micronaut.docs.aop.binding.Audit` (Python: no): aop/aroundAdvice.adoc
-- `io.micronaut.docs.aop.binding.PaymentAuditInterceptor` (Python: yes): aop/aroundAdvice.adoc
-- `io.micronaut.docs.aop.binding.PaymentService` (Python: yes): aop/aroundAdvice.adoc
-- `io.micronaut.docs.aop.introduction.IntroductionSpec` (Python: yes): aop/introductionAdvice.adoc
-- `io.micronaut.docs.aop.introduction.StubExample` (Python: yes): aop/introductionAdvice.adoc
-- `io.micronaut.docs.aop.introduction.StubIntroduction` (Python: yes): aop/introductionAdvice.adoc
-- `io.micronaut.docs.aop.introduction.Stub` (Python: yes): aop/introductionAdvice.adoc
-- `io.micronaut.docs.aop.lifecycle.ProductBean` (Python: yes): aop/lifecycleAdvice.adoc
-- `io.micronaut.docs.aop.lifecycle.ProductInterceptors` (Python: yes): aop/lifecycleAdvice.adoc, aop/lifecycleAdvice.adoc
-- `io.micronaut.docs.aop.lifecycle.Product` (Python: yes): aop/lifecycleAdvice.adoc
-- `io.micronaut.docs.aop.lifecycle.pertarget.AuditInterceptorSpec` (Python: no): aop/interceptorLifecycle.adoc
-- `io.micronaut.docs.aop.lifecycle.pertarget.AuditInterceptor` (Python: no): aop/interceptorLifecycle.adoc
-- `io.micronaut.docs.aop.lifecycle.pertarget.Audited` (Python: no): aop/interceptorLifecycle.adoc
-- `io.micronaut.docs.aop.lifecycle.pertarget.labelled.Channel` (Python: yes): aop/interceptorLifecycle.adoc
-- `io.micronaut.docs.aop.lifecycle.pertarget.labelled.LabelInterceptorTest` (Python: yes): aop/interceptorLifecycle.adoc
-- `io.micronaut.docs.aop.lifecycle.pertarget.labelled.LabelInterceptor` (Python: yes): aop/interceptorLifecycle.adoc
-- `io.micronaut.docs.aop.retry.BookService` (Python: yes): aop/retry.adoc, aop/retry.adoc, aop/retry.adoc, aop/retry.adoc, aop/retry.adoc
-- `io.micronaut.docs.aop.retry.InventoryClient` (Python: yes): aop/retry.adoc, aop/retry.adoc
-- `io.micronaut.docs.aop.retry.InventoryService` (Python: yes): aop/retry.adoc
-- `io.micronaut.docs.aop.retry.NamedRetryBookService` (Python: yes): aop/retry.adoc, aop/retry.adoc
-- `io.micronaut.docs.aop.retry.PricingService` (Python: yes): aop/retry.adoc
-- `io.micronaut.docs.aop.retry.ProgrammaticBookService` (Python: yes): aop/retry.adoc, aop/retry.adoc, aop/retry.adoc, aop/retry.adoc, aop/retry.adoc
-- `io.micronaut.docs.aop.scheduled.ScheduledExample` (Python: yes): aop/scheduling.adoc, aop/scheduling.adoc, aop/scheduling.adoc, aop/scheduling.adoc, aop/scheduling.adoc
-- `io.micronaut.docs.aop.scheduled.TaskSchedulerInjectExample` (Python: yes): aop/scheduling.adoc
-- `io.micronaut.docs.basics.BookControllerSpec` (Python: yes): httpClient/lowLevelHttpClient/clientPostRequests.adoc, httpClient/lowLevelHttpClient/clientPostRequests.adoc
-- `io.micronaut.docs.basics.HelloControllerSpec` (Python: yes): httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientPostRequests.adoc, httpClient/lowLevelHttpClient/clientPostRequests.adoc
-- `io.micronaut.docs.basics.HelloController` (Python: yes): httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientBasics.adoc
-- `io.micronaut.docs.basics.Message` (Python: yes): httpClient/lowLevelHttpClient/clientBasics.adoc
-- `io.micronaut.docs.client.ThirdPartyClientFilterSpec` (Python: yes): httpClient/clientFilter.adoc, httpClient/clientFilter.adoc
-- `io.micronaut.docs.client.filter.BasicAuthClientFilter` (Python: yes): httpClient/clientFilter.adoc
-- `io.micronaut.docs.client.filter.BasicAuthClient` (Python: yes): httpClient/clientFilter.adoc
-- `io.micronaut.docs.client.filter.BasicAuth` (Python: yes): httpClient/clientFilter.adoc
-- `io.micronaut.docs.client.filter.GoogleAuthFilter` (Python: yes): httpClient/clientFilter.adoc
-- `io.micronaut.docs.client.resolver.AddressResolverClientConfiguration` (Python: yes): httpClient/lowLevelHttpClient/clientConfiguration.adoc
-- `io.micronaut.docs.client.resolver.CustomAddressResolverGroupFactory` (Python: yes): httpClient/lowLevelHttpClient/clientConfiguration.adoc
-- `io.micronaut.docs.client.ssl.HostnameVerifierSpec` (Python: yes): httpClient/httpClientImplementations/nettyHttpClient.adoc
-- `io.micronaut.docs.client.upload.MultipartFileUploadSpec` (Python: yes): httpClient/lowLevelHttpClient/clientUploads.adoc, httpClient/lowLevelHttpClient/clientUploads.adoc
-- `io.micronaut.docs.client.versioning.HelloClient` (Python: yes): httpServer/apiVersioning.adoc
-- `io.micronaut.docs.config.builder.EngineConfig` (Python: yes): config/configurationProperties.adoc
-- `io.micronaut.docs.config.builder.EngineFactory` (Python: yes): config/configurationProperties.adoc
-- `io.micronaut.docs.config.builder.VehicleSpec` (Python: yes): config/configurationProperties.adoc
-- `io.micronaut.docs.config.converters.MapToLocalDateConverter` (Python: yes): config/customTypeConverter.adoc
-- `io.micronaut.docs.config.converters.MyConfigurationPropertiesSpec` (Python: yes): config/customTypeConverter.adoc
-- `io.micronaut.docs.config.converters.MyConfigurationProperties` (Python: yes): config/customTypeConverter.adoc
-- `io.micronaut.docs.config.env.DataSourceConfiguration` (Python: yes): config/eachProperty.adoc
-- `io.micronaut.docs.config.env.DataSourceFactory` (Python: yes): config/eachBean.adoc
-- `io.micronaut.docs.config.env.EachBeanTest` (Python: yes): config/eachBean.adoc
-- `io.micronaut.docs.config.env.EachPropertyTest` (Python: yes): config/eachProperty.adoc, config/eachProperty.adoc
-- `io.micronaut.docs.config.env.RateLimitsConfiguration` (Python: yes): config/eachProperty.adoc
-- `io.micronaut.docs.config.env.RateLimitsFactory` (Python: yes): ioc/types.adoc
-- `io.micronaut.docs.config.immutable.EngineConfig` (Python: yes): config/immutableConfig.adoc
-- `io.micronaut.docs.config.immutable.Engine` (Python: yes): config/immutableConfig.adoc
-- `io.micronaut.docs.config.immutable.ValueAddedTaxConfiguration` (Python: yes): config/immutableConfig.adoc
-- `io.micronaut.docs.config.immutable.VehicleSpec` (Python: yes): config/immutableConfig.adoc
-- `io.micronaut.docs.config.importer.DemoPropertySourceImporterTest` (Python: yes): config/propertySource.adoc
-- `io.micronaut.docs.config.importer.DemoPropertySourceImporter` (Python: yes): config/propertySource.adoc
-- `io.micronaut.docs.config.itfce.EngineConfig` (Python: yes): config/immutableConfig.adoc
-- `io.micronaut.docs.config.mapFormat.EngineConfig` (Python: yes): config/configurationProperties.adoc
-- `io.micronaut.docs.config.mapFormat.EngineImpl` (Python: yes): config/configurationProperties.adoc
-- `io.micronaut.docs.config.mapFormat.VehicleSpec` (Python: yes): config/configurationProperties.adoc
-- `io.micronaut.docs.config.properties.EngineConfig` (Python: yes): appendix/architecture/iocArch.adoc, config/configurationProperties.adoc
-- `io.micronaut.docs.config.properties.EngineImpl` (Python: yes): config/configurationProperties.adoc
-- `io.micronaut.docs.config.properties.VehicleSpec` (Python: yes): config/configurationProperties.adoc
-- `io.micronaut.docs.config.property.Engine` (Python: yes): config/valueAnnotation.adoc
-- `io.micronaut.docs.config.value.EngineImpl` (Python: yes): config/valueAnnotation.adoc
-- `io.micronaut.docs.context.Application` (Python: yes): config/propertySource.adoc
-- `io.micronaut.docs.context.annotation.primary.Blue` (Python: yes): ioc/qualifiers.adoc
-- `io.micronaut.docs.context.annotation.primary.ColorPicker` (Python: yes): ioc/qualifiers.adoc
-- `io.micronaut.docs.context.annotation.primary.Green` (Python: yes): ioc/qualifiers.adoc
-- `io.micronaut.docs.context.annotation.primary.TestController` (Python: yes): ioc/qualifiers.adoc
-- `io.micronaut.docs.context.env.ConfigurationLoadStrategySnippet` (Python: yes): appendix/breaks.adoc, config/propertySource.adoc, config/propertySource.adoc, config/propertySource.adoc
-- `io.micronaut.docs.context.env.DefaultEnvironmentSpec` (Python: yes): config/environments/disablingEnvironmentDetection.adoc
-- `io.micronaut.docs.context.env.EnvironmentSpec` (Python: yes): config/environments.adoc, config/propertySource.adoc
-- `io.micronaut.docs.context.events.SampleEventEmitterBean` (Python: yes): ioc/contextEvents.adoc
-- `io.micronaut.docs.context.events.SampleEvent` (Python: yes): ioc/contextEvents.adoc
-- `io.micronaut.docs.context.events.application.SampleEventListenerSpec` (Python: yes): ioc/contextEvents.adoc
-- `io.micronaut.docs.context.events.application.SampleEventListener` (Python: yes): ioc/contextEvents.adoc
-- `io.micronaut.docs.context.events.async.SampleEventListenerSpec` (Python: yes): ioc/contextEvents.adoc
-- `io.micronaut.docs.context.events.async.SampleEventListener` (Python: yes): ioc/contextEvents.adoc
-- `io.micronaut.docs.context.events.listener.SampleEventListener` (Python: yes): ioc/contextEvents.adoc
-- `io.micronaut.docs.datavalidation.groups.EmailControllerSpec` (Python: yes): httpServer/datavalidation/validationGroups.adoc, httpServer/datavalidation/validationGroups.adoc
-- `io.micronaut.docs.datavalidation.groups.EmailController` (Python: yes): httpServer/datavalidation/validationGroups.adoc
-- `io.micronaut.docs.datavalidation.groups.Email` (Python: yes): httpServer/datavalidation/validationGroups.adoc
-- `io.micronaut.docs.datavalidation.groups.FinalValidation` (Python: yes): httpServer/datavalidation/validationGroups.adoc
-- `io.micronaut.docs.datavalidation.params.EmailControllerSpec` (Python: yes): httpServer/datavalidation.adoc
-- `io.micronaut.docs.datavalidation.params.EmailController` (Python: yes): httpServer/datavalidation.adoc
-- `io.micronaut.docs.datavalidation.pogo.EmailControllerSpec` (Python: yes): httpServer/datavalidation.adoc
-- `io.micronaut.docs.datavalidation.pogo.EmailController` (Python: yes): httpServer/datavalidation.adoc
-- `io.micronaut.docs.datavalidation.pogo.Email` (Python: yes): httpServer/datavalidation.adoc
-- `io.micronaut.docs.devmode.tck.GreetingRegistryReloadTest` (Python: no): devMode/devModeWatch.adoc, devMode/devModeWatch.adoc
-- `io.micronaut.docs.devmode.watch.CodecRegistry` (Python: yes): devMode/devModeWatch.adoc
-- `io.micronaut.docs.devmode.watch.ConnectionPoolFactory` (Python: yes): devMode/devModeWatch.adoc
-- `io.micronaut.docs.devmode.watch.RouteTable` (Python: yes): devMode/devModeWatch.adoc
-- `io.micronaut.docs.devmode.watch.SerializerLookup` (Python: yes): devMode/devModeWatch.adoc
-- `io.micronaut.docs.devmode.watch.SerializerRegistry` (Python: yes): devMode/devModeWatch.adoc
-- `io.micronaut.docs.devmode.watch.TypeDescriptionCache` (Python: yes): devMode/devModeWatch.adoc
-- `io.micronaut.docs.events.factory.EngineFactory` (Python: yes): ioc/events.adoc
-- `io.micronaut.docs.events.factory.EngineInitializer` (Python: yes): ioc/events.adoc
-- `io.micronaut.docs.events.factory.V8Engine` (Python: yes): ioc/events.adoc
-- `io.micronaut.docs.expressions.AnnotationContextExample` (Python: yes): config/evaluatedExpressions.adoc
-- `io.micronaut.docs.expressions.ContextConsumer` (Python: yes): config/evaluatedExpressions.adoc
-- `io.micronaut.docs.expressions.ExampleJob` (Python: yes): config/evaluatedExpressions.adoc
-- `io.micronaut.docs.factories.CrankShaft` (Python: yes): ioc/factories.adoc
-- `io.micronaut.docs.factories.EngineFactory` (Python: yes): ioc/factories.adoc
-- `io.micronaut.docs.factories.V8Engine` (Python: yes): ioc/factories.adoc
-- `io.micronaut.docs.factories.VehicleMockSpec` (Python: yes): ioc/factories.adoc
-- `io.micronaut.docs.factories.nullable.EngineConfiguration` (Python: yes): ioc/factories.adoc
-- `io.micronaut.docs.factories.nullable.EngineFactory` (Python: yes): ioc/factories.adoc
-- `io.micronaut.docs.factories.nullable.Engine` (Python: yes): ioc/factories.adoc
-- `io.micronaut.docs.factories.primitive.CylinderFactory` (Python: yes): ioc/factories.adoc
-- `io.micronaut.docs.factories.primitive.V8Engine` (Python: yes): ioc/factories.adoc
-- `io.micronaut.docs.http.client.bind.annotation.MetadataClientArgumentBinder` (Python: yes): httpClient/clientAnnotation/clientParameters.adoc
-- `io.micronaut.docs.http.client.bind.annotation.MetadataClient` (Python: yes): httpClient/clientAnnotation/clientParameters.adoc
-- `io.micronaut.docs.http.client.bind.annotation.Metadata` (Python: yes): httpClient/clientAnnotation/clientParameters.adoc
-- `io.micronaut.docs.http.client.bind.method.NameAuthorizationBinder` (Python: yes): httpClient/clientAnnotation/clientParameters.adoc
-- `io.micronaut.docs.http.client.bind.method.NameAuthorization` (Python: yes): httpClient/clientAnnotation/clientParameters.adoc
-- `io.micronaut.docs.http.client.bind.method.NameAuthorizedClient` (Python: yes): httpClient/clientAnnotation/clientParameters.adoc
-- `io.micronaut.docs.http.client.bind.type.MetadataClientArgumentBinder` (Python: yes): httpClient/clientAnnotation/clientParameters.adoc
-- `io.micronaut.docs.http.client.bind.type.MetadataClient` (Python: yes): httpClient/clientAnnotation/clientParameters.adoc
-- `io.micronaut.docs.http.client.loadbalance.PrimaryStrategy` (Python: yes): cloud/clientSideLoadBalancing.adoc
-- `io.micronaut.docs.http.client.proxy.ProxyFilter` (Python: yes): httpClient/proxyClient.adoc
-- `io.micronaut.docs.http.client.raw.RawRetry` (Python: yes): httpClient/rawClient.adoc
-- `io.micronaut.docs.http.server.bind.annotation.ShoppingCartController` (Python: yes): httpServer/customArgumentBinding.adoc
-- `io.micronaut.docs.http.server.bind.annotation.ShoppingCartRequestArgumentBinder` (Python: yes): httpServer/customArgumentBinding.adoc
-- `io.micronaut.docs.http.server.bind.annotation.ShoppingCart` (Python: yes): httpServer/customArgumentBinding.adoc
-- `io.micronaut.docs.http.server.bind.type.ShoppingCartController` (Python: yes): httpServer/customArgumentBinding.adoc
-- `io.micronaut.docs.http.server.bind.type.ShoppingCartRequestArgumentBinder` (Python: yes): httpServer/customArgumentBinding.adoc
-- `io.micronaut.docs.http.server.bind.type.ShoppingCart` (Python: yes): httpServer/customArgumentBinding.adoc
-- `io.micronaut.docs.http.server.cors.CorsController` (Python: yes): httpServer/serverConfiguration/cors/annotationBasedCors.adoc
-- `io.micronaut.docs.http.server.executeon.PersonController` (Python: yes): httpServer/reactiveServer.adoc
-- `io.micronaut.docs.http.server.netty.websocket.ChatClientWebSocket` (Python: yes): httpServer/websocket/websocketClient.adoc
-- `io.micronaut.docs.http.server.netty.websocket.ChatServerWebSocket` (Python: yes): httpServer/websocket/websocketServer.adoc
-- `io.micronaut.docs.http.server.netty.websocket.ReactivePojoChatServerWebSocket` (Python: yes): httpServer/websocket/websocketServer.adoc
-- `io.micronaut.docs.http.server.reactive.PersonController` (Python: yes): httpServer/reactiveServer.adoc
-- `io.micronaut.docs.http.server.response.textplain.TextPlainController` (Python: yes): httpServer/plainTextResponses.adoc
-- `io.micronaut.docs.http.server.secondary.SecondaryNettyServer` (Python: yes): httpServer/serverConfiguration/secondaryServers.adoc
-- `io.micronaut.docs.http.server.secondary.SecondaryServerTest` (Python: yes): httpServer/serverConfiguration/secondaryServers.adoc
-- `io.micronaut.docs.http.server.stream.StreamController` (Python: yes): httpServer/binding.adoc, httpServer/serverIO.adoc
-- `io.micronaut.docs.httpclientexceptionbody.BindHttpClientExceptionBodySpec` (Python: yes): httpClient/lowLevelHttpClient/bindErrors.adoc
-- `io.micronaut.docs.httpclientexceptionbody.BooksController` (Python: yes): httpClient/lowLevelHttpClient/bindErrors.adoc
-- `io.micronaut.docs.i18n.I18nSpec` (Python: yes): i18n/bundle.adoc
-- `io.micronaut.docs.i18n.MessageSourceFactory` (Python: yes): i18n/bundle.adoc
-- `io.micronaut.docs.inject.aliasfor.ComposedZip` (Python: no): ioc/annotationMetadata.adoc
-- `io.micronaut.docs.inject.anninheritance.BaseSqlRepository` (Python: no): ioc/annotationMetadata.adoc
-- `io.micronaut.docs.inject.anninheritance.BookRepository` (Python: no): ioc/annotationMetadata.adoc
-- `io.micronaut.docs.inject.anninheritance.SqlRepository` (Python: no): ioc/annotationMetadata.adoc
-- `io.micronaut.docs.inject.generics.CylinderProvider` (Python: yes): ioc/qualifiers.adoc
-- `io.micronaut.docs.inject.generics.Engine` (Python: yes): ioc/qualifiers.adoc
-- `io.micronaut.docs.inject.generics.V6Engine` (Python: yes): ioc/qualifiers.adoc
-- `io.micronaut.docs.inject.generics.V6` (Python: yes): ioc/qualifiers.adoc
-- `io.micronaut.docs.inject.generics.V8Engine` (Python: yes): ioc/qualifiers.adoc
-- `io.micronaut.docs.inject.generics.V8` (Python: yes): ioc/qualifiers.adoc
-- `io.micronaut.docs.inject.generics.Vehicle` (Python: yes): ioc/qualifiers.adoc
-- `io.micronaut.docs.inject.intro.Engine` (Python: yes): ioc/beans.adoc
-- `io.micronaut.docs.inject.intro.V8Engine` (Python: yes): ioc/beans.adoc
-- `io.micronaut.docs.inject.intro.VehicleSpec` (Python: yes): ioc/beans.adoc
-- `io.micronaut.docs.inject.intro.Vehicle` (Python: yes): appendix/architecture/iocArch.adoc, ioc/beans.adoc
-- `io.micronaut.docs.inject.qualifiers.named.Engine` (Python: yes): ioc/qualifiers.adoc
-- `io.micronaut.docs.inject.qualifiers.named.V6Engine` (Python: yes): ioc/qualifiers.adoc
-- `io.micronaut.docs.inject.qualifiers.named.V8Engine` (Python: yes): ioc/qualifiers.adoc, ioc/typed.adoc
-- `io.micronaut.docs.inject.qualifiers.named.Vehicle` (Python: yes): ioc/qualifiers.adoc
-- `io.micronaut.docs.inject.retainable.CodeValidator` (Python: yes): ioc/annotationMetadata.adoc
-- `io.micronaut.docs.inject.retainable.Limit` (Python: yes): ioc/annotationMetadata.adoc
-- `io.micronaut.docs.inject.retainable.MinLength` (Python: yes): ioc/annotationMetadata.adoc
-- `io.micronaut.docs.inject.retainable.RetainableSpec` (Python: yes): ioc/annotationMetadata.adoc
-- `io.micronaut.docs.inject.scope.RefreshEventSpec` (Python: yes): ioc/scopes/refreshable.adoc, ioc/scopes/refreshable.adoc
-- `io.micronaut.docs.inject.tracer.TimingTracerProvider` (Python: no): ioc/iocDebugging/beanResolutionTracers.adoc
-- `io.micronaut.docs.inject.tracer.TimingTracerSpec` (Python: no): ioc/iocDebugging/beanResolutionTracers.adoc
-- `io.micronaut.docs.inject.tracer.TimingTracer` (Python: no): ioc/iocDebugging/beanResolutionTracers.adoc
-- `io.micronaut.docs.inject.typed.EngineSpec` (Python: yes): ioc/typed.adoc
-- `io.micronaut.docs.inject.typed.V8Engine` (Python: yes): ioc/typed.adoc
-- `io.micronaut.docs.injectionpoint.Cylinders` (Python: yes): ioc/factories.adoc
-- `io.micronaut.docs.injectionpoint.EngineFactory` (Python: yes): ioc/factories.adoc
-- `io.micronaut.docs.injectionpoint.Vehicle` (Python: yes): ioc/factories.adoc
-- `io.micronaut.docs.ioc.beans.ArgumentStructureSpec` (Python: yes): ioc/introspection/introspectionTypeArguments.adoc
-- `io.micronaut.docs.ioc.beans.Business` (Python: yes): ioc/introspection/staticAtCreator.adoc
-- `io.micronaut.docs.ioc.beans.Catalog` (Python: yes): ioc/introspection/introspectionTypeArguments.adoc
-- `io.micronaut.docs.ioc.beans.Delivery` (Python: no): ioc/introspection/introspectionConstructors.adoc
-- `io.micronaut.docs.ioc.beans.Greeter` (Python: no): ioc/introspection/introspectionIncludeInjected.adoc
-- `io.micronaut.docs.ioc.beans.IntrospectionSpec` (Python: yes): appendix/architecture/introspectionArch.adoc, ioc/introspection/atIntrospected.adoc, ioc/introspection/beanWrapperApi.adoc, ioc/introspection/introspectionConstructors.adoc
-- `io.micronaut.docs.ioc.beans.PersonConfiguration` (Python: yes): ioc/introspection/introspectedAnnotationOnAConfigurationClass.adoc
-- `io.micronaut.docs.ioc.beans.Person` (Python: yes): ioc/introspection/atIntrospected.adoc
-- `io.micronaut.docs.ioc.beans.Shipment` (Python: no): ioc/introspection/introspectionConstructors.adoc
-- `io.micronaut.docs.ioc.beans.User` (Python: no): ioc/introspection/accessKind.adoc
-- `io.micronaut.docs.ioc.beans.Vehicle` (Python: no): ioc/introspection/atCreator.adoc
-- `io.micronaut.docs.ioc.builders.IntrospectionBuilderSpec` (Python: no): ioc/introspection/introspectionBuilders.adoc
-- `io.micronaut.docs.ioc.builders.Person` (Python: no): ioc/introspection/introspectionBuilders.adoc
-- `io.micronaut.docs.ioc.hierarchy.Hierarchies` (Python: yes): ioc/introspection/typeHierarchyRecords.adoc
-- `io.micronaut.docs.ioc.hierarchy.Payload` (Python: yes): ioc/introspection/typeHierarchyRecords.adoc
-- `io.micronaut.docs.ioc.hierarchy.TypeHierarchyTest` (Python: yes): ioc/introspection/typeHierarchyRecords.adoc
-- `io.micronaut.docs.ioc.injection.ctor.Vehicle` (Python: yes): ioc/injection/constructorInjection.adoc
-- `io.micronaut.docs.ioc.injection.field.Vehicle` (Python: yes): ioc/injection/fieldInjection.adoc
-- `io.micronaut.docs.ioc.injection.method.Vehicle` (Python: yes): ioc/injection/methodInjection.adoc
-- `io.micronaut.docs.ioc.injection.nullable.Vehicle` (Python: yes): ioc/injection/nullableInjection.adoc
-- `io.micronaut.docs.ioc.introspection.Book` (Python: no): ioc/introspection/introspectedProperty.adoc
-- `io.micronaut.docs.ioc.introspection.IntrospectedPropertyTest` (Python: no): ioc/introspection/introspectedProperty.adoc
-- `io.micronaut.docs.ioc.introspection.PersonSpec` (Python: yes): ioc/introspection/introspectedAccessorsStyle.adoc
-- `io.micronaut.docs.ioc.introspection.Person` (Python: yes): ioc/introspection/introspectedAccessorsStyle.adoc
-- `io.micronaut.docs.ioc.introspection.User` (Python: no): ioc/introspection/introspectedProperty.adoc
-- `io.micronaut.docs.ioc.introspection.pck.foobar.package-info` (Python: no): ioc/introspection/atIntrospected.adoc
-- `io.micronaut.docs.ioc.mappers.AdditionalMappers` (Python: yes): ioc/beanMappers/beanMappersMerging/beanMappersMergingStrategy.adoc
-- `io.micronaut.docs.ioc.mappers.ChristmasMappers` (Python: yes): ioc/beanMappers/beanMappersMerging.adoc
-- `io.micronaut.docs.ioc.mappers.ChristmasTypes` (Python: yes): ioc/beanMappers/beanMappersMerging.adoc
-- `io.micronaut.docs.ioc.mappers.ContactEntity` (Python: yes): ioc/beanMappers.adoc
-- `io.micronaut.docs.ioc.mappers.ContactForm` (Python: yes): ioc/beanMappers.adoc
-- `io.micronaut.docs.ioc.mappers.ContactMappers` (Python: yes): ioc/beanMappers.adoc
-- `io.micronaut.docs.ioc.mappers.MappersSpec` (Python: yes): ioc/beanMappers.adoc, ioc/beanMappers/beanMappersMerging.adoc
-- `io.micronaut.docs.ioc.mappers.ProductDTO` (Python: yes): ioc/beanMappers.adoc
-- `io.micronaut.docs.ioc.mappers.ProductMappers` (Python: yes): ioc/beanMappers.adoc
-- `io.micronaut.docs.ioc.mappers.Product` (Python: yes): ioc/beanMappers.adoc
-- `io.micronaut.docs.ioc.mappers.SimpleMapperSpec` (Python: yes): ioc/beanMappers.adoc
-- `io.micronaut.docs.ioc.scopes.Driver` (Python: yes): ioc/scopes/metaScopes.adoc
-- `io.micronaut.docs.lifecycle.Cache` (Python: yes): ioc/lifecycle.adoc
-- `io.micronaut.docs.lifecycle.ConnectionFactory` (Python: yes): ioc/lifecycle.adoc
-- `io.micronaut.docs.lifecycle.Connection` (Python: yes): ioc/lifecycle.adoc
-- `io.micronaut.docs.lifecycle.MessageConsumer` (Python: yes): ioc/lifecycle.adoc
-- `io.micronaut.docs.lifecycle.MessagePublisher` (Python: yes): ioc/lifecycle.adoc
-- `io.micronaut.docs.lifecycle.PreDestroyBean` (Python: yes): ioc/lifecycle.adoc
-- `io.micronaut.docs.lifecycle.V8Engine` (Python: yes): ioc/lifecycle.adoc
-- `io.micronaut.docs.netty.LogbookNettyClientCustomizer` (Python: yes): httpServer/serverConfiguration/nettyClientPipeline.adoc
-- `io.micronaut.docs.netty.LogbookNettyServerCustomizer` (Python: yes): httpServer/serverConfiguration/nettyServerPipeline.adoc
-- `io.micronaut.docs.propagation.MdcService` (Python: yes): contextPropagation.adoc
-- `io.micronaut.docs.propagation.reactor.HelloController` (Python: yes): contextPropagation/reactorContextPropagation.adoc
-- `io.micronaut.docs.qualifiers.annotation.V8` (Python: yes): ioc/qualifiers.adoc
-- `io.micronaut.docs.qualifiers.annotation.Vehicle` (Python: yes): ioc/qualifiers.adoc
-- `io.micronaut.docs.qualifiers.annotationmember.Cylinders` (Python: yes): ioc/qualifiers.adoc
-- `io.micronaut.docs.qualifiers.annotationmember.V6Engine` (Python: yes): ioc/qualifiers.adoc
-- `io.micronaut.docs.qualifiers.annotationmember.V8Engine` (Python: yes): ioc/qualifiers.adoc
-- `io.micronaut.docs.qualifiers.annotationmember.Vehicle` (Python: yes): ioc/qualifiers.adoc
-- `io.micronaut.docs.qualifiers.any.VehicleSpec` (Python: yes): ioc/qualifiers.adoc
-- `io.micronaut.docs.qualifiers.any.Vehicle` (Python: yes): ioc/qualifiers.adoc, ioc/qualifiers.adoc
-- `io.micronaut.docs.qualifiers.replaces.defaultimpl.CustomResponseStrategy` (Python: yes): ioc/replaces.adoc
-- `io.micronaut.docs.qualifiers.replaces.defaultimpl.DefaultResponseStrategy` (Python: yes): ioc/replaces.adoc
-- `io.micronaut.docs.qualifiers.replaces.defaultimpl.ResponseStrategy` (Python: yes): ioc/replaces.adoc
-- `io.micronaut.docs.reactor.ReactorContextPropagationSpec` (Python: no): languageSupport/kotlin/kotlinContextPropagation.adoc, languageSupport/kotlin/kotlinContextPropagation.adoc, languageSupport/kotlin/kotlinContextPropagation.adoc
-- `io.micronaut.docs.replaces.BookFactory` (Python: yes): ioc/replaces.adoc
-- `io.micronaut.docs.replaces.CustomBookFactory` (Python: yes): ioc/replaces.adoc
-- `io.micronaut.docs.replaces.MockBookService` (Python: yes): ioc/replaces.adoc
-- `io.micronaut.docs.replaces.TextBookFactory` (Python: yes): ioc/replaces.adoc
-- `io.micronaut.docs.requires.JdbcBookService` (Python: yes): ioc/conditionalBeans.adoc, ioc/replaces.adoc
-- `io.micronaut.docs.requires.RequiresJdbc` (Python: yes): ioc/conditionalBeans.adoc
-- `io.micronaut.docs.resources.MyResourceLoader` (Python: yes): resources.adoc
-- `io.micronaut.docs.respondingnotfound.BooksController` (Python: yes): httpServer/serverIO.adoc
-- `io.micronaut.docs.server.asyncbody.MessageController` (Python: yes): httpServer/asyncRequestBody.adoc
-- `io.micronaut.docs.server.asyncbody.PeopleController` (Python: yes): httpServer/asyncRequestBody.adoc, httpServer/asyncRequestBody.adoc, httpServer/asyncRequestBody.adoc
-- `io.micronaut.docs.server.asyncbody.SpamFilter` (Python: yes): httpServer/asyncRequestBody.adoc
-- `io.micronaut.docs.server.binding.BindingController` (Python: yes): httpServer/binding.adoc, httpServer/binding.adoc, httpServer/binding.adoc, httpServer/binding.adoc, httpServer/binding.adoc
-- `io.micronaut.docs.server.binding.BookmarkController` (Python: yes): httpServer/binding.adoc
-- `io.micronaut.docs.server.binding.MovieTicketBean` (Python: yes): httpServer/binding.adoc
-- `io.micronaut.docs.server.binding.MovieTicketController` (Python: yes): httpServer/binding.adoc
-- `io.micronaut.docs.server.binding.PointController` (Python: yes): httpServer/binding.adoc
-- `io.micronaut.docs.server.body.BodyLogController` (Python: yes): httpServer/byteBody/byteBodyExample.adoc
-- `io.micronaut.docs.server.body.BodyLogFilter` (Python: yes): httpServer/byteBody/byteBodyExample.adoc
-- `io.micronaut.docs.server.body.MessageController` (Python: yes): httpServer/reactiveServer/bodyAnnotation.adoc, httpServer/reactiveServer/bodyAnnotation.adoc
-- `io.micronaut.docs.server.callbacks.ReportRoutes` (Python: yes): httpServer/serverEvents.adoc
-- `io.micronaut.docs.server.consumes.ConsumesController` (Python: yes): httpServer/consumesAnnotation.adoc
-- `io.micronaut.docs.server.endpoint.AlertsEndpoint` (Python: yes): management/buildingEndpoints/endpointSensitivity.adoc
-- `io.micronaut.docs.server.endpoint.CurrentDateEndpoint` (Python: yes): management/buildingEndpoints/endpointAnnotation.adoc, management/buildingEndpoints/endpointMethod.adoc, management/buildingEndpoints/endpointMethod.adoc, management/buildingEndpoints/endpointMethod.adoc
-- `io.micronaut.docs.server.endpoint.MessageEndpoint` (Python: yes): management/buildingEndpoints/endpointMethod.adoc, management/buildingEndpoints/endpointMethod.adoc
-- `io.micronaut.docs.server.exception.BookController` (Python: yes): httpServer/errorHandling/exceptionHandler/customExceptionHandler.adoc
-- `io.micronaut.docs.server.exception.OutOfStockExceptionHandler` (Python: yes): httpServer/errorHandling/exceptionHandler/customExceptionHandler.adoc
-- `io.micronaut.docs.server.exception.OutOfStockException` (Python: yes): httpServer/errorHandling/exceptionHandler/customExceptionHandler.adoc
-- `io.micronaut.docs.server.filters.SecurityHeaderPopulator` (Python: yes): httpServer/filters/responseHeaderPopulator.adoc
-- `io.micronaut.docs.server.filters.TraceFilter` (Python: yes): httpServer/filters/httpServerFilter/httpServerFilterExample.adoc
-- `io.micronaut.docs.server.filters.TraceService` (Python: yes): httpServer/filters/httpServerFilter/httpServerFilterExample.adoc
-- `io.micronaut.docs.server.filters.bodybuffer.ChecksumController` (Python: yes): httpServer/filters/filterBodyBuffer.adoc
-- `io.micronaut.docs.server.filters.bodybuffer.ChecksumFilter` (Python: yes): httpServer/filters/filterBodyBuffer.adoc
-- `io.micronaut.docs.server.filters.filtermethods.TraceFilter` (Python: yes): httpServer/filters/filtermethods/filtermethodsexample.adoc
-- `io.micronaut.docs.server.filters.filtermethods.TraceService` (Python: yes): httpServer/filters/filtermethods/filtermethodsexample.adoc
-- `io.micronaut.docs.server.filters.filtermethods.continuations.TraceFilter` (Python: yes): httpServer/filters/filtermethods/continuations.adoc
-- `io.micronaut.docs.server.form.FormController` (Python: no): httpServer/form/formBinding.adoc, httpServer/form/formBinding.adoc, httpServer/form/formBinding.adoc, httpServer/form/formBinding.adoc, httpServer/form/formBinding.adoc, httpServer/form/formBinding.adoc, httpServer/form/formBinding.adoc
-- `io.micronaut.docs.server.form.PersonController` (Python: yes): httpServer/formData.adoc, httpServer/formData.adoc
-- `io.micronaut.docs.server.formdata.ProfileController` (Python: yes): httpServer/formUploads.adoc, httpServer/formUploads.adoc, httpServer/formUploads.adoc, httpServer/formUploads.adoc
-- `io.micronaut.docs.server.formdata.SignupController` (Python: yes): httpServer/formUploads.adoc
-- `io.micronaut.docs.server.formdata.TermsFilter` (Python: yes): httpServer/formUploads.adoc
-- `io.micronaut.docs.server.functional.AuditedRoutes` (Python: yes): httpServer/functionalRoutes/functionalRoutesAnnotations.adoc, httpServer/functionalRoutes/functionalRoutesAnnotations.adoc
-- `io.micronaut.docs.server.functional.BodyRoutes` (Python: yes): httpServer/functionalRoutes/functionalRoutesBody.adoc
-- `io.micronaut.docs.server.functional.ConditionRoutes` (Python: yes): httpServer/functionalRoutes/functionalRoutesConditions.adoc, httpServer/functionalRoutes/functionalRoutesConditions.adoc, httpServer/functionalRoutes/functionalRoutesConditions.adoc, httpServer/functionalRoutes/functionalRoutesConditions.adoc, httpServer/functionalRoutes/functionalRoutesConditions.adoc, httpServer/functionalRoutes/functionalRoutesConditions.adoc
-- `io.micronaut.docs.server.functional.ErrorRoutes` (Python: yes): httpServer/functionalRoutes/functionalRoutesErrors.adoc
-- `io.micronaut.docs.server.functional.FormLocatorRoutes` (Python: no): httpServer/functionalRoutes/functionalRoutesLocators.adoc
-- `io.micronaut.docs.server.functional.FormRoutes` (Python: yes): httpServer/functionalRoutes/functionalRoutesForms.adoc
-- `io.micronaut.docs.server.functional.GroupRoutes` (Python: yes): httpServer/functionalRoutes/functionalRoutesFilters.adoc, httpServer/functionalRoutes/functionalRoutesFilters.adoc, httpServer/functionalRoutes/functionalRoutesGroups.adoc, httpServer/functionalRoutes/functionalRoutesGroups.adoc
-- `io.micronaut.docs.server.functional.HelloRoutes` (Python: yes): httpServer/functionalRoutes.adoc
-- `io.micronaut.docs.server.functional.ItemRoutes` (Python: yes): httpServer/functionalRoutes/functionalRoutesDeclaring.adoc
-- `io.micronaut.docs.server.functional.LocatorRoutes` (Python: yes): httpServer/functionalRoutes/functionalRoutesLocators.adoc
-- `io.micronaut.docs.server.functional.MainApplication` (Python: yes): httpServer/functionalRoutes/functionalRoutesMain.adoc, httpServer/functionalRoutes/functionalRoutesMain.adoc, httpServer/functionalRoutes/functionalRoutesMain.adoc
-- `io.micronaut.docs.server.functional.RespondRoutes` (Python: yes): httpServer/functionalRoutes/functionalRoutesRespond.adoc
-- `io.micronaut.docs.server.functional.StaticResourceRoutes` (Python: yes): httpServer/functionalRoutes/functionalRoutesStaticResources.adoc, httpServer/functionalRoutes/functionalRoutesStaticResources.adoc, httpServer/functionalRoutes/functionalRoutesStaticResources.adoc
-- `io.micronaut.docs.server.functional.StreamRoutes` (Python: yes): httpServer/functionalRoutes/functionalRoutesStreaming.adoc
-- `io.micronaut.docs.server.functional.ValidatedRoutes` (Python: yes): httpServer/functionalRoutes/functionalRoutesLimitations.adoc, httpServer/functionalRoutes/functionalRoutesLimitations.adoc
-- `io.micronaut.docs.server.functional.WebSocketRoutes` (Python: yes): httpServer/functionalRoutes/functionalRoutesWebSocket.adoc, httpServer/functionalRoutes/functionalRoutesWebSocket.adoc, httpServer/functionalRoutes/functionalRoutesWebSocket.adoc, httpServer/functionalRoutes/functionalRoutesWebSocket.adoc
-- `io.micronaut.docs.server.intro.Application` (Python: yes): httpServer/runningServer.adoc, quickStart/ideSetup.adoc
-- `io.micronaut.docs.server.intro.HelloClientSpec` (Python: yes): quickStart/creatingClient.adoc
-- `io.micronaut.docs.server.intro.HelloClient` (Python: yes): quickStart/creatingClient.adoc
-- `io.micronaut.docs.server.intro.HelloControllerSpec` (Python: yes): httpServer/runningServer.adoc, quickStart/creatingClient.adoc
-- `io.micronaut.docs.server.intro.HelloController` (Python: yes): appendix/architecture/httpServerArch.adoc, httpServer.adoc, quickStart/creatingServer.adoc
-- `io.micronaut.docs.server.json.PersonController` (Python: yes): httpServer/errorHandling/globalErrorHandling.adoc, httpServer/errorHandling/globalErrorHandling.adoc, httpServer/errorHandling/localErrorHandling.adoc, httpServer/errorHandling/localErrorHandling.adoc, httpServer/jsonBinding/bindingUsingCompletableFuture.adoc, httpServer/jsonBinding/bindingUsingPOJOs.adoc, httpServer/jsonBinding/bindingUsingReactiveFrameworks.adoc
-- `io.micronaut.docs.server.request.MessageController` (Python: yes): httpServer/requestResponse.adoc, httpServer/requestResponse.adoc, httpServer/requestResponse.adoc
-- `io.micronaut.docs.server.response.ContentDispositionController` (Python: yes): httpServer/contentDispositionAnnotation.adoc, httpServer/contentDispositionAnnotation.adoc
-- `io.micronaut.docs.server.response.ProducesController` (Python: yes): httpServer/producesAnnotation.adoc
-- `io.micronaut.docs.server.response.StatusController` (Python: yes): httpServer/statusAnnotation.adoc, httpServer/statusAnnotation.adoc, httpServer/statusAnnotation.adoc
-- `io.micronaut.docs.server.routes.IssuesControllerTest` (Python: yes): httpServer/routing.adoc, httpServer/routing.adoc
-- `io.micronaut.docs.server.routes.IssuesController` (Python: yes): httpServer/routing.adoc, httpServer/routing.adoc
-- `io.micronaut.docs.server.routes.MyRoutes` (Python: no): httpServer/routing.adoc
-- `io.micronaut.docs.server.routing.BackwardCompatibleController` (Python: yes): httpServer/routing.adoc
-- `io.micronaut.docs.server.routing.RouteConditionController` (Python: yes): httpServer/routing.adoc
-- `io.micronaut.docs.server.sse.HeadlineController` (Python: yes): httpServer/sse.adoc
-- `io.micronaut.docs.server.sse.Headline` (Python: yes): httpServer/sse.adoc
-- `io.micronaut.docs.server.transfer.DownloadController` (Python: yes): httpServer/transfers.adoc
-- `io.micronaut.docs.server.upload.BytesUploadController` (Python: yes): httpServer/uploads.adoc
-- `io.micronaut.docs.server.upload.CompletedUploadController` (Python: yes): httpServer/uploads.adoc
-- `io.micronaut.docs.server.upload.UploadController` (Python: yes): httpServer/uploads.adoc, httpServer/uploads.adoc
-- `io.micronaut.docs.server.upload.WholeBodyUploadController` (Python: yes): httpServer/uploads.adoc
-- `io.micronaut.docs.server.uris.UriTemplateTest` (Python: yes): httpServer/routing.adoc
-- `io.micronaut.docs.sse.AsyncEventStreamSpec` (Python: yes): httpClient/clientAnnotation/clientAnnotationStreaming.adoc
-- `io.micronaut.docs.sse.HeadlineClient` (Python: yes): httpClient/clientAnnotation/clientAnnotationStreaming.adoc
-- `io.micronaut.docs.sse.HeadlineController` (Python: yes): httpClient/clientAnnotation/clientAnnotationStreaming.adoc
-- `io.micronaut.docs.streaming.AsyncHeadlineClientSpec` (Python: yes): httpClient/clientAnnotation/clientAnnotationStreaming.adoc, httpClient/clientAnnotation/clientAnnotationStreaming.adoc
-- `io.micronaut.docs.streaming.AsyncHeadlineClient` (Python: yes): httpClient/clientAnnotation/clientAnnotationStreaming.adoc
-- `io.micronaut.docs.streaming.HeadlineClient` (Python: yes): httpClient/clientAnnotation/clientAnnotationStreaming.adoc
-- `io.micronaut.docs.streaming.HeadlineControllerSpec` (Python: yes): httpClient/clientAnnotation/clientAnnotationStreaming.adoc, httpClient/lowLevelHttpClient/clientStreaming.adoc
-- `io.micronaut.docs.streaming.HeadlineController` (Python: yes): httpClient/lowLevelHttpClient/clientStreaming.adoc
-- `io.micronaut.docs.taskexecutors.HelloWorldController` (Python: yes): httpServer/serverConfiguration/threadPools/virtualThreads.adoc
-- `io.micronaut.docs.web.router.routematch.RouteMatchTest` (Python: yes): httpServer/routing.adoc
-- `io.micronaut.docs.web.router.version.VersionedController` (Python: yes): httpServer/apiVersioning.adoc
-- `io.micronaut.docs.writable.TemplateController` (Python: yes): httpServer/serverIO.adoc
-- `micronaut.docs.asyncio.AsyncBackendController` (Python: yes): languageSupport/python/asyncAwait.adoc, languageSupport/python/asyncAwait.adoc
-- `micronaut.docs.asyncio.AsyncDemoController` (Python: yes): languageSupport/python/asyncAwait.adoc, languageSupport/python/asyncAwait.adoc, languageSupport/python/asyncAwait.adoc, languageSupport/python/asyncAwait.adoc, languageSupport/python/asyncAwait.adoc
-- `micronaut.docs.asyncio.BackendClient` (Python: yes): languageSupport/python/asyncAwait.adoc, languageSupport/python/asyncAwait.adoc
-- `micronaut.docs.asyncio.async_routes` (Python: yes): languageSupport/python/asyncAwait.adoc, languageSupport/python/asyncAwait.adoc
-- `micronaut.docs.asyncio.streaming.StreamController` (Python: yes): languageSupport/python/asyncAwait/asyncioStreaming.adoc, languageSupport/python/asyncAwait/asyncioStreaming.adoc, languageSupport/python/asyncAwait/asyncioStreaming.adoc, languageSupport/python/asyncAwait/asyncioStreaming.adoc
-- `micronaut.docs.asyncio.streaming.TickClient` (Python: yes): languageSupport/python/asyncAwait/asyncioStreaming.adoc
-- `micronaut.docs.javabases.LocalEventListenerSpec` (Python: yes): languageSupport/python/javaInterfaces.adoc
-- `micronaut.docs.javabases.PythonGreeter` (Python: yes): languageSupport/python/extendingJavaClasses.adoc
-- `micronaut.docs.javabases.QueueInitializer` (Python: yes): languageSupport/python/extendingJavaClasses.adoc
-- `micronaut.docs.javainterfaces.PythonMessageSender` (Python: yes): languageSupport/python/javaInterfaces.adoc
-- `micronaut.docs.placeholders.BookClient` (Python: yes): languageSupport/python/decorators.adoc
-- `micronaut.docs.reflection.AuditedRecord` (Python: yes): languageSupport/python/generatedClasses.adoc
-- `micronaut.docs.sourceroots.GreetingServiceSpec` (Python: yes): languageSupport/python/sourceRoots.adoc
-- `micronaut.docs.tostring.Feature` (Python: yes): languageSupport/python/generatedClasses.adoc
+- `docs.annotated` (Python: -, TypeScript: yes): languageSupport/typescript/tsShapes.adoc
+- `docs.books` (Python: -, TypeScript: yes): languageSupport/typescript/tsData.adoc, languageSupport/typescript/tsEventLoops.adoc, languageSupport/typescript/tsExceptions.adoc, languageSupport/typescript/tsExceptions.adoc, languageSupport/typescript/tsShapes.adoc, languageSupport/typescript/tsTesting.adoc
+- `docs.clients` (Python: -, TypeScript: yes): languageSupport/typescript/tsProvided.adoc, languageSupport/typescript/tsProvided.adoc
+- `docs.extending` (Python: -, TypeScript: yes): languageSupport/typescript/tsJavaInterfaces.adoc
+- `docs.fields` (Python: -, TypeScript: yes): languageSupport/typescript/tsDecorators.adoc
+- `docs.interfaces` (Python: -, TypeScript: yes): languageSupport/typescript/tsJavaInterfaces.adoc
+- `example.GreeterTest` (Python: -, TypeScript: yes): languageSupport/typescript/tsTesting.adoc
+- `example.ModuleSpec` (Python: yes, TypeScript: no): languageSupport/python/moduleScripts/testing.adoc
+- `example.module_routes` (Python: yes, TypeScript: no): languageSupport/python/moduleScripts.adoc
+- `example.notices.Notice` (Python: -, TypeScript: -): languageSupport/typescript/tsJavaInterfaces.adoc
+- `example.ticker` (Python: -, TypeScript: yes): languageSupport/typescript/tsAsync.adoc
+- `io.micronaut.docs.annotation.PetClient` (Python: yes, TypeScript: no): httpClient/clientAnnotation.adoc
+- `io.micronaut.docs.annotation.PetController` (Python: yes, TypeScript: no): httpClient/clientAnnotation.adoc
+- `io.micronaut.docs.annotation.PetOperations` (Python: yes, TypeScript: no): httpClient/clientAnnotation.adoc
+- `io.micronaut.docs.annotation.Pet` (Python: yes, TypeScript: no): httpClient/clientAnnotation.adoc
+- `io.micronaut.docs.annotation.headers.PetClient` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientHeaders.adoc
+- `io.micronaut.docs.annotation.retry.PetClient` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientRetry.adoc
+- `io.micronaut.docs.annotation.retry.PetFallback` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientFallback.adoc
+- `io.micronaut.docs.aop.advice.method.MyFactory` (Python: yes, TypeScript: no): aop/aroundAdvice.adoc
+- `io.micronaut.docs.aop.advice.type.MyFactory` (Python: yes, TypeScript: no): aop/aroundAdvice.adoc
+- `io.micronaut.docs.aop.around.AroundSpec` (Python: yes, TypeScript: no): aop/aroundAdvice.adoc
+- `io.micronaut.docs.aop.around.NotNullExample` (Python: yes, TypeScript: no): aop/aroundAdvice.adoc, appendix/architecture/aopArch.adoc
+- `io.micronaut.docs.aop.around.NotNullInterceptor` (Python: yes, TypeScript: no): aop/aroundAdvice.adoc
+- `io.micronaut.docs.aop.around.NotNull` (Python: yes, TypeScript: no): aop/aroundAdvice.adoc, appendix/architecture/aopArch.adoc
+- `io.micronaut.docs.aop.binding.AuditBindingSpec` (Python: yes, TypeScript: no): aop/aroundAdvice.adoc
+- `io.micronaut.docs.aop.binding.Audit` (Python: no, TypeScript: no): aop/aroundAdvice.adoc
+- `io.micronaut.docs.aop.binding.PaymentAuditInterceptor` (Python: yes, TypeScript: no): aop/aroundAdvice.adoc
+- `io.micronaut.docs.aop.binding.PaymentService` (Python: yes, TypeScript: no): aop/aroundAdvice.adoc
+- `io.micronaut.docs.aop.introduction.IntroductionSpec` (Python: yes, TypeScript: no): aop/introductionAdvice.adoc
+- `io.micronaut.docs.aop.introduction.StubExample` (Python: yes, TypeScript: no): aop/introductionAdvice.adoc
+- `io.micronaut.docs.aop.introduction.StubIntroduction` (Python: yes, TypeScript: no): aop/introductionAdvice.adoc
+- `io.micronaut.docs.aop.introduction.Stub` (Python: yes, TypeScript: no): aop/introductionAdvice.adoc
+- `io.micronaut.docs.aop.lifecycle.ProductBean` (Python: yes, TypeScript: no): aop/lifecycleAdvice.adoc
+- `io.micronaut.docs.aop.lifecycle.ProductInterceptors` (Python: yes, TypeScript: no): aop/lifecycleAdvice.adoc, aop/lifecycleAdvice.adoc
+- `io.micronaut.docs.aop.lifecycle.Product` (Python: yes, TypeScript: no): aop/lifecycleAdvice.adoc
+- `io.micronaut.docs.aop.lifecycle.pertarget.AuditInterceptorSpec` (Python: no, TypeScript: no): aop/interceptorLifecycle.adoc
+- `io.micronaut.docs.aop.lifecycle.pertarget.AuditInterceptor` (Python: no, TypeScript: no): aop/interceptorLifecycle.adoc
+- `io.micronaut.docs.aop.lifecycle.pertarget.Audited` (Python: no, TypeScript: no): aop/interceptorLifecycle.adoc
+- `io.micronaut.docs.aop.lifecycle.pertarget.labelled.Channel` (Python: yes, TypeScript: no): aop/interceptorLifecycle.adoc
+- `io.micronaut.docs.aop.lifecycle.pertarget.labelled.LabelInterceptorTest` (Python: yes, TypeScript: no): aop/interceptorLifecycle.adoc
+- `io.micronaut.docs.aop.lifecycle.pertarget.labelled.LabelInterceptor` (Python: yes, TypeScript: no): aop/interceptorLifecycle.adoc
+- `io.micronaut.docs.aop.retry.BookService` (Python: yes, TypeScript: no): aop/retry.adoc, aop/retry.adoc, aop/retry.adoc, aop/retry.adoc, aop/retry.adoc
+- `io.micronaut.docs.aop.retry.InventoryClient` (Python: yes, TypeScript: no): aop/retry.adoc, aop/retry.adoc
+- `io.micronaut.docs.aop.retry.InventoryService` (Python: yes, TypeScript: no): aop/retry.adoc
+- `io.micronaut.docs.aop.retry.NamedRetryBookService` (Python: yes, TypeScript: no): aop/retry.adoc, aop/retry.adoc
+- `io.micronaut.docs.aop.retry.PricingService` (Python: yes, TypeScript: no): aop/retry.adoc
+- `io.micronaut.docs.aop.retry.ProgrammaticBookService` (Python: yes, TypeScript: no): aop/retry.adoc, aop/retry.adoc, aop/retry.adoc, aop/retry.adoc, aop/retry.adoc
+- `io.micronaut.docs.aop.scheduled.ScheduledExample` (Python: yes, TypeScript: no): aop/scheduling.adoc, aop/scheduling.adoc, aop/scheduling.adoc, aop/scheduling.adoc, aop/scheduling.adoc
+- `io.micronaut.docs.aop.scheduled.TaskSchedulerInjectExample` (Python: yes, TypeScript: no): aop/scheduling.adoc
+- `io.micronaut.docs.basics.BookControllerSpec` (Python: yes, TypeScript: no): httpClient/lowLevelHttpClient/clientPostRequests.adoc, httpClient/lowLevelHttpClient/clientPostRequests.adoc
+- `io.micronaut.docs.basics.HelloControllerSpec` (Python: yes, TypeScript: no): httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientPostRequests.adoc, httpClient/lowLevelHttpClient/clientPostRequests.adoc
+- `io.micronaut.docs.basics.HelloController` (Python: yes, TypeScript: no): httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientBasics.adoc
+- `io.micronaut.docs.basics.Message` (Python: yes, TypeScript: no): httpClient/lowLevelHttpClient/clientBasics.adoc
+- `io.micronaut.docs.client.ThirdPartyClientFilterSpec` (Python: yes, TypeScript: no): httpClient/clientFilter.adoc, httpClient/clientFilter.adoc
+- `io.micronaut.docs.client.filter.BasicAuthClientFilter` (Python: yes, TypeScript: no): httpClient/clientFilter.adoc
+- `io.micronaut.docs.client.filter.BasicAuthClient` (Python: yes, TypeScript: no): httpClient/clientFilter.adoc
+- `io.micronaut.docs.client.filter.BasicAuth` (Python: yes, TypeScript: no): httpClient/clientFilter.adoc
+- `io.micronaut.docs.client.filter.GoogleAuthFilter` (Python: yes, TypeScript: no): httpClient/clientFilter.adoc
+- `io.micronaut.docs.client.resolver.AddressResolverClientConfiguration` (Python: yes, TypeScript: no): httpClient/lowLevelHttpClient/clientConfiguration.adoc
+- `io.micronaut.docs.client.resolver.CustomAddressResolverGroupFactory` (Python: yes, TypeScript: no): httpClient/lowLevelHttpClient/clientConfiguration.adoc
+- `io.micronaut.docs.client.ssl.HostnameVerifierSpec` (Python: yes, TypeScript: no): httpClient/httpClientImplementations/nettyHttpClient.adoc
+- `io.micronaut.docs.client.upload.MultipartFileUploadSpec` (Python: yes, TypeScript: no): httpClient/lowLevelHttpClient/clientUploads.adoc, httpClient/lowLevelHttpClient/clientUploads.adoc
+- `io.micronaut.docs.client.versioning.HelloClient` (Python: yes, TypeScript: no): httpServer/apiVersioning.adoc
+- `io.micronaut.docs.config.builder.EngineConfig` (Python: yes, TypeScript: no): config/configurationProperties.adoc
+- `io.micronaut.docs.config.builder.EngineFactory` (Python: yes, TypeScript: no): config/configurationProperties.adoc
+- `io.micronaut.docs.config.builder.VehicleSpec` (Python: yes, TypeScript: no): config/configurationProperties.adoc
+- `io.micronaut.docs.config.converters.MapToLocalDateConverter` (Python: yes, TypeScript: no): config/customTypeConverter.adoc
+- `io.micronaut.docs.config.converters.MyConfigurationPropertiesSpec` (Python: yes, TypeScript: no): config/customTypeConverter.adoc
+- `io.micronaut.docs.config.converters.MyConfigurationProperties` (Python: yes, TypeScript: no): config/customTypeConverter.adoc
+- `io.micronaut.docs.config.env.DataSourceConfiguration` (Python: yes, TypeScript: no): config/eachProperty.adoc
+- `io.micronaut.docs.config.env.DataSourceFactory` (Python: yes, TypeScript: no): config/eachBean.adoc
+- `io.micronaut.docs.config.env.EachBeanTest` (Python: yes, TypeScript: no): config/eachBean.adoc
+- `io.micronaut.docs.config.env.EachPropertyTest` (Python: yes, TypeScript: no): config/eachProperty.adoc, config/eachProperty.adoc
+- `io.micronaut.docs.config.env.RateLimitsConfiguration` (Python: yes, TypeScript: no): config/eachProperty.adoc
+- `io.micronaut.docs.config.env.RateLimitsFactory` (Python: yes, TypeScript: no): ioc/types.adoc
+- `io.micronaut.docs.config.immutable.EngineConfig` (Python: yes, TypeScript: no): config/immutableConfig.adoc
+- `io.micronaut.docs.config.immutable.Engine` (Python: yes, TypeScript: no): config/immutableConfig.adoc
+- `io.micronaut.docs.config.immutable.ValueAddedTaxConfiguration` (Python: yes, TypeScript: no): config/immutableConfig.adoc
+- `io.micronaut.docs.config.immutable.VehicleSpec` (Python: yes, TypeScript: no): config/immutableConfig.adoc
+- `io.micronaut.docs.config.importer.DemoPropertySourceImporterTest` (Python: yes, TypeScript: no): config/propertySource.adoc
+- `io.micronaut.docs.config.importer.DemoPropertySourceImporter` (Python: yes, TypeScript: no): config/propertySource.adoc
+- `io.micronaut.docs.config.itfce.EngineConfig` (Python: yes, TypeScript: no): config/immutableConfig.adoc
+- `io.micronaut.docs.config.mapFormat.EngineConfig` (Python: yes, TypeScript: no): config/configurationProperties.adoc
+- `io.micronaut.docs.config.mapFormat.EngineImpl` (Python: yes, TypeScript: no): config/configurationProperties.adoc
+- `io.micronaut.docs.config.mapFormat.VehicleSpec` (Python: yes, TypeScript: no): config/configurationProperties.adoc
+- `io.micronaut.docs.config.properties.EngineConfig` (Python: yes, TypeScript: no): appendix/architecture/iocArch.adoc, config/configurationProperties.adoc
+- `io.micronaut.docs.config.properties.EngineImpl` (Python: yes, TypeScript: no): config/configurationProperties.adoc
+- `io.micronaut.docs.config.properties.VehicleSpec` (Python: yes, TypeScript: no): config/configurationProperties.adoc
+- `io.micronaut.docs.config.property.Engine` (Python: yes, TypeScript: no): config/valueAnnotation.adoc
+- `io.micronaut.docs.config.value.EngineImpl` (Python: yes, TypeScript: no): config/valueAnnotation.adoc
+- `io.micronaut.docs.context.Application` (Python: yes, TypeScript: no): config/propertySource.adoc
+- `io.micronaut.docs.context.annotation.primary.Blue` (Python: yes, TypeScript: no): ioc/qualifiers.adoc
+- `io.micronaut.docs.context.annotation.primary.ColorPicker` (Python: yes, TypeScript: no): ioc/qualifiers.adoc
+- `io.micronaut.docs.context.annotation.primary.Green` (Python: yes, TypeScript: no): ioc/qualifiers.adoc
+- `io.micronaut.docs.context.annotation.primary.TestController` (Python: yes, TypeScript: no): ioc/qualifiers.adoc
+- `io.micronaut.docs.context.env.ConfigurationLoadStrategySnippet` (Python: yes, TypeScript: no): appendix/breaks.adoc, config/propertySource.adoc, config/propertySource.adoc, config/propertySource.adoc
+- `io.micronaut.docs.context.env.DefaultEnvironmentSpec` (Python: yes, TypeScript: no): config/environments/disablingEnvironmentDetection.adoc
+- `io.micronaut.docs.context.env.EnvironmentSpec` (Python: yes, TypeScript: no): config/environments.adoc, config/propertySource.adoc
+- `io.micronaut.docs.context.events.SampleEventEmitterBean` (Python: yes, TypeScript: no): ioc/contextEvents.adoc
+- `io.micronaut.docs.context.events.SampleEvent` (Python: yes, TypeScript: no): ioc/contextEvents.adoc
+- `io.micronaut.docs.context.events.application.SampleEventListenerSpec` (Python: yes, TypeScript: no): ioc/contextEvents.adoc
+- `io.micronaut.docs.context.events.application.SampleEventListener` (Python: yes, TypeScript: no): ioc/contextEvents.adoc
+- `io.micronaut.docs.context.events.async.SampleEventListenerSpec` (Python: yes, TypeScript: no): ioc/contextEvents.adoc
+- `io.micronaut.docs.context.events.async.SampleEventListener` (Python: yes, TypeScript: no): ioc/contextEvents.adoc
+- `io.micronaut.docs.context.events.listener.SampleEventListener` (Python: yes, TypeScript: no): ioc/contextEvents.adoc
+- `io.micronaut.docs.datavalidation.groups.EmailControllerSpec` (Python: yes, TypeScript: no): httpServer/datavalidation/validationGroups.adoc, httpServer/datavalidation/validationGroups.adoc
+- `io.micronaut.docs.datavalidation.groups.EmailController` (Python: yes, TypeScript: no): httpServer/datavalidation/validationGroups.adoc
+- `io.micronaut.docs.datavalidation.groups.Email` (Python: yes, TypeScript: no): httpServer/datavalidation/validationGroups.adoc
+- `io.micronaut.docs.datavalidation.groups.FinalValidation` (Python: yes, TypeScript: no): httpServer/datavalidation/validationGroups.adoc
+- `io.micronaut.docs.datavalidation.params.EmailControllerSpec` (Python: yes, TypeScript: no): httpServer/datavalidation.adoc
+- `io.micronaut.docs.datavalidation.params.EmailController` (Python: yes, TypeScript: no): httpServer/datavalidation.adoc
+- `io.micronaut.docs.datavalidation.pogo.EmailControllerSpec` (Python: yes, TypeScript: no): httpServer/datavalidation.adoc
+- `io.micronaut.docs.datavalidation.pogo.EmailController` (Python: yes, TypeScript: no): httpServer/datavalidation.adoc
+- `io.micronaut.docs.datavalidation.pogo.Email` (Python: yes, TypeScript: no): httpServer/datavalidation.adoc
+- `io.micronaut.docs.devmode.tck.GreetingRegistryReloadTest` (Python: no, TypeScript: no): devMode/devModeWatch.adoc, devMode/devModeWatch.adoc
+- `io.micronaut.docs.devmode.watch.CodecRegistry` (Python: yes, TypeScript: no): devMode/devModeWatch.adoc
+- `io.micronaut.docs.devmode.watch.ConnectionPoolFactory` (Python: yes, TypeScript: no): devMode/devModeWatch.adoc
+- `io.micronaut.docs.devmode.watch.RouteTable` (Python: yes, TypeScript: no): devMode/devModeWatch.adoc
+- `io.micronaut.docs.devmode.watch.SerializerLookup` (Python: yes, TypeScript: no): devMode/devModeWatch.adoc
+- `io.micronaut.docs.devmode.watch.SerializerRegistry` (Python: yes, TypeScript: no): devMode/devModeWatch.adoc
+- `io.micronaut.docs.devmode.watch.TypeDescriptionCache` (Python: yes, TypeScript: no): devMode/devModeWatch.adoc
+- `io.micronaut.docs.events.factory.EngineFactory` (Python: yes, TypeScript: no): ioc/events.adoc
+- `io.micronaut.docs.events.factory.EngineInitializer` (Python: yes, TypeScript: no): ioc/events.adoc
+- `io.micronaut.docs.events.factory.V8Engine` (Python: yes, TypeScript: no): ioc/events.adoc
+- `io.micronaut.docs.expressions.AnnotationContextExample` (Python: yes, TypeScript: no): config/evaluatedExpressions.adoc
+- `io.micronaut.docs.expressions.ContextConsumer` (Python: yes, TypeScript: no): config/evaluatedExpressions.adoc
+- `io.micronaut.docs.expressions.ExampleJob` (Python: yes, TypeScript: no): config/evaluatedExpressions.adoc
+- `io.micronaut.docs.factories.CrankShaft` (Python: yes, TypeScript: no): ioc/factories.adoc
+- `io.micronaut.docs.factories.EngineFactory` (Python: yes, TypeScript: no): ioc/factories.adoc
+- `io.micronaut.docs.factories.V8Engine` (Python: yes, TypeScript: no): ioc/factories.adoc
+- `io.micronaut.docs.factories.VehicleMockSpec` (Python: yes, TypeScript: no): ioc/factories.adoc
+- `io.micronaut.docs.factories.nullable.EngineConfiguration` (Python: yes, TypeScript: no): ioc/factories.adoc
+- `io.micronaut.docs.factories.nullable.EngineFactory` (Python: yes, TypeScript: no): ioc/factories.adoc
+- `io.micronaut.docs.factories.nullable.Engine` (Python: yes, TypeScript: no): ioc/factories.adoc
+- `io.micronaut.docs.factories.primitive.CylinderFactory` (Python: yes, TypeScript: no): ioc/factories.adoc
+- `io.micronaut.docs.factories.primitive.V8Engine` (Python: yes, TypeScript: no): ioc/factories.adoc
+- `io.micronaut.docs.http.client.bind.annotation.MetadataClientArgumentBinder` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientParameters.adoc
+- `io.micronaut.docs.http.client.bind.annotation.MetadataClient` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientParameters.adoc
+- `io.micronaut.docs.http.client.bind.annotation.Metadata` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientParameters.adoc
+- `io.micronaut.docs.http.client.bind.method.NameAuthorizationBinder` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientParameters.adoc
+- `io.micronaut.docs.http.client.bind.method.NameAuthorization` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientParameters.adoc
+- `io.micronaut.docs.http.client.bind.method.NameAuthorizedClient` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientParameters.adoc
+- `io.micronaut.docs.http.client.bind.type.MetadataClientArgumentBinder` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientParameters.adoc
+- `io.micronaut.docs.http.client.bind.type.MetadataClient` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientParameters.adoc
+- `io.micronaut.docs.http.client.loadbalance.PrimaryStrategy` (Python: yes, TypeScript: no): cloud/clientSideLoadBalancing.adoc
+- `io.micronaut.docs.http.client.proxy.ProxyFilter` (Python: yes, TypeScript: no): httpClient/proxyClient.adoc
+- `io.micronaut.docs.http.client.raw.RawRetry` (Python: yes, TypeScript: no): httpClient/rawClient.adoc
+- `io.micronaut.docs.http.server.bind.annotation.ShoppingCartController` (Python: yes, TypeScript: no): httpServer/customArgumentBinding.adoc
+- `io.micronaut.docs.http.server.bind.annotation.ShoppingCartRequestArgumentBinder` (Python: yes, TypeScript: no): httpServer/customArgumentBinding.adoc
+- `io.micronaut.docs.http.server.bind.annotation.ShoppingCart` (Python: yes, TypeScript: no): httpServer/customArgumentBinding.adoc
+- `io.micronaut.docs.http.server.bind.type.ShoppingCartController` (Python: yes, TypeScript: no): httpServer/customArgumentBinding.adoc
+- `io.micronaut.docs.http.server.bind.type.ShoppingCartRequestArgumentBinder` (Python: yes, TypeScript: no): httpServer/customArgumentBinding.adoc
+- `io.micronaut.docs.http.server.bind.type.ShoppingCart` (Python: yes, TypeScript: no): httpServer/customArgumentBinding.adoc
+- `io.micronaut.docs.http.server.cors.CorsController` (Python: yes, TypeScript: no): httpServer/serverConfiguration/cors/annotationBasedCors.adoc
+- `io.micronaut.docs.http.server.executeon.PersonController` (Python: yes, TypeScript: no): httpServer/reactiveServer.adoc
+- `io.micronaut.docs.http.server.netty.websocket.ChatClientWebSocket` (Python: yes, TypeScript: no): httpServer/websocket/websocketClient.adoc
+- `io.micronaut.docs.http.server.netty.websocket.ChatServerWebSocket` (Python: yes, TypeScript: no): httpServer/websocket/websocketServer.adoc
+- `io.micronaut.docs.http.server.netty.websocket.ReactivePojoChatServerWebSocket` (Python: yes, TypeScript: no): httpServer/websocket/websocketServer.adoc
+- `io.micronaut.docs.http.server.reactive.PersonController` (Python: yes, TypeScript: no): httpServer/reactiveServer.adoc
+- `io.micronaut.docs.http.server.response.textplain.TextPlainController` (Python: yes, TypeScript: no): httpServer/plainTextResponses.adoc
+- `io.micronaut.docs.http.server.secondary.SecondaryNettyServer` (Python: yes, TypeScript: no): httpServer/serverConfiguration/secondaryServers.adoc
+- `io.micronaut.docs.http.server.secondary.SecondaryServerTest` (Python: yes, TypeScript: no): httpServer/serverConfiguration/secondaryServers.adoc
+- `io.micronaut.docs.http.server.stream.StreamController` (Python: yes, TypeScript: no): httpServer/binding.adoc, httpServer/serverIO.adoc
+- `io.micronaut.docs.httpclientexceptionbody.BindHttpClientExceptionBodySpec` (Python: yes, TypeScript: no): httpClient/lowLevelHttpClient/bindErrors.adoc
+- `io.micronaut.docs.httpclientexceptionbody.BooksController` (Python: yes, TypeScript: no): httpClient/lowLevelHttpClient/bindErrors.adoc
+- `io.micronaut.docs.i18n.I18nSpec` (Python: yes, TypeScript: no): i18n/bundle.adoc
+- `io.micronaut.docs.i18n.MessageSourceFactory` (Python: yes, TypeScript: no): i18n/bundle.adoc
+- `io.micronaut.docs.inject.aliasfor.ComposedZip` (Python: no, TypeScript: no): ioc/annotationMetadata.adoc
+- `io.micronaut.docs.inject.anninheritance.BaseSqlRepository` (Python: no, TypeScript: no): ioc/annotationMetadata.adoc
+- `io.micronaut.docs.inject.anninheritance.BookRepository` (Python: no, TypeScript: no): ioc/annotationMetadata.adoc
+- `io.micronaut.docs.inject.anninheritance.SqlRepository` (Python: no, TypeScript: no): ioc/annotationMetadata.adoc
+- `io.micronaut.docs.inject.generics.CylinderProvider` (Python: yes, TypeScript: no): ioc/qualifiers.adoc
+- `io.micronaut.docs.inject.generics.Engine` (Python: yes, TypeScript: no): ioc/qualifiers.adoc
+- `io.micronaut.docs.inject.generics.V6Engine` (Python: yes, TypeScript: no): ioc/qualifiers.adoc
+- `io.micronaut.docs.inject.generics.V6` (Python: yes, TypeScript: no): ioc/qualifiers.adoc
+- `io.micronaut.docs.inject.generics.V8Engine` (Python: yes, TypeScript: no): ioc/qualifiers.adoc
+- `io.micronaut.docs.inject.generics.V8` (Python: yes, TypeScript: no): ioc/qualifiers.adoc
+- `io.micronaut.docs.inject.generics.Vehicle` (Python: yes, TypeScript: no): ioc/qualifiers.adoc
+- `io.micronaut.docs.inject.intro.Engine` (Python: yes, TypeScript: no): ioc/beans.adoc
+- `io.micronaut.docs.inject.intro.V8Engine` (Python: yes, TypeScript: no): ioc/beans.adoc
+- `io.micronaut.docs.inject.intro.VehicleSpec` (Python: yes, TypeScript: no): ioc/beans.adoc
+- `io.micronaut.docs.inject.intro.Vehicle` (Python: yes, TypeScript: no): appendix/architecture/iocArch.adoc, ioc/beans.adoc
+- `io.micronaut.docs.inject.qualifiers.named.Engine` (Python: yes, TypeScript: no): ioc/qualifiers.adoc
+- `io.micronaut.docs.inject.qualifiers.named.V6Engine` (Python: yes, TypeScript: no): ioc/qualifiers.adoc
+- `io.micronaut.docs.inject.qualifiers.named.V8Engine` (Python: yes, TypeScript: no): ioc/qualifiers.adoc, ioc/typed.adoc
+- `io.micronaut.docs.inject.qualifiers.named.Vehicle` (Python: yes, TypeScript: no): ioc/qualifiers.adoc
+- `io.micronaut.docs.inject.retainable.CodeValidator` (Python: yes, TypeScript: no): ioc/annotationMetadata.adoc
+- `io.micronaut.docs.inject.retainable.Limit` (Python: yes, TypeScript: no): ioc/annotationMetadata.adoc
+- `io.micronaut.docs.inject.retainable.MinLength` (Python: yes, TypeScript: no): ioc/annotationMetadata.adoc
+- `io.micronaut.docs.inject.retainable.RetainableSpec` (Python: yes, TypeScript: no): ioc/annotationMetadata.adoc
+- `io.micronaut.docs.inject.scope.RefreshEventSpec` (Python: yes, TypeScript: no): ioc/scopes/refreshable.adoc, ioc/scopes/refreshable.adoc
+- `io.micronaut.docs.inject.tracer.TimingTracerProvider` (Python: no, TypeScript: no): ioc/iocDebugging/beanResolutionTracers.adoc
+- `io.micronaut.docs.inject.tracer.TimingTracerSpec` (Python: no, TypeScript: no): ioc/iocDebugging/beanResolutionTracers.adoc
+- `io.micronaut.docs.inject.tracer.TimingTracer` (Python: no, TypeScript: no): ioc/iocDebugging/beanResolutionTracers.adoc
+- `io.micronaut.docs.inject.typed.EngineSpec` (Python: yes, TypeScript: no): ioc/typed.adoc
+- `io.micronaut.docs.inject.typed.V8Engine` (Python: yes, TypeScript: no): ioc/typed.adoc
+- `io.micronaut.docs.injectionpoint.Cylinders` (Python: yes, TypeScript: no): ioc/factories.adoc
+- `io.micronaut.docs.injectionpoint.EngineFactory` (Python: yes, TypeScript: no): ioc/factories.adoc
+- `io.micronaut.docs.injectionpoint.Vehicle` (Python: yes, TypeScript: no): ioc/factories.adoc
+- `io.micronaut.docs.ioc.beans.ArgumentStructureSpec` (Python: yes, TypeScript: no): ioc/introspection/introspectionTypeArguments.adoc
+- `io.micronaut.docs.ioc.beans.Business` (Python: yes, TypeScript: no): ioc/introspection/staticAtCreator.adoc
+- `io.micronaut.docs.ioc.beans.Catalog` (Python: yes, TypeScript: no): ioc/introspection/introspectionTypeArguments.adoc
+- `io.micronaut.docs.ioc.beans.Delivery` (Python: no, TypeScript: no): ioc/introspection/introspectionConstructors.adoc
+- `io.micronaut.docs.ioc.beans.Greeter` (Python: no, TypeScript: no): ioc/introspection/introspectionIncludeInjected.adoc
+- `io.micronaut.docs.ioc.beans.IntrospectionSpec` (Python: yes, TypeScript: no): appendix/architecture/introspectionArch.adoc, ioc/introspection/atIntrospected.adoc, ioc/introspection/beanWrapperApi.adoc, ioc/introspection/introspectionConstructors.adoc
+- `io.micronaut.docs.ioc.beans.PersonConfiguration` (Python: yes, TypeScript: no): ioc/introspection/introspectedAnnotationOnAConfigurationClass.adoc
+- `io.micronaut.docs.ioc.beans.Person` (Python: yes, TypeScript: no): ioc/introspection/atIntrospected.adoc
+- `io.micronaut.docs.ioc.beans.Shipment` (Python: no, TypeScript: no): ioc/introspection/introspectionConstructors.adoc
+- `io.micronaut.docs.ioc.beans.User` (Python: no, TypeScript: no): ioc/introspection/accessKind.adoc
+- `io.micronaut.docs.ioc.beans.Vehicle` (Python: no, TypeScript: no): ioc/introspection/atCreator.adoc
+- `io.micronaut.docs.ioc.builders.IntrospectionBuilderSpec` (Python: no, TypeScript: no): ioc/introspection/introspectionBuilders.adoc
+- `io.micronaut.docs.ioc.builders.Person` (Python: no, TypeScript: no): ioc/introspection/introspectionBuilders.adoc
+- `io.micronaut.docs.ioc.hierarchy.Hierarchies` (Python: yes, TypeScript: no): ioc/introspection/typeHierarchyRecords.adoc
+- `io.micronaut.docs.ioc.hierarchy.Payload` (Python: yes, TypeScript: no): ioc/introspection/typeHierarchyRecords.adoc
+- `io.micronaut.docs.ioc.hierarchy.TypeHierarchyTest` (Python: yes, TypeScript: no): ioc/introspection/typeHierarchyRecords.adoc
+- `io.micronaut.docs.ioc.injection.ctor.Vehicle` (Python: yes, TypeScript: no): ioc/injection/constructorInjection.adoc
+- `io.micronaut.docs.ioc.injection.field.Vehicle` (Python: yes, TypeScript: no): ioc/injection/fieldInjection.adoc
+- `io.micronaut.docs.ioc.injection.method.Vehicle` (Python: yes, TypeScript: no): ioc/injection/methodInjection.adoc
+- `io.micronaut.docs.ioc.injection.nullable.Vehicle` (Python: yes, TypeScript: no): ioc/injection/nullableInjection.adoc
+- `io.micronaut.docs.ioc.introspection.Book` (Python: no, TypeScript: no): ioc/introspection/introspectedProperty.adoc
+- `io.micronaut.docs.ioc.introspection.IntrospectedPropertyTest` (Python: no, TypeScript: no): ioc/introspection/introspectedProperty.adoc
+- `io.micronaut.docs.ioc.introspection.PersonSpec` (Python: yes, TypeScript: no): ioc/introspection/introspectedAccessorsStyle.adoc
+- `io.micronaut.docs.ioc.introspection.Person` (Python: yes, TypeScript: no): ioc/introspection/introspectedAccessorsStyle.adoc
+- `io.micronaut.docs.ioc.introspection.User` (Python: no, TypeScript: no): ioc/introspection/introspectedProperty.adoc
+- `io.micronaut.docs.ioc.introspection.pck.foobar.package-info` (Python: no, TypeScript: no): ioc/introspection/atIntrospected.adoc
+- `io.micronaut.docs.ioc.mappers.AdditionalMappers` (Python: yes, TypeScript: no): ioc/beanMappers/beanMappersMerging/beanMappersMergingStrategy.adoc
+- `io.micronaut.docs.ioc.mappers.ChristmasMappers` (Python: yes, TypeScript: no): ioc/beanMappers/beanMappersMerging.adoc
+- `io.micronaut.docs.ioc.mappers.ChristmasTypes` (Python: yes, TypeScript: no): ioc/beanMappers/beanMappersMerging.adoc
+- `io.micronaut.docs.ioc.mappers.ContactEntity` (Python: yes, TypeScript: no): ioc/beanMappers.adoc
+- `io.micronaut.docs.ioc.mappers.ContactForm` (Python: yes, TypeScript: no): ioc/beanMappers.adoc
+- `io.micronaut.docs.ioc.mappers.ContactMappers` (Python: yes, TypeScript: no): ioc/beanMappers.adoc
+- `io.micronaut.docs.ioc.mappers.MappersSpec` (Python: yes, TypeScript: no): ioc/beanMappers.adoc, ioc/beanMappers/beanMappersMerging.adoc
+- `io.micronaut.docs.ioc.mappers.ProductDTO` (Python: yes, TypeScript: no): ioc/beanMappers.adoc
+- `io.micronaut.docs.ioc.mappers.ProductMappers` (Python: yes, TypeScript: no): ioc/beanMappers.adoc
+- `io.micronaut.docs.ioc.mappers.Product` (Python: yes, TypeScript: no): ioc/beanMappers.adoc
+- `io.micronaut.docs.ioc.mappers.SimpleMapperSpec` (Python: yes, TypeScript: no): ioc/beanMappers.adoc
+- `io.micronaut.docs.ioc.scopes.Driver` (Python: yes, TypeScript: no): ioc/scopes/metaScopes.adoc
+- `io.micronaut.docs.lifecycle.Cache` (Python: yes, TypeScript: no): ioc/lifecycle.adoc
+- `io.micronaut.docs.lifecycle.ConnectionFactory` (Python: yes, TypeScript: no): ioc/lifecycle.adoc
+- `io.micronaut.docs.lifecycle.Connection` (Python: yes, TypeScript: no): ioc/lifecycle.adoc
+- `io.micronaut.docs.lifecycle.MessageConsumer` (Python: yes, TypeScript: no): ioc/lifecycle.adoc
+- `io.micronaut.docs.lifecycle.MessagePublisher` (Python: yes, TypeScript: no): ioc/lifecycle.adoc
+- `io.micronaut.docs.lifecycle.PreDestroyBean` (Python: yes, TypeScript: no): ioc/lifecycle.adoc
+- `io.micronaut.docs.lifecycle.V8Engine` (Python: yes, TypeScript: no): ioc/lifecycle.adoc
+- `io.micronaut.docs.netty.LogbookNettyClientCustomizer` (Python: yes, TypeScript: no): httpServer/serverConfiguration/nettyClientPipeline.adoc
+- `io.micronaut.docs.netty.LogbookNettyServerCustomizer` (Python: yes, TypeScript: no): httpServer/serverConfiguration/nettyServerPipeline.adoc
+- `io.micronaut.docs.propagation.MdcService` (Python: yes, TypeScript: no): contextPropagation.adoc
+- `io.micronaut.docs.propagation.reactor.HelloController` (Python: yes, TypeScript: no): contextPropagation/reactorContextPropagation.adoc
+- `io.micronaut.docs.qualifiers.annotation.V8` (Python: yes, TypeScript: no): ioc/qualifiers.adoc
+- `io.micronaut.docs.qualifiers.annotation.Vehicle` (Python: yes, TypeScript: no): ioc/qualifiers.adoc
+- `io.micronaut.docs.qualifiers.annotationmember.Cylinders` (Python: yes, TypeScript: no): ioc/qualifiers.adoc
+- `io.micronaut.docs.qualifiers.annotationmember.V6Engine` (Python: yes, TypeScript: no): ioc/qualifiers.adoc
+- `io.micronaut.docs.qualifiers.annotationmember.V8Engine` (Python: yes, TypeScript: no): ioc/qualifiers.adoc
+- `io.micronaut.docs.qualifiers.annotationmember.Vehicle` (Python: yes, TypeScript: no): ioc/qualifiers.adoc
+- `io.micronaut.docs.qualifiers.any.VehicleSpec` (Python: yes, TypeScript: no): ioc/qualifiers.adoc
+- `io.micronaut.docs.qualifiers.any.Vehicle` (Python: yes, TypeScript: no): ioc/qualifiers.adoc, ioc/qualifiers.adoc
+- `io.micronaut.docs.qualifiers.replaces.defaultimpl.CustomResponseStrategy` (Python: yes, TypeScript: no): ioc/replaces.adoc
+- `io.micronaut.docs.qualifiers.replaces.defaultimpl.DefaultResponseStrategy` (Python: yes, TypeScript: no): ioc/replaces.adoc
+- `io.micronaut.docs.qualifiers.replaces.defaultimpl.ResponseStrategy` (Python: yes, TypeScript: no): ioc/replaces.adoc
+- `io.micronaut.docs.reactor.ReactorContextPropagationSpec` (Python: no, TypeScript: no): languageSupport/kotlin/kotlinContextPropagation.adoc, languageSupport/kotlin/kotlinContextPropagation.adoc, languageSupport/kotlin/kotlinContextPropagation.adoc
+- `io.micronaut.docs.replaces.BookFactory` (Python: yes, TypeScript: no): ioc/replaces.adoc
+- `io.micronaut.docs.replaces.CustomBookFactory` (Python: yes, TypeScript: no): ioc/replaces.adoc
+- `io.micronaut.docs.replaces.MockBookService` (Python: yes, TypeScript: no): ioc/replaces.adoc
+- `io.micronaut.docs.replaces.TextBookFactory` (Python: yes, TypeScript: no): ioc/replaces.adoc
+- `io.micronaut.docs.requires.JdbcBookService` (Python: yes, TypeScript: no): ioc/conditionalBeans.adoc, ioc/replaces.adoc
+- `io.micronaut.docs.requires.RequiresJdbc` (Python: yes, TypeScript: no): ioc/conditionalBeans.adoc
+- `io.micronaut.docs.resources.MyResourceLoader` (Python: yes, TypeScript: no): resources.adoc
+- `io.micronaut.docs.respondingnotfound.BooksController` (Python: yes, TypeScript: no): httpServer/serverIO.adoc
+- `io.micronaut.docs.server.asyncbody.MessageController` (Python: yes, TypeScript: no): httpServer/asyncRequestBody.adoc
+- `io.micronaut.docs.server.asyncbody.PeopleController` (Python: yes, TypeScript: no): httpServer/asyncRequestBody.adoc, httpServer/asyncRequestBody.adoc, httpServer/asyncRequestBody.adoc
+- `io.micronaut.docs.server.asyncbody.SpamFilter` (Python: yes, TypeScript: no): httpServer/asyncRequestBody.adoc
+- `io.micronaut.docs.server.binding.BindingController` (Python: yes, TypeScript: no): httpServer/binding.adoc, httpServer/binding.adoc, httpServer/binding.adoc, httpServer/binding.adoc, httpServer/binding.adoc
+- `io.micronaut.docs.server.binding.BookmarkController` (Python: yes, TypeScript: no): httpServer/binding.adoc
+- `io.micronaut.docs.server.binding.MovieTicketBean` (Python: yes, TypeScript: no): httpServer/binding.adoc
+- `io.micronaut.docs.server.binding.MovieTicketController` (Python: yes, TypeScript: no): httpServer/binding.adoc
+- `io.micronaut.docs.server.binding.PointController` (Python: yes, TypeScript: no): httpServer/binding.adoc
+- `io.micronaut.docs.server.body.BodyLogController` (Python: yes, TypeScript: no): httpServer/byteBody/byteBodyExample.adoc
+- `io.micronaut.docs.server.body.BodyLogFilter` (Python: yes, TypeScript: no): httpServer/byteBody/byteBodyExample.adoc
+- `io.micronaut.docs.server.body.MessageController` (Python: yes, TypeScript: no): httpServer/reactiveServer/bodyAnnotation.adoc, httpServer/reactiveServer/bodyAnnotation.adoc
+- `io.micronaut.docs.server.callbacks.ReportRoutes` (Python: yes, TypeScript: no): httpServer/serverEvents.adoc
+- `io.micronaut.docs.server.consumes.ConsumesController` (Python: yes, TypeScript: no): httpServer/consumesAnnotation.adoc
+- `io.micronaut.docs.server.endpoint.AlertsEndpoint` (Python: yes, TypeScript: no): management/buildingEndpoints/endpointSensitivity.adoc
+- `io.micronaut.docs.server.endpoint.CurrentDateEndpoint` (Python: yes, TypeScript: no): management/buildingEndpoints/endpointAnnotation.adoc, management/buildingEndpoints/endpointMethod.adoc, management/buildingEndpoints/endpointMethod.adoc, management/buildingEndpoints/endpointMethod.adoc
+- `io.micronaut.docs.server.endpoint.MessageEndpoint` (Python: yes, TypeScript: no): management/buildingEndpoints/endpointMethod.adoc, management/buildingEndpoints/endpointMethod.adoc
+- `io.micronaut.docs.server.exception.BookController` (Python: yes, TypeScript: no): httpServer/errorHandling/exceptionHandler/customExceptionHandler.adoc
+- `io.micronaut.docs.server.exception.OutOfStockExceptionHandler` (Python: yes, TypeScript: no): httpServer/errorHandling/exceptionHandler/customExceptionHandler.adoc
+- `io.micronaut.docs.server.exception.OutOfStockException` (Python: yes, TypeScript: no): httpServer/errorHandling/exceptionHandler/customExceptionHandler.adoc
+- `io.micronaut.docs.server.filters.SecurityHeaderPopulator` (Python: yes, TypeScript: no): httpServer/filters/responseHeaderPopulator.adoc
+- `io.micronaut.docs.server.filters.TraceFilter` (Python: yes, TypeScript: no): httpServer/filters/httpServerFilter/httpServerFilterExample.adoc
+- `io.micronaut.docs.server.filters.TraceService` (Python: yes, TypeScript: no): httpServer/filters/httpServerFilter/httpServerFilterExample.adoc
+- `io.micronaut.docs.server.filters.bodybuffer.ChecksumController` (Python: yes, TypeScript: no): httpServer/filters/filterBodyBuffer.adoc
+- `io.micronaut.docs.server.filters.bodybuffer.ChecksumFilter` (Python: yes, TypeScript: no): httpServer/filters/filterBodyBuffer.adoc
+- `io.micronaut.docs.server.filters.filtermethods.TraceFilter` (Python: yes, TypeScript: no): httpServer/filters/filtermethods/filtermethodsexample.adoc
+- `io.micronaut.docs.server.filters.filtermethods.TraceService` (Python: yes, TypeScript: no): httpServer/filters/filtermethods/filtermethodsexample.adoc
+- `io.micronaut.docs.server.filters.filtermethods.continuations.TraceFilter` (Python: yes, TypeScript: no): httpServer/filters/filtermethods/continuations.adoc
+- `io.micronaut.docs.server.form.FormController` (Python: no, TypeScript: no): httpServer/form/formBinding.adoc, httpServer/form/formBinding.adoc, httpServer/form/formBinding.adoc, httpServer/form/formBinding.adoc, httpServer/form/formBinding.adoc, httpServer/form/formBinding.adoc, httpServer/form/formBinding.adoc
+- `io.micronaut.docs.server.form.PersonController` (Python: yes, TypeScript: no): httpServer/formData.adoc, httpServer/formData.adoc
+- `io.micronaut.docs.server.formdata.ProfileController` (Python: yes, TypeScript: no): httpServer/formUploads.adoc, httpServer/formUploads.adoc, httpServer/formUploads.adoc, httpServer/formUploads.adoc
+- `io.micronaut.docs.server.formdata.SignupController` (Python: yes, TypeScript: no): httpServer/formUploads.adoc
+- `io.micronaut.docs.server.formdata.TermsFilter` (Python: yes, TypeScript: no): httpServer/formUploads.adoc
+- `io.micronaut.docs.server.functional.AuditedRoutes` (Python: yes, TypeScript: no): httpServer/functionalRoutes/functionalRoutesAnnotations.adoc, httpServer/functionalRoutes/functionalRoutesAnnotations.adoc
+- `io.micronaut.docs.server.functional.BodyRoutes` (Python: yes, TypeScript: no): httpServer/functionalRoutes/functionalRoutesBody.adoc
+- `io.micronaut.docs.server.functional.ConditionRoutes` (Python: yes, TypeScript: no): httpServer/functionalRoutes/functionalRoutesConditions.adoc, httpServer/functionalRoutes/functionalRoutesConditions.adoc, httpServer/functionalRoutes/functionalRoutesConditions.adoc, httpServer/functionalRoutes/functionalRoutesConditions.adoc, httpServer/functionalRoutes/functionalRoutesConditions.adoc, httpServer/functionalRoutes/functionalRoutesConditions.adoc
+- `io.micronaut.docs.server.functional.ErrorRoutes` (Python: yes, TypeScript: no): httpServer/functionalRoutes/functionalRoutesErrors.adoc
+- `io.micronaut.docs.server.functional.FormLocatorRoutes` (Python: no, TypeScript: no): httpServer/functionalRoutes/functionalRoutesLocators.adoc
+- `io.micronaut.docs.server.functional.FormRoutes` (Python: yes, TypeScript: no): httpServer/functionalRoutes/functionalRoutesForms.adoc
+- `io.micronaut.docs.server.functional.GroupRoutes` (Python: yes, TypeScript: no): httpServer/functionalRoutes/functionalRoutesFilters.adoc, httpServer/functionalRoutes/functionalRoutesFilters.adoc, httpServer/functionalRoutes/functionalRoutesGroups.adoc, httpServer/functionalRoutes/functionalRoutesGroups.adoc
+- `io.micronaut.docs.server.functional.HelloRoutes` (Python: yes, TypeScript: no): httpServer/functionalRoutes.adoc
+- `io.micronaut.docs.server.functional.ItemRoutes` (Python: yes, TypeScript: no): httpServer/functionalRoutes/functionalRoutesDeclaring.adoc
+- `io.micronaut.docs.server.functional.LocatorRoutes` (Python: yes, TypeScript: no): httpServer/functionalRoutes/functionalRoutesLocators.adoc
+- `io.micronaut.docs.server.functional.MainApplication` (Python: yes, TypeScript: no): httpServer/functionalRoutes/functionalRoutesMain.adoc, httpServer/functionalRoutes/functionalRoutesMain.adoc, httpServer/functionalRoutes/functionalRoutesMain.adoc
+- `io.micronaut.docs.server.functional.RespondRoutes` (Python: yes, TypeScript: no): httpServer/functionalRoutes/functionalRoutesRespond.adoc
+- `io.micronaut.docs.server.functional.StaticResourceRoutes` (Python: yes, TypeScript: no): httpServer/functionalRoutes/functionalRoutesStaticResources.adoc, httpServer/functionalRoutes/functionalRoutesStaticResources.adoc, httpServer/functionalRoutes/functionalRoutesStaticResources.adoc
+- `io.micronaut.docs.server.functional.StreamRoutes` (Python: yes, TypeScript: no): httpServer/functionalRoutes/functionalRoutesStreaming.adoc
+- `io.micronaut.docs.server.functional.ValidatedRoutes` (Python: yes, TypeScript: no): httpServer/functionalRoutes/functionalRoutesLimitations.adoc, httpServer/functionalRoutes/functionalRoutesLimitations.adoc
+- `io.micronaut.docs.server.functional.WebSocketRoutes` (Python: yes, TypeScript: no): httpServer/functionalRoutes/functionalRoutesWebSocket.adoc, httpServer/functionalRoutes/functionalRoutesWebSocket.adoc, httpServer/functionalRoutes/functionalRoutesWebSocket.adoc, httpServer/functionalRoutes/functionalRoutesWebSocket.adoc
+- `io.micronaut.docs.server.intro.Application` (Python: yes, TypeScript: no): httpServer/runningServer.adoc, quickStart/ideSetup.adoc
+- `io.micronaut.docs.server.intro.HelloClientSpec` (Python: yes, TypeScript: yes): quickStart/creatingClient.adoc
+- `io.micronaut.docs.server.intro.HelloClient` (Python: yes, TypeScript: yes): quickStart/creatingClient.adoc
+- `io.micronaut.docs.server.intro.HelloControllerSpec` (Python: yes, TypeScript: no): httpServer/runningServer.adoc, quickStart/creatingClient.adoc
+- `io.micronaut.docs.server.intro.HelloController` (Python: yes, TypeScript: yes): appendix/architecture/httpServerArch.adoc, httpServer.adoc, quickStart/creatingServer.adoc
+- `io.micronaut.docs.server.json.PersonController` (Python: yes, TypeScript: no): httpServer/errorHandling/globalErrorHandling.adoc, httpServer/errorHandling/globalErrorHandling.adoc, httpServer/errorHandling/localErrorHandling.adoc, httpServer/errorHandling/localErrorHandling.adoc, httpServer/jsonBinding/bindingUsingCompletableFuture.adoc, httpServer/jsonBinding/bindingUsingPOJOs.adoc, httpServer/jsonBinding/bindingUsingReactiveFrameworks.adoc
+- `io.micronaut.docs.server.request.MessageController` (Python: yes, TypeScript: no): httpServer/requestResponse.adoc, httpServer/requestResponse.adoc, httpServer/requestResponse.adoc
+- `io.micronaut.docs.server.response.ContentDispositionController` (Python: yes, TypeScript: no): httpServer/contentDispositionAnnotation.adoc, httpServer/contentDispositionAnnotation.adoc
+- `io.micronaut.docs.server.response.ProducesController` (Python: yes, TypeScript: no): httpServer/producesAnnotation.adoc
+- `io.micronaut.docs.server.response.StatusController` (Python: yes, TypeScript: no): httpServer/statusAnnotation.adoc, httpServer/statusAnnotation.adoc, httpServer/statusAnnotation.adoc
+- `io.micronaut.docs.server.routes.IssuesControllerTest` (Python: yes, TypeScript: no): httpServer/routing.adoc, httpServer/routing.adoc
+- `io.micronaut.docs.server.routes.IssuesController` (Python: yes, TypeScript: no): httpServer/routing.adoc, httpServer/routing.adoc
+- `io.micronaut.docs.server.routes.MyRoutes` (Python: no, TypeScript: no): httpServer/routing.adoc
+- `io.micronaut.docs.server.routing.BackwardCompatibleController` (Python: yes, TypeScript: no): httpServer/routing.adoc
+- `io.micronaut.docs.server.routing.RouteConditionController` (Python: yes, TypeScript: no): httpServer/routing.adoc
+- `io.micronaut.docs.server.sse.HeadlineController` (Python: yes, TypeScript: no): httpServer/sse.adoc
+- `io.micronaut.docs.server.sse.Headline` (Python: yes, TypeScript: no): httpServer/sse.adoc
+- `io.micronaut.docs.server.transfer.DownloadController` (Python: yes, TypeScript: no): httpServer/transfers.adoc
+- `io.micronaut.docs.server.upload.BytesUploadController` (Python: yes, TypeScript: no): httpServer/uploads.adoc
+- `io.micronaut.docs.server.upload.CompletedUploadController` (Python: yes, TypeScript: no): httpServer/uploads.adoc
+- `io.micronaut.docs.server.upload.UploadController` (Python: yes, TypeScript: no): httpServer/uploads.adoc, httpServer/uploads.adoc
+- `io.micronaut.docs.server.upload.WholeBodyUploadController` (Python: yes, TypeScript: no): httpServer/uploads.adoc
+- `io.micronaut.docs.server.uris.UriTemplateTest` (Python: yes, TypeScript: no): httpServer/routing.adoc
+- `io.micronaut.docs.sse.AsyncEventStreamSpec` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientAnnotationStreaming.adoc
+- `io.micronaut.docs.sse.HeadlineClient` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientAnnotationStreaming.adoc
+- `io.micronaut.docs.sse.HeadlineController` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientAnnotationStreaming.adoc
+- `io.micronaut.docs.streaming.AsyncHeadlineClientSpec` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientAnnotationStreaming.adoc, httpClient/clientAnnotation/clientAnnotationStreaming.adoc
+- `io.micronaut.docs.streaming.AsyncHeadlineClient` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientAnnotationStreaming.adoc
+- `io.micronaut.docs.streaming.HeadlineClient` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientAnnotationStreaming.adoc
+- `io.micronaut.docs.streaming.HeadlineControllerSpec` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientAnnotationStreaming.adoc, httpClient/lowLevelHttpClient/clientStreaming.adoc
+- `io.micronaut.docs.streaming.HeadlineController` (Python: yes, TypeScript: no): httpClient/lowLevelHttpClient/clientStreaming.adoc
+- `io.micronaut.docs.taskexecutors.HelloWorldController` (Python: yes, TypeScript: no): httpServer/serverConfiguration/threadPools/virtualThreads.adoc
+- `io.micronaut.docs.web.router.routematch.RouteMatchTest` (Python: yes, TypeScript: no): httpServer/routing.adoc
+- `io.micronaut.docs.web.router.version.VersionedController` (Python: yes, TypeScript: no): httpServer/apiVersioning.adoc
+- `io.micronaut.docs.writable.TemplateController` (Python: yes, TypeScript: no): httpServer/serverIO.adoc
+- `micronaut.docs.asyncio.AsyncBackendController` (Python: yes, TypeScript: no): languageSupport/python/asyncAwait.adoc, languageSupport/python/asyncAwait.adoc
+- `micronaut.docs.asyncio.AsyncDemoController` (Python: yes, TypeScript: no): languageSupport/python/asyncAwait.adoc, languageSupport/python/asyncAwait.adoc, languageSupport/python/asyncAwait.adoc, languageSupport/python/asyncAwait.adoc, languageSupport/python/asyncAwait.adoc
+- `micronaut.docs.asyncio.BackendClient` (Python: yes, TypeScript: no): languageSupport/python/asyncAwait.adoc, languageSupport/python/asyncAwait.adoc
+- `micronaut.docs.asyncio.async_routes` (Python: yes, TypeScript: no): languageSupport/python/asyncAwait.adoc, languageSupport/python/asyncAwait.adoc
+- `micronaut.docs.asyncio.streaming.StreamController` (Python: yes, TypeScript: no): languageSupport/python/asyncAwait/asyncioStreaming.adoc, languageSupport/python/asyncAwait/asyncioStreaming.adoc, languageSupport/python/asyncAwait/asyncioStreaming.adoc, languageSupport/python/asyncAwait/asyncioStreaming.adoc
+- `micronaut.docs.asyncio.streaming.TickClient` (Python: yes, TypeScript: no): languageSupport/python/asyncAwait/asyncioStreaming.adoc
+- `micronaut.docs.javabases.LocalEventListenerSpec` (Python: yes, TypeScript: no): languageSupport/python/javaInterfaces.adoc
+- `micronaut.docs.javabases.PythonGreeter` (Python: yes, TypeScript: no): languageSupport/python/extendingJavaClasses.adoc
+- `micronaut.docs.javabases.QueueInitializer` (Python: yes, TypeScript: no): languageSupport/python/extendingJavaClasses.adoc
+- `micronaut.docs.javainterfaces.PythonMessageSender` (Python: yes, TypeScript: no): languageSupport/python/javaInterfaces.adoc
+- `micronaut.docs.placeholders.BookClient` (Python: yes, TypeScript: no): languageSupport/python/decorators.adoc
+- `micronaut.docs.reflection.AuditedRecord` (Python: yes, TypeScript: no): languageSupport/python/generatedClasses.adoc
+- `micronaut.docs.sourceroots.GreetingServiceSpec` (Python: yes, TypeScript: no): languageSupport/python/sourceRoots.adoc
+- `micronaut.docs.tostring.Feature` (Python: yes, TypeScript: no): languageSupport/python/generatedClasses.adoc
 
 ## Prose: Pages outside `languageSupport/` with language-specific prose or code
 
