@@ -58,8 +58,8 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/core/beans` | 0 | 0 | 4 | 0 | 0 | yes | not-applicable | Kotlin data classes and inline value classes; Kotlin-only. |
 | `io/micronaut/docs/data` | 0 | 0 | 0 | 8 | 0 | no | candidate | Python-only Micronaut Data JDBC repositories; not in guide; needs data dependencies; TS repositories unverified. |
 | `io/micronaut/docs/datavalidation/groups` | 4 | 4 | 4 | 4 | 0 | yes | candidate | Validation groups on a controller. |
-| `io/micronaut/docs/datavalidation/params` | 2 | 2 | 2 | 2 | 0 | yes | candidate | Constraints on controller parameters; proven in ValidationSpec. |
-| `io/micronaut/docs/datavalidation/pogo` | 3 | 3 | 3 | 3 | 0 | yes | candidate | @Valid body object; proven in ValidationSpec; no constraints on type arguments (tsLimitations). |
+| `io/micronaut/docs/datavalidation/params` | 2 | 2 | 2 | 2 | 2 | yes | covered | Validation of the parameters of a controller method. |
+| `io/micronaut/docs/datavalidation/pogo` | 3 | 3 | 3 | 3 | 3 | yes | covered | Validation of a body that is a class. |
 | `io/micronaut/docs/devmode/tck` | 3 | 3 | 3 | 0 | 0 | yes | unsupported | Python skipped: dev-tck harness compiles Java sources with javac; holds for TypeScript too. |
 | `io/micronaut/docs/devmode/watch` | 14 | 14 | 14 | 14 | 0 | yes | candidate | Watch API examples; needs micronaut-dev on the classpath; TS has no dev-mode suite yet. |
 | `io/micronaut/docs/events/factory` | 6 | 6 | 6 | 3 | 0 | yes | candidate | BeanCreated/BeanInitialized event listeners around a factory. |
@@ -81,7 +81,7 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/http/server/bind/type` | 3 | 3 | 3 | 3 | 3 | yes | covered | TypedRequestArgumentBinder. |
 | `io/micronaut/docs/http/server/cors` | 2 | 2 | 2 | 2 | 2 | yes | covered | @CrossOrigin on a controller. |
 | `io/micronaut/docs/http/server/executeon` | 1 | 1 | 1 | 1 | 0 | yes | candidate | @ExecuteOn; TS always runs on an event loop, so the example may be pointless. Verify. |
-| `io/micronaut/docs/http/server/netty/websocket` | 7 | 7 | 5 | 7 | 0 | yes | candidate | @ServerWebSocket chat and @ClientWebSocket; websockets untested in TS; client must be an abstract class. |
+| `io/micronaut/docs/http/server/netty/websocket` | 7 | 7 | 5 | 7 | 6 | yes | partial | The two WebSocket servers are ported. The client keeps its session and the messages in fields, which each event loop has a copy of: left out with the other examples that keep state. |
 | `io/micronaut/docs/http/server/reactive` | 2 | 2 | 2 | 2 | 3 | yes | covered | Reactive controller with blocking work; TS has Promise and async generators. |
 | `io/micronaut/docs/http/server/response/textplain` | 3 | 3 | 3 | 3 | 3 | yes | covered | Plain-text responses for non-String return types. |
 | `io/micronaut/docs/http/server/secondary` | 2 | 2 | 2 | 2 | 0 | yes | candidate | Secondary Netty server built by a factory. |
@@ -144,7 +144,7 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/server/asyncbody` | 5 | 5 | 5 | 5 | 6 | yes | covered | A body read asynchronously, a body decoded into a class and a filter that reads a copy of the body; Person is a file of its own. |
 | `io/micronaut/docs/server/binding` | 11 | 11 | 11 | 11 | 5 | yes | partial | Request binding: headers, cookies, query values, POJO binding. |
 | `io/micronaut/docs/server/body` | 5 | 4 | 4 | 5 | 5 | yes | covered | @Body binding and ByteBody logging filter. |
-| `io/micronaut/docs/server/callbacks` | 3 | 3 | 3 | 3 | 0 | yes | candidate | Functional route callbacks and server events. |
+| `io/micronaut/docs/server/callbacks` | 3 | 3 | 3 | 3 | 3 | yes | covered | What a request is told when it is abandoned and when its response is done, with a functional route. |
 | `io/micronaut/docs/server/consumes` | 2 | 2 | 2 | 2 | 2 | yes | covered | @Consumes on controller methods. |
 | `io/micronaut/docs/server/defaults` | 0 | 0 | 2 | 0 | 0 | no | not-applicable | Kotlin default parameter values in routes; Kotlin-only package, not in guide. TS defaults untested. |
 | `io/micronaut/docs/server/defaults_intercepted` | 0 | 0 | 2 | 0 | 0 | no | not-applicable | Kotlin default parameters on an intercepted controller; Kotlin-only package. |
@@ -154,11 +154,11 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/server/filters/bodybuffer` | 3 | 3 | 3 | 3 | 3 | yes | covered | Filter that buffers the request body and answers with a promise. |
 | `io/micronaut/docs/server/filters/filtermethods` | 3 | 3 | 3 | 3 | 3 | yes | covered | @ServerFilter with @RequestFilter/@ResponseFilter methods. |
 | `io/micronaut/docs/server/filters/filtermethods/continuations` | 2 | 2 | 2 | 2 | 2 | yes | covered | Filter continuations; blocking continuation must not run on an event loop. |
-| `io/micronaut/docs/server/form` | 5 | 4 | 4 | 3 | 3 | yes | covered | Form binding to parameters and objects. |
-| `io/micronaut/docs/server/formdata` | 4 | 4 | 4 | 4 | 3 | yes | partial | Form data and multipart with a filter. |
-| `io/micronaut/docs/server/functional` | 35 | 34 | 36 | 33 | 0 | yes | candidate | Functional routes; largest package, 33 Python files; guide references 16 classes. |
+| `io/micronaut/docs/server/form` | 5 | 4 | 4 | 3 | 0 | yes | candidate | PersonController keeps what it is sent in a field: left out until it is rewritten. FormController waits for a type for byte[] and for a meaning of @ExecuteOn. |
+| `io/micronaut/docs/server/formdata` | 4 | 4 | 4 | 4 | 4 | yes | covered | Form data and multipart, read as a whole, by part and part by part. |
+| `io/micronaut/docs/server/functional` | 35 | 34 | 36 | 33 | 20 | yes | partial | Functional routes: 9 of the 17 classes of the guide are ported (Hello, Item, Body, Error, Form, Stream, Respond, StaticResource, FormLocator). Group, Condition, Locator, WebSocket, Audited, Validated and MainApplication wait for the rows of the backlog. |
 | `io/micronaut/docs/server/intro` | 5 | 5 | 5 | 5 | 4 | yes | partial | HelloController, HelloControllerSpec, HelloClient and HelloClientSpec are ported. Application has no TypeScript form: an application written in TypeScript has no main class. |
-| `io/micronaut/docs/server/json` | 3 | 3 | 3 | 3 | 3 | yes | covered | JSON body binding, local and global error handling. |
+| `io/micronaut/docs/server/json` | 3 | 3 | 3 | 3 | 0 | yes | candidate | PersonController keeps what it is sent in a field: left out until it is rewritten. |
 | `io/micronaut/docs/server/pathvariables` | 3 | 3 | 3 | 3 | 0 | no | candidate | URI path variables; enum variables shown in example/shirts.ts. |
 | `io/micronaut/docs/server/reactive` | 2 | 0 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Java-only Reactor/RxJava controller test. |
 | `io/micronaut/docs/server/request` | 2 | 2 | 2 | 2 | 2 | yes | covered | HttpRequest/HttpResponse access in a controller. |
@@ -170,7 +170,7 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/server/suspend` | 0 | 0 | 16 | 0 | 0 | yes | not-applicable | Kotlin coroutine suspend controllers; Kotlin-only. |
 | `io/micronaut/docs/server/suspend/multiple` | 0 | 0 | 11 | 0 | 0 | no | not-applicable | Kotlin coroutine suspend controllers; Kotlin-only. |
 | `io/micronaut/docs/server/transfer` | 1 | 1 | 1 | 1 | 0 | yes | candidate | File transfers with SystemFile and StreamedFile; no Node file APIs, Java I/O only. |
-| `io/micronaut/docs/server/upload` | 5 | 5 | 5 | 5 | 0 | yes | candidate | File uploads: CompletedFileUpload, StreamingFileUpload, bytes. |
+| `io/micronaut/docs/server/upload` | 5 | 5 | 5 | 5 | 3 | yes | partial | The streaming upload and the upload read as a whole body. The upload of bytes waits for a type for byte[], the completed upload for a meaning of @ExecuteOn. |
 | `io/micronaut/docs/server/uris` | 1 | 1 | 1 | 1 | 0 | yes | candidate | UriTemplate and UriMatchTemplate test. |
 | `io/micronaut/docs/server/urisyntax` | 0 | 1 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Groovy-only malformed URI test. |
 | `io/micronaut/docs/session` | 3 | 3 | 3 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; micronaut-session example documented in that module. |
@@ -239,38 +239,38 @@ References the `snippet::` macro resolves to a source, for each language.
 | `httpServer/consumesAnnotation.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `httpServer/contentDispositionAnnotation.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
 | `httpServer/customArgumentBinding.adoc` | 6 | 6 | 6 | 6 | 6 | 3 |
-| `httpServer/datavalidation.adoc` | 5 | 5 | 5 | 5 | 5 | 0 |
+| `httpServer/datavalidation.adoc` | 5 | 5 | 5 | 5 | 5 | 5 |
 | `httpServer/datavalidation/validationGroups.adoc` | 5 | 5 | 5 | 5 | 5 | 0 |
 | `httpServer/errorHandling/exceptionHandler/customExceptionHandler.adoc` | 3 | 3 | 3 | 3 | 3 | 3 |
-| `httpServer/errorHandling/globalErrorHandling.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
-| `httpServer/errorHandling/localErrorHandling.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
+| `httpServer/errorHandling/globalErrorHandling.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `httpServer/errorHandling/localErrorHandling.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
 | `httpServer/filters/filterBodyBuffer.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
 | `httpServer/filters/filtermethods/continuations.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `httpServer/filters/filtermethods/filtermethodsexample.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
 | `httpServer/filters/httpServerFilter/httpServerFilterExample.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
 | `httpServer/filters/responseHeaderPopulator.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
 | `httpServer/form/formBinding.adoc` | 7 | 7 | 7 | 7 | 0 | 0 |
-| `httpServer/formData.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
-| `httpServer/formUploads.adoc` | 6 | 6 | 6 | 6 | 6 | 2 |
-| `httpServer/functionalRoutes.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpServer/formData.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `httpServer/formUploads.adoc` | 6 | 6 | 6 | 6 | 6 | 6 |
+| `httpServer/functionalRoutes.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `httpServer/functionalRoutes/functionalRoutesAnnotations.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
-| `httpServer/functionalRoutes/functionalRoutesBody.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpServer/functionalRoutes/functionalRoutesBody.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `httpServer/functionalRoutes/functionalRoutesConditions.adoc` | 6 | 6 | 6 | 6 | 6 | 0 |
-| `httpServer/functionalRoutes/functionalRoutesDeclaring.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
-| `httpServer/functionalRoutes/functionalRoutesErrors.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpServer/functionalRoutes/functionalRoutesDeclaring.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
+| `httpServer/functionalRoutes/functionalRoutesErrors.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `httpServer/functionalRoutes/functionalRoutesFilters.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
-| `httpServer/functionalRoutes/functionalRoutesForms.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpServer/functionalRoutes/functionalRoutesForms.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `httpServer/functionalRoutes/functionalRoutesGroups.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
 | `httpServer/functionalRoutes/functionalRoutesLimitations.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
-| `httpServer/functionalRoutes/functionalRoutesLocators.adoc` | 2 | 2 | 2 | 2 | 1 | 0 |
+| `httpServer/functionalRoutes/functionalRoutesLocators.adoc` | 2 | 2 | 2 | 2 | 1 | 1 |
 | `httpServer/functionalRoutes/functionalRoutesMain.adoc` | 3 | 3 | 3 | 3 | 3 | 0 |
-| `httpServer/functionalRoutes/functionalRoutesRespond.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
-| `httpServer/functionalRoutes/functionalRoutesStaticResources.adoc` | 3 | 3 | 3 | 3 | 3 | 0 |
-| `httpServer/functionalRoutes/functionalRoutesStreaming.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpServer/functionalRoutes/functionalRoutesRespond.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
+| `httpServer/functionalRoutes/functionalRoutesStaticResources.adoc` | 3 | 3 | 3 | 3 | 3 | 3 |
+| `httpServer/functionalRoutes/functionalRoutesStreaming.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `httpServer/functionalRoutes/functionalRoutesWebSocket.adoc` | 4 | 4 | 4 | 4 | 4 | 0 |
-| `httpServer/jsonBinding/bindingUsingCompletableFuture.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
-| `httpServer/jsonBinding/bindingUsingPOJOs.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
-| `httpServer/jsonBinding/bindingUsingReactiveFrameworks.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
+| `httpServer/jsonBinding/bindingUsingCompletableFuture.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpServer/jsonBinding/bindingUsingPOJOs.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpServer/jsonBinding/bindingUsingReactiveFrameworks.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
 | `httpServer/plainTextResponses.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `httpServer/producesAnnotation.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `httpServer/reactiveServer.adoc` | 2 | 2 | 2 | 2 | 2 | 1 |
@@ -283,14 +283,14 @@ References the `snippet::` macro resolves to a source, for each language.
 | `httpServer/serverConfiguration/nettyServerPipeline.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
 | `httpServer/serverConfiguration/secondaryServers.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
 | `httpServer/serverConfiguration/threadPools/virtualThreads.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
-| `httpServer/serverEvents.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpServer/serverEvents.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `httpServer/serverIO.adoc` | 3 | 3 | 3 | 3 | 3 | 2 |
 | `httpServer/sse.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
 | `httpServer/statusAnnotation.adoc` | 3 | 3 | 3 | 3 | 3 | 3 |
 | `httpServer/transfers.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
-| `httpServer/uploads.adoc` | 5 | 5 | 5 | 5 | 5 | 0 |
+| `httpServer/uploads.adoc` | 5 | 5 | 5 | 5 | 5 | 3 |
 | `httpServer/websocket/websocketClient.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
-| `httpServer/websocket/websocketServer.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `httpServer/websocket/websocketServer.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
 | `i18n/bundle.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
 | `ioc/annotationMetadata.adoc` | 8 | 8 | 8 | 8 | 4 | 0 |
 | `ioc/beanMappers.adoc` | 8 | 8 | 8 | 8 | 8 | 0 |
@@ -467,11 +467,11 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.datavalidation.groups.EmailController` (Python: yes, TypeScript: no): httpServer/datavalidation/validationGroups.adoc
 - `io.micronaut.docs.datavalidation.groups.Email` (Python: yes, TypeScript: no): httpServer/datavalidation/validationGroups.adoc
 - `io.micronaut.docs.datavalidation.groups.FinalValidation` (Python: yes, TypeScript: no): httpServer/datavalidation/validationGroups.adoc
-- `io.micronaut.docs.datavalidation.params.EmailControllerSpec` (Python: yes, TypeScript: no): httpServer/datavalidation.adoc
-- `io.micronaut.docs.datavalidation.params.EmailController` (Python: yes, TypeScript: no): httpServer/datavalidation.adoc
-- `io.micronaut.docs.datavalidation.pogo.EmailControllerSpec` (Python: yes, TypeScript: no): httpServer/datavalidation.adoc
-- `io.micronaut.docs.datavalidation.pogo.EmailController` (Python: yes, TypeScript: no): httpServer/datavalidation.adoc
-- `io.micronaut.docs.datavalidation.pogo.Email` (Python: yes, TypeScript: no): httpServer/datavalidation.adoc
+- `io.micronaut.docs.datavalidation.params.EmailControllerSpec` (Python: yes, TypeScript: yes): httpServer/datavalidation.adoc
+- `io.micronaut.docs.datavalidation.params.EmailController` (Python: yes, TypeScript: yes): httpServer/datavalidation.adoc
+- `io.micronaut.docs.datavalidation.pogo.EmailControllerSpec` (Python: yes, TypeScript: yes): httpServer/datavalidation.adoc
+- `io.micronaut.docs.datavalidation.pogo.EmailController` (Python: yes, TypeScript: yes): httpServer/datavalidation.adoc
+- `io.micronaut.docs.datavalidation.pogo.Email` (Python: yes, TypeScript: yes): httpServer/datavalidation.adoc
 - `io.micronaut.docs.devmode.tck.GreetingRegistryReloadTest` (Python: no, TypeScript: no): devMode/devModeWatch.adoc, devMode/devModeWatch.adoc
 - `io.micronaut.docs.devmode.watch.CodecRegistry` (Python: yes, TypeScript: no): devMode/devModeWatch.adoc
 - `io.micronaut.docs.devmode.watch.ConnectionPoolFactory` (Python: yes, TypeScript: no): devMode/devModeWatch.adoc
@@ -514,8 +514,8 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.http.server.cors.CorsController` (Python: yes, TypeScript: yes): httpServer/serverConfiguration/cors/annotationBasedCors.adoc
 - `io.micronaut.docs.http.server.executeon.PersonController` (Python: yes, TypeScript: no): httpServer/reactiveServer.adoc
 - `io.micronaut.docs.http.server.netty.websocket.ChatClientWebSocket` (Python: yes, TypeScript: no): httpServer/websocket/websocketClient.adoc
-- `io.micronaut.docs.http.server.netty.websocket.ChatServerWebSocket` (Python: yes, TypeScript: no): httpServer/websocket/websocketServer.adoc
-- `io.micronaut.docs.http.server.netty.websocket.ReactivePojoChatServerWebSocket` (Python: yes, TypeScript: no): httpServer/websocket/websocketServer.adoc
+- `io.micronaut.docs.http.server.netty.websocket.ChatServerWebSocket` (Python: yes, TypeScript: yes): httpServer/websocket/websocketServer.adoc
+- `io.micronaut.docs.http.server.netty.websocket.ReactivePojoChatServerWebSocket` (Python: yes, TypeScript: yes): httpServer/websocket/websocketServer.adoc
 - `io.micronaut.docs.http.server.reactive.PersonController` (Python: yes, TypeScript: yes): httpServer/reactiveServer.adoc
 - `io.micronaut.docs.http.server.response.textplain.TextPlainController` (Python: yes, TypeScript: yes): httpServer/plainTextResponses.adoc
 - `io.micronaut.docs.http.server.secondary.SecondaryNettyServer` (Python: yes, TypeScript: no): httpServer/serverConfiguration/secondaryServers.adoc
@@ -637,7 +637,7 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.server.body.BodyLogController` (Python: yes, TypeScript: yes): httpServer/byteBody/byteBodyExample.adoc
 - `io.micronaut.docs.server.body.BodyLogFilter` (Python: yes, TypeScript: yes): httpServer/byteBody/byteBodyExample.adoc
 - `io.micronaut.docs.server.body.MessageController` (Python: yes, TypeScript: yes): httpServer/reactiveServer/bodyAnnotation.adoc, httpServer/reactiveServer/bodyAnnotation.adoc
-- `io.micronaut.docs.server.callbacks.ReportRoutes` (Python: yes, TypeScript: no): httpServer/serverEvents.adoc
+- `io.micronaut.docs.server.callbacks.ReportRoutes` (Python: yes, TypeScript: yes): httpServer/serverEvents.adoc
 - `io.micronaut.docs.server.consumes.ConsumesController` (Python: yes, TypeScript: yes): httpServer/consumesAnnotation.adoc
 - `io.micronaut.docs.server.endpoint.AlertsEndpoint` (Python: yes, TypeScript: no): management/buildingEndpoints/endpointSensitivity.adoc
 - `io.micronaut.docs.server.endpoint.CurrentDateEndpoint` (Python: yes, TypeScript: no): management/buildingEndpoints/endpointAnnotation.adoc, management/buildingEndpoints/endpointMethod.adoc, management/buildingEndpoints/endpointMethod.adoc, management/buildingEndpoints/endpointMethod.adoc
@@ -654,24 +654,24 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.server.filters.filtermethods.TraceService` (Python: yes, TypeScript: yes): httpServer/filters/filtermethods/filtermethodsexample.adoc
 - `io.micronaut.docs.server.filters.filtermethods.continuations.TraceFilter` (Python: yes, TypeScript: yes): httpServer/filters/filtermethods/continuations.adoc
 - `io.micronaut.docs.server.form.FormController` (Python: no, TypeScript: no): httpServer/form/formBinding.adoc, httpServer/form/formBinding.adoc, httpServer/form/formBinding.adoc, httpServer/form/formBinding.adoc, httpServer/form/formBinding.adoc, httpServer/form/formBinding.adoc, httpServer/form/formBinding.adoc
-- `io.micronaut.docs.server.form.PersonController` (Python: yes, TypeScript: yes): httpServer/formData.adoc, httpServer/formData.adoc
-- `io.micronaut.docs.server.formdata.ProfileController` (Python: yes, TypeScript: no): httpServer/formUploads.adoc, httpServer/formUploads.adoc, httpServer/formUploads.adoc, httpServer/formUploads.adoc
+- `io.micronaut.docs.server.form.PersonController` (Python: yes, TypeScript: no): httpServer/formData.adoc, httpServer/formData.adoc
+- `io.micronaut.docs.server.formdata.ProfileController` (Python: yes, TypeScript: yes): httpServer/formUploads.adoc, httpServer/formUploads.adoc, httpServer/formUploads.adoc, httpServer/formUploads.adoc
 - `io.micronaut.docs.server.formdata.SignupController` (Python: yes, TypeScript: yes): httpServer/formUploads.adoc
 - `io.micronaut.docs.server.formdata.TermsFilter` (Python: yes, TypeScript: yes): httpServer/formUploads.adoc
 - `io.micronaut.docs.server.functional.AuditedRoutes` (Python: yes, TypeScript: no): httpServer/functionalRoutes/functionalRoutesAnnotations.adoc, httpServer/functionalRoutes/functionalRoutesAnnotations.adoc
-- `io.micronaut.docs.server.functional.BodyRoutes` (Python: yes, TypeScript: no): httpServer/functionalRoutes/functionalRoutesBody.adoc
+- `io.micronaut.docs.server.functional.BodyRoutes` (Python: yes, TypeScript: yes): httpServer/functionalRoutes/functionalRoutesBody.adoc
 - `io.micronaut.docs.server.functional.ConditionRoutes` (Python: yes, TypeScript: no): httpServer/functionalRoutes/functionalRoutesConditions.adoc, httpServer/functionalRoutes/functionalRoutesConditions.adoc, httpServer/functionalRoutes/functionalRoutesConditions.adoc, httpServer/functionalRoutes/functionalRoutesConditions.adoc, httpServer/functionalRoutes/functionalRoutesConditions.adoc, httpServer/functionalRoutes/functionalRoutesConditions.adoc
-- `io.micronaut.docs.server.functional.ErrorRoutes` (Python: yes, TypeScript: no): httpServer/functionalRoutes/functionalRoutesErrors.adoc
-- `io.micronaut.docs.server.functional.FormLocatorRoutes` (Python: no, TypeScript: no): httpServer/functionalRoutes/functionalRoutesLocators.adoc
-- `io.micronaut.docs.server.functional.FormRoutes` (Python: yes, TypeScript: no): httpServer/functionalRoutes/functionalRoutesForms.adoc
+- `io.micronaut.docs.server.functional.ErrorRoutes` (Python: yes, TypeScript: yes): httpServer/functionalRoutes/functionalRoutesErrors.adoc
+- `io.micronaut.docs.server.functional.FormLocatorRoutes` (Python: no, TypeScript: yes): httpServer/functionalRoutes/functionalRoutesLocators.adoc
+- `io.micronaut.docs.server.functional.FormRoutes` (Python: yes, TypeScript: yes): httpServer/functionalRoutes/functionalRoutesForms.adoc
 - `io.micronaut.docs.server.functional.GroupRoutes` (Python: yes, TypeScript: no): httpServer/functionalRoutes/functionalRoutesFilters.adoc, httpServer/functionalRoutes/functionalRoutesFilters.adoc, httpServer/functionalRoutes/functionalRoutesGroups.adoc, httpServer/functionalRoutes/functionalRoutesGroups.adoc
-- `io.micronaut.docs.server.functional.HelloRoutes` (Python: yes, TypeScript: no): httpServer/functionalRoutes.adoc
-- `io.micronaut.docs.server.functional.ItemRoutes` (Python: yes, TypeScript: no): httpServer/functionalRoutes/functionalRoutesDeclaring.adoc
+- `io.micronaut.docs.server.functional.HelloRoutes` (Python: yes, TypeScript: yes): httpServer/functionalRoutes.adoc
+- `io.micronaut.docs.server.functional.ItemRoutes` (Python: yes, TypeScript: yes): httpServer/functionalRoutes/functionalRoutesDeclaring.adoc
 - `io.micronaut.docs.server.functional.LocatorRoutes` (Python: yes, TypeScript: no): httpServer/functionalRoutes/functionalRoutesLocators.adoc
 - `io.micronaut.docs.server.functional.MainApplication` (Python: yes, TypeScript: no): httpServer/functionalRoutes/functionalRoutesMain.adoc, httpServer/functionalRoutes/functionalRoutesMain.adoc, httpServer/functionalRoutes/functionalRoutesMain.adoc
-- `io.micronaut.docs.server.functional.RespondRoutes` (Python: yes, TypeScript: no): httpServer/functionalRoutes/functionalRoutesRespond.adoc
-- `io.micronaut.docs.server.functional.StaticResourceRoutes` (Python: yes, TypeScript: no): httpServer/functionalRoutes/functionalRoutesStaticResources.adoc, httpServer/functionalRoutes/functionalRoutesStaticResources.adoc, httpServer/functionalRoutes/functionalRoutesStaticResources.adoc
-- `io.micronaut.docs.server.functional.StreamRoutes` (Python: yes, TypeScript: no): httpServer/functionalRoutes/functionalRoutesStreaming.adoc
+- `io.micronaut.docs.server.functional.RespondRoutes` (Python: yes, TypeScript: yes): httpServer/functionalRoutes/functionalRoutesRespond.adoc
+- `io.micronaut.docs.server.functional.StaticResourceRoutes` (Python: yes, TypeScript: yes): httpServer/functionalRoutes/functionalRoutesStaticResources.adoc, httpServer/functionalRoutes/functionalRoutesStaticResources.adoc, httpServer/functionalRoutes/functionalRoutesStaticResources.adoc
+- `io.micronaut.docs.server.functional.StreamRoutes` (Python: yes, TypeScript: yes): httpServer/functionalRoutes/functionalRoutesStreaming.adoc
 - `io.micronaut.docs.server.functional.ValidatedRoutes` (Python: yes, TypeScript: no): httpServer/functionalRoutes/functionalRoutesLimitations.adoc, httpServer/functionalRoutes/functionalRoutesLimitations.adoc
 - `io.micronaut.docs.server.functional.WebSocketRoutes` (Python: yes, TypeScript: no): httpServer/functionalRoutes/functionalRoutesWebSocket.adoc, httpServer/functionalRoutes/functionalRoutesWebSocket.adoc, httpServer/functionalRoutes/functionalRoutesWebSocket.adoc, httpServer/functionalRoutes/functionalRoutesWebSocket.adoc
 - `io.micronaut.docs.server.intro.Application` (Python: yes, TypeScript: no): httpServer/runningServer.adoc, quickStart/ideSetup.adoc
@@ -679,7 +679,7 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.server.intro.HelloClient` (Python: yes, TypeScript: yes): quickStart/creatingClient.adoc
 - `io.micronaut.docs.server.intro.HelloControllerSpec` (Python: yes, TypeScript: yes): httpServer/runningServer.adoc, quickStart/creatingClient.adoc
 - `io.micronaut.docs.server.intro.HelloController` (Python: yes, TypeScript: yes): appendix/architecture/httpServerArch.adoc, httpServer.adoc, languageSupport/typescript.adoc, quickStart/creatingServer.adoc
-- `io.micronaut.docs.server.json.PersonController` (Python: yes, TypeScript: yes): httpServer/errorHandling/globalErrorHandling.adoc, httpServer/errorHandling/globalErrorHandling.adoc, httpServer/errorHandling/localErrorHandling.adoc, httpServer/errorHandling/localErrorHandling.adoc, httpServer/jsonBinding/bindingUsingCompletableFuture.adoc, httpServer/jsonBinding/bindingUsingPOJOs.adoc, httpServer/jsonBinding/bindingUsingReactiveFrameworks.adoc
+- `io.micronaut.docs.server.json.PersonController` (Python: yes, TypeScript: no): httpServer/errorHandling/globalErrorHandling.adoc, httpServer/errorHandling/globalErrorHandling.adoc, httpServer/errorHandling/localErrorHandling.adoc, httpServer/errorHandling/localErrorHandling.adoc, httpServer/jsonBinding/bindingUsingCompletableFuture.adoc, httpServer/jsonBinding/bindingUsingPOJOs.adoc, httpServer/jsonBinding/bindingUsingReactiveFrameworks.adoc
 - `io.micronaut.docs.server.request.MessageController` (Python: yes, TypeScript: yes): httpServer/requestResponse.adoc, httpServer/requestResponse.adoc, httpServer/requestResponse.adoc
 - `io.micronaut.docs.server.response.ContentDispositionController` (Python: yes, TypeScript: yes): httpServer/contentDispositionAnnotation.adoc, httpServer/contentDispositionAnnotation.adoc
 - `io.micronaut.docs.server.response.ProducesController` (Python: yes, TypeScript: yes): httpServer/producesAnnotation.adoc
@@ -694,8 +694,8 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.server.transfer.DownloadController` (Python: yes, TypeScript: no): httpServer/transfers.adoc
 - `io.micronaut.docs.server.upload.BytesUploadController` (Python: yes, TypeScript: no): httpServer/uploads.adoc
 - `io.micronaut.docs.server.upload.CompletedUploadController` (Python: yes, TypeScript: no): httpServer/uploads.adoc
-- `io.micronaut.docs.server.upload.UploadController` (Python: yes, TypeScript: no): httpServer/uploads.adoc, httpServer/uploads.adoc
-- `io.micronaut.docs.server.upload.WholeBodyUploadController` (Python: yes, TypeScript: no): httpServer/uploads.adoc
+- `io.micronaut.docs.server.upload.UploadController` (Python: yes, TypeScript: yes): httpServer/uploads.adoc, httpServer/uploads.adoc
+- `io.micronaut.docs.server.upload.WholeBodyUploadController` (Python: yes, TypeScript: yes): httpServer/uploads.adoc
 - `io.micronaut.docs.server.uris.UriTemplateTest` (Python: yes, TypeScript: no): httpServer/routing.adoc
 - `io.micronaut.docs.sse.AsyncEventStreamSpec` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientAnnotationStreaming.adoc
 - `io.micronaut.docs.sse.HeadlineClient` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientAnnotationStreaming.adoc
