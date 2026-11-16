@@ -30,6 +30,10 @@ def languageSnippetSources = files(
         },
         fileTree("test-suite-python/src/test/python") {
             include "**/*.py"
+        },
+        // a snippet names a source of the tests, or with source="main" one of the application
+        fileTree("test-suite-typescript/src") {
+            include "main/typescript/**/*.ts", "test/typescript/**/*.ts"
         }
 )
 

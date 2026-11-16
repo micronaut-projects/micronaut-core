@@ -1,11 +1,7 @@
 A class whose objects are data is copied when it passes between Java and TypeScript. A class is data when it is marked `@Introspected` or with an annotation that implies it, such as `@Serdeable`, when it is marked `@ConfigurationProperties`, or when it extends a data class:
 
-[source,typescript]
-----
-include::test-suite-typescript/src/main/typescript/docs/books.ts[tags=imports, indent=0]
+snippet::docs.books[tags="imports,data", indent=0, source="main"]
 
-include::test-suite-typescript/src/main/typescript/docs/books.ts[tags=data, indent=0]
-----
 <1> `@Serdeable` makes the class data, and lets Micronaut Serialization write and read it as JSON.
 <2> A constructor parameter with a modifier is a property. A `readonly` property has no setter in Java.
 <3> A method of the class is a method of the Java type as well, which Java can call.
