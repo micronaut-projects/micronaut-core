@@ -59,6 +59,8 @@ final class TypeScriptModelExtractor {
 
     private static final long SYMBOL_TYPE_PARAMETER = 1L << 18;
     private static final long SYMBOL_ALIAS = 1L << 21;
+    // SymbolFlags.RegularEnum and ConstEnum
+    private static final long SYMBOL_ENUM = 1L << 8 | 1L << 7;
     private static final String JAVA_MODULE = "\"java:";
     private static final String JAVA_SCHEME = "java:";
     private static final String HELPER_MODULE = "\"micronaut\".";
@@ -212,6 +214,9 @@ final class TypeScriptModelExtractor {
                     boolean accessedName = file.is(parent, "PropertyAccessExpression") && file.child(parent, "name") == node;
                     if (!propertyName && !accessedName) {
                         lookup(file, node, true);
+                    } else if (accessedName) {
+                        // a constant of a class, Paths.BOOKS, has its value as a variable has
+                        valueHandles.add(file.handle(node));
                     }
                 }
             }
@@ -1460,7 +1465,14 @@ final class TypeScriptModelExtractor {
                     return elements;
                 }
                 case "PropertyAccessExpression" -> {
-                    // an enum constant
+                    // a constant of a TypeScript class is its value. A member of an enum has a value too, and is
+                    // the constant of the Java enum: what the annotation takes is decided where its type is known.
+                    Resolved owner = resolved(file.child(node, "expression"));
+                    Object literal = owner == null || (owner.flags() & SYMBOL_ENUM) != 0 ? null : literals.get(file.handle(file.child(node, "name")));
+                    if (literal != null) {
+                        return literal instanceof Number number && number.doubleValue() == Math.rint(number.doubleValue()) ? (Object) number.longValue() : literal;
+                    }
+                    // a constant of an enum, or of a Java type
                     String type = typeName(file.child(node, "expression"));
                     String constant = file.text(file.child(node, "name"));
                     if (type != null && constant != null) {

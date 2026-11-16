@@ -210,6 +210,39 @@ export class Greetings {
         definition.intValue(Order).getAsInt() == Integer.MIN_VALUE
     }
 
+    void "test a constant of a TypeScript class is its value in a decorator"() {
+        given:
+        def definition = buildBeanDefinition("app", "Greetings", '''
+import { Controller, Get } from "java:io.micronaut.http.annotation";
+import { Order } from "java:io.micronaut.core.annotation";
+import { Named } from "java:jakarta.inject";
+
+export class Paths {
+    static readonly GREETINGS = "/greetings";
+    static readonly FIRST = -5;
+}
+
+@Controller(Paths.GREETINGS)
+@Order(Paths.FIRST)
+@Named(Greetings.NAME)
+export class Greetings {
+    static readonly NAME = "main";
+
+    @Get({ uris: [Paths.GREETINGS, "/hello"] })
+    index(): string {
+        return "Hello";
+    }
+}
+''')
+        def method = definition.executableMethods.find { it.methodName == "index" }
+
+        expect: "of another class and of the class itself, a string and a number, in an array too"
+        definition.stringValue("io.micronaut.http.annotation.Controller").get() == "/greetings"
+        definition.intValue(Order).getAsInt() == -5
+        definition.stringValue("jakarta.inject.Named").get() == "main"
+        method.stringValues("io.micronaut.http.annotation.Get", "uris") == ["/greetings", "/hello"] as String[]
+    }
+
     void "test a field of a Java type that is no string is refused where a decorator takes a string"() {
         when:
         buildBeanDefinition("app", "Greetings", '''
