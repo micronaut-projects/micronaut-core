@@ -17,6 +17,7 @@ package io.micronaut.context.typescript;
 
 import io.micronaut.core.annotation.Experimental;
 import org.graalvm.polyglot.Value;
+import org.reactivestreams.Publisher;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -142,7 +143,23 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
         public Builder viewed(int number, int view) {
             for (Map<String, List<Overload>> named : List.of(overloads, direct)) {
                 for (List<Overload> candidates : named.values()) {
-                    candidates.replaceAll(candidate -> candidate.number == number ? new Overload(number, candidate.parameterTypes, view) : candidate);
+                    candidates.replaceAll(candidate -> candidate.number == number ? new Overload(number, candidate.parameterTypes, view, candidate.single) : candidate);
+                }
+            }
+            return this;
+        }
+
+        /**
+         * Says that what a method returns is a publisher of one item at most, whatever its type: the method is
+         * marked {@link io.micronaut.core.async.annotation.SingleResult}. TypeScript awaits what it returns.
+         *
+         * @param number The number of the method
+         * @return This builder
+         */
+        public Builder single(int number) {
+            for (Map<String, List<Overload>> named : List.of(overloads, direct)) {
+                for (List<Overload> candidates : named.values()) {
+                    candidates.replaceAll(candidate -> candidate.number == number ? new Overload(number, candidate.parameterTypes, candidate.view, true) : candidate);
                 }
             }
             return this;
@@ -180,10 +197,14 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
                     }
                     int number = candidate.number;
                     int view = candidate.view;
+                    boolean single = candidate.single;
                     // a list that may hold null
                     List<Object> given = Collections.unmodifiableList(Arrays.asList(converted));
                     return () -> {
                         Object result = calls.blockingCall(number, target, given);
+                        if (single && result instanceof Publisher<?> publisher) {
+                            return new JsSinglePublisher<>(publisher);
+                        }
                         // the description of a view is all Java: the loop makes the view of it as it hands it over
                         return result == null || view < 0 ? result : calls.blockingView(view, result);
                     };
@@ -195,10 +216,10 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
                 + arguments.length + " argument(s) given" + (refused == null ? "" : ": " + refused.getMessage()), refused);
         }
 
-        private record Overload(int number, List<Class<?>> parameterTypes, int view) {
+        private record Overload(int number, List<Class<?>> parameterTypes, int view, boolean single) {
 
             Overload(int number, List<Class<?>> parameterTypes) {
-                this(number, parameterTypes, -1);
+                this(number, parameterTypes, -1, false);
             }
         }
     }

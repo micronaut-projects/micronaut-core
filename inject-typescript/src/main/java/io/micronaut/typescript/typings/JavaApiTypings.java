@@ -87,6 +87,9 @@ public final class JavaApiTypings {
     private static final String INTERNAL = "Lio/micronaut/core/annotation/Internal;";
     private static final String TARGET = "Ljava/lang/annotation/Target;";
     private static final String BLOCKING = "Lio/micronaut/core/annotation/Blocking;";
+    private static final String SINGLE_RESULT = "Lio/micronaut/core/async/annotation/SingleResult;";
+    private static final String PUBLISHER_OF = "JavaPublisher<";
+    private static final String SINGLE_PUBLISHER_OF = "JavaSinglePublisher<";
     private static final String ANY = "any";
     private static final Set<String> OBJECT_METHODS = Set.of("equals(Ljava/lang/Object;)", "hashCode()", "toString()");
     // The annotations that are written on the members of an annotation
@@ -444,6 +447,12 @@ public final class JavaApiTypings {
     private record Member(String declaringType, String name, boolean isStatic, String typeParameters, String parameters, String returns,
                           @Nullable String returnClass, @Nullable String documentation, boolean blocking, boolean isAbstract, String overrideKey,
                           boolean isProtected) {
+        // What a method marked as giving one result returns is awaited, whatever kind of publisher it declares
+        Member single() {
+            return new Member(declaringType, name, isStatic, typeParameters, parameters, SINGLE_PUBLISHER_OF + returns.substring(PUBLISHER_OF.length()),
+                returnClass, documentation, blocking, isAbstract, overrideKey, isProtected);
+        }
+
         Member notBlocking() {
             return new Member(declaringType, name, isStatic, typeParameters, parameters, returns, returnClass, documentation, false, isAbstract, overrideKey, isProtected);
         }
@@ -688,6 +697,14 @@ public final class JavaApiTypings {
                 }
             }
             declared.replaceAll((key, member) -> member.blocking() && plain.contains(key) ? member.notBlocking() : member);
+            // and one that overrides a method marked as giving one result gives one result too
+            Set<String> single = new TreeSet<>();
+            for (Member member : inherited) {
+                if (member.returns().startsWith(SINGLE_PUBLISHER_OF)) {
+                    single.add(member.key());
+                }
+            }
+            declared.replaceAll((key, member) -> member.returns().startsWith(PUBLISHER_OF) && single.contains(key) ? single(member) : member);
             // The overloads of a name are all public or all protected to TypeScript. Where Java has both, or a subtype
             // makes public what it inherits as protected, the name is public.
             Set<String> publicNames = new TreeSet<>();
@@ -912,9 +929,10 @@ public final class JavaApiTypings {
                 if (refused.containsKey(method)) {
                     narrowed.add(overload);
                 }
-                result.add(new Member(name, methodName, isStatic, typeParameters(signature.typeParameters(), methodScope),
+                Member member = new Member(name, methodName, isStatic, typeParameters(signature.typeParameters(), methodScope),
                     parameters, returns, returnClass, documentation(name, methodName), !isStatic && (blockingType || isBlocking(method)),
-                    method.flags().has(AccessFlag.ABSTRACT), overrideKey(method), method.flags().has(AccessFlag.PROTECTED)));
+                    method.flags().has(AccessFlag.ABSTRACT), overrideKey(method), method.flags().has(AccessFlag.PROTECTED));
+                result.add(!isStatic && returns.startsWith(PUBLISHER_OF) && isMarked(method, SINGLE_RESULT) ? single(member) : member);
             }
             return result;
         }
@@ -1085,9 +1103,18 @@ public final class JavaApiTypings {
             return String.join(", ", parameters);
         }
 
+        private Member single(Member member) {
+            helperImports.add(SINGLE_PUBLISHER_OF.substring(0, SINGLE_PUBLISHER_OF.length() - 1));
+            return member.single();
+        }
+
         private static boolean isBlocking(MethodModel method) {
+            return isMarked(method, BLOCKING);
+        }
+
+        private static boolean isMarked(MethodModel method, String descriptor) {
             return method.findAttribute(Attributes.runtimeVisibleAnnotations()).stream().flatMap(a -> a.annotations().stream())
-                .anyMatch(annotation -> annotation.className().stringValue().equals(BLOCKING));
+                .anyMatch(annotation -> annotation.className().stringValue().equals(descriptor));
         }
 
         private boolean isNullable(MethodModel method, TypeAnnotation.TargetType target, int parameter) {

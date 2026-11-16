@@ -126,6 +126,64 @@ export class GreetingController {
         context?.close()
     }
 
+    void "what the HTTP client returns for one response is awaited"() {
+        given: "a class that is given the low-level client, whose methods return a publisher marked as giving one result"
+        ApplicationContext context = buildContext(CONTROLLER + '''
+import { HttpRequest } from "java:io.micronaut.http";
+import { HttpClient } from "java:io.micronaut.http.client";
+import { Client } from "java:io.micronaut.http.client.annotation";
+
+@Singleton
+export class Caller {
+    constructor(@Client("/") private readonly client: HttpClient) {
+    }
+
+    async greet(name: string): Promise<string | null> {
+        return await this.client.retrieve(`/greetings/${name}`);
+    }
+
+    async status(name: string): Promise<int> {
+        const response = await this.client.exchange(HttpRequest.GET(`/greetings/${name}`));
+        return response!.code();
+    }
+
+    async each(name: string): Promise<string> {
+        const bodies: string[] = [];
+        for await (const body of this.client.retrieve(`/greetings/${name}`)) {
+            bodies.push(body);
+        }
+        return bodies.join(",");
+    }
+
+    async broken(): Promise<string> {
+        try {
+            await this.client.retrieve("/greetings/broken");
+            return "answered";
+        } catch (e) {
+            return (e as Error).message;
+        }
+    }
+}
+''', ["micronaut.server.port": -1, "micronaut.netty.event-loops.default.num-threads": 2], true)
+        context.getBean(EmbeddedServer).start()
+        def caller = getBean(context, "app.Caller")
+
+        expect: "the body, where a publisher of many items would be the publisher"
+        caller.greet("Fred").toCompletableFuture().get(10, TimeUnit.SECONDS) == "Hello Fred"
+
+        and: "the response"
+        caller.status("Ann").toCompletableFuture().get(10, TimeUnit.SECONDS) == 200
+
+        and: "it is still a publisher to a loop"
+        caller.each("Zoe").toCompletableFuture().get(10, TimeUnit.SECONDS) == "Hello Zoe"
+
+        and: "a response that is an error is thrown where it is awaited"
+        caller.broken().toCompletableFuture().get(10, TimeUnit.SECONDS).contains("Internal Server Error")
+
+        cleanup:
+        context?.close()
+    }
+
     void "exceptions cross between Java and TypeScript as the exceptions they are"() {
         given:
         ApplicationContext context = buildContext('''\

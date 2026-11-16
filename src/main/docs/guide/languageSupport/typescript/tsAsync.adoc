@@ -16,6 +16,9 @@ Nothing should block an event loop, so work that waits returns a promise.
 |`await` of a Java `Publisher` of one item, such as a `Mono`
 |That item
 
+|`await` of what a Java method marked `@SingleResult` returns, as `retrieve` and `exchange` of the HTTP client
+|That item, whatever kind of publisher the method returns
+
 |`for await` over a Java `Publisher`
 |Each item, requested as the loop asks for the next one
 
@@ -23,7 +26,7 @@ Nothing should block an event loop, so work that waits returns a promise.
 |A promise: the method runs on a virtual thread and the promise settles on the calling loop
 |===
 
-A Java method counts as blocking when it is marked `@Blocking`. The build knows this for the methods of the Java objects a TypeScript class is given through its constructor or an injected field, which is where blocking calls are turned into promises.
+A Java method counts as blocking when it is marked `@Blocking`, and as giving one result when it is marked `@SingleResult`. The build knows both for the methods of the Java objects a TypeScript class is given through its constructor or an injected field, which is where blocking calls are turned into promises and where a publisher of one result is awaited. So a class that is injected with the `HttpClient` writes `await this.client.retrieve("/hello")`. A publisher of many items is not awaited: an `await` of it gives the publisher.
 
 A controller method that returns a promise keeps the request on the event loop:
 

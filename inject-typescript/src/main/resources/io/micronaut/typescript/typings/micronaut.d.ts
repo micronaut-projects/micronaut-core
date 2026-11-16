@@ -81,8 +81,8 @@ declare module "micronaut" {
     }
 
     /**
-     * A publisher of one item at most, such as Reactor's Mono. Awaited like a promise for its item, or for null when
-     * it completes without one.
+     * A publisher of one item at most, such as Reactor's Mono, or what a Java method marked `@SingleResult` returns.
+     * Awaited like a promise for its item, or for null when it completes without one.
      */
     export interface JavaSinglePublisher<T = any> extends JavaPublisher<T>, PromiseLike<T | null> {
     }

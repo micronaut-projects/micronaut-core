@@ -117,7 +117,6 @@ final class TypeScriptStubGenerator {
     private static final String COMPLETION_STAGE = "java.util.concurrent.CompletionStage";
     private static final String COMPLETABLE_FUTURE = "java.util.concurrent.CompletableFuture";
     private static final String PUBLISHER = "org.reactivestreams.Publisher";
-    private static final String BLOCKING = "io.micronaut.core.annotation.Blocking";
     private static final String EVERY_LOOP = RUNTIME_PACKAGE + "EveryLoop";
     private static final String PRE_DESTROY = "jakarta.annotation.PreDestroy";
     private static final ClassTypeDef JS_BLOCKING_CALLS = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBlockingCalls");
@@ -1056,16 +1055,25 @@ final class TypeScriptStubGenerator {
     // which numbers them. The field is the one of the generated type that keeps the object.
     private static List<BlockingCall> viewCalls(ClassElement dependency, String field, List<BlockingCall> blockingCalls, List<ResultView> views) {
         List<BlockingCall> calls = new ArrayList<>();
-        List<MethodElement> blockingMethods = blockingMethods(dependency);
+        List<MethodElement> blockingMethods = JavaObjectMethods.blocking(dependency);
         for (MethodElement method : blockingMethods) {
-            calls.add(new BlockingCall(blockingCalls.size() + calls.size(), field, JavaSignatures.sourceSignatureType(dependency), method, false, -1));
+            calls.add(new BlockingCall(blockingCalls.size() + calls.size(), field, JavaSignatures.sourceSignatureType(dependency), method, false, -1, false));
         }
+        // A method marked as giving one result returns a publisher whose type does not say so: it is called through
+        // the generated type as well, so that TypeScript is handed what it can await
+        List<MethodElement> singleMethods = new ArrayList<>(JavaObjectMethods.single(dependency));
         // A method that is given or returns data is called through the generated type too, on the loop: the
         // build knows the types a generic method only declares as type variables, so a JavaScript object
         // arrives as the Java type of its class and what is returned goes back as a JavaScript object
         for (MethodElement method : dataMethods(dependency)) {
             if (!blockingMethods.contains(method)) {
-                calls.add(new BlockingCall(blockingCalls.size() + calls.size(), field, JavaSignatures.sourceSignatureType(dependency), method, true, -1));
+                calls.add(new BlockingCall(blockingCalls.size() + calls.size(), field, JavaSignatures.sourceSignatureType(dependency), method, true, -1,
+                    singleMethods.remove(method)));
+            }
+        }
+        for (MethodElement method : singleMethods) {
+            if (!blockingMethods.contains(method)) {
+                calls.add(new BlockingCall(blockingCalls.size() + calls.size(), field, JavaSignatures.sourceSignatureType(dependency), method, true, -1, true));
             }
         }
         blockingCalls.addAll(calls);
@@ -1076,7 +1084,7 @@ final class TypeScriptStubGenerator {
             BlockingCall call = calls.get(i);
             int view = resultView(call.method().getGenericReturnType(), blockingCalls, views);
             if (view >= 0) {
-                BlockingCall viewed = new BlockingCall(call.number(), call.field(), call.fieldType(), call.method(), call.direct(), view);
+                BlockingCall viewed = new BlockingCall(call.number(), call.field(), call.fieldType(), call.method(), call.direct(), view, call.single());
                 calls.set(i, viewed);
                 blockingCalls.set(call.number(), viewed);
             }
@@ -1100,7 +1108,8 @@ final class TypeScriptStubGenerator {
                 return i;
             }
         }
-        if (views.size() >= MAX_RESULT_VIEWS || blockingMethods(returned).isEmpty() && dataMethods(returned).isEmpty()) {
+        if (views.size() >= MAX_RESULT_VIEWS
+            || JavaObjectMethods.blocking(returned).isEmpty() && dataMethods(returned).isEmpty() && JavaObjectMethods.single(returned).isEmpty()) {
             return -1;
         }
         ResultView view = new ResultView(signature, new ArrayList<>());
@@ -1147,6 +1156,9 @@ final class TypeScriptStubGenerator {
             view = view.invoke(call.direct() ? "direct" : "method", JS_BLOCKING_BUILDER, description);
             if (call.view() >= 0) {
                 view = view.invoke("viewed", JS_BLOCKING_BUILDER, ExpressionDef.constant(call.number()), ExpressionDef.constant(call.view()));
+            }
+            if (call.single()) {
+                view = view.invoke("single", JS_BLOCKING_BUILDER, ExpressionDef.constant(call.number()));
             }
         }
         return view.invoke("build", JS_BLOCKING_METHODS);
@@ -1686,25 +1698,6 @@ final class TypeScriptStubGenerator {
     }
 
     /**
-     * The methods of a Java type that block: annotated so, or declared by a type that is. A TypeScript class awaits
-     * them, and the runtime calls them off the event loop.
-     */
-    private static List<MethodElement> blockingMethods(ClassElement type) {
-        if (type instanceof TypeScriptClassElement || type instanceof GenericPlaceholderElement || type.isPrimitive() || type.isArray()) {
-            return List.of();
-        }
-        boolean blockingType = type.hasStereotype(BLOCKING);
-        List<MethodElement> methods = new ArrayList<>();
-        for (MethodElement method : type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance())) {
-            if (method.isPublic() && (blockingType || method.hasStereotype(BLOCKING) || method.getDeclaringType().hasStereotype(BLOCKING))
-                && !overridesPlainMethod(method)) {
-                methods.add(method);
-            }
-        }
-        return methods;
-    }
-
-    /**
      * The methods of a Java type that are given data or return it, with the type arguments the type is named with:
      * a parameter or a result that is an object of a data class, or holds one.
      */
@@ -1726,17 +1719,6 @@ final class TypeScriptStubGenerator {
             }
         }
         return methods;
-    }
-
-    // A method that overrides one that does not block is declared to TypeScript with the return type it overrides, so
-    // it is called as it is
-    private static boolean overridesPlainMethod(MethodElement method) {
-        for (MethodElement overridden : method.getOverriddenMethods()) {
-            if (!overridden.hasStereotype(BLOCKING) && !overridden.getDeclaringType().hasStereotype(BLOCKING)) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static List<MethodElement> declaredMethods(TypeScriptClassElement element) {
@@ -1944,8 +1926,9 @@ final class TypeScriptStubGenerator {
      *     the generated type for the data it is given or returns
      * @param view The number of the view TypeScript is given of what the method returns, or -1 where it is handed
      *     the value
+     * @param single Whether the method returns a publisher that is marked as giving one result
      */
-    private record BlockingCall(int number, String field, TypeDef fieldType, MethodElement method, boolean direct, int view) {
+    private record BlockingCall(int number, String field, TypeDef fieldType, MethodElement method, boolean direct, int view, boolean single) {
     }
 
     /**

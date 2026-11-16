@@ -744,7 +744,7 @@ public final class JsEventLoop implements AutoCloseable {
             return false;
         }
         Object host = value.asHostObject();
-        return host instanceof CompletionStage<?> || (host != null && SINGLE_PUBLISHER.get(host.getClass()));
+        return host instanceof CompletionStage<?> || host instanceof JsSinglePublisher<?> || (host != null && SINGLE_PUBLISHER.get(host.getClass()));
     }
 
     private static Publisher<Object> publisherOf(Value value) {
