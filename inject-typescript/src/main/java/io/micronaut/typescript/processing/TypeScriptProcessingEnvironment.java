@@ -16,8 +16,11 @@
 package io.micronaut.typescript.processing;
 
 import io.micronaut.annotation.processing.visitor.JavaVisitorContext;
+import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.inject.annotation.MutableAnnotationMetadata;
 import io.micronaut.inject.ast.ClassElement;
+import io.micronaut.inject.ast.EnumElement;
 import io.micronaut.inject.ast.PrimitiveElement;
 import io.micronaut.typescript.compiler.TypeScriptDocumentation;
 import io.micronaut.typescript.compiler.TypeScriptModel.Annotation;
@@ -725,7 +728,13 @@ final class TypeScriptProcessingEnvironment {
         }
         List<ClassElement> arguments = new ArrayList<>(reference.arguments().size());
         for (TypeReference argument : reference.arguments()) {
-            arguments.add(resolve(argument, variables, true));
+            ClassElement resolved = resolve(argument, variables, true);
+            // A Java type that may be null inside another, as the response of Promise<HttpResponse | null>, says
+            // so where it is used, which is where Micronaut reads it: Java writes it on the type argument. A
+            // TypeScript type and an enum are left as they are, since the build asks what they are by their class.
+            boolean javaType = !argument.typeVariable() && !(resolved instanceof TypeScriptClassElement) && !(resolved instanceof EnumElement)
+                && !resolved.isPrimitive() && !resolved.isArray();
+            arguments.add(argument.nullable() && javaType ? nullableUse(resolved) : resolved);
         }
         TypeScriptClassElement declared = findClassElement(name);
         if (declared != null && !hasJavaType(declared.getNativeType())) {
@@ -738,6 +747,12 @@ final class TypeScriptProcessingEnvironment {
             return element.getDeclaredGenericPlaceholders().isEmpty() ? element : element.withTypeArguments(Map.of());
         }
         return element.withTypeArguments(arguments);
+    }
+
+    private ClassElement nullableUse(ClassElement type) {
+        MutableAnnotationMetadata nullable = new MutableAnnotationMetadata();
+        nullable.addDeclaredAnnotation(AnnotationUtil.NULLABLE, Map.of());
+        return new TypeUseClassElement(type, java.getElementAnnotationMetadataFactory().buildMutable(nullable));
     }
 
     private ClassElement javaType(String name) {

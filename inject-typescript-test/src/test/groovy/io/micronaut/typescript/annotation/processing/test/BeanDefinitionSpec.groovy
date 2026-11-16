@@ -243,6 +243,33 @@ export class Greetings {
         method.stringValues("io.micronaut.http.annotation.Get", "uris") == ["/greetings", "/hello"] as String[]
     }
 
+    void "test what a promise may give is nullable where it may be null"() {
+        given:
+        def definition = buildBeanDefinition("app", "Gate", '''
+import { HttpRequest, HttpResponse } from "java:io.micronaut.http";
+import { Controller, Get } from "java:io.micronaut.http.annotation";
+
+@Controller("/gate")
+export class Gate {
+    @Get("/maybe")
+    async maybe(request: HttpRequest<unknown>): Promise<HttpResponse<string> | null> {
+        return null;
+    }
+
+    @Get("/always")
+    async always(request: HttpRequest<unknown>): Promise<HttpResponse<string>> {
+        return HttpResponse.ok("open");
+    }
+}
+''')
+        def given = { String name -> definition.executableMethods.find { it.methodName == name }.returnType.asArgument().firstTypeVariable.get() }
+
+        expect: "the type inside the promise says so to Java, as Java writes it on a type argument"
+        given("maybe").type.name == "io.micronaut.http.HttpResponse"
+        given("maybe").isNullable()
+        !given("always").isNullable()
+    }
+
     void "test a field of a Java type that is no string is refused where a decorator takes a string"() {
         when:
         buildBeanDefinition("app", "Greetings", '''
