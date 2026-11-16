@@ -18,7 +18,9 @@ package io.micronaut.typescript.tool;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.typescript.compiler.TypeScriptCompilationException;
 import io.micronaut.typescript.compiler.TypeScriptCompiler;
-import io.micronaut.typescript.compiler.api.TscApiClient;
+import io.micronaut.typescript.compiler.TypeScriptModel;
+import io.micronaut.typescript.compiler.TypeScriptModelFile;
+
 import io.micronaut.typescript.processing.TypeScriptBeanDefinitionProcessor;
 import io.micronaut.typescript.typings.JavaApiTypings;
 import org.jspecify.annotations.Nullable;
@@ -35,8 +37,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintStream;
-import java.io.Reader;
-import java.io.StringReader;
+
 import java.io.UncheckedIOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -48,10 +49,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Properties;
+
 import java.util.ServiceLoader;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
+import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
@@ -76,23 +78,21 @@ public final class TypeScriptCompile {
     public static final List<String> DEFAULT_PACKAGES = List.of("io.micronaut.", "jakarta.", "java.");
 
     /**
-     * Where the TypeScript sources of a compilation are kept beside its classes, each by its path below the source
-     * directory. Sources that are compiled against those classes later, the tests of an application or an
-     * application that uses a library, import from them and have to know what they declare.
+     * Where the declarations of the TypeScript sources of a compilation are kept beside its classes: for the source
+     * {@code app/books.ts} the file {@code app/books.d.ts}, as the TypeScript compiler writes it. Sources that are
+     * compiled against those classes later, the tests of an application or an application that uses a library,
+     * import from them. The declarations say what a source exports and nothing of how: not what a method does, and
+     * of what is private no more than its name.
      */
-    public static final String SOURCES = "META-INF/micronaut/typescript/sources/";
+    public static final String DECLARATIONS = "META-INF/micronaut/typescript/declarations/";
 
     /**
-     * What is written beside the classes about the compilation that wrote them: under {@link #COMPILER}, the release
-     * of the TypeScript compiler. A later compilation reads the sources that are kept with its own compiler, and
-     * says so where that is another one.
+     * Where the model of the sources of a compilation is kept beside its classes, as a
+     * {@link TypeScriptModelFile file}: what each type of the sources was taken to be when its Java type was
+     * written, decorators included, which the declarations do not say. A later compilation that imports from the
+     * sources reads it there, and does not work it out again.
      */
-    public static final String COMPILED_WITH = "META-INF/micronaut/typescript/compiled.properties";
-
-    /**
-     * The name the release of the TypeScript compiler is written under.
-     */
-    public static final String COMPILER = "typescript";
+    public static final String MODEL = "META-INF/micronaut/typescript/model.json";
 
     // The classes of the JDK that are declared beside those of the class path, which cannot be listed for the JDK
     private static final List<String> JDK_CLASSES = List.of("java.lang.Runnable", "java.util.function.Function",
@@ -212,15 +212,26 @@ public final class TypeScriptCompile {
             if (sources.isEmpty()) {
                 return true;
             }
-            // the sources that were compiled before: those kept beside the classes of the class path, and those of
-            // the directories that are named
+            // the sources that were compiled before: what is kept of them beside the classes of the class path, and
+            // those of the directories that are named
             List<String> warnings = new ArrayList<>();
-            Map<String, String> library = compiledBefore(classpath, TscApiClient.COMPILER_VERSION, warnings);
+            Library before = compiledBefore(classpath, warnings);
             warnings.forEach(warning -> messages.println("warning: " + warning));
-            library.putAll(sources(libraryDirectories));
-            // a source of the same path is the one being compiled
+            Map<String, String> library = before.declarations();
+            Map<String, String> named = sources(libraryDirectories);
+            // a source of a directory that is named is read as it is now, and one of the same path as a source is
+            // the one being compiled
+            for (String path : Stream.concat(named.keySet().stream(), sources.keySet().stream()).toList()) {
+                for (String kept : List.of(path, TypeScriptCompiler.declarationPath(path))) {
+                    library.remove(kept);
+                    before.model().remove(kept);
+                }
+            }
+            library.putAll(named);
             library.keySet().removeAll(sources.keySet());
             Path project = Files.createDirectories(work).toRealPath();
+            // the configuration of the project is the one this release writes
+            Files.deleteIfExists(project.resolve("tsconfig.json"));
             // the compiler looks for a package in the node_modules directory of the project it compiles
             Path link = project.resolve("node_modules");
             Files.deleteIfExists(link);
@@ -235,7 +246,7 @@ public final class TypeScriptCompile {
             }
             TypeScriptCompiler.Result compiled;
             try (TypeScriptCompiler compiler = TypeScriptCompiler.start(tsc, project)) {
-                compiled = compiler.compile(sources, library);
+                compiled = compiler.compile(sources, library, before.model());
             } catch (TypeScriptCompilationException e) {
                 e.getErrors().forEach(messages::println);
                 return false;
@@ -243,113 +254,145 @@ public final class TypeScriptCompile {
             if (!process(compiled, messages)) {
                 return false;
             }
-            keep(sources);
+            keep(sources, compiled, project);
             return true;
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
     }
 
-    // Keeps the sources beside the classes that were written for them. A test file is no part of what others
+    // Keeps beside the classes what a later compilation needs of the sources: the declarations the compiler wrote
+    // for each, which say nothing of what is private to it, and the model. A test file is no part of what others
     // import from.
-    private void keep(Map<String, String> sources) throws IOException {
-        for (Map.Entry<String, String> source : sources.entrySet()) {
-            if (isVitestFile(source.getKey())) {
+    private void keep(Map<String, String> sources, TypeScriptCompiler.Result compiled, Path project) throws IOException {
+        Path sourceRoot = project.resolve(TypeScriptCompiler.SOURCE_DIRECTORY);
+        Map<String, TypeScriptModel.Module> model = new LinkedHashMap<>();
+        for (TypeScriptModel.Module module : compiled.modules()) {
+            String path = sourceRoot.relativize(Path.of(module.fileName())).toString().replace(File.separatorChar, '/');
+            String source = sources.get(path);
+            if (source == null || isVitestFile(path)) {
                 continue;
             }
-            Path kept = output.resolve(SOURCES + source.getKey());
+            // a source for which the compiler wrote none is kept as it is: one that holds nothing but declarations
+            String declarations = compiled.declarations().get(path);
+            Path kept = output.resolve(DECLARATIONS + (declarations == null ? path : TypeScriptCompiler.declarationPath(path)));
             Files.createDirectories(kept.getParent());
-            Files.writeString(kept, source.getValue());
+            Files.writeString(kept, declarations == null ? source : declarations);
+            model.put(path, module);
         }
-        Path compiledWith = output.resolve(COMPILED_WITH);
-        Files.createDirectories(compiledWith.getParent());
-        Files.writeString(compiledWith, COMPILER + "=" + TscApiClient.COMPILER_VERSION + "\n");
+        Path file = output.resolve(MODEL);
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, TypeScriptModelFile.write(model));
     }
 
     /**
-     * Reads the TypeScript sources that are kept beside the classes of a class path.
+     * Reads what is kept beside the classes of a class path of the TypeScript sources they were written for.
      *
      * @param classpath Jars and directories of classes
-     * @param compiler The release of the TypeScript compiler that is to read the sources
-     * @param warnings Receives what the build is to be told: an entry that was compiled with another release of the
-     *     compiler, and a source that two entries have and that is not the same in both
-     * @return The sources by their path below the source directory they were compiled from
+     * @param warnings Receives what the build is to be told: an entry whose model this build does not read, and
+     *     declarations that two entries have and that are not the same in both
+     * @return The declarations by the path they are imported by, and the model of each source by the same path
      * @throws IOException If an entry cannot be read
      */
-    static Map<String, String> compiledBefore(List<Path> classpath, String compiler, List<String> warnings) throws IOException {
+    static Library compiledBefore(List<Path> classpath, List<String> warnings) throws IOException {
         Map<String, String> found = new LinkedHashMap<>();
+        Map<String, TypeScriptModel.Module> model = new LinkedHashMap<>();
         Map<String, Path> origins = new LinkedHashMap<>();
+        Map<String, JavaType> javaTypes = new LinkedHashMap<>();
         for (Path entry : classpath) {
             Kept kept = kept(entry);
-            if (kept.sources().isEmpty()) {
+            if (kept.declarations().isEmpty()) {
                 continue;
             }
-            if (kept.compiler() != null && !release(kept.compiler()).equals(release(compiler))) {
-                warnings.add(entry.getFileName() + " was compiled with TypeScript " + kept.compiler() + ", and its TypeScript sources are read with TypeScript "
-                    + compiler + ": a type they leave to the compiler may be read as another one than its Java type was written for");
+            // Two libraries that both name a shape of a third each write its Java type. That is one type while one
+            // release wrote both, and otherwise the first of the class path is loaded for both.
+            Map<Path, List<String>> unlike = new LinkedHashMap<>();
+            for (JavaType type : kept.javaTypes()) {
+                JavaType first = javaTypes.putIfAbsent(type.name(), type);
+                if (first != null && first.checksum() != type.checksum()) {
+                    unlike.computeIfAbsent(first.entry(), ignored -> new ArrayList<>()).add(type.name());
+                }
             }
-            // the first entry of a class path that has a source is the one that counts, as for a class
+            unlike.forEach((first, names) -> warnings.add(first.getFileName() + " and " + entry.getFileName() + " both have the Java type " + names.get(0)
+                + (names.size() > 1 ? " and " + (names.size() - 1) + " more" : "") + ", and not the same: the one of " + first.getFileName()
+                + " is loaded, which is first on the class path. Compile both with one release of Micronaut"));
+            // the model is written by the path of a source, and the declarations of books.ts are in books.d.ts
+            Map<String, TypeScriptModel.Module> modules = new LinkedHashMap<>();
+            kept.model().forEach((source, module) -> modules.put(kept.declarations().containsKey(source) ? source : TypeScriptCompiler.declarationPath(source), module));
+            if (!modules.keySet().containsAll(kept.declarations().keySet())) {
+                warnings.add(entry.getFileName() + " keeps the declarations of its TypeScript sources without a model of them that this build reads. Its types "
+                    + "are read from the declarations, which do not say what is data, a bean or an annotation. Compile it with this release of Micronaut");
+            }
+            // the first entry of a class path that has a path is the one that counts, as for a class
             Map<Path, List<String>> different = new LinkedHashMap<>();
-            kept.sources().forEach((path, text) -> {
+            kept.declarations().forEach((path, text) -> {
                 String first = found.putIfAbsent(path, text);
                 if (first == null) {
                     origins.put(path, entry);
+                    TypeScriptModel.Module module = modules.get(path);
+                    if (module != null) {
+                        model.put(path, module);
+                    }
                 } else if (!first.equals(text)) {
                     different.computeIfAbsent(origins.get(path), ignored -> new ArrayList<>()).add(path);
                 }
             });
-            different.forEach((first, paths) -> warnings.add(first.getFileName() + " and " + entry.getFileName() + " both have the TypeScript source "
-                + paths.get(0) + (paths.size() > 1 ? " and " + (paths.size() - 1) + " more" : "") + ", and not the same: the one of " + first.getFileName()
-                + " is read, which is first on the class path"));
+            different.forEach((first, paths) -> warnings.add(first.getFileName() + " and " + entry.getFileName() + " both have the TypeScript declarations "
+                + paths.get(0) + (paths.size() > 1 ? " and " + (paths.size() - 1) + " more" : "") + ", and not the same: those of " + first.getFileName()
+                + " are read, which is first on the class path"));
         }
-        return found;
+        return new Library(found, model);
     }
 
     // What one entry of a class path keeps: a directory of classes, or a jar
     private static Kept kept(Path entry) throws IOException {
         if (Files.isDirectory(entry)) {
-            Path kept = entry.resolve(SOURCES);
+            Path kept = entry.resolve(DECLARATIONS);
             if (!Files.isDirectory(kept)) {
                 return Kept.NONE;
             }
-            Path compiledWith = entry.resolve(COMPILED_WITH);
-            return new Kept(sources(List.of(kept)), Files.isRegularFile(compiledWith) ? compiler(Files.readString(compiledWith)) : null);
+            Path model = entry.resolve(MODEL);
+            List<JavaType> javaTypes = new ArrayList<>();
+            try (Stream<Path> files = Files.walk(entry)) {
+                for (Path file : files.filter(candidate -> candidate.toString().endsWith(".class")).sorted().toList()) {
+                    String name = entry.relativize(file).toString().replace(File.separatorChar, '/');
+                    if (!name.startsWith("META-INF/")) {
+                        CRC32 checksum = new CRC32();
+                        checksum.update(Files.readAllBytes(file));
+                        javaTypes.add(new JavaType(name.substring(0, name.length() - ".class".length()).replace('/', '.'), entry, checksum.getValue()));
+                    }
+                }
+            }
+            return new Kept(sources(List.of(kept)), Files.isRegularFile(model) ? TypeScriptModelFile.read(Files.readString(model)) : Map.of(), javaTypes);
         }
         if (!Files.isRegularFile(entry) || !entry.getFileName().toString().endsWith(".jar")) {
             return Kept.NONE;
         }
-        Map<String, String> sources = new LinkedHashMap<>();
-        String compiler = null;
+        Map<String, String> declarations = new LinkedHashMap<>();
+        Map<String, TypeScriptModel.Module> model = Map.of();
+        List<JavaType> javaTypes = new ArrayList<>();
         try (ZipFile jar = new ZipFile(entry.toFile())) {
-            for (ZipEntry file : jar.stream().filter(candidate -> !candidate.isDirectory() && candidate.getName().startsWith(SOURCES)
+            if (jar.getEntry(MODEL) == null && jar.stream().noneMatch(candidate -> candidate.getName().startsWith(DECLARATIONS))) {
+                return Kept.NONE;
+            }
+            for (ZipEntry file : jar.stream().filter(candidate -> candidate.getName().endsWith(".class") && !candidate.getName().startsWith("META-INF/")).toList()) {
+                String name = file.getName();
+                javaTypes.add(new JavaType(name.substring(0, name.length() - ".class".length()).replace('/', '.'), entry, file.getCrc()));
+            }
+            for (ZipEntry file : jar.stream().filter(candidate -> !candidate.isDirectory() && candidate.getName().startsWith(DECLARATIONS)
                 && candidate.getName().endsWith(".ts")).sorted(Comparator.comparing(ZipEntry::getName)).toList()) {
                 try (InputStream stream = jar.getInputStream(file)) {
-                    sources.put(file.getName().substring(SOURCES.length()), new String(stream.readAllBytes(), StandardCharsets.UTF_8));
+                    declarations.put(file.getName().substring(DECLARATIONS.length()), new String(stream.readAllBytes(), StandardCharsets.UTF_8));
                 }
             }
-            ZipEntry compiledWith = jar.getEntry(COMPILED_WITH);
-            if (compiledWith != null) {
-                try (InputStream stream = jar.getInputStream(compiledWith)) {
-                    compiler = compiler(new String(stream.readAllBytes(), StandardCharsets.UTF_8));
+            ZipEntry kept = jar.getEntry(MODEL);
+            if (kept != null) {
+                try (InputStream stream = jar.getInputStream(kept)) {
+                    model = TypeScriptModelFile.read(new String(stream.readAllBytes(), StandardCharsets.UTF_8));
                 }
             }
         }
-        return new Kept(sources, compiler);
-    }
-
-    private static @Nullable String compiler(String compiledWith) throws IOException {
-        Properties properties = new Properties();
-        try (Reader reader = new StringReader(compiledWith)) {
-            properties.load(reader);
-        }
-        return properties.getProperty(COMPILER);
-    }
-
-    // The release a version is of, as far as it decides what the compiler infers: 7.1 of 7.1.0-beta and of 7.1.3
-    private static String release(String version) {
-        int minor = version.indexOf('.');
-        int patch = minor < 0 ? -1 : version.indexOf('.', minor + 1);
-        return patch < 0 ? version : version.substring(0, patch);
+        return new Kept(declarations, model, javaTypes);
     }
 
     // The sources of every directory, by their path below it
@@ -473,11 +516,31 @@ public final class TypeScriptCompile {
     /**
      * What an entry of a class path keeps of the compilation that wrote its classes.
      *
-     * @param sources The TypeScript sources, by their path below the source directory
-     * @param compiler The release of the TypeScript compiler they were compiled with, where it is written
+     * @param declarations The declarations of the TypeScript sources, by their path below the source directory
+     * @param model The model of the sources, by the path of each source, where it is kept in a form this build reads
+     * @param javaTypes The classes of the entry
      */
-    private record Kept(Map<String, String> sources, @Nullable String compiler) {
-        static final Kept NONE = new Kept(Map.of(), null);
+    private record Kept(Map<String, String> declarations, Map<String, TypeScriptModel.Module> model, List<JavaType> javaTypes) {
+        static final Kept NONE = new Kept(Map.of(), Map.of(), List.of());
+    }
+
+    /**
+     * A class of an entry of the class path.
+     *
+     * @param name Its name
+     * @param entry The entry
+     * @param checksum The checksum of the class file
+     */
+    private record JavaType(String name, Path entry, long checksum) {
+    }
+
+    /**
+     * What a class path keeps of the sources that were compiled before.
+     *
+     * @param declarations The declarations by the path they are imported by
+     * @param model The model of the source of each, by the same path
+     */
+    record Library(Map<String, String> declarations, Map<String, TypeScriptModel.Module> model) {
     }
 
     // The one Java source of a compilation

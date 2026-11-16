@@ -44,9 +44,14 @@ export class Reviews {
 <3> An error of the tests that Java catches as a `BookNotFound` too.
 <4> Java hands the method a list of the beans, and is given a bean.
 
-The Java types of the application are written when the application is compiled. The build of the tests reads the sources of the application again to know what each type is, and writes nothing for them a second time.
+The Java types of the application are written when the application is compiled. The build of the tests writes nothing for them a second time. It has to know what each type of the application is all the same: what is data, what is a bean, what a method returns.
 
-It finds those sources on its class path. A build keeps the TypeScript sources of a source set beside the classes it writes for them, under `META-INF/micronaut/typescript/sources`, and so they are part of a jar as well. An application that is compiled against the jar of a library written in TypeScript imports from its sources as the tests import from the application, by the path a source has below its source directory:
+It finds that on its class path. A build keeps two things beside the classes it writes for a source set, and so they are part of a jar as well:
+
+* The declarations of every source, under `META-INF/micronaut/typescript/declarations`: for `pricing/prices.ts` the file `pricing/prices.d.ts`, as the TypeScript compiler writes it. They say what a source exports, with every type written out, and nothing of how. What a method does is not in them, and of a private member no more than its name.
+* The model of the sources, in `META-INF/micronaut/typescript/model.json`: what the build took each type to be when it wrote the Java type, decorators included.
+
+An application that is compiled against the jar of a library written in TypeScript imports from the library as the tests import from the application, by the path a source has below its source directory:
 
 [source,typescript]
 ----
@@ -54,13 +59,11 @@ import { Price } from "../pricing/prices"; // <1>
 ----
 <1> The library declares `Price` in `pricing/prices.ts`, and the application imports it from a source in another directory.
 
-A library therefore ships its TypeScript sources. Test files are left out.
+A library does not ship its TypeScript sources, then. The compiler checks the application against the declarations, and the build reads the model instead of working it out again. A type the library leaves to the compiler is therefore what the compiler of the library made of it, whichever release compiles the application. Test files are left out of both.
 
-Beside the sources the build writes which release of the TypeScript compiler it ran, in `META-INF/micronaut/typescript/compiled.properties`. The build that uses the library reads its sources with its own compiler. Where that is another release, 7.2 for a library of 7.1, the build warns: a type the library leaves to the compiler could be read as another one than its Java type was written for. A library that says the types of what it exports is not affected.
+Two entries of the class path can have declarations of the same path. The first one counts, as it does for a class, and the build warns where the two are not the same.
 
-Two entries of the class path can have a source of the same path. The first one counts, as it does for a class, and the build warns where the two are not the same.
-
-An interface that has only properties gets its Java type from the first source set that names it in a signature. Two libraries that both name such an interface of a third each write the Java type, the same one, and an application that uses both runs with the one that is first on its class path.
+An interface that has only properties gets its Java type from the first source set that names it in a signature. Two libraries that both name such an interface of a third each write the Java type, and an application that uses both runs with the one that is first on its class path. The two are the same type while one release of Micronaut wrote both. Where they are not, the build of the application warns.
 
 A method that declares `Book` and returns a `SignedBook` gives Java a `SignedBook`, as it does where both classes are of one source set. The application was compiled before that class existed, so the class tells the run time which classes it extends.
 

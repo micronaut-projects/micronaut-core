@@ -85,9 +85,16 @@ sourceSets.all {
     val sources = layout.projectDirectory.dir("src/${sourceSet.name}/typescript")
     val classes = layout.buildDirectory.dir("classes/typescript/${sourceSet.name}")
     val work = layout.buildDirectory.dir("typescript/${sourceSet.name}")
-    // The tests import from the TypeScript sources of the application. Its classes are on their class path, and
-    // its sources are kept beside those classes, where the compilation of the tests finds them.
-    val against = sourceSet.compileClasspath + files(sourceSet.java.classesDirectory)
+    // The tests import from the TypeScript sources of the application. What a later compilation needs of those is
+    // kept beside the classes of the application, where the compilation of the tests finds it. The tests are compiled
+    // against the jar of the application and not against its directories of classes, as an application is against
+    // the jar of a library.
+    val own = files(sourceSet.java.classesDirectory)
+    val against = if (sourceSet.name == SourceSet.MAIN_SOURCE_SET_NAME) {
+        sourceSet.compileClasspath + own
+    } else {
+        (sourceSet.compileClasspath - sourceSets[SourceSet.MAIN_SOURCE_SET_NAME].output) + files(provider { tasks.named("jar") }) + own
+    }
     val compile = tasks.register<JavaExec>(sourceSet.getCompileTaskName("typeScript")) {
         description = "Compiles the TypeScript sources of the ${sourceSet.name} source set."
         onlyIf { tsc.isPresent }

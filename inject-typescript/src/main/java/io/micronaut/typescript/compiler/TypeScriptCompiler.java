@@ -23,6 +23,7 @@ import io.micronaut.typescript.compiler.api.TscSourceFile;
 import io.micronaut.typescript.compiler.api.TscSyntax;
 import org.jspecify.annotations.Nullable;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -61,6 +62,7 @@ public final class TypeScriptCompiler implements AutoCloseable {
             "rootDir": "src",
             "outDir": "dist",
             "sourceMap": true,
+            "declaration": true,
             "types": []
           },
           "include": ["src", ".micronaut/types"]
@@ -119,6 +121,25 @@ public final class TypeScriptCompiler implements AutoCloseable {
      * @throws TypeScriptCompilationException If the sources do not compile
      */
     public Result compile(Map<String, String> sources, Map<String, String> library) {
+        return compile(sources, library, Map.of());
+    }
+
+    /**
+     * Compiles sources that import from sources compiled before them, whose model the compilation that wrote their
+     * Java types kept as a {@link TypeScriptModelFile file}. The model of such a source is the one that was kept:
+     * what a type was taken to be when its Java type was written, also where the source leaves the type to the
+     * compiler. The compiler then needs no more of the source than its declarations, which say nothing of
+     * decorators and of what a method does.
+     *
+     * @param sources The sources to compile, by their path below the source directory
+     * @param library The sources they may import from, or the declarations of those, by their path below the source
+     *     directory
+     * @param compiledBefore The model that was kept of sources they may import from, by the path {@code library}
+     *     has the source or its declarations under. The name of the file of a module is the path of its source.
+     * @return The model of the sources and the JavaScript emitted for them
+     * @throws TypeScriptCompilationException If the sources do not compile
+     */
+    public Result compile(Map<String, String> sources, Map<String, String> library, Map<String, TypeScriptModel.Module> compiledBefore) {
         Map<String, String> files = new LinkedHashMap<>();
         Map<String, String> all = new LinkedHashMap<>();
         library.forEach((path, source) -> all.put(project.resolve(SOURCE_DIRECTORY).resolve(path).toString(), source));
@@ -162,12 +183,30 @@ public final class TypeScriptCompiler implements AutoCloseable {
         String sourceRoot = project.resolve(SOURCE_DIRECTORY).toString();
         // the JavaScript is emitted from the sources as they were written
         Map<String, String> sourceLines = new LinkedHashMap<>();
-        Map<String, String> javaScript = emit(session, sources, sourceLines);
+        Map<String, String> declarations = new LinkedHashMap<>();
+        Map<String, String> javaScript = emit(session, sources, sourceLines, declarations);
         Snapshot copy = annotated(session, all, parsed);
-        List<TypeScriptModel.Module> modules = copy == null
-            ? new TypeScriptModelExtractor(client, snapshotId, projectId, sourceRoot).extract(parsed)
-            : new TypeScriptModelExtractor(client, copy.id(), copy.project(), sourceRoot).extract(parse(copy, read));
-        return new Result(List.copyOf(modules.subList(before, modules.size())), List.copyOf(modules.subList(0, before)), javaScript, sourceLines);
+        TypeScriptModelExtractor extractor = copy == null
+            ? new TypeScriptModelExtractor(client, snapshotId, projectId, sourceRoot)
+            : new TypeScriptModelExtractor(client, copy.id(), copy.project(), sourceRoot);
+        // the declarations of a source do not say that a name is an annotation, which its model does
+        for (TypeScriptModel.Module kept : compiledBefore.values()) {
+            for (TypeScriptModel.Type type : kept.types()) {
+                if (type.isAnnotation()) {
+                    extractor.declareAnnotation(type.qualifiedName());
+                }
+            }
+        }
+        List<TypeScriptModel.Module> modules = extractor.extract(copy == null ? parsed : parse(copy, read));
+        List<TypeScriptModel.Module> libraryModules = new ArrayList<>(modules.subList(0, before));
+        for (int i = 0; i < before; i++) {
+            TypeScriptModel.Module kept = compiledBefore.get(Path.of(sourceRoot).relativize(Path.of(read.get(i))).toString().replace(File.separatorChar, '/'));
+            if (kept != null) {
+                libraryModules.set(i, new TypeScriptModel.Module(Path.of(sourceRoot).resolve(kept.fileName()).toString(), kept.packageName(), kept.types(),
+                    kept.reassignedVariables(), kept.javaImports(), kept.lines(), kept.superArguments(), kept.documentation()));
+            }
+        }
+        return new Result(List.copyOf(modules.subList(before, modules.size())), List.copyOf(libraryModules), javaScript, sourceLines, declarations);
     }
 
     private List<TscSourceFile> parse(Snapshot snapshot, List<String> files) {
@@ -210,9 +249,9 @@ public final class TypeScriptCompiler implements AutoCloseable {
         return second;
     }
 
-    // Asks the compiler for the JavaScript of the sources. It writes the modules below the output directory of the
-    // project, also for sources that are not files.
-    private Map<String, String> emit(Map<String, Object> session, Map<String, String> sources, Map<String, String> sourceLines) {
+    // Asks the compiler for the JavaScript of the sources, and for their declarations. It writes both below the
+    // output directory of the project, also for sources that are not files.
+    private Map<String, String> emit(Map<String, Object> session, Map<String, String> sources, Map<String, String> sourceLines, Map<String, String> declarations) {
         JsonNode emitted = client.request("emit", session);
         JsonNode skipped = TscResponse.optional(emitted, "emitSkipped");
         if (skipped != null && skipped.getBooleanValue()) {
@@ -226,6 +265,10 @@ public final class TypeScriptCompiler implements AutoCloseable {
             String module = path.substring(0, path.lastIndexOf('.')) + ".js";
             Path file = project.resolve(OUTPUT_DIRECTORY).resolve(module);
             try {
+                Path declaration = project.resolve(OUTPUT_DIRECTORY).resolve(declarationPath(path));
+                if (Files.exists(declaration)) {
+                    declarations.put(path, Files.readString(declaration));
+                }
                 javaScript.put("/" + module, Files.readString(file));
                 // the compiler writes the source map beside the module
                 Path sourceMap = file.resolveSibling(file.getFileName() + ".map");
@@ -240,6 +283,15 @@ public final class TypeScriptCompiler implements AutoCloseable {
             }
         }
         return javaScript;
+    }
+
+    /**
+     * @param path The path of a source, such as {@code app/books.ts}
+     * @return The path of its declarations, {@code app/books.d.ts}. A source that holds nothing but declarations is
+     *     its own.
+     */
+    public static String declarationPath(String path) {
+        return path.endsWith(".d.ts") || !path.endsWith(".ts") ? path : path.substring(0, path.length() - 3) + ".d.ts";
     }
 
     @Override
@@ -282,16 +334,18 @@ public final class TypeScriptCompiler implements AutoCloseable {
      *     example {@code /app/books.js}
      * @param sourceLines For every module, by the same path, which line of the source each line of the JavaScript
      *     was emitted for: the table the run time reads to name the TypeScript line in a stack trace
+     * @param declarations The declarations the compiler wrote for every source, by the path of the source: what the
+     *     source exports, with every type written out, without decorators and without what a method does
      */
     public record Result(List<TypeScriptModel.Module> modules, List<TypeScriptModel.Module> library, Map<String, String> javaScript,
-                         Map<String, String> sourceLines) {
+                         Map<String, String> sourceLines, Map<String, String> declarations) {
 
         /**
          * @param modules The model of every source
          * @param javaScript The module emitted for every source
          */
         public Result(List<TypeScriptModel.Module> modules, Map<String, String> javaScript) {
-            this(modules, List.of(), javaScript, Map.of());
+            this(modules, List.of(), javaScript, Map.of(), Map.of());
         }
 
         /**
@@ -300,7 +354,7 @@ public final class TypeScriptCompiler implements AutoCloseable {
          * @param sourceLines For every module, which line of the source each line of the JavaScript was emitted for
          */
         public Result(List<TypeScriptModel.Module> modules, Map<String, String> javaScript, Map<String, String> sourceLines) {
-            this(modules, List.of(), javaScript, sourceLines);
+            this(modules, List.of(), javaScript, sourceLines, Map.of());
         }
     }
 }

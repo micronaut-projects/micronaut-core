@@ -147,6 +147,16 @@ final class TypeScriptModelExtractor {
         this.sourceRoot = sourceRoot.endsWith("/") ? sourceRoot : sourceRoot + "/";
     }
 
+    /**
+     * Says that a name is an annotation, where no file that is read declares it as one: the declarations of a source
+     * compiled before do not say what its model does.
+     *
+     * @param name The name of the Java type of the annotation
+     */
+    void declareAnnotation(String name) {
+        declaredAnnotations.add(name);
+    }
+
     List<Module> extract(List<TscSourceFile> files) {
         for (TscSourceFile file : files) {
             scan(file, file.root(), false, memberClassNames(file));

@@ -15,6 +15,8 @@
  */
 package io.micronaut.typescript.tool;
 
+import io.micronaut.typescript.compiler.TypeScriptModel;
+import io.micronaut.typescript.compiler.TypeScriptModelFile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -24,16 +26,18 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * The TypeScript sources that are kept beside the classes written for them, which a later compilation reads from
- * its class path.
+ * What is kept beside the classes of the TypeScript sources they were written for, which a later compilation reads
+ * from its class path: the declarations of each source, and the model of all of them.
  */
 class TypeScriptCompileTest {
 
@@ -41,16 +45,18 @@ class TypeScriptCompileTest {
     Path directory;
 
     @Test
-    void theSourcesOfADirectoryOfClassesAndOfAJarAreFound() throws IOException {
+    void theDeclarationsOfADirectoryOfClassesAndOfAJarAreFound() throws IOException {
         Path classes = directory.resolve("classes");
-        write(classes.resolve(TypeScriptCompile.SOURCES + "shop/items.ts"), "export class Item {}");
-        write(classes.resolve(TypeScriptCompile.SOURCES + "shop/types.d.ts"), "export interface Basket {}");
+        write(classes.resolve(TypeScriptCompile.DECLARATIONS + "shop/items.d.ts"), "export declare class Item {}");
+        write(classes.resolve(TypeScriptCompile.DECLARATIONS + "shop/types.d.ts"), "export interface Basket {}");
+        write(classes.resolve(TypeScriptCompile.MODEL), TypeScriptModelFile.write(model("classes", "shop/items.ts", "shop/types.d.ts")));
         write(classes.resolve("shop/Item.class"), "");
         write(classes.resolve("META-INF/micronaut/typescript/modules/shop/items.js"), "export class Item {}");
         Path jar = directory.resolve("library.jar");
         try (OutputStream file = Files.newOutputStream(jar); ZipOutputStream zip = new ZipOutputStream(file)) {
-            entry(zip, TypeScriptCompile.SOURCES + "library/prices.ts", "export class Price {}");
-            entry(zip, TypeScriptCompile.SOURCES + "shop/items.ts", "export class Other {}");
+            entry(zip, TypeScriptCompile.DECLARATIONS + "library/prices.d.ts", "export declare class Price {}");
+            entry(zip, TypeScriptCompile.DECLARATIONS + "shop/items.d.ts", "export declare class Other {}");
+            entry(zip, TypeScriptCompile.MODEL, TypeScriptModelFile.write(model("jar", "library/prices.ts", "shop/items.ts")));
             entry(zip, "library/Price.class", "");
             entry(zip, "notes.ts", "export {}");
         }
@@ -58,51 +64,92 @@ class TypeScriptCompileTest {
         write(plain.resolve("other/Thing.class"), "");
 
         List<String> warnings = new ArrayList<>();
-        Map<String, String> found = TypeScriptCompile.compiledBefore(List.of(classes, jar, plain, directory.resolve("missing.jar")), "7.1.0", warnings);
+        TypeScriptCompile.Library found = TypeScriptCompile.compiledBefore(List.of(classes, jar, plain, directory.resolve("missing.jar")), warnings);
 
-        // each source by its path below the source directory, and of two with one path the first of the class path
+        // each by the path it is imported by, and of two with one path the first of the class path
         assertEquals(Map.of(
-            "shop/items.ts", "export class Item {}",
+            "shop/items.d.ts", "export declare class Item {}",
             "shop/types.d.ts", "export interface Basket {}",
-            "library/prices.ts", "export class Price {}"), found);
-        assertEquals(List.of("classes and library.jar both have the TypeScript source shop/items.ts, and not the same: the one of classes is read, "
+            "library/prices.d.ts", "export declare class Price {}"), found.declarations());
+        assertEquals(List.of("classes and library.jar both have the TypeScript declarations shop/items.d.ts, and not the same: those of classes are read, "
             + "which is first on the class path"), warnings);
+
+        // the model of a source by the path of its declarations, and its file is the source
+        assertEquals(Set.of("shop/items.d.ts", "shop/types.d.ts", "library/prices.d.ts"), found.model().keySet());
+        assertEquals("shop/items.ts", found.model().get("shop/items.d.ts").fileName());
+        assertEquals("classes", found.model().get("shop/items.d.ts").packageName());
+        assertEquals("shop/types.d.ts", found.model().get("shop/types.d.ts").fileName());
     }
 
     @Test
-    void aSourceThatTwoEntriesHaveAlikeIsNoWarning() throws IOException {
+    void declarationsThatTwoEntriesHaveAlikeAreNoWarning() throws IOException {
         Path first = directory.resolve("first");
-        write(first.resolve(TypeScriptCompile.SOURCES + "shop/items.ts"), "export class Item {}");
+        write(first.resolve(TypeScriptCompile.DECLARATIONS + "shop/items.d.ts"), "export declare class Item {}");
+        write(first.resolve(TypeScriptCompile.MODEL), TypeScriptModelFile.write(model("first", "shop/items.ts")));
         Path second = directory.resolve("second");
-        write(second.resolve(TypeScriptCompile.SOURCES + "shop/items.ts"), "export class Item {}");
+        write(second.resolve(TypeScriptCompile.DECLARATIONS + "shop/items.d.ts"), "export declare class Item {}");
+        write(second.resolve(TypeScriptCompile.MODEL), TypeScriptModelFile.write(model("second", "shop/items.ts")));
 
         List<String> warnings = new ArrayList<>();
-        Map<String, String> found = TypeScriptCompile.compiledBefore(List.of(first, second), "7.1.0", warnings);
+        TypeScriptCompile.Library found = TypeScriptCompile.compiledBefore(List.of(first, second), warnings);
 
-        assertEquals(Map.of("shop/items.ts", "export class Item {}"), found);
+        assertEquals(Map.of("shop/items.d.ts", "export declare class Item {}"), found.declarations());
+        assertEquals("first", found.model().get("shop/items.d.ts").packageName());
         assertEquals(List.of(), warnings);
     }
 
     @Test
-    void anEntryCompiledWithAnotherReleaseOfTheCompilerIsNamed() throws IOException {
-        Path classes = directory.resolve("classes");
-        write(classes.resolve(TypeScriptCompile.SOURCES + "shop/items.ts"), "export class Item {}");
-        write(classes.resolve(TypeScriptCompile.COMPILED_WITH), "typescript=7.0.2\n");
-        Path jar = directory.resolve("library.jar");
-        try (OutputStream file = Files.newOutputStream(jar); ZipOutputStream zip = new ZipOutputStream(file)) {
-            entry(zip, TypeScriptCompile.SOURCES + "library/prices.ts", "export class Price {}");
-            entry(zip, TypeScriptCompile.COMPILED_WITH, "typescript=7.1.0-beta\n");
-        }
-        Path unknown = directory.resolve("unknown");
-        write(unknown.resolve(TypeScriptCompile.SOURCES + "other/things.ts"), "export class Thing {}");
+    void anEntryWithoutAModelThisBuildReadsIsNamed() throws IOException {
+        Path none = directory.resolve("none");
+        write(none.resolve(TypeScriptCompile.DECLARATIONS + "shop/items.d.ts"), "export declare class Item {}");
+        Path other = directory.resolve("other");
+        write(other.resolve(TypeScriptCompile.DECLARATIONS + "library/prices.d.ts"), "export declare class Price {}");
+        write(other.resolve(TypeScriptCompile.MODEL), "{\"version\": 99, \"modules\": [{\"file\": \"library/prices.ts\"}]}");
 
         List<String> warnings = new ArrayList<>();
-        TypeScriptCompile.compiledBefore(List.of(classes, jar, unknown), "7.1.3", warnings);
+        TypeScriptCompile.Library found = TypeScriptCompile.compiledBefore(List.of(none, other), warnings);
 
-        // a patch of the same release reads the sources as they were compiled, and an entry that names no compiler
-        // is not known to differ
-        assertEquals(List.of("classes was compiled with TypeScript 7.0.2, and its TypeScript sources are read with TypeScript 7.1.3: a type they leave to "
-            + "the compiler may be read as another one than its Java type was written for"), warnings);
+        assertEquals(Set.of("shop/items.d.ts", "library/prices.d.ts"), found.declarations().keySet());
+        assertEquals(Map.of(), found.model());
+        assertEquals(2, warnings.size());
+        assertEquals("none keeps the declarations of its TypeScript sources without a model of them that this build reads. Its types are read from the "
+            + "declarations, which do not say what is data, a bean or an annotation. Compile it with this release of Micronaut", warnings.get(0));
+    }
+
+    @Test
+    void aJavaTypeThatTwoEntriesHaveUnlikeIsNamed() throws IOException {
+        Path first = directory.resolve("first");
+        write(first.resolve(TypeScriptCompile.DECLARATIONS + "lines/lines.d.ts"), "export declare class Lines {}");
+        write(first.resolve(TypeScriptCompile.MODEL), TypeScriptModelFile.write(model("first", "lines/lines.ts")));
+        write(first.resolve("geometry/Point.class"), "one");
+        write(first.resolve("geometry/Size.class"), "same");
+        Path second = directory.resolve("second.jar");
+        try (OutputStream file = Files.newOutputStream(second); ZipOutputStream zip = new ZipOutputStream(file)) {
+            entry(zip, TypeScriptCompile.DECLARATIONS + "circles/circles.d.ts", "export declare class Circles {}");
+            entry(zip, TypeScriptCompile.MODEL, TypeScriptModelFile.write(model("second", "circles/circles.ts")));
+            entry(zip, "geometry/Point.class", "another");
+            entry(zip, "geometry/Size.class", "same");
+        }
+        // a jar that is no library written in TypeScript is not looked at
+        Path plain = directory.resolve("plain.jar");
+        try (OutputStream file = Files.newOutputStream(plain); ZipOutputStream zip = new ZipOutputStream(file)) {
+            entry(zip, "geometry/Point.class", "a third");
+        }
+
+        List<String> warnings = new ArrayList<>();
+        TypeScriptCompile.compiledBefore(List.of(first, second, plain), warnings);
+
+        assertEquals(List.of("first and second.jar both have the Java type geometry.Point, and not the same: the one of first is loaded, which is first on "
+            + "the class path. Compile both with one release of Micronaut"), warnings);
+    }
+
+    // A model of sources without types, each in a package that says which entry the model is of
+    private static Map<String, TypeScriptModel.Module> model(String packageName, String... sources) {
+        Map<String, TypeScriptModel.Module> model = new LinkedHashMap<>();
+        for (String source : sources) {
+            model.put(source, new TypeScriptModel.Module(source, packageName, List.of(), List.of(), List.of(), Map.of(), Map.of(), Map.of()));
+        }
+        return model;
     }
 
     private static void write(Path file, String text) throws IOException {

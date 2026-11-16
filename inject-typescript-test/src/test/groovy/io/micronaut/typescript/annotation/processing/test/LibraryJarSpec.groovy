@@ -36,7 +36,12 @@ class LibraryJarSpec extends Specification {
 
     private static final String SHOP = '''\
 import { Serdeable } from "java:io.micronaut.serde.annotation";
-import { Singleton } from "java:jakarta.inject";
+import { Qualifier, Singleton } from "java:jakarta.inject";
+import { annotation } from "micronaut";
+
+export const Featured = annotation(Qualifier);
+
+export type Id = string;
 
 @Serdeable
 export class Item {
@@ -77,7 +82,7 @@ export class Stock {
 
     private static final String ORDERS = '''\
 import { Singleton } from "java:jakarta.inject";
-import { Basket, Item, OutOfStock, Stock, Wrapping } from "../shop/items";
+import { Basket, Featured, Id, Item, OutOfStock, Stock, Wrapping } from "../shop/items";
 
 export class Offer extends Item {
     constructor(name: string, price: number, readonly discount: number) {
@@ -86,8 +91,13 @@ export class Offer extends Item {
 }
 
 @Singleton
+@Featured
 export class Orders {
     constructor(private readonly stock: Stock) {
+    }
+
+    id(name: string): Id {
+        return "id-" + name;
     }
 
     basket(owner: string, name: string): Basket {
@@ -117,6 +127,9 @@ export class Orders {
     @TempDir
     Path directory
 
+    // what the last compilation told the build
+    private String messages = ""
+
     void "an application is compiled against the jar of a library and runs with it"() {
         given:
         Path library = compile("library", ["shop/items.ts": SHOP], [])
@@ -130,8 +143,16 @@ export class Orders {
         Files.exists(application.resolve("orders/Orders.class"))
         Files.exists(application.resolve("orders/Offer.class"))
         application.resolve("shop").toFile().list().findAll { !it.contains('$') }.sort() == ["Basket.class", "BasketTargetTypeMapping.class"]
-        Files.exists(application.resolve(TypeScriptCompile.SOURCES + "orders/orders.ts"))
-        !Files.exists(application.resolve(TypeScriptCompile.SOURCES + "shop/items.ts"))
+        Files.exists(application.resolve(TypeScriptCompile.DECLARATIONS + "orders/orders.d.ts"))
+        !Files.exists(application.resolve(TypeScriptCompile.DECLARATIONS + "shop/items.d.ts"))
+
+        and: "the jar has the declarations of the library, with the type its compiler worked out, and not its sources"
+        String declarations = new String(bytes(jar, TypeScriptCompile.DECLARATIONS + "shop/items.d.ts"))
+        declarations.contains("find(name: string): Item;")
+        declarations.contains("private readonly items;")
+        !declarations.contains("shirt")
+        !entries(jar).any { it.endsWith(".ts") && !it.endsWith(".d.ts") }
+        entries(jar).contains(TypeScriptCompile.MODEL)
 
         when: "the application runs with its classes and the jar"
         ClassLoader loader = new URLClassLoader([application.toUri().toURL(), jar.toUri().toURL()] as URL[], getClass().classLoader)
@@ -149,6 +170,10 @@ export class Orders {
         and: "a class of the application that extends one of the library arrives as itself"
         offer.getClass() == loader.loadClass("orders.Offer")
         offer.discount == 2d
+
+        and: "an annotation and an alias of the library are known for what they are, which its declarations do not say"
+        context.getBeanDefinition(loader.loadClass("orders.Orders")).hasAnnotation("shop.Featured")
+        orders.id("hat") == "id-hat"
 
         and: "an enum and an error of the library are what they were there"
         orders.wrapped(loader.loadClass("shop.Wrapping").enumConstants.find { it.name() == "GIFT" }).name() == "PLAIN"
@@ -217,7 +242,8 @@ export class Drawing {
         ApplicationContext context = ApplicationContext.builder().classLoader(loader).properties(["micronaut.typescript.event-loops": 2]).start()
         def drawing = context.getBean(loader.loadClass("app.Drawing"))
 
-        then: "each of the two wrote the Java type, alike, and the application did not"
+        then: "each of the two wrote the Java type, alike, so the build has nothing to say, and the application did not"
+        !messages.contains("warning:")
         entries(lines).contains("geometry/Point.class")
         entries(circles).contains("geometry/Point.class")
         !entries(shapes).contains("geometry/Point.class")
@@ -246,10 +272,11 @@ export class Drawing {
         }
         Path output = directory.resolve(name + "/classes")
         List<Path> classpath = against + System.getProperty("java.class.path").split(File.pathSeparator).collect { Path.of(it) }
-        ByteArrayOutputStream messages = new ByteArrayOutputStream()
+        ByteArrayOutputStream told = new ByteArrayOutputStream()
         boolean compiled = new TypeScriptCompile(Path.of(System.getProperty("micronaut.typescript.tsc")), [source], [], classpath, output,
-            directory.resolve(name + "/work"), TypeScriptCompile.DEFAULT_PACKAGES, []).run(new PrintStream(messages, true))
-        assert compiled: messages.toString()
+            directory.resolve(name + "/work"), TypeScriptCompile.DEFAULT_PACKAGES, []).run(new PrintStream(told, true))
+        messages = told.toString()
+        assert compiled: messages
         return output
     }
 
