@@ -157,7 +157,7 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/server/form` | 5 | 4 | 4 | 3 | 0 | yes | candidate | Form binding to parameters and objects. |
 | `io/micronaut/docs/server/formdata` | 4 | 4 | 4 | 4 | 0 | yes | candidate | Form data and multipart with a filter. |
 | `io/micronaut/docs/server/functional` | 35 | 34 | 36 | 33 | 0 | yes | candidate | Functional routes; largest package, 33 Python files; guide references 16 classes. |
-| `io/micronaut/docs/server/intro` | 5 | 5 | 5 | 5 | 3 | yes | partial | HelloController, HelloClient and HelloClientSpec are ported. HelloControllerSpec waits for BL96, the low-level client; Application has no TypeScript form. |
+| `io/micronaut/docs/server/intro` | 5 | 5 | 5 | 5 | 4 | yes | partial | HelloController, HelloControllerSpec, HelloClient and HelloClientSpec are ported. Application has no TypeScript form: an application written in TypeScript has no main class. |
 | `io/micronaut/docs/server/json` | 3 | 3 | 3 | 3 | 0 | yes | candidate | JSON body binding, local and global error handling. |
 | `io/micronaut/docs/server/pathvariables` | 3 | 3 | 3 | 3 | 0 | no | candidate | URI path variables; enum variables shown in example/shirts.ts. |
 | `io/micronaut/docs/server/reactive` | 2 | 0 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Java-only Reactor/RxJava controller test. |
@@ -277,7 +277,7 @@ References the `snippet::` macro resolves to a source, for each language.
 | `httpServer/reactiveServer/bodyAnnotation.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
 | `httpServer/requestResponse.adoc` | 3 | 3 | 3 | 3 | 3 | 0 |
 | `httpServer/routing.adoc` | 9 | 9 | 9 | 9 | 8 | 0 |
-| `httpServer/runningServer.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `httpServer/runningServer.adoc` | 2 | 2 | 2 | 2 | 2 | 1 |
 | `httpServer/serverConfiguration/cors/annotationBasedCors.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
 | `httpServer/serverConfiguration/nettyClientPipeline.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
 | `httpServer/serverConfiguration/nettyServerPipeline.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
@@ -348,7 +348,7 @@ References the `snippet::` macro resolves to a source, for each language.
 | `management/buildingEndpoints/endpointAnnotation.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
 | `management/buildingEndpoints/endpointMethod.adoc` | 5 | 5 | 5 | 5 | 5 | 0 |
 | `management/buildingEndpoints/endpointSensitivity.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
-| `quickStart/creatingClient.adoc` | 3 | 3 | 3 | 3 | 3 | 2 |
+| `quickStart/creatingClient.adoc` | 3 | 3 | 3 | 3 | 3 | 3 |
 | `quickStart/creatingServer.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `quickStart/ideSetup.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
 | `resources.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
@@ -676,7 +676,7 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.server.intro.Application` (Python: yes, TypeScript: no): httpServer/runningServer.adoc, quickStart/ideSetup.adoc
 - `io.micronaut.docs.server.intro.HelloClientSpec` (Python: yes, TypeScript: yes): quickStart/creatingClient.adoc
 - `io.micronaut.docs.server.intro.HelloClient` (Python: yes, TypeScript: yes): quickStart/creatingClient.adoc
-- `io.micronaut.docs.server.intro.HelloControllerSpec` (Python: yes, TypeScript: no): httpServer/runningServer.adoc, quickStart/creatingClient.adoc
+- `io.micronaut.docs.server.intro.HelloControllerSpec` (Python: yes, TypeScript: yes): httpServer/runningServer.adoc, quickStart/creatingClient.adoc
 - `io.micronaut.docs.server.intro.HelloController` (Python: yes, TypeScript: yes): appendix/architecture/httpServerArch.adoc, httpServer.adoc, quickStart/creatingServer.adoc
 - `io.micronaut.docs.server.json.PersonController` (Python: yes, TypeScript: no): httpServer/errorHandling/globalErrorHandling.adoc, httpServer/errorHandling/globalErrorHandling.adoc, httpServer/errorHandling/localErrorHandling.adoc, httpServer/errorHandling/localErrorHandling.adoc, httpServer/jsonBinding/bindingUsingCompletableFuture.adoc, httpServer/jsonBinding/bindingUsingPOJOs.adoc, httpServer/jsonBinding/bindingUsingReactiveFrameworks.adoc
 - `io.micronaut.docs.server.request.MessageController` (Python: yes, TypeScript: no): httpServer/requestResponse.adoc, httpServer/requestResponse.adoc, httpServer/requestResponse.adoc
