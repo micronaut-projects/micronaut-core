@@ -1646,7 +1646,10 @@ final class TypeScriptStubGenerator {
         for (int i = 0; i < parameters.size(); i++) {
             ClassElement type = types.get(i);
             boolean holdsData = !(type instanceof TypeScriptClassElement) && mentionsData(type, 0);
-            given.add(holdsData ? JS_BEAN.invokeStatic("copied", TypeDef.OBJECT, parameters.get(i)) : parameters.get(i));
+            // a Java exception that is declared is the exception, also where it stands for an error of JavaScript
+            boolean thrown = !(type instanceof TypeScriptClassElement) && !type.isPrimitive() && type.isAssignable(Throwable.class);
+            given.add(holdsData ? JS_BEAN.invokeStatic("copied", TypeDef.OBJECT, parameters.get(i))
+                : thrown ? JS_BEAN.invokeStatic("asJava", TypeDef.OBJECT, parameters.get(i)) : parameters.get(i));
         }
         return given;
     }

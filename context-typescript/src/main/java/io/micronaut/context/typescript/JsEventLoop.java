@@ -336,6 +336,7 @@ public final class JsEventLoop implements AutoCloseable {
      * @param mappings How a JavaScript object handed to a Java method becomes the Java type the method declares
      * @return The host access, to create every event loop of the engine with
      */
+    @SuppressWarnings("unchecked")
     public static HostAccess hostAccess(Collection<? extends TargetTypeMapping<?>> mappings) {
         HostAccess.Builder builder = HostAccess.newBuilder(HostAccess.ALL);
         for (Class<?> type : Publishers.getKnownReactiveTypes()) {
@@ -365,6 +366,19 @@ public final class JsEventLoop implements AutoCloseable {
             builder.targetTypeMapping(Value.class, Class.class,
                 value -> javaType(classes, value) != null,
                 value -> javaType(classes, value));
+        }
+        // An error of JavaScript is an exception where a Java method takes one, as the cause of another: the
+        // exception of its class where the class has one, and otherwise the one a call that threw it ends with
+        for (Class<?> thrown : List.of(Throwable.class, Exception.class, RuntimeException.class)) {
+            builder.targetTypeMapping(Value.class, (Class<Object>) thrown, value -> !value.isHostObject() && value.isException(), value -> {
+                JsClassMapping<?> mapping = isObject(value) ? classMapping(classes, value) : null;
+                if (mapping != null && mapping.convert(value) instanceof Throwable known) {
+                    return known;
+                }
+                JsError error = new JsError(value.toString());
+                error.micronautThrown(value);
+                return error;
+            });
         }
         // And it is handed a copy of what has no class: a plain object and a Map as a map, an array as a list, each
         // with what it holds copied the same way. A view of the JavaScript object would be good on this thread only,

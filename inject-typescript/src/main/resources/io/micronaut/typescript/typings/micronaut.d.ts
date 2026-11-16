@@ -26,6 +26,12 @@ declare module "micronaut" {
      */
     export type JavaClassOf<T = any> = JavaClass<T> | { readonly prototype: T };
 
+    /**
+     * An error of JavaScript where a Java method takes an exception: an object of Error or of a class that extends
+     * it. Java is handed the exception of the class, or the one a call that threw the error would end with.
+     */
+    export type ThrownError = Error;
+
     /** A class where an annotation takes one: a class of the application, or the declaration of a Java type. */
     export type JavaClassLiteral = JavaClass<any> | Function;
 

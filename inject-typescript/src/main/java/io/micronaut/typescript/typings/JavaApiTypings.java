@@ -99,6 +99,8 @@ public final class JavaApiTypings {
     private static final String SINGLE_RESULT = "Lio/micronaut/core/async/annotation/SingleResult;";
     private static final String PUBLISHER_OF = "JavaPublisher<";
     private static final String CLASS_OF = "JavaClass<";
+    // the exceptions of Java that an error of JavaScript is handed over as
+    private static final Set<String> THROWN = Set.of("Throwable", "Exception", "RuntimeException");
     private static final String SINGLE_PUBLISHER_OF = "JavaSinglePublisher<";
     private static final String ANY = "any";
     private static final Set<String> OBJECT_METHODS = Set.of("equals(Ljava/lang/Object;)", "hashCode()", "toString()");
@@ -1164,6 +1166,10 @@ public final class JavaApiTypings {
                         parameterType = parameterType + " | (" + function + ")";
                     }
                 }
+                if (THROWN.contains(parameterType)) {
+                    // an error of JavaScript is an exception where Java takes one
+                    parameterType = parameterType + " | " + helper("ThrownError");
+                }
                 if (parameterType.startsWith(CLASS_OF)) {
                     // where Java takes a class, TypeScript may hand over one of its own, or a Java type it imports
                     parameterType = helper("JavaClassOf") + parameterType.substring(CLASS_OF.length() - 1);
@@ -1213,7 +1219,9 @@ public final class JavaApiTypings {
                     .orElse(ANY);
                 // A bound that maps to a primitive or to anything says nothing TypeScript can use
                 boolean useful = !bound.equals(ANY) && Character.isUpperCase(bound.charAt(0));
-                rendered.add(parameter.identifier() + (useful ? " extends " + bound : "") + " = any");
+                // an error class of TypeScript is an exception to Java, so it may stand where one is asked for
+                String extended = THROWN.contains(bound) ? bound + " | " + helper("ThrownError") : bound;
+                rendered.add(parameter.identifier() + (useful ? " extends " + extended : "") + " = any");
             }
             return "<" + String.join(", ", rendered) + ">";
         }

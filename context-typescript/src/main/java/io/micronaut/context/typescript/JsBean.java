@@ -393,6 +393,18 @@ public final class JsBean {
     }
 
     /**
+     * Marks an argument to be handed to JavaScript as the Java object it is. A method of TypeScript that declares a
+     * Java exception, as an error handler declares a {@code Throwable}, is given the exception and not the error of
+     * JavaScript it may stand for.
+     *
+     * @param value The argument
+     * @return The marked argument, to be given to a call
+     */
+    public static @Nullable Object asJava(@Nullable Object value) {
+        return value == null ? null : new Kept(value);
+    }
+
+    /**
      * Calls a method that returns nothing, and waits for it to return.
      *
      * @param method The name of the method
@@ -942,7 +954,7 @@ public final class JsBean {
                     + "] belongs to another loop. Pass a Java object, or copy the data");
             }
             if (argument instanceof JsBeanHolder || argument instanceof JsDataObject || argument instanceof Copied || argument instanceof JsError
-                || argument instanceof JsEnum) {
+                || argument instanceof JsEnum || argument instanceof Kept) {
                 if (!copied) {
                     given = arguments.clone();
                     copied = true;
@@ -956,6 +968,9 @@ public final class JsBean {
     // The Java object of a TypeScript class is given to JavaScript as the object of the same loop behind it, and data
     // as a copy made on the loop
     private static @Nullable Object onLoop(JsEventLoop loop, @Nullable Object value) {
+        if (value instanceof Kept kept) {
+            return kept.value();
+        }
         if (value instanceof JsBeanHolder holder) {
             return holder.micronautJsBean().instance(loop);
         }
@@ -1021,6 +1036,14 @@ public final class JsBean {
      * @param plan How it is copied where the declared type says more than the value, or null
      */
     private record Copied(Object value, @Nullable String plan) {
+    }
+
+    /**
+     * An argument to be handed over as the Java object it is.
+     *
+     * @param value The argument
+     */
+    private record Kept(Object value) {
     }
 
     /**

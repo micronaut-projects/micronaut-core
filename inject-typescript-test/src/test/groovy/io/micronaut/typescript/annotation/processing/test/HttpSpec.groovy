@@ -245,6 +245,62 @@ export class Sender {
         context?.close()
     }
 
+    void "an error of TypeScript is an exception where Java takes one, and a Java exception that is declared is given as one"() {
+        given:
+        ApplicationContext context = buildContext('''
+import { HttpRequest, HttpResponse } from "java:io.micronaut.http";
+import { Controller, Error as OnError, Get } from "java:io.micronaut.http.annotation";
+import { IllegalStateException, Throwable } from "java:java.lang";
+
+export class OutOfStock extends Error {
+}
+
+@Controller("/stock")
+export class Stock {
+    @Get("/plain")
+    plain(): string {
+        throw new Error("no stock");
+    }
+
+    @Get("/typed")
+    typed(): string {
+        throw new OutOfStock("none left");
+    }
+
+    @Get("/wrapped")
+    wrapped(): string {
+        throw new IllegalStateException("closed", new OutOfStock("none left"));
+    }
+
+    @OnError({ global: true })
+    failed(request: HttpRequest<unknown>, e: Throwable): HttpResponse<string> {
+        const cause = e.getCause();
+        return HttpResponse.serverError<string>().body(e.getMessage() + (cause ? " because " + cause.getMessage() : ""));
+    }
+}
+''', ["micronaut.server.port": -1, "micronaut.netty.event-loops.default.num-threads": 2], true)
+        EmbeddedServer server = context.getBean(EmbeddedServer).start()
+        BlockingHttpClient client = context.createBean(HttpClient, server.URL).toBlocking()
+        def failure = { String path ->
+            try {
+                client.retrieve(path)
+                return "answered"
+            } catch (HttpClientResponseException e) {
+                return e.response.getBody(String).orElse(null)
+            }
+        }
+
+        expect: "the handler declares a Throwable and is given one, whatever was thrown"
+        failure("/stock/plain").endsWith("no stock")
+        failure("/stock/typed") == "none left"
+
+        and: "an error handed to Java as the cause of an exception is the exception of its class"
+        failure("/stock/wrapped") == "closed because none left"
+
+        cleanup:
+        context?.close()
+    }
+
     void "exceptions cross between Java and TypeScript as the exceptions they are"() {
         given:
         ApplicationContext context = buildContext('''\
