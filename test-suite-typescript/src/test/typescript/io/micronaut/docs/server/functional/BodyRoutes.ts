@@ -24,10 +24,8 @@ export class BodyRoutes implements HttpRoutes.Required {
         });
 
         routes.POST("/async/items/import").body().handleAsync(async (request, pathVariables, body) => {
-            const elements = body.elements(Item); // <2>
-            for (let next = await elements.next(); next.isPresent(); next = await elements.next()) {
-                await this.items.saveAsync(next.get());
-            }
+            await body.elements(Item) // <2>
+                .forEach(item => this.items.saveAsync(item));
             return HttpResponse.accepted();
         });
 
