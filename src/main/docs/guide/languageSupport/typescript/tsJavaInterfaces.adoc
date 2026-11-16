@@ -37,10 +37,8 @@ A default method belongs to the bean as it does in Java: it is a route where it 
 
 TypeScript does not know that the class has the default methods, since `Required` leaves them out. A class that calls one on itself says so with an interface of its own name, which the compiler merges into the class:
 
-[source,typescript]
-----
-include::test-suite-typescript/src/main/typescript/docs/interfaces.ts[tags=merged, indent=0]
-----
+snippet::docs.interfaces[tags="merged", indent=0, source="main", language="typescript"]
+
 <1> The class implements what the interface of its name extends. No `implements` clause is needed.
 <2> `andThen` is a default method of `Function`.
 
@@ -51,16 +49,12 @@ The same form declares a class whose methods the framework implements, where the
 
 A TypeScript class extends a Java class with `extends`:
 
-[source,java]
-----
-include::test-suite-typescript/src/main/java/example/notices/Notice.java[tags=class, indent=0]
-----
+snippet::example.notices.Notice[tags="class", indent=0, project="test-suite-typescript", source="main", language="java"]
+
 <1> Calls the two methods a subclass may write.
 
-[source,typescript]
-----
-include::test-suite-typescript/src/main/typescript/docs/extending.ts[tags=extends, indent=0]
-----
+snippet::docs.extending[tags="extends", indent=0, source="main", language="typescript"]
+
 <1> Implements the abstract method. Java reaches it through `text`.
 <2> `super` runs the method of the Java class.
 <3> A method the class inherits.

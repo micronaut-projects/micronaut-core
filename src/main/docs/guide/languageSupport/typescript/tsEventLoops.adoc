@@ -10,10 +10,8 @@ A call runs where the caller is. On the thread of an event loop it runs at once 
 
 The fields of a bean and the variables of a module exist once for each loop. What one loop assigns, the others do not see:
 
-[source,typescript]
-----
-include::test-suite-typescript/src/main/typescript/docs/books.ts[tags=bean, indent=0]
-----
+snippet::docs.books[tags="bean", indent=0, source="main", language="typescript"]
+
 <1> Each loop builds this map for itself. That suits what can be rebuilt: a cache, a compiled template, a table that is fixed when the application starts.
 <2> A plain object that crosses to Java is copied; see <<tsShapes, Interfaces and Type Aliases>>.
 <3> An `async` method is a `CompletionStage` to Java.

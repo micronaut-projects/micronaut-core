@@ -42,11 +42,8 @@ NOTE: An event loop never waits for another loop. A method that a test calls and
 
 An async generator is a `Publisher` to Micronaut, which starts it when the response is subscribed to and asks for one item at a time. With the content type `text/event-stream` each item is sent as an event, over HTTP/1.1, HTTP/2 or HTTP/3:
 
-[source,typescript]
-----
-include::test-suite-typescript/src/main/typescript/example/ticker.ts[tags=events, indent=0]
-}
-----
+snippet::example.ticker[tags="events,close", indent=0, source="main", language="typescript"]
+
 <1> The route publishes events.
 <2> An item has to be an `Event`. Micronaut writes a plain string as it is, without the framing of an event, in Java as well.
 <3> An event can carry an object of a data class, and a name and an id.

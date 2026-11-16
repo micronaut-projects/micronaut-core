@@ -22,16 +22,16 @@ export class ShopController {
 <3> A decorator on a constructor parameter. A parameter with `private`, `protected`, `public` or `readonly` is also a property of the class.
 <4> A decorator on a parameter of a method.
 
+A member takes what the annotation takes in Java: a string, a number, a boolean, a class, a constant of an enum, another decorator, or an array of those. A constant that a Java type declares is its value, so `@Get({ produces: MediaType.TEXT_PLAIN })` says `text/plain`.
+
 A decorator does nothing when the application runs: the build has already read it from the source.
 
 == Injected fields
 
 A bean is given what it needs through its constructor, or in fields that carry `@Inject`, `@Value`, `@Property` or a qualifier:
 
-[source,typescript]
-----
-include::test-suite-typescript/src/main/typescript/docs/fields.ts[tags=fields, indent=0]
-----
+snippet::docs.fields[tags="fields", indent=0, source="main", language="typescript"]
+
 <1> Another bean. The `!` tells the compiler that the field is assigned by someone else.
 <2> A value of the configuration. `private` and `readonly` are no obstacle.
 <3> A field without such a decorator is left as the class wrote it.

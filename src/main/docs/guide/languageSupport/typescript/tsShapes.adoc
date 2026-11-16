@@ -1,9 +1,7 @@
 Much of the data in a TypeScript application has no class: it is an object written in place, described by an interface or a type alias. Such a type is data when it has only properties and the signature of a bean names it:
 
-[source,typescript]
-----
-include::test-suite-typescript/src/main/typescript/docs/books.ts[tags=shape, indent=0]
-----
+snippet::docs.books[tags="shape", indent=0, source="main", language="typescript"]
+
 <1> An interface with only properties. `Library.shelf` returns one, so the build writes a Java bean for it.
 
 In TypeScript an object of the type is a plain object, in both directions. In Java it is a bean with all the properties, those of the interfaces it extends included, and it is serializable without being marked.
@@ -38,10 +36,8 @@ A type written in place that has more than properties, an index signature for ex
 
 TypeScript has no place for a decorator on an interface or on a type alias. The annotations of a shape are named in a call instead, which the build reads and the compiler checks: a property that the type does not have is an error.
 
-[source,typescript]
-----
-include::test-suite-typescript/src/main/typescript/docs/annotated.ts[tags=annotated, indent=0]
-----
+snippet::docs.annotated[tags="annotated", indent=0, source="main", language="typescript"]
+
 <1> One annotation, or several in an array: `[NotBlank, JsonProperty("display_name")]`.
 
 Annotations of the type itself come first, before those of the properties: `annotated<Member>(Serdeable, { displayName: NotBlank })`. The call is a statement at the top of the module that declares the type, and does nothing when the application runs. A shape that extends another has the annotations of the properties it takes from it.

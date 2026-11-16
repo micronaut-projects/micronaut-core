@@ -2,19 +2,15 @@ Some methods are implemented by the framework and not by the application: the me
 
 The method has a body that calls `provided()`:
 
-[source,typescript]
-----
-include::test-suite-typescript/src/test/typescript/docs/clients.ts[tags=client, indent=0]
-----
+snippet::docs.clients[tags="client", indent=0, language="typescript"]
+
 <1> A client method returns a promise, so the request does not block the event loop. `null` stands for a response of `404`.
 <2> `provided` returns `never`, so the body satisfies any return type. The build reads a method whose body is this one call as abstract.
 
 Or the method is abstract, and a comment tells the compiler to accept the decorator:
 
-[source,typescript]
-----
-include::test-suite-typescript/src/test/typescript/docs/clients.ts[tags=abstractClient, indent=0]
-----
+snippet::docs.clients[tags="abstractClient", indent=0, language="typescript"]
+
 
 Either way the class has an abstract Java type, which the framework extends. The JavaScript object of the class is given the implemented methods, so TypeScript code that calls its own client reaches the implementation, and what a method returns arrives as objects of the TypeScript classes it names.
 

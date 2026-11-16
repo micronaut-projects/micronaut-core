@@ -34,4 +34,6 @@ export class TickerController {
             yield Event.of(`tick ${tick}`);
         }
     }
+// tag::close[]
 }
+// end::close[]
