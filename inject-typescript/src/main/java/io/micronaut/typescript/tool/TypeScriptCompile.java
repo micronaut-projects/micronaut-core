@@ -104,7 +104,7 @@ public final class TypeScriptCompile {
 
     private final Path tsc;
     private final List<Path> sourceDirectories;
-    private final List<Path> libraryDirectories;
+
     private final List<Path> classpath;
     private final Path output;
     private final Path work;
@@ -115,19 +115,19 @@ public final class TypeScriptCompile {
     /**
      * @param tsc The executable of the TypeScript compiler
      * @param sourceDirectories The directories of the sources
-     * @param libraryDirectories The directories of TypeScript sources that were compiled before and that the sources
-     *     may import from, such as those of an application for its tests. Their classes are on the class path.
-     * @param classpath What the sources are compiled against: jars and directories of classes
+     * @param classpath What the sources are compiled against: jars and directories of classes. What an entry keeps
+     *     of TypeScript sources that were compiled before, such as those of an application for its tests, is what
+     *     the sources may import from.
      * @param output The directory the classes and resources are written to
      * @param work A directory the compilation keeps to itself, for the declarations and the emitted JavaScript
      * @param packages The prefixes of the Java packages whose types TypeScript can import
      * @param options The options of the processors, each as {@code -Aname=value}
      */
-    public TypeScriptCompile(Path tsc, List<Path> sourceDirectories, List<Path> libraryDirectories, List<Path> classpath, Path output, Path work,
-                             List<String> packages, List<String> options) {
+    public TypeScriptCompile(Path tsc, List<Path> sourceDirectories, List<Path> classpath, Path output, Path work, List<String> packages,
+                             List<String> options) {
         this.tsc = tsc;
         this.sourceDirectories = List.copyOf(sourceDirectories);
-        this.libraryDirectories = List.copyOf(libraryDirectories);
+
         this.classpath = List.copyOf(classpath);
         this.output = output;
         this.work = work;
@@ -151,8 +151,7 @@ public final class TypeScriptCompile {
     /**
      * Runs a compilation from the command line. The arguments are {@code --tsc}, {@code --sources},
      * {@code --classpath}, {@code --output} and {@code --work}, each followed by its value, lists in the form of a
-     * class path. {@code --library} takes the directories of sources compiled before, which the sources may import
-     * from. {@code --node-modules} takes the directory of the npm packages of the project. {@code --packages} takes
+     * class path. {@code --node-modules} takes the directory of the npm packages of the project. {@code --packages} takes
      * the prefixes of the Java packages to declare, separated by commas. An
      * argument that starts with {@code -A} is an option of the processors.
      *
@@ -171,11 +170,11 @@ public final class TypeScriptCompile {
             }
         }
         String packages = named.get("packages");
-        String library = named.get("library");
+
         TypeScriptCompile compile = new TypeScriptCompile(
             Path.of(required(named, "tsc")),
             paths(required(named, "sources")),
-            library == null ? List.of() : paths(library),
+
             paths(required(named, "classpath")),
             Path.of(required(named, "output")),
             Path.of(required(named, "work")),
@@ -212,23 +211,18 @@ public final class TypeScriptCompile {
             if (sources.isEmpty()) {
                 return true;
             }
-            // the sources that were compiled before: what is kept of them beside the classes of the class path, and
-            // those of the directories that are named
+            // the sources that were compiled before: what is kept of them beside the classes of the class path
             List<String> warnings = new ArrayList<>();
             Library before = compiledBefore(classpath, warnings);
             warnings.forEach(warning -> messages.println("warning: " + warning));
             Map<String, String> library = before.declarations();
-            Map<String, String> named = sources(libraryDirectories);
-            // a source of a directory that is named is read as it is now, and one of the same path as a source is
-            // the one being compiled
-            for (String path : Stream.concat(named.keySet().stream(), sources.keySet().stream()).toList()) {
+            // a source of the same path as one that was kept is the one being compiled
+            for (String path : sources.keySet()) {
                 for (String kept : List.of(path, TypeScriptCompiler.declarationPath(path))) {
                     library.remove(kept);
                     before.model().remove(kept);
                 }
             }
-            library.putAll(named);
-            library.keySet().removeAll(sources.keySet());
             Path project = Files.createDirectories(work).toRealPath();
             // the configuration of the project is the one this release writes
             Files.deleteIfExists(project.resolve("tsconfig.json"));

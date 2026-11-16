@@ -88,6 +88,11 @@ tasks.withType<Test>().configureEach {
     if (tsc.isPresent) {
         systemProperty("micronaut.typescript.tsc", tsc.get())
     }
+    // -Pmicronaut.typescript.maven names the mvn executable, for the specification that has Maven pack a library
+    val maven = providers.gradleProperty("micronaut.typescript.maven")
+    if (maven.isPresent) {
+        systemProperty("micronaut.typescript.maven", maven.get())
+    }
     if (nodeModules.isPresent) {
         // the compiler resolves `vitest` in this directory, for the declarations of the package
         systemProperty("micronaut.typescript.node-modules", nodeModules.get())

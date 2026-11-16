@@ -80,9 +80,22 @@ export class Stock {
 }
 '''
 
+    // a source that declares no alias: an application reads nothing of it but the model the library kept
+    private static final String PRICES = '''\
+import { Serdeable } from "java:io.micronaut.serde.annotation";
+import type { int } from "micronaut";
+
+@Serdeable
+export class Price {
+    constructor(readonly amount: number, readonly units: int) {
+    }
+}
+'''
+
     private static final String ORDERS = '''\
 import { Singleton } from "java:jakarta.inject";
 import { Basket, Featured, Id, Item, OutOfStock, Stock, Wrapping } from "../shop/items";
+import { Price } from "../shop/prices";
 
 export class Offer extends Item {
     constructor(name: string, price: number, readonly discount: number) {
@@ -109,6 +122,14 @@ export class Orders {
         return new Offer(item.name, item.price, 2);
     }
 
+    price(name: string): Price {
+        return new Price(this.stock.find(name).price, 3);
+    }
+
+    units(price: Price) {
+        return price.units;
+    }
+
     wrapped(wrapping: Wrapping): Wrapping {
         return wrapping === Wrapping.Gift ? Wrapping.Plain : Wrapping.Gift;
     }
@@ -132,7 +153,7 @@ export class Orders {
 
     void "an application is compiled against the jar of a library and runs with it"() {
         given:
-        Path library = compile("library", ["shop/items.ts": SHOP], [])
+        Path library = compile("library", ["shop/items.ts": SHOP, "shop/prices.ts": PRICES], [])
         Path jar = jar(library, "shop-1.0.jar")
         library.toFile().deleteDir()
 
@@ -174,6 +195,13 @@ export class Orders {
         and: "an annotation and an alias of the library are known for what they are, which its declarations do not say"
         context.getBeanDefinition(loader.loadClass("orders.Orders")).hasAnnotation("shop.Featured")
         orders.id("hat") == "id-hat"
+
+        and: "data of a source the application read only the model of is data, and its int is one where it is handed on"
+        def price = orders.price("hat")
+        price.getClass() == loader.loadClass("shop.Price")
+        price.units == 3
+        loader.loadClass("orders.Orders").getMethod("units", loader.loadClass("shop.Price")).returnType == int
+        orders.units(price) == 3
 
         and: "an enum and an error of the library are what they were there"
         orders.wrapped(loader.loadClass("shop.Wrapping").enumConstants.find { it.name() == "GIFT" }).name() == "PLAIN"
@@ -263,6 +291,58 @@ export class Drawing {
     }
 
     // Compiles sources as a task of a build does, against the class path of the tests and what is named
+    @Requires({ System.getProperty("micronaut.typescript.maven") })
+    void "a jar that Maven packs is a library as one of Gradle is"() {
+        given: "the classes of a library where Maven keeps them"
+        Path project = directory.resolve("maven")
+        Files.createDirectories(project.resolve("target"))
+        Files.move(compile("library", ["shop/items.ts": SHOP, "shop/prices.ts": PRICES], []), project.resolve("target/classes"))
+        Files.writeString(project.resolve("pom.xml"), '''\
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>example</groupId>
+  <artifactId>shop</artifactId>
+  <version>1.0</version>
+  <packaging>jar</packaging>
+  <properties>
+    <maven.test.skip>true</maven.test.skip>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+  </properties>
+</project>
+''')
+
+        when: "Maven packs them, with the plugins it has"
+        Process maven = new ProcessBuilder(System.getProperty("micronaut.typescript.maven"), "-o", "-q", "package")
+            .directory(project.toFile()).redirectErrorStream(true).start()
+        String told = maven.inputStream.text
+        Path jar = project.resolve("target/shop-1.0.jar")
+
+        then:
+        maven.waitFor() == 0
+        Files.exists(jar)
+        entries(jar).contains("META-INF/maven/example/shop/pom.xml")
+        entries(jar).contains(TypeScriptCompile.MODEL)
+        entries(jar).contains(TypeScriptCompile.DECLARATIONS + "shop/items.d.ts")
+
+        when: "an application is compiled against the jar and runs with it"
+        Path application = compile("application", ["orders/orders.ts": ORDERS], [jar])
+        ClassLoader loader = new URLClassLoader([application.toUri().toURL(), jar.toUri().toURL()] as URL[], getClass().classLoader)
+        ApplicationContext context = ApplicationContext.builder().classLoader(loader).start()
+        def orders = context.getBean(loader.loadClass("orders.Orders"))
+
+        then: "the beans, the data, the shapes and the errors of the library are found in it"
+        messages == ""
+        orders.offer("hat").discount == 2d
+        orders.basket("Ada", "shirt").items*.name == ["shirt"]
+        orders.price("hat").units == 3
+        orders.missing("coat") == "out of stock: coat"
+
+        cleanup:
+        context?.close()
+        loader?.close()
+        told
+    }
+
     private Path compile(String name, Map<String, String> sources, List<Path> against) {
         Path source = directory.resolve(name + "/src")
         sources.each { String path, String text ->
@@ -273,7 +353,7 @@ export class Drawing {
         Path output = directory.resolve(name + "/classes")
         List<Path> classpath = against + System.getProperty("java.class.path").split(File.pathSeparator).collect { Path.of(it) }
         ByteArrayOutputStream told = new ByteArrayOutputStream()
-        boolean compiled = new TypeScriptCompile(Path.of(System.getProperty("micronaut.typescript.tsc")), [source], [], classpath, output,
+        boolean compiled = new TypeScriptCompile(Path.of(System.getProperty("micronaut.typescript.tsc")), [source], classpath, output,
             directory.resolve(name + "/work"), TypeScriptCompile.DEFAULT_PACKAGES, []).run(new PrintStream(told, true))
         messages = told.toString()
         assert compiled: messages

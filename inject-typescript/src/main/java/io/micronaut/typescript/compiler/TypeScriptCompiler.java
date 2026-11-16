@@ -30,10 +30,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Compiles TypeScript sources into Java sources for the Java compiler: the TypeScript compiler checks them, their
@@ -73,6 +76,8 @@ public final class TypeScriptCompiler implements AutoCloseable {
         }
         """;
     private static final int CATEGORY_ERROR = 1;
+    // the declaration of an alias, as a source and as the declarations of one write it: type Name = and type Name<T> =
+    private static final Pattern ALIAS = Pattern.compile("\\btype\\s+[\\w$]+\\s*[<=]");
 
     private final TscApiClient client;
     private final Path project;
@@ -177,14 +182,30 @@ public final class TypeScriptCompiler implements AutoCloseable {
             throw new TypeScriptCompilationException(errors);
         }
 
+        // The model that was kept of a source compiled before stands for the source, so its declarations are not read
+        // a second time: the compiler has checked the sources against them, and that is all they are needed for.
+        // Unless they declare an alias, which the model does not keep: an alias is another way to write a type, and
+        // a signature that names it is read with the declaration of the alias at hand.
+        String sourceRoot = project.resolve(SOURCE_DIRECTORY).toString();
+        List<String> libraryFiles = new ArrayList<>(all.keySet());
+        libraryFiles.removeAll(files.keySet());
+        Map<String, TypeScriptModel.Module> keptModules = new HashMap<>();
+        List<String> read = new ArrayList<>();
+        for (String file : libraryFiles) {
+            TypeScriptModel.Module kept = compiledBefore.get(Path.of(sourceRoot).relativize(Path.of(file)).toString().replace(File.separatorChar, '/'));
+            if (kept != null) {
+                keptModules.put(file, new TypeScriptModel.Module(Path.of(sourceRoot).resolve(kept.fileName()).toString(), kept.packageName(), kept.types(),
+                    kept.reassignedVariables(), kept.javaImports(), kept.lines(), kept.superArguments(), kept.documentation()));
+            }
+            if (kept == null || ALIAS.matcher(all.get(file)).find()) {
+                read.add(file);
+            }
+        }
         // the sources compiled before come first, so that the model of each file is found by where the file is
-        List<String> read = new ArrayList<>(all.keySet());
-        read.removeAll(files.keySet());
         int before = read.size();
         read.addAll(files.keySet());
         Snapshot first = new Snapshot(snapshotId, projectId);
         List<TscSourceFile> parsed = parse(first, read);
-        String sourceRoot = project.resolve(SOURCE_DIRECTORY).toString();
         // the JavaScript is emitted from the sources as they were written
         Map<String, String> sourceLines = new LinkedHashMap<>();
         Map<String, String> declarations = new LinkedHashMap<>();
@@ -202,13 +223,14 @@ public final class TypeScriptCompiler implements AutoCloseable {
             }
         }
         List<TypeScriptModel.Module> modules = extractor.extract(copy == null ? parsed : parse(copy, read));
-        List<TypeScriptModel.Module> libraryModules = new ArrayList<>(modules.subList(0, before));
+        Map<String, TypeScriptModel.Module> readModules = new HashMap<>();
         for (int i = 0; i < before; i++) {
-            TypeScriptModel.Module kept = compiledBefore.get(Path.of(sourceRoot).relativize(Path.of(read.get(i))).toString().replace(File.separatorChar, '/'));
-            if (kept != null) {
-                libraryModules.set(i, new TypeScriptModel.Module(Path.of(sourceRoot).resolve(kept.fileName()).toString(), kept.packageName(), kept.types(),
-                    kept.reassignedVariables(), kept.javaImports(), kept.lines(), kept.superArguments(), kept.documentation()));
-            }
+            readModules.put(read.get(i), modules.get(i));
+        }
+        List<TypeScriptModel.Module> libraryModules = new ArrayList<>();
+        for (String file : libraryFiles) {
+            TypeScriptModel.Module kept = keptModules.get(file);
+            libraryModules.add(kept != null ? kept : readModules.get(file));
         }
         return new Result(List.copyOf(modules.subList(before, modules.size())), List.copyOf(libraryModules), javaScript, sourceLines, declarations);
     }
@@ -239,8 +261,14 @@ public final class TypeScriptCompiler implements AutoCloseable {
             sources.put(source.path(), source);
         }
         String types = project.resolve(TYPES_DIRECTORY).toString().toLowerCase(Locale.ROOT) + File.separator;
+        // nor are the sources compiled before that the model stands for, until one of them declares what is asked for
+        Set<String> known = new HashSet<>();
+        for (String file : all.keySet()) {
+            known.add(file.toLowerCase(Locale.ROOT));
+        }
         Map<String, String> inferred = new LinkedHashMap<>(InferredTypes.write(client, checked.params(), missing, path -> {
-            if (!sources.containsKey(path) && path.toLowerCase(Locale.ROOT).startsWith(types)) {
+            String lower = path.toLowerCase(Locale.ROOT);
+            if (!sources.containsKey(path) && (lower.startsWith(types) || known.contains(lower))) {
                 Map<String, Object> params = checked.params();
                 params.put("file", path);
                 byte[] encoded = client.requestBinary("getSourceFile", params);
