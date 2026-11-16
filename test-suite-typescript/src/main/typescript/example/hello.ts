@@ -1,6 +1,6 @@
 import { Controller, Get } from "java:io.micronaut.http.annotation";
 
-@Controller("/hello")
+@Controller("/example/hello")
 export class HelloController {
     @Get("/{name}")
     hello(name: string): string {

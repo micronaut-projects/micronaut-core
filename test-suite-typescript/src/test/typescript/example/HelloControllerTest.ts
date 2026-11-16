@@ -4,7 +4,7 @@ import { MicronautTest } from "java:io.micronaut.test.extensions.junit5.annotati
 import { Assertions, Test } from "java:org.junit.jupiter.api";
 import { provided } from "micronaut";
 
-@Client("/hello")
+@Client("/example/hello")
 export class HelloClient {
     @Get("/{name}")
     hello(name: string): Promise<string> {

@@ -4,11 +4,8 @@ import { HttpClient } from "java:io.micronaut.http.client";
 import { Client } from "java:io.micronaut.http.client.annotation";
 import { MicronautTest } from "java:io.micronaut.test.extensions.junit5.annotation";
 import { Inject } from "java:jakarta.inject";
-import { Assertions, Disabled, Test } from "java:org.junit.jupiter.api";
+import { Assertions, Test } from "java:org.junit.jupiter.api";
 
-// The suite's own example/hello.ts declares GET /hello/{name} for every test, so /hello/World matches two routes
-// and is answered with 400. The test runs as it is once that controller is out of its way.
-@Disabled("GET /hello/{name} is also a route of example/hello.ts in the main source set")
 @Property({ name: "spec.name", value: "BackwardCompatibleControllerSpec" })
 @MicronautTest
 export class BackwardCompatibleControllerSpec {
