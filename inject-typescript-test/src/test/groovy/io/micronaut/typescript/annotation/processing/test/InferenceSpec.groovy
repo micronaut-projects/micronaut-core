@@ -298,7 +298,7 @@ export class Desk {
         desk.contains("public Book lend()")
         desk.contains("public Map<String, Book> index()")
         desk.contains("public Genre genre(String title)")
-        desk.contains("public CompletionStage<Book> later(String title, double copies)")
+        desk.contains("public CompletionStage<Book> later(String title, int copies)")
         desk.contains("public Book getBusiest()")
         desk.contains("public void setBusiest(Book book)")
 
@@ -332,6 +332,254 @@ export class Wide {
         ("a".."z").every { shape.contains("public String getP$it()") }
         sources["app.Wide"].contains(" all()")
         !sources["app.Wide"].contains("Object all()")
+    }
+
+    void "a field a data class keeps to itself has the type the compiler infers"() {
+        given: "private fields that start as what another module returns, and as an object too long to print in a line"
+        String wide = ("a".."z").collect { "p$it: \"$it\" as string" }.join(", ")
+        Map<String, String> sources = [
+            "app/books.ts": '''\
+import { Serdeable } from "java:io.micronaut.serde.annotation";
+import type { int } from "micronaut";
+
+@Serdeable
+export class Book {
+    constructor(readonly title: string, readonly pages: int) {
+    }
+}
+
+export function first(): Book {
+    return new Book("Dune", 412);
+}
+
+export function byTitle(): Map<string, Book> {
+    return new Map([["Dune", first()]]);
+}
+''',
+            "app/loan.ts": """\
+import { Serdeable } from "java:io.micronaut.serde.annotation";
+import { first, byTitle } from "./books";
+
+@Serdeable
+export class Loan {
+    private current = first();
+    private index = byTitle();
+    private wide = { $wide };
+
+    constructor(readonly reader: string) {
+    }
+}
+""".toString()]
+
+        when:
+        Map<String, String> stubs = buildStubSources(sources, [:])
+        String loan = stubs["app.Loan"]
+        String shape = stubs.find { name, text -> text.contains("getPz()") }?.value
+
+        then: "a type the module does not import is the type, where it was an Object"
+        loan.contains("protected Book current;")
+        loan.contains("protected Map<String, Book> index;")
+
+        and: "a long one is a shape with every property, where it was an Object as well"
+        shape != null
+        ("a".."z").every { shape.contains("public String getP$it()") }
+        loan.contains("protected LoanWide wide;")
+    }
+
+    void "a number that comes from an int is an int"() {
+        given:
+        Map<String, String> sources = [
+            "app/books.ts": '''\
+import { Singleton } from "java:jakarta.inject";
+import type { int, long } from "micronaut";
+
+export interface Book {
+    title: string;
+    pages: int;
+}
+
+@Singleton
+export class Library {
+    pages(): int {
+        return 412;
+    }
+
+    sold(): long {
+        return 5_000_000_000;
+    }
+
+    async counted(): Promise<int> {
+        return 412;
+    }
+}
+
+export function held(): int {
+    return 7;
+}
+''',
+            "app/counter.ts": '''\
+import { Serdeable } from "java:io.micronaut.serde.annotation";
+import { Singleton } from "java:jakarta.inject";
+import type { int, long, JavaList } from "micronaut";
+import { Library, held } from "./books";
+import type { Book } from "./books";
+
+@Serdeable
+export class Stock {
+    held = held();
+    private spare = held();
+    half = held() / 2;
+
+    constructor(readonly name: string) {
+    }
+}
+
+@Singleton
+export class Counter {
+    readonly weight: long = 3;
+
+    constructor(private readonly library: Library) {
+    }
+
+    size(): int {
+        return 2;
+    }
+
+    total() {
+        return this.size();
+    }
+
+    most(limit = this.size()) {
+        return limit;
+    }
+
+    get count() {
+        return (this.total());
+    }
+
+    pages() {
+        return this.library.pages();
+    }
+
+    sold() {
+        return this.library.sold();
+    }
+
+    weighed() {
+        return this.weight;
+    }
+
+    of(book: Book) {
+        return book.pages;
+    }
+
+    entries(list: JavaList<string>) {
+        return list.size();
+    }
+
+    last(list: JavaList<string>) {
+        return list.length;
+    }
+
+    half() {
+        return this.size() / 2;
+    }
+
+    either(flag: boolean) {
+        if (flag) {
+            return this.size();
+        }
+        return this.library.sold();
+    }
+
+    orHalf(flag: boolean) {
+        if (flag) {
+            return this.size();
+        }
+        return 0.5;
+    }
+
+    twice() {
+        const count = [1, 2].map(() => { return 0.5; });
+        return this.size();
+    }
+
+    viaConstant() {
+        const size = this.size();
+        const same = size;
+        return same;
+    }
+
+    viaVariable() {
+        let size = this.size();
+        size = size / 2;
+        return size;
+    }
+
+    larger(flag: boolean) {
+        return flag ? this.size() : (this.total());
+    }
+
+    async later() {
+        return this.library.sold();
+    }
+
+    async awaited() {
+        const sold = await this.later();
+        return sold;
+    }
+
+    async counted() {
+        return await this.library.counted();
+    }
+
+    async halved() {
+        return this.size() / 2;
+    }
+}
+''']
+
+        when:
+        Map<String, String> stubs = buildStubSources(sources, [:])
+        String counter = stubs["app.Counter"]
+        String stock = stubs["app.Stock"]
+
+        then: "what a method declared as an int returns is an int: in a field, a parameter and what a method returns"
+        stock.contains("protected int held;")
+        stock.contains("protected Integer spare;")
+        stock.contains("protected double half;")
+        counter.contains("public int total()")
+        counter.contains("public int most(int limit)")
+
+        and: "also where it comes by way of one that leaves its type out, and from another module"
+        counter.contains("public int getCount()")
+        counter.contains("public int pages()")
+        counter.contains("public long sold()")
+
+        and: "so is what a field, a property of a shape and a Java object are declared as"
+        counter.contains("public long weighed()")
+        counter.contains("public int of(Book book)")
+        counter.contains("public int entries(List<String> list)")
+        counter.contains("public int last(List<String> list)")
+
+        and: "a number that is worked out, or that is not the same number every time, is a number"
+        counter.contains("public double half()")
+        counter.contains("public double either(boolean flag)")
+        counter.contains("public double orHalf(boolean flag)")
+
+        and: "what a function within the method returns is not what the method returns"
+        counter.contains("public int twice()")
+
+        and: "a constant is what it starts as, a variable is not, and a condition is either of its two values"
+        counter.contains("public int viaConstant()")
+        counter.contains("public double viaVariable()")
+        counter.contains("public int larger(boolean flag)")
+
+        and: "an async method returns a promise of the number, also of one it awaited"
+        counter.contains("public CompletionStage<Long> later()")
+        counter.contains("public CompletionStage<Long> awaited()")
+        counter.contains("public CompletionStage<Integer> counted()")
+        counter.contains("public CompletionStage<Double> halved()")
     }
 
     void "a property written as an accessor is a getter and a setter to Java"() {

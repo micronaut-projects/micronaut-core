@@ -30,6 +30,9 @@ class InferredTypesTest {
         assertEquals("string[]", InferredTypes.annotation("string[]", false));
         assertEquals("Map<string, Book>", InferredTypes.annotation("Map<string, Book>", false));
         assertEquals("(e: Event) => void", InferredTypes.annotation("(e: Event) => void", false));
+        assertEquals("import(\"./books\").Book", InferredTypes.annotation("import(\"./books\").Book", false));
+        assertEquals("(...rest: string[]) => void", InferredTypes.annotation("(...rest: string[]) => void", false));
+        assertEquals("[first: string, ...string[]]", InferredTypes.annotation("[first: string, ...string[]]", false));
     }
 
     @Test
@@ -46,6 +49,8 @@ class InferredTypesTest {
         assertNull(InferredTypes.annotation("{ a: string; ... 12 more ...; z: number; }", false));
         assertNull(InferredTypes.annotation("() => { a: string; ... 12 more ...; z: number; }", true));
         assertNull(InferredTypes.annotation("{ (a: string): number; (a: number): string; }", true));
+        assertNull(InferredTypes.annotation("Map<string, ...>", false));
+        assertNull(InferredTypes.annotation("{ a: string; b: /*elided*/ any; }", false));
         assertNull(InferredTypes.annotation("", false));
     }
 }
