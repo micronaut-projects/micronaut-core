@@ -1,0 +1,997 @@
+# TypeScript parity inventory: examples and the guide
+
+The examples of the guide in each language's test suite, and the guide's snippets, with what TypeScript has of them.
+Generated on 16 November 2026 from the checkout; the study of the TypeScript support holds the plan this file belongs to.
+Keep it current: an entry changes in the commit that ports or settles it.
+
+## Packages of examples below io.micronaut.docs
+
+| Package | Java | Groovy | Kotlin | Python | TypeScript | In the guide | Answer | Note |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | --- | --- |
+| `io/micronaut/docs/annotation` | 5 | 5 | 5 | 5 | 0 | yes | candidate | Declarative client PetClient/PetOperations; TS writes it as a class with provided(), compare docs/clients.ts. |
+| `io/micronaut/docs/annotation/headers` | 3 | 3 | 3 | 3 | 0 | yes | candidate | Client-side @Header annotations on a declarative client. |
+| `io/micronaut/docs/annotation/nested` | 0 | 0 | 0 | 3 | 0 | no | not-applicable | Python nested-types page example (nested Java annotation types); Python-specific. |
+| `io/micronaut/docs/annotation/requestattributes` | 5 | 5 | 5 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; client @RequestAttribute example, feature itself probably works. |
+| `io/micronaut/docs/annotation/retry` | 2 | 2 | 2 | 3 | 0 | yes | candidate | Declarative client with @Retryable and @Fallback. |
+| `io/micronaut/docs/aop/advice` | 2 | 2 | 2 | 3 | 0 | no | candidate | Timed annotation shared by advice/method and advice/type. |
+| `io/micronaut/docs/aop/advice/method` | 1 | 1 | 1 | 1 | 0 | yes | candidate | Around advice applied to a single method. |
+| `io/micronaut/docs/aop/advice/type` | 1 | 1 | 1 | 1 | 0 | yes | candidate | Around advice applied to a whole class. |
+| `io/micronaut/docs/aop/around` | 4 | 4 | 6 | 4 | 0 | yes | candidate | @Around with MethodInterceptor.Required; TS-written advice is proven in FrameworkSpec. |
+| `io/micronaut/docs/aop/around_reactive` | 5 | 0 | 5 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Java/Kotlin reactive interceptor test. |
+| `io/micronaut/docs/aop/binding` | 5 | 5 | 4 | 5 | 0 | yes | candidate | @InterceptorBinding with members; declare with annotation(), Python kept these annotations in Java. |
+| `io/micronaut/docs/aop/introduction` | 4 | 4 | 4 | 4 | 0 | yes | candidate | Introduction advice; target must be an abstract class, an interface takes no decorator. |
+| `io/micronaut/docs/aop/introduction/generics` | 6 | 0 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Java-only regression test. |
+| `io/micronaut/docs/aop/lifecycle` | 5 | 5 | 5 | 5 | 0 | yes | candidate | Constructor and lifecycle interception; lifecycle methods run once per event loop. |
+| `io/micronaut/docs/aop/lifecycle/pertarget` | 4 | 4 | 4 | 0 | 0 | yes | candidate | Python skipped for its runtime proxies; TS advice is compile-time, likely works, unverified. |
+| `io/micronaut/docs/aop/lifecycle/pertarget/labelled` | 5 | 5 | 5 | 5 | 0 | yes | candidate | Per-target interceptor that injects the bean it intercepts. |
+| `io/micronaut/docs/aop/retry` | 11 | 11 | 11 | 11 | 0 | yes | candidate | @Retryable and @CircuitBreaker; @Retryable proven in FrameworkSpec; attempt counters are per event loop. |
+| `io/micronaut/docs/aop/scheduled` | 3 | 2 | 2 | 2 | 0 | yes | candidate | @Scheduled jobs; proven in FrameworkSpec; a job runs on one loop. |
+| `io/micronaut/docs/aop/validation` | 3 | 0 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Java-only validation test. |
+| `io/micronaut/docs/asyncio` | 0 | 0 | 0 | 16 | 0 | yes | not-applicable | Python asyncio page; TS counterpart is tsAsync, shown with example/ticker.ts. |
+| `io/micronaut/docs/asyncio/streaming` | 0 | 0 | 0 | 5 | 0 | yes | not-applicable | Python-native streaming adapters; TS uses async generators (tsAsync). |
+| `io/micronaut/docs/basics` | 6 | 6 | 6 | 6 | 0 | yes | candidate | Low-level HttpClient (retrieve, exchange, POST); avoid the blocking client on an event loop. |
+| `io/micronaut/docs/callables` | 0 | 0 | 0 | 1 | 0 | no | not-applicable | Python callables as Java functional interfaces; Python-specific test. |
+| `io/micronaut/docs/client` | 2 | 2 | 1 | 1 | 0 | yes | candidate | ThirdPartyClientFilterSpec and multi-client tests; client filters untested in TS. |
+| `io/micronaut/docs/client/filter` | 6 | 5 | 5 | 5 | 0 | yes | candidate | Client filters (@ClientFilter, HttpClientFilter); filters untested in TS specs. |
+| `io/micronaut/docs/client/resolver` | 2 | 2 | 2 | 2 | 0 | yes | candidate | Custom HttpClientConfiguration and address resolver factory. |
+| `io/micronaut/docs/client/ssl` | 1 | 1 | 1 | 1 | 0 | yes | candidate | Client SSL configuration test. |
+| `io/micronaut/docs/client/upload` | 1 | 1 | 1 | 1 | 0 | yes | candidate | Multipart upload with the HTTP client. |
+| `io/micronaut/docs/client/versioning` | 1 | 1 | 1 | 1 | 0 | yes | candidate | Client-side API versioning with @Version. |
+| `io/micronaut/docs/config/builder` | 8 | 8 | 8 | 8 | 0 | yes | candidate | @ConfigurationBuilder over Java builder classes; untested for TS. |
+| `io/micronaut/docs/config/converters` | 3 | 3 | 3 | 3 | 0 | yes | candidate | Custom TypeConverter bean; the TS compiler already writes converters for enums. |
+| `io/micronaut/docs/config/env` | 11 | 11 | 11 | 10 | 0 | yes | candidate | @EachProperty and @EachBean; @EachProperty proven in FrameworkSpec. |
+| `io/micronaut/docs/config/immutable` | 6 | 4 | 6 | 5 | 0 | yes | candidate | Immutable configuration with @ConfigurationInject; readonly constructor properties. |
+| `io/micronaut/docs/config/importer` | 2 | 2 | 2 | 2 | 0 | yes | candidate | PropertySourceImporter; ServiceLoader registration may have to stay Java. |
+| `io/micronaut/docs/config/itfce` | 4 | 4 | 4 | 1 | 0 | yes | unsupported | @ConfigurationProperties on an interface: tsLimitations, no decorator on an interface. Abstract-class form unverified. |
+| `io/micronaut/docs/config/mapFormat` | 5 | 5 | 5 | 5 | 0 | yes | candidate | @MapFormat on a map property of a configuration class. |
+| `io/micronaut/docs/config/properties` | 5 | 5 | 8 | 5 | 0 | yes | candidate | @ConfigurationProperties class; supported per tsData. |
+| `io/micronaut/docs/config/property` | 2 | 2 | 2 | 1 | 0 | yes | candidate | @Property injection; supported per tsDecorators. |
+| `io/micronaut/docs/config/validation` | 0 | 0 | 0 | 1 | 0 | no | candidate | Python-only test of validated configuration properties; not in guide; TS equivalent worth writing. |
+| `io/micronaut/docs/config/value` | 4 | 4 | 4 | 1 | 0 | yes | candidate | @Value injection; supported per tsDecorators, analogue docs/fields.ts. |
+| `io/micronaut/docs/context` | 1 | 1 | 1 | 1 | 0 | yes | candidate | Application class adding a PropertySource to the context builder. |
+| `io/micronaut/docs/context/annotation/primary` | 5 | 5 | 5 | 5 | 0 | yes | candidate | @Primary selection among beans; proven in BeanDefinitionSpec. |
+| `io/micronaut/docs/context/env` | 3 | 3 | 3 | 3 | 0 | yes | candidate | Environment tests built with ApplicationContext.run; a Vitest file cannot configure its application. |
+| `io/micronaut/docs/context/events` | 2 | 2 | 2 | 2 | 0 | yes | candidate | Publishing events with ApplicationEventPublisher. |
+| `io/micronaut/docs/context/events/application` | 2 | 2 | 2 | 2 | 0 | yes | candidate | ApplicationEventListener bean. |
+| `io/micronaut/docs/context/events/async` | 2 | 2 | 2 | 2 | 0 | yes | candidate | @Async @EventListener; the listener is carried to an event loop. |
+| `io/micronaut/docs/context/events/listener` | 2 | 2 | 2 | 1 | 0 | yes | candidate | @EventListener method; proven in FrameworkSpec. |
+| `io/micronaut/docs/core/beans` | 0 | 0 | 4 | 0 | 0 | yes | not-applicable | Kotlin data classes and inline value classes; Kotlin-only. |
+| `io/micronaut/docs/data` | 0 | 0 | 0 | 8 | 0 | no | candidate | Python-only Micronaut Data JDBC repositories; not in guide; needs data dependencies; TS repositories unverified. |
+| `io/micronaut/docs/datavalidation/groups` | 4 | 4 | 4 | 4 | 0 | yes | candidate | Validation groups on a controller. |
+| `io/micronaut/docs/datavalidation/params` | 2 | 2 | 2 | 2 | 0 | yes | candidate | Constraints on controller parameters; proven in ValidationSpec. |
+| `io/micronaut/docs/datavalidation/pogo` | 3 | 3 | 3 | 3 | 0 | yes | candidate | @Valid body object; proven in ValidationSpec; no constraints on type arguments (tsLimitations). |
+| `io/micronaut/docs/devmode/tck` | 3 | 3 | 3 | 0 | 0 | yes | unsupported | Python skipped: dev-tck harness compiles Java sources with javac; holds for TypeScript too. |
+| `io/micronaut/docs/devmode/watch` | 14 | 14 | 14 | 14 | 0 | yes | candidate | Watch API examples; needs micronaut-dev on the classpath; TS has no dev-mode suite yet. |
+| `io/micronaut/docs/events/factory` | 6 | 6 | 6 | 3 | 0 | yes | candidate | BeanCreated/BeanInitialized event listeners around a factory. |
+| `io/micronaut/docs/expressions` | 8 | 4 | 4 | 5 | 0 | yes | candidate | Evaluated expressions #{...}; the custom context registrar stays Java, as in Python. |
+| `io/micronaut/docs/factories` | 7 | 7 | 7 | 7 | 0 | yes | candidate | @Factory with @Bean methods; proven in BeanDefinitionSpec. |
+| `io/micronaut/docs/factories/nullable` | 4 | 4 | 4 | 4 | 0 | yes | candidate | Factory methods that return null. |
+| `io/micronaut/docs/factories/primitive` | 3 | 3 | 3 | 3 | 0 | yes | candidate | Factory producing primitives; needs int/long from the micronaut module. |
+| `io/micronaut/docs/function/client/aws` | 10 | 0 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Java-only function client test. |
+| `io/micronaut/docs/hibernate` | 0 | 0 | 0 | 7 | 0 | no | candidate | Python-only JPA entities; not in guide; generated classes need runtime annotations, unverified for TS. |
+| `io/micronaut/docs/http/client/bind` | 1 | 1 | 1 | 1 | 0 | no | candidate | Controller shared by the client binder examples. |
+| `io/micronaut/docs/http/client/bind/annotation` | 4 | 4 | 4 | 4 | 0 | yes | candidate | AnnotatedClientArgumentRequestBinder with a custom annotation. |
+| `io/micronaut/docs/http/client/bind/method` | 4 | 4 | 4 | 4 | 0 | yes | candidate | AnnotatedClientRequestBinder on a client method. |
+| `io/micronaut/docs/http/client/bind/type` | 4 | 4 | 4 | 4 | 0 | yes | candidate | TypedClientArgumentRequestBinder. |
+| `io/micronaut/docs/http/client/loadbalance` | 2 | 2 | 2 | 2 | 0 | yes | candidate | Client-side load balancing with a discovery client. |
+| `io/micronaut/docs/http/client/proxy` | 3 | 1 | 1 | 1 | 0 | yes | candidate | ProxyHttpClient used in a server filter. |
+| `io/micronaut/docs/http/client/raw` | 2 | 1 | 1 | 1 | 0 | yes | candidate | RawHttpClient usage. |
+| `io/micronaut/docs/http/server/bind` | 1 | 1 | 1 | 1 | 0 | no | candidate | Test shared by the server argument binder examples. |
+| `io/micronaut/docs/http/server/bind/annotation` | 3 | 3 | 3 | 3 | 0 | yes | candidate | AnnotatedRequestArgumentBinder with a custom annotation. |
+| `io/micronaut/docs/http/server/bind/type` | 3 | 3 | 3 | 3 | 0 | yes | candidate | TypedRequestArgumentBinder. |
+| `io/micronaut/docs/http/server/cors` | 2 | 2 | 2 | 2 | 0 | yes | candidate | @CrossOrigin on a controller. |
+| `io/micronaut/docs/http/server/executeon` | 1 | 1 | 1 | 1 | 0 | yes | candidate | @ExecuteOn; TS always runs on an event loop, so the example may be pointless. Verify. |
+| `io/micronaut/docs/http/server/netty/websocket` | 7 | 7 | 5 | 7 | 0 | yes | candidate | @ServerWebSocket chat and @ClientWebSocket; websockets untested in TS; client must be an abstract class. |
+| `io/micronaut/docs/http/server/reactive` | 2 | 2 | 2 | 2 | 0 | yes | candidate | Reactive controller with blocking work; TS has Promise and async generators. |
+| `io/micronaut/docs/http/server/response/textplain` | 3 | 3 | 3 | 3 | 0 | yes | candidate | Plain-text responses for non-String return types. |
+| `io/micronaut/docs/http/server/secondary` | 2 | 2 | 2 | 2 | 0 | yes | candidate | Secondary Netty server built by a factory. |
+| `io/micronaut/docs/http/server/stream` | 2 | 2 | 2 | 2 | 0 | yes | candidate | Streaming bodies with InputStream and Publisher. |
+| `io/micronaut/docs/httpclientexceptionbody` | 5 | 5 | 5 | 5 | 0 | yes | candidate | Binding the error body of HttpClientResponseException. |
+| `io/micronaut/docs/i18n` | 2 | 2 | 2 | 2 | 0 | yes | candidate | MessageSource factory with resource bundles. |
+| `io/micronaut/docs/inject/aliasfor` | 5 | 5 | 5 | 0 | 0 | yes | candidate | Python skipped, reason unrecorded. @AliasFor needs an annotation declared by a class; unverified. |
+| `io/micronaut/docs/inject/anninheritance` | 4 | 4 | 4 | 0 | 0 | yes | candidate | Python skipped, reason unrecorded. @Inherited annotation declared with annotation(); unverified. |
+| `io/micronaut/docs/inject/generated` | 4 | 0 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Java-only test of generated definitions. |
+| `io/micronaut/docs/inject/generics` | 8 | 8 | 8 | 8 | 0 | yes | candidate | Injection by generic type arguments; proven in BeanDefinitionSpec. |
+| `io/micronaut/docs/inject/intro` | 4 | 4 | 4 | 4 | 0 | yes | candidate | Engine/Vehicle introduction to injection; analogue example/greeter.ts. |
+| `io/micronaut/docs/inject/qualifiers/any` | 0 | 0 | 0 | 2 | 0 | no | candidate | Python-only @Any example; not in guide; overlaps qualifiers/any. |
+| `io/micronaut/docs/inject/qualifiers/named` | 5 | 5 | 5 | 5 | 0 | yes | candidate | @Named qualifier; proven in BeanDefinitionSpec. |
+| `io/micronaut/docs/inject/retainable` | 5 | 5 | 5 | 5 | 0 | yes | candidate | Annotation metadata examples (Limit, MaxLength, MinLength) declared with annotation(). |
+| `io/micronaut/docs/inject/scope` | 1 | 1 | 1 | 2 | 0 | yes | candidate | @Refreshable and RefreshEvent; state per event loop needs thought. |
+| `io/micronaut/docs/inject/tracer` | 4 | 4 | 4 | 0 | 0 | yes | candidate | Python skipped, reason unrecorded. BeanResolutionTracerProvider is a ServiceLoader SPI; may have to stay Java. |
+| `io/micronaut/docs/inject/typed` | 3 | 3 | 3 | 3 | 0 | yes | candidate | @Bean(typed=...) limiting exposed types; proven in BeanDefinitionSpec. |
+| `io/micronaut/docs/injectionpoint` | 8 | 8 | 8 | 7 | 0 | yes | candidate | Factory reading InjectionPoint annotation metadata. |
+| `io/micronaut/docs/ioc/beans` | 12 | 11 | 11 | 8 | 0 | yes | candidate | BeanIntrospection API; TS data classes get an introspection (tsData). Java records/creators partly inapplicable. |
+| `io/micronaut/docs/ioc/builders` | 2 | 2 | 2 | 0 | 0 | yes | candidate | Python skipped, reason unrecorded. @Introspected builder for Java-style builders; may not fit TS data classes. |
+| `io/micronaut/docs/ioc/hierarchy` | 3 | 3 | 3 | 3 | 0 | yes | candidate | @TypeHierarchyImport and TypeHierarchies lookup. |
+| `io/micronaut/docs/ioc/injection/ctor` | 1 | 1 | 1 | 2 | 0 | yes | candidate | Constructor injection. |
+| `io/micronaut/docs/ioc/injection/field` | 1 | 1 | 1 | 2 | 0 | yes | candidate | Field injection with @Inject; analogue docs/fields.ts and FieldsTest.ts. |
+| `io/micronaut/docs/ioc/injection/method` | 1 | 1 | 1 | 2 | 0 | yes | candidate | Method injection with @Inject; supported per tsDecorators. |
+| `io/micronaut/docs/ioc/injection/nullable` | 2 | 1 | 1 | 2 | 0 | yes | candidate | Nullable injection; TS writes T \| null. |
+| `io/micronaut/docs/ioc/injection/optional` | 2 | 1 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Java/Groovy Optional and @Autowired(required=false) test. |
+| `io/micronaut/docs/ioc/injection/qualifiers` | 0 | 0 | 0 | 1 | 0 | no | candidate | Python-only helper bean (Green); port only if a ported example needs it. |
+| `io/micronaut/docs/ioc/introspection` | 9 | 9 | 9 | 2 | 0 | yes | candidate | @Introspected accessors and properties; javax/jakarta @Transient tests are Java-only. |
+| `io/micronaut/docs/ioc/introspection/pck` | 1 | 1 | 0 | 0 | 0 | no | not-applicable | Classes introspected through package-info; TypeScript has no package-info. |
+| `io/micronaut/docs/ioc/introspection/pck/foobar` | 3 | 3 | 0 | 0 | 0 | yes | not-applicable | package-info @Introspected; TypeScript has no package-info. Python skipped it too. |
+| `io/micronaut/docs/ioc/mappers` | 14 | 11 | 11 | 11 | 0 | yes | candidate | @Mapper bean mappers; mapper must be an abstract class with provided() methods. |
+| `io/micronaut/docs/ioc/scopes` | 2 | 2 | 2 | 4 | 0 | yes | candidate | Custom meta-scope annotation (@Driver) declared with annotation(). |
+| `io/micronaut/docs/ioc/validation` | 3 | 3 | 3 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; feature covered by datavalidation packages. |
+| `io/micronaut/docs/ioc/validation/ast` | 1 | 0 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Groovy compile-time validation test. |
+| `io/micronaut/docs/ioc/validation/custom` | 6 | 6 | 6 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; custom ConstraintValidator, documented in micronaut-validation. |
+| `io/micronaut/docs/ioc/validation/pojo` | 2 | 2 | 2 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; documented in micronaut-validation. |
+| `io/micronaut/docs/ioc/visitor` | 2 | 0 | 0 | 0 | 0 | no | not-applicable | User-written TypeElementVisitor (annotation processor); JVM compiler extension, Java-only. |
+| `io/micronaut/docs/javabases` | 0 | 0 | 0 | 5 | 0 | yes | not-applicable | Python page on extending Java classes; TS counterpart exists as docs/extending.ts. |
+| `io/micronaut/docs/javainterfaces` | 0 | 0 | 0 | 2 | 0 | yes | not-applicable | Python page on Java interfaces; TS counterpart exists as docs/interfaces.ts. |
+| `io/micronaut/docs/jsonpatch` | 2 | 0 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Java-only JSON Patch tests. |
+| `io/micronaut/docs/lifecycle` | 13 | 13 | 13 | 14 | 0 | yes | candidate | @PostConstruct, @PreDestroy, @DependsOn; lifecycle methods run per event loop (tsDecorators). |
+| `io/micronaut/docs/netty` | 5 | 2 | 2 | 2 | 0 | yes | candidate | Netty channel pipeline customizers; TS class implements the Java interface. |
+| `io/micronaut/docs/placeholders` | 0 | 0 | 0 | 3 | 0 | yes | not-applicable | Python placeholder method bodies; TS counterpart is provided(), shown in docs/clients.ts. |
+| `io/micronaut/docs/pool` | 0 | 0 | 0 | 1 | 0 | no | not-applicable | Python context pool endpoint; TS has one context per event loop, no pool. |
+| `io/micronaut/docs/propagation` | 7 | 3 | 2 | 2 | 0 | yes | candidate | PropagatedContext with MDC and filters; thread-bound context across loop hops unverified. |
+| `io/micronaut/docs/propagation/reactor` | 2 | 2 | 2 | 2 | 0 | yes | candidate | Reactor context propagation in a controller. |
+| `io/micronaut/docs/qualifiers/annotation` | 6 | 6 | 6 | 6 | 0 | yes | candidate | Qualifier annotation; annotation(Qualifier) proven, analogue Featured in example/shop.ts. |
+| `io/micronaut/docs/qualifiers/annotationmember` | 6 | 6 | 6 | 6 | 0 | yes | candidate | Qualifier with members and @NonBinding; proven in BeanDefinitionSpec. |
+| `io/micronaut/docs/qualifiers/any` | 2 | 2 | 2 | 2 | 0 | yes | candidate | @Any injection with BeanProvider. |
+| `io/micronaut/docs/qualifiers/replaces/defaultimpl` | 4 | 4 | 4 | 3 | 0 | yes | candidate | @DefaultImplementation with @Replaces; on an interface in Java, needs abstract class. |
+| `io/micronaut/docs/reactor` | 0 | 0 | 2 | 0 | 0 | yes | not-applicable | Kotlin coroutine Reactor context propagation; Kotlin-only. |
+| `io/micronaut/docs/reflection` | 0 | 0 | 0 | 2 | 0 | yes | not-applicable | Python generated-classes page (reflection data of a generated class); Python-specific. |
+| `io/micronaut/docs/replaces` | 8 | 8 | 8 | 7 | 0 | yes | candidate | @Replaces for beans and factories; untested in TS specs. |
+| `io/micronaut/docs/replaces/qualifiers/annotations` | 2 | 0 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Java-only qualifier annotations for a regression test. |
+| `io/micronaut/docs/replaces/qualifiers/annotations/beans` | 6 | 0 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Java-only @Replaces qualifier regression test. |
+| `io/micronaut/docs/replaces/qualifiers/named/beans` | 6 | 0 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Java-only @Replaces named regression test. |
+| `io/micronaut/docs/requires` | 4 | 4 | 4 | 3 | 0 | yes | candidate | @Requires conditions and a custom condition annotation; @Requires used in TS specs. |
+| `io/micronaut/docs/resources` | 2 | 2 | 2 | 2 | 0 | yes | candidate | Custom ResourceLoader. |
+| `io/micronaut/docs/respondingnotfound` | 2 | 2 | 1 | 2 | 0 | yes | candidate | Returning null or empty for a 404. |
+| `io/micronaut/docs/server/asyncbody` | 5 | 5 | 5 | 5 | 0 | yes | candidate | Asynchronous request body handling with CompletableFuture and Publisher. |
+| `io/micronaut/docs/server/binding` | 11 | 11 | 11 | 11 | 0 | yes | candidate | Request binding: headers, cookies, query values, POJO binding. |
+| `io/micronaut/docs/server/body` | 5 | 4 | 4 | 5 | 0 | yes | candidate | @Body binding and ByteBody logging filter. |
+| `io/micronaut/docs/server/callbacks` | 3 | 3 | 3 | 3 | 0 | yes | candidate | Functional route callbacks and server events. |
+| `io/micronaut/docs/server/consumes` | 2 | 2 | 2 | 2 | 0 | yes | candidate | @Consumes on controller methods. |
+| `io/micronaut/docs/server/defaults` | 0 | 0 | 2 | 0 | 0 | no | not-applicable | Kotlin default parameter values in routes; Kotlin-only package, not in guide. TS defaults untested. |
+| `io/micronaut/docs/server/defaults_intercepted` | 0 | 0 | 2 | 0 | 0 | no | not-applicable | Kotlin default parameters on an intercepted controller; Kotlin-only package. |
+| `io/micronaut/docs/server/endpoint` | 6 | 6 | 6 | 6 | 0 | yes | candidate | Management @Endpoint with @Read/@Write/@Delete; needs micronaut-management dependency. |
+| `io/micronaut/docs/server/exception` | 4 | 4 | 4 | 4 | 0 | yes | candidate | Custom ExceptionHandler; analogue local @Error handler in docs/books.ts. |
+| `io/micronaut/docs/server/filters` | 5 | 5 | 5 | 5 | 0 | yes | candidate | HttpServerFilter and response header populator; filters untested in TS. |
+| `io/micronaut/docs/server/filters/bodybuffer` | 3 | 3 | 3 | 3 | 0 | yes | candidate | Filter that buffers the request body. |
+| `io/micronaut/docs/server/filters/filtermethods` | 3 | 3 | 3 | 3 | 0 | yes | candidate | @ServerFilter with @RequestFilter/@ResponseFilter methods. |
+| `io/micronaut/docs/server/filters/filtermethods/continuations` | 2 | 2 | 2 | 2 | 0 | yes | candidate | Filter continuations; blocking continuation must not run on an event loop. |
+| `io/micronaut/docs/server/form` | 5 | 4 | 4 | 3 | 0 | yes | candidate | Form binding to parameters and objects. |
+| `io/micronaut/docs/server/formdata` | 4 | 4 | 4 | 4 | 0 | yes | candidate | Form data and multipart with a filter. |
+| `io/micronaut/docs/server/functional` | 35 | 34 | 36 | 33 | 0 | yes | candidate | Functional routes; largest package, 33 Python files; guide references 16 classes. |
+| `io/micronaut/docs/server/intro` | 5 | 5 | 5 | 5 | 0 | yes | candidate | HelloController, client and test; analogue example/hello.ts and HelloControllerTest.ts under another name. |
+| `io/micronaut/docs/server/json` | 3 | 3 | 3 | 3 | 0 | yes | candidate | JSON body binding, local and global error handling. |
+| `io/micronaut/docs/server/pathvariables` | 3 | 3 | 3 | 3 | 0 | no | candidate | URI path variables; enum variables shown in example/shirts.ts. |
+| `io/micronaut/docs/server/reactive` | 2 | 0 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Java-only Reactor/RxJava controller test. |
+| `io/micronaut/docs/server/request` | 2 | 2 | 2 | 2 | 0 | yes | candidate | HttpRequest/HttpResponse access in a controller. |
+| `io/micronaut/docs/server/request_scope` | 0 | 0 | 4 | 0 | 0 | no | not-applicable | Kotlin-only @RequestScope regression test; not in guide, no Java or Python counterpart. |
+| `io/micronaut/docs/server/response` | 6 | 6 | 6 | 6 | 0 | yes | candidate | @Produces, @Status and content disposition. |
+| `io/micronaut/docs/server/routes` | 4 | 4 | 4 | 2 | 0 | yes | candidate | Programmatic routes with DefaultRouteBuilder and URI templates. |
+| `io/micronaut/docs/server/routing` | 4 | 4 | 4 | 4 | 0 | yes | candidate | Route conditions and backward-compatible routing. |
+| `io/micronaut/docs/server/sse` | 3 | 3 | 3 | 5 | 0 | yes | candidate | Server-sent events controller; analogue example/ticker.ts with async generators. |
+| `io/micronaut/docs/server/suspend` | 0 | 0 | 16 | 0 | 0 | yes | not-applicable | Kotlin coroutine suspend controllers; Kotlin-only. |
+| `io/micronaut/docs/server/suspend/multiple` | 0 | 0 | 11 | 0 | 0 | no | not-applicable | Kotlin coroutine suspend controllers; Kotlin-only. |
+| `io/micronaut/docs/server/transfer` | 1 | 1 | 1 | 1 | 0 | yes | candidate | File transfers with SystemFile and StreamedFile; no Node file APIs, Java I/O only. |
+| `io/micronaut/docs/server/upload` | 5 | 5 | 5 | 5 | 0 | yes | candidate | File uploads: CompletedFileUpload, StreamingFileUpload, bytes. |
+| `io/micronaut/docs/server/uris` | 1 | 1 | 1 | 1 | 0 | yes | candidate | UriTemplate and UriMatchTemplate test. |
+| `io/micronaut/docs/server/urisyntax` | 0 | 1 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Groovy-only malformed URI test. |
+| `io/micronaut/docs/session` | 3 | 3 | 3 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; micronaut-session example documented in that module. |
+| `io/micronaut/docs/sourceroots` | 0 | 0 | 0 | 3 | 0 | yes | not-applicable | Python source roots page; TS counterpart is tsModules with OtherSourceSetTest. |
+| `io/micronaut/docs/sse` | 5 | 5 | 5 | 5 | 0 | yes | candidate | SSE declarative client and controller. |
+| `io/micronaut/docs/streaming` | 6 | 6 | 9 | 6 | 0 | yes | candidate | Streaming declarative client; Kotlin Flow variants are Kotlin-only. |
+| `io/micronaut/docs/taskexecutors` | 2 | 2 | 2 | 2 | 0 | yes | candidate | @ExecuteOn(BLOCKING) with virtual threads; TS runs on event loops, value doubtful. Verify. |
+| `io/micronaut/docs/tostring` | 0 | 0 | 0 | 2 | 0 | yes | not-applicable | Python __str__ of a generated class; Python-specific. |
+| `io/micronaut/docs/web/router/routematch` | 1 | 1 | 1 | 1 | 0 | yes | candidate | RouteMatch lookup test against the router. |
+| `io/micronaut/docs/web/router/version` | 4 | 4 | 1 | 2 | 0 | yes | candidate | @Version controller routing. |
+| `io/micronaut/docs/whatsNew` | 1 | 1 | 1 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; unreferenced JCache factory left over from an old page. |
+| `io/micronaut/docs/writable` | 2 | 2 | 1 | 2 | 0 | yes | candidate | Writable response from a template controller. |
+
+## Snippets of the guide, by page
+
+References the `snippet::` macro resolves to a source, for each language.
+
+| Page | Snippets | Java | Groovy | Kotlin | Python | TypeScript |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `aop/aroundAdvice.adoc` | 10 | 10 | 10 | 10 | 9 | 0 |
+| `aop/interceptorLifecycle.adoc` | 6 | 6 | 6 | 6 | 3 | 0 |
+| `aop/introductionAdvice.adoc` | 4 | 4 | 4 | 4 | 4 | 0 |
+| `aop/lifecycleAdvice.adoc` | 4 | 4 | 4 | 4 | 4 | 0 |
+| `aop/retry.adoc` | 16 | 16 | 16 | 16 | 16 | 0 |
+| `aop/scheduling.adoc` | 6 | 6 | 6 | 6 | 6 | 0 |
+| `appendix/architecture/aopArch.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `appendix/architecture/httpServerArch.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `appendix/architecture/introspectionArch.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `appendix/architecture/iocArch.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `appendix/breaks.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `cloud/clientSideLoadBalancing.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `config/configurationProperties.adoc` | 9 | 9 | 9 | 9 | 9 | 0 |
+| `config/customTypeConverter.adoc` | 3 | 3 | 3 | 3 | 3 | 0 |
+| `config/eachBean.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `config/eachProperty.adoc` | 4 | 4 | 4 | 4 | 4 | 0 |
+| `config/environments.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `config/environments/disablingEnvironmentDetection.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `config/evaluatedExpressions.adoc` | 3 | 3 | 2 | 2 | 3 | 0 |
+| `config/immutableConfig.adoc` | 5 | 5 | 4 | 5 | 5 | 0 |
+| `config/propertySource.adoc` | 7 | 7 | 7 | 7 | 7 | 0 |
+| `config/valueAnnotation.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `contextPropagation.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `contextPropagation/reactorContextPropagation.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `devMode/devModeWatch.adoc` | 8 | 8 | 8 | 8 | 6 | 0 |
+| `httpClient/clientAnnotation.adoc` | 4 | 4 | 4 | 4 | 4 | 0 |
+| `httpClient/clientAnnotation/clientAnnotationStreaming.adoc` | 8 | 8 | 8 | 8 | 8 | 0 |
+| `httpClient/clientAnnotation/clientFallback.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpClient/clientAnnotation/clientHeaders.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpClient/clientAnnotation/clientParameters.adoc` | 8 | 8 | 8 | 8 | 8 | 0 |
+| `httpClient/clientAnnotation/clientRetry.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpClient/clientFilter.adoc` | 6 | 6 | 6 | 6 | 6 | 0 |
+| `httpClient/httpClientImplementations/nettyHttpClient.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpClient/lowLevelHttpClient/bindErrors.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `httpClient/lowLevelHttpClient/clientBasics.adoc` | 9 | 9 | 9 | 9 | 9 | 0 |
+| `httpClient/lowLevelHttpClient/clientConfiguration.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `httpClient/lowLevelHttpClient/clientPostRequests.adoc` | 4 | 4 | 4 | 4 | 4 | 0 |
+| `httpClient/lowLevelHttpClient/clientStreaming.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `httpClient/lowLevelHttpClient/clientUploads.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `httpClient/proxyClient.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpClient/rawClient.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpServer.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpServer/apiVersioning.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `httpServer/asyncRequestBody.adoc` | 5 | 5 | 5 | 5 | 5 | 0 |
+| `httpServer/binding.adoc` | 10 | 10 | 10 | 10 | 10 | 0 |
+| `httpServer/byteBody/byteBodyExample.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `httpServer/consumesAnnotation.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpServer/contentDispositionAnnotation.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `httpServer/customArgumentBinding.adoc` | 6 | 6 | 6 | 6 | 6 | 0 |
+| `httpServer/datavalidation.adoc` | 5 | 5 | 5 | 5 | 5 | 0 |
+| `httpServer/datavalidation/validationGroups.adoc` | 5 | 5 | 5 | 5 | 5 | 0 |
+| `httpServer/errorHandling/exceptionHandler/customExceptionHandler.adoc` | 3 | 3 | 3 | 3 | 3 | 0 |
+| `httpServer/errorHandling/globalErrorHandling.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `httpServer/errorHandling/localErrorHandling.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `httpServer/filters/filterBodyBuffer.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `httpServer/filters/filtermethods/continuations.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpServer/filters/filtermethods/filtermethodsexample.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `httpServer/filters/httpServerFilter/httpServerFilterExample.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `httpServer/filters/responseHeaderPopulator.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpServer/form/formBinding.adoc` | 7 | 7 | 7 | 7 | 0 | 0 |
+| `httpServer/formData.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `httpServer/formUploads.adoc` | 6 | 6 | 6 | 6 | 6 | 0 |
+| `httpServer/functionalRoutes.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpServer/functionalRoutes/functionalRoutesAnnotations.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `httpServer/functionalRoutes/functionalRoutesBody.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpServer/functionalRoutes/functionalRoutesConditions.adoc` | 6 | 6 | 6 | 6 | 6 | 0 |
+| `httpServer/functionalRoutes/functionalRoutesDeclaring.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpServer/functionalRoutes/functionalRoutesErrors.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpServer/functionalRoutes/functionalRoutesFilters.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `httpServer/functionalRoutes/functionalRoutesForms.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpServer/functionalRoutes/functionalRoutesGroups.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `httpServer/functionalRoutes/functionalRoutesLimitations.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `httpServer/functionalRoutes/functionalRoutesLocators.adoc` | 2 | 2 | 2 | 2 | 1 | 0 |
+| `httpServer/functionalRoutes/functionalRoutesMain.adoc` | 3 | 3 | 3 | 3 | 3 | 0 |
+| `httpServer/functionalRoutes/functionalRoutesRespond.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpServer/functionalRoutes/functionalRoutesStaticResources.adoc` | 3 | 3 | 3 | 3 | 3 | 0 |
+| `httpServer/functionalRoutes/functionalRoutesStreaming.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpServer/functionalRoutes/functionalRoutesWebSocket.adoc` | 4 | 4 | 4 | 4 | 4 | 0 |
+| `httpServer/jsonBinding/bindingUsingCompletableFuture.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpServer/jsonBinding/bindingUsingPOJOs.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpServer/jsonBinding/bindingUsingReactiveFrameworks.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpServer/plainTextResponses.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpServer/producesAnnotation.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpServer/reactiveServer.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `httpServer/reactiveServer/bodyAnnotation.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `httpServer/requestResponse.adoc` | 3 | 3 | 3 | 3 | 3 | 0 |
+| `httpServer/routing.adoc` | 9 | 9 | 9 | 9 | 8 | 0 |
+| `httpServer/runningServer.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `httpServer/serverConfiguration/cors/annotationBasedCors.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpServer/serverConfiguration/nettyClientPipeline.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpServer/serverConfiguration/nettyServerPipeline.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpServer/serverConfiguration/secondaryServers.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `httpServer/serverConfiguration/threadPools/virtualThreads.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpServer/serverEvents.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpServer/serverIO.adoc` | 3 | 3 | 3 | 3 | 3 | 0 |
+| `httpServer/sse.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `httpServer/statusAnnotation.adoc` | 3 | 3 | 3 | 3 | 3 | 0 |
+| `httpServer/transfers.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpServer/uploads.adoc` | 5 | 5 | 5 | 5 | 5 | 0 |
+| `httpServer/websocket/websocketClient.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpServer/websocket/websocketServer.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `i18n/bundle.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `ioc/annotationMetadata.adoc` | 8 | 8 | 8 | 8 | 4 | 0 |
+| `ioc/beanMappers.adoc` | 8 | 8 | 8 | 8 | 8 | 0 |
+| `ioc/beanMappers/beanMappersMerging.adoc` | 3 | 3 | 3 | 3 | 3 | 0 |
+| `ioc/beanMappers/beanMappersMerging/beanMappersMergingStrategy.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `ioc/beans.adoc` | 4 | 4 | 4 | 4 | 4 | 0 |
+| `ioc/conditionalBeans.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `ioc/contextEvents.adoc` | 7 | 7 | 7 | 7 | 7 | 0 |
+| `ioc/events.adoc` | 3 | 3 | 3 | 3 | 3 | 0 |
+| `ioc/factories.adoc` | 12 | 12 | 12 | 12 | 12 | 0 |
+| `ioc/injection/constructorInjection.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `ioc/injection/fieldInjection.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `ioc/injection/methodInjection.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `ioc/injection/nullableInjection.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `ioc/introspection/accessKind.adoc` | 1 | 1 | 1 | 0 | 0 | 0 |
+| `ioc/introspection/atCreator.adoc` | 1 | 1 | 1 | 1 | 0 | 0 |
+| `ioc/introspection/atIntrospected.adoc` | 3 | 3 | 3 | 2 | 2 | 0 |
+| `ioc/introspection/beanWrapperApi.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `ioc/introspection/introspectedAccessorsStyle.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `ioc/introspection/introspectedAnnotationOnAConfigurationClass.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `ioc/introspection/introspectedProperty.adoc` | 3 | 3 | 3 | 3 | 0 | 0 |
+| `ioc/introspection/introspectionBuilders.adoc` | 2 | 2 | 2 | 2 | 0 | 0 |
+| `ioc/introspection/introspectionConstructors.adoc` | 3 | 3 | 3 | 3 | 1 | 0 |
+| `ioc/introspection/introspectionIncludeInjected.adoc` | 1 | 1 | 1 | 1 | 0 | 0 |
+| `ioc/introspection/introspectionTypeArguments.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `ioc/introspection/staticAtCreator.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `ioc/introspection/typeHierarchyRecords.adoc` | 3 | 3 | 3 | 3 | 3 | 0 |
+| `ioc/iocDebugging/beanResolutionTracers.adoc` | 3 | 3 | 3 | 3 | 0 | 0 |
+| `ioc/lifecycle.adoc` | 7 | 7 | 7 | 7 | 7 | 0 |
+| `ioc/qualifiers.adoc` | 24 | 24 | 24 | 24 | 24 | 0 |
+| `ioc/replaces.adoc` | 8 | 8 | 8 | 8 | 8 | 0 |
+| `ioc/scopes/metaScopes.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `ioc/scopes/refreshable.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `ioc/typed.adoc` | 3 | 3 | 3 | 3 | 3 | 0 |
+| `ioc/types.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `languageSupport/kotlin/kotlinContextPropagation.adoc` | 3 | 0 | 0 | 3 | 0 | 0 |
+| `languageSupport/python/asyncAwait.adoc` | 11 | 0 | 0 | 0 | 11 | 0 |
+| `languageSupport/python/asyncAwait/asyncioStreaming.adoc` | 5 | 0 | 0 | 0 | 5 | 0 |
+| `languageSupport/python/decorators.adoc` | 1 | 0 | 0 | 0 | 1 | 0 |
+| `languageSupport/python/extendingJavaClasses.adoc` | 2 | 0 | 0 | 0 | 2 | 0 |
+| `languageSupport/python/generatedClasses.adoc` | 2 | 0 | 0 | 0 | 2 | 0 |
+| `languageSupport/python/javaInterfaces.adoc` | 2 | 0 | 0 | 0 | 2 | 0 |
+| `languageSupport/python/moduleScripts.adoc` | 1 | 0 | 0 | 0 | 1 | 0 |
+| `languageSupport/python/moduleScripts/testing.adoc` | 1 | 0 | 0 | 0 | 1 | 0 |
+| `languageSupport/python/sourceRoots.adoc` | 1 | 0 | 0 | 0 | 1 | 0 |
+| `management/buildingEndpoints/endpointAnnotation.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `management/buildingEndpoints/endpointMethod.adoc` | 5 | 5 | 5 | 5 | 5 | 0 |
+| `management/buildingEndpoints/endpointSensitivity.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `quickStart/creatingClient.adoc` | 3 | 3 | 3 | 3 | 3 | 0 |
+| `quickStart/creatingServer.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `quickStart/ideSetup.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `resources.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+
+## Snippet classes without a TypeScript source
+
+Every class the guide names, with the pages that name it. None has a TypeScript source yet.
+
+- `example.ModuleSpec` (Python: yes): languageSupport/python/moduleScripts/testing.adoc
+- `example.module_routes` (Python: yes): languageSupport/python/moduleScripts.adoc
+- `io.micronaut.docs.annotation.PetClient` (Python: yes): httpClient/clientAnnotation.adoc
+- `io.micronaut.docs.annotation.PetController` (Python: yes): httpClient/clientAnnotation.adoc
+- `io.micronaut.docs.annotation.PetOperations` (Python: yes): httpClient/clientAnnotation.adoc
+- `io.micronaut.docs.annotation.Pet` (Python: yes): httpClient/clientAnnotation.adoc
+- `io.micronaut.docs.annotation.headers.PetClient` (Python: yes): httpClient/clientAnnotation/clientHeaders.adoc
+- `io.micronaut.docs.annotation.retry.PetClient` (Python: yes): httpClient/clientAnnotation/clientRetry.adoc
+- `io.micronaut.docs.annotation.retry.PetFallback` (Python: yes): httpClient/clientAnnotation/clientFallback.adoc
+- `io.micronaut.docs.aop.advice.method.MyFactory` (Python: yes): aop/aroundAdvice.adoc
+- `io.micronaut.docs.aop.advice.type.MyFactory` (Python: yes): aop/aroundAdvice.adoc
+- `io.micronaut.docs.aop.around.AroundSpec` (Python: yes): aop/aroundAdvice.adoc
+- `io.micronaut.docs.aop.around.NotNullExample` (Python: yes): aop/aroundAdvice.adoc, appendix/architecture/aopArch.adoc
+- `io.micronaut.docs.aop.around.NotNullInterceptor` (Python: yes): aop/aroundAdvice.adoc
+- `io.micronaut.docs.aop.around.NotNull` (Python: yes): aop/aroundAdvice.adoc, appendix/architecture/aopArch.adoc
+- `io.micronaut.docs.aop.binding.AuditBindingSpec` (Python: yes): aop/aroundAdvice.adoc
+- `io.micronaut.docs.aop.binding.Audit` (Python: no): aop/aroundAdvice.adoc
+- `io.micronaut.docs.aop.binding.PaymentAuditInterceptor` (Python: yes): aop/aroundAdvice.adoc
+- `io.micronaut.docs.aop.binding.PaymentService` (Python: yes): aop/aroundAdvice.adoc
+- `io.micronaut.docs.aop.introduction.IntroductionSpec` (Python: yes): aop/introductionAdvice.adoc
+- `io.micronaut.docs.aop.introduction.StubExample` (Python: yes): aop/introductionAdvice.adoc
+- `io.micronaut.docs.aop.introduction.StubIntroduction` (Python: yes): aop/introductionAdvice.adoc
+- `io.micronaut.docs.aop.introduction.Stub` (Python: yes): aop/introductionAdvice.adoc
+- `io.micronaut.docs.aop.lifecycle.ProductBean` (Python: yes): aop/lifecycleAdvice.adoc
+- `io.micronaut.docs.aop.lifecycle.ProductInterceptors` (Python: yes): aop/lifecycleAdvice.adoc, aop/lifecycleAdvice.adoc
+- `io.micronaut.docs.aop.lifecycle.Product` (Python: yes): aop/lifecycleAdvice.adoc
+- `io.micronaut.docs.aop.lifecycle.pertarget.AuditInterceptorSpec` (Python: no): aop/interceptorLifecycle.adoc
+- `io.micronaut.docs.aop.lifecycle.pertarget.AuditInterceptor` (Python: no): aop/interceptorLifecycle.adoc
+- `io.micronaut.docs.aop.lifecycle.pertarget.Audited` (Python: no): aop/interceptorLifecycle.adoc
+- `io.micronaut.docs.aop.lifecycle.pertarget.labelled.Channel` (Python: yes): aop/interceptorLifecycle.adoc
+- `io.micronaut.docs.aop.lifecycle.pertarget.labelled.LabelInterceptorTest` (Python: yes): aop/interceptorLifecycle.adoc
+- `io.micronaut.docs.aop.lifecycle.pertarget.labelled.LabelInterceptor` (Python: yes): aop/interceptorLifecycle.adoc
+- `io.micronaut.docs.aop.retry.BookService` (Python: yes): aop/retry.adoc, aop/retry.adoc, aop/retry.adoc, aop/retry.adoc, aop/retry.adoc
+- `io.micronaut.docs.aop.retry.InventoryClient` (Python: yes): aop/retry.adoc, aop/retry.adoc
+- `io.micronaut.docs.aop.retry.InventoryService` (Python: yes): aop/retry.adoc
+- `io.micronaut.docs.aop.retry.NamedRetryBookService` (Python: yes): aop/retry.adoc, aop/retry.adoc
+- `io.micronaut.docs.aop.retry.PricingService` (Python: yes): aop/retry.adoc
+- `io.micronaut.docs.aop.retry.ProgrammaticBookService` (Python: yes): aop/retry.adoc, aop/retry.adoc, aop/retry.adoc, aop/retry.adoc, aop/retry.adoc
+- `io.micronaut.docs.aop.scheduled.ScheduledExample` (Python: yes): aop/scheduling.adoc, aop/scheduling.adoc, aop/scheduling.adoc, aop/scheduling.adoc, aop/scheduling.adoc
+- `io.micronaut.docs.aop.scheduled.TaskSchedulerInjectExample` (Python: yes): aop/scheduling.adoc
+- `io.micronaut.docs.basics.BookControllerSpec` (Python: yes): httpClient/lowLevelHttpClient/clientPostRequests.adoc, httpClient/lowLevelHttpClient/clientPostRequests.adoc
+- `io.micronaut.docs.basics.HelloControllerSpec` (Python: yes): httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientPostRequests.adoc, httpClient/lowLevelHttpClient/clientPostRequests.adoc
+- `io.micronaut.docs.basics.HelloController` (Python: yes): httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientBasics.adoc
+- `io.micronaut.docs.basics.Message` (Python: yes): httpClient/lowLevelHttpClient/clientBasics.adoc
+- `io.micronaut.docs.client.ThirdPartyClientFilterSpec` (Python: yes): httpClient/clientFilter.adoc, httpClient/clientFilter.adoc
+- `io.micronaut.docs.client.filter.BasicAuthClientFilter` (Python: yes): httpClient/clientFilter.adoc
+- `io.micronaut.docs.client.filter.BasicAuthClient` (Python: yes): httpClient/clientFilter.adoc
+- `io.micronaut.docs.client.filter.BasicAuth` (Python: yes): httpClient/clientFilter.adoc
+- `io.micronaut.docs.client.filter.GoogleAuthFilter` (Python: yes): httpClient/clientFilter.adoc
+- `io.micronaut.docs.client.resolver.AddressResolverClientConfiguration` (Python: yes): httpClient/lowLevelHttpClient/clientConfiguration.adoc
+- `io.micronaut.docs.client.resolver.CustomAddressResolverGroupFactory` (Python: yes): httpClient/lowLevelHttpClient/clientConfiguration.adoc
+- `io.micronaut.docs.client.ssl.HostnameVerifierSpec` (Python: yes): httpClient/httpClientImplementations/nettyHttpClient.adoc
+- `io.micronaut.docs.client.upload.MultipartFileUploadSpec` (Python: yes): httpClient/lowLevelHttpClient/clientUploads.adoc, httpClient/lowLevelHttpClient/clientUploads.adoc
+- `io.micronaut.docs.client.versioning.HelloClient` (Python: yes): httpServer/apiVersioning.adoc
+- `io.micronaut.docs.config.builder.EngineConfig` (Python: yes): config/configurationProperties.adoc
+- `io.micronaut.docs.config.builder.EngineFactory` (Python: yes): config/configurationProperties.adoc
+- `io.micronaut.docs.config.builder.VehicleSpec` (Python: yes): config/configurationProperties.adoc
+- `io.micronaut.docs.config.converters.MapToLocalDateConverter` (Python: yes): config/customTypeConverter.adoc
+- `io.micronaut.docs.config.converters.MyConfigurationPropertiesSpec` (Python: yes): config/customTypeConverter.adoc
+- `io.micronaut.docs.config.converters.MyConfigurationProperties` (Python: yes): config/customTypeConverter.adoc
+- `io.micronaut.docs.config.env.DataSourceConfiguration` (Python: yes): config/eachProperty.adoc
+- `io.micronaut.docs.config.env.DataSourceFactory` (Python: yes): config/eachBean.adoc
+- `io.micronaut.docs.config.env.EachBeanTest` (Python: yes): config/eachBean.adoc
+- `io.micronaut.docs.config.env.EachPropertyTest` (Python: yes): config/eachProperty.adoc, config/eachProperty.adoc
+- `io.micronaut.docs.config.env.RateLimitsConfiguration` (Python: yes): config/eachProperty.adoc
+- `io.micronaut.docs.config.env.RateLimitsFactory` (Python: yes): ioc/types.adoc
+- `io.micronaut.docs.config.immutable.EngineConfig` (Python: yes): config/immutableConfig.adoc
+- `io.micronaut.docs.config.immutable.Engine` (Python: yes): config/immutableConfig.adoc
+- `io.micronaut.docs.config.immutable.ValueAddedTaxConfiguration` (Python: yes): config/immutableConfig.adoc
+- `io.micronaut.docs.config.immutable.VehicleSpec` (Python: yes): config/immutableConfig.adoc
+- `io.micronaut.docs.config.importer.DemoPropertySourceImporterTest` (Python: yes): config/propertySource.adoc
+- `io.micronaut.docs.config.importer.DemoPropertySourceImporter` (Python: yes): config/propertySource.adoc
+- `io.micronaut.docs.config.itfce.EngineConfig` (Python: yes): config/immutableConfig.adoc
+- `io.micronaut.docs.config.mapFormat.EngineConfig` (Python: yes): config/configurationProperties.adoc
+- `io.micronaut.docs.config.mapFormat.EngineImpl` (Python: yes): config/configurationProperties.adoc
+- `io.micronaut.docs.config.mapFormat.VehicleSpec` (Python: yes): config/configurationProperties.adoc
+- `io.micronaut.docs.config.properties.EngineConfig` (Python: yes): appendix/architecture/iocArch.adoc, config/configurationProperties.adoc
+- `io.micronaut.docs.config.properties.EngineImpl` (Python: yes): config/configurationProperties.adoc
+- `io.micronaut.docs.config.properties.VehicleSpec` (Python: yes): config/configurationProperties.adoc
+- `io.micronaut.docs.config.property.Engine` (Python: yes): config/valueAnnotation.adoc
+- `io.micronaut.docs.config.value.EngineImpl` (Python: yes): config/valueAnnotation.adoc
+- `io.micronaut.docs.context.Application` (Python: yes): config/propertySource.adoc
+- `io.micronaut.docs.context.annotation.primary.Blue` (Python: yes): ioc/qualifiers.adoc
+- `io.micronaut.docs.context.annotation.primary.ColorPicker` (Python: yes): ioc/qualifiers.adoc
+- `io.micronaut.docs.context.annotation.primary.Green` (Python: yes): ioc/qualifiers.adoc
+- `io.micronaut.docs.context.annotation.primary.TestController` (Python: yes): ioc/qualifiers.adoc
+- `io.micronaut.docs.context.env.ConfigurationLoadStrategySnippet` (Python: yes): appendix/breaks.adoc, config/propertySource.adoc, config/propertySource.adoc, config/propertySource.adoc
+- `io.micronaut.docs.context.env.DefaultEnvironmentSpec` (Python: yes): config/environments/disablingEnvironmentDetection.adoc
+- `io.micronaut.docs.context.env.EnvironmentSpec` (Python: yes): config/environments.adoc, config/propertySource.adoc
+- `io.micronaut.docs.context.events.SampleEventEmitterBean` (Python: yes): ioc/contextEvents.adoc
+- `io.micronaut.docs.context.events.SampleEvent` (Python: yes): ioc/contextEvents.adoc
+- `io.micronaut.docs.context.events.application.SampleEventListenerSpec` (Python: yes): ioc/contextEvents.adoc
+- `io.micronaut.docs.context.events.application.SampleEventListener` (Python: yes): ioc/contextEvents.adoc
+- `io.micronaut.docs.context.events.async.SampleEventListenerSpec` (Python: yes): ioc/contextEvents.adoc
+- `io.micronaut.docs.context.events.async.SampleEventListener` (Python: yes): ioc/contextEvents.adoc
+- `io.micronaut.docs.context.events.listener.SampleEventListener` (Python: yes): ioc/contextEvents.adoc
+- `io.micronaut.docs.datavalidation.groups.EmailControllerSpec` (Python: yes): httpServer/datavalidation/validationGroups.adoc, httpServer/datavalidation/validationGroups.adoc
+- `io.micronaut.docs.datavalidation.groups.EmailController` (Python: yes): httpServer/datavalidation/validationGroups.adoc
+- `io.micronaut.docs.datavalidation.groups.Email` (Python: yes): httpServer/datavalidation/validationGroups.adoc
+- `io.micronaut.docs.datavalidation.groups.FinalValidation` (Python: yes): httpServer/datavalidation/validationGroups.adoc
+- `io.micronaut.docs.datavalidation.params.EmailControllerSpec` (Python: yes): httpServer/datavalidation.adoc
+- `io.micronaut.docs.datavalidation.params.EmailController` (Python: yes): httpServer/datavalidation.adoc
+- `io.micronaut.docs.datavalidation.pogo.EmailControllerSpec` (Python: yes): httpServer/datavalidation.adoc
+- `io.micronaut.docs.datavalidation.pogo.EmailController` (Python: yes): httpServer/datavalidation.adoc
+- `io.micronaut.docs.datavalidation.pogo.Email` (Python: yes): httpServer/datavalidation.adoc
+- `io.micronaut.docs.devmode.tck.GreetingRegistryReloadTest` (Python: no): devMode/devModeWatch.adoc, devMode/devModeWatch.adoc
+- `io.micronaut.docs.devmode.watch.CodecRegistry` (Python: yes): devMode/devModeWatch.adoc
+- `io.micronaut.docs.devmode.watch.ConnectionPoolFactory` (Python: yes): devMode/devModeWatch.adoc
+- `io.micronaut.docs.devmode.watch.RouteTable` (Python: yes): devMode/devModeWatch.adoc
+- `io.micronaut.docs.devmode.watch.SerializerLookup` (Python: yes): devMode/devModeWatch.adoc
+- `io.micronaut.docs.devmode.watch.SerializerRegistry` (Python: yes): devMode/devModeWatch.adoc
+- `io.micronaut.docs.devmode.watch.TypeDescriptionCache` (Python: yes): devMode/devModeWatch.adoc
+- `io.micronaut.docs.events.factory.EngineFactory` (Python: yes): ioc/events.adoc
+- `io.micronaut.docs.events.factory.EngineInitializer` (Python: yes): ioc/events.adoc
+- `io.micronaut.docs.events.factory.V8Engine` (Python: yes): ioc/events.adoc
+- `io.micronaut.docs.expressions.AnnotationContextExample` (Python: yes): config/evaluatedExpressions.adoc
+- `io.micronaut.docs.expressions.ContextConsumer` (Python: yes): config/evaluatedExpressions.adoc
+- `io.micronaut.docs.expressions.ExampleJob` (Python: yes): config/evaluatedExpressions.adoc
+- `io.micronaut.docs.factories.CrankShaft` (Python: yes): ioc/factories.adoc
+- `io.micronaut.docs.factories.EngineFactory` (Python: yes): ioc/factories.adoc
+- `io.micronaut.docs.factories.V8Engine` (Python: yes): ioc/factories.adoc
+- `io.micronaut.docs.factories.VehicleMockSpec` (Python: yes): ioc/factories.adoc
+- `io.micronaut.docs.factories.nullable.EngineConfiguration` (Python: yes): ioc/factories.adoc
+- `io.micronaut.docs.factories.nullable.EngineFactory` (Python: yes): ioc/factories.adoc
+- `io.micronaut.docs.factories.nullable.Engine` (Python: yes): ioc/factories.adoc
+- `io.micronaut.docs.factories.primitive.CylinderFactory` (Python: yes): ioc/factories.adoc
+- `io.micronaut.docs.factories.primitive.V8Engine` (Python: yes): ioc/factories.adoc
+- `io.micronaut.docs.http.client.bind.annotation.MetadataClientArgumentBinder` (Python: yes): httpClient/clientAnnotation/clientParameters.adoc
+- `io.micronaut.docs.http.client.bind.annotation.MetadataClient` (Python: yes): httpClient/clientAnnotation/clientParameters.adoc
+- `io.micronaut.docs.http.client.bind.annotation.Metadata` (Python: yes): httpClient/clientAnnotation/clientParameters.adoc
+- `io.micronaut.docs.http.client.bind.method.NameAuthorizationBinder` (Python: yes): httpClient/clientAnnotation/clientParameters.adoc
+- `io.micronaut.docs.http.client.bind.method.NameAuthorization` (Python: yes): httpClient/clientAnnotation/clientParameters.adoc
+- `io.micronaut.docs.http.client.bind.method.NameAuthorizedClient` (Python: yes): httpClient/clientAnnotation/clientParameters.adoc
+- `io.micronaut.docs.http.client.bind.type.MetadataClientArgumentBinder` (Python: yes): httpClient/clientAnnotation/clientParameters.adoc
+- `io.micronaut.docs.http.client.bind.type.MetadataClient` (Python: yes): httpClient/clientAnnotation/clientParameters.adoc
+- `io.micronaut.docs.http.client.loadbalance.PrimaryStrategy` (Python: yes): cloud/clientSideLoadBalancing.adoc
+- `io.micronaut.docs.http.client.proxy.ProxyFilter` (Python: yes): httpClient/proxyClient.adoc
+- `io.micronaut.docs.http.client.raw.RawRetry` (Python: yes): httpClient/rawClient.adoc
+- `io.micronaut.docs.http.server.bind.annotation.ShoppingCartController` (Python: yes): httpServer/customArgumentBinding.adoc
+- `io.micronaut.docs.http.server.bind.annotation.ShoppingCartRequestArgumentBinder` (Python: yes): httpServer/customArgumentBinding.adoc
+- `io.micronaut.docs.http.server.bind.annotation.ShoppingCart` (Python: yes): httpServer/customArgumentBinding.adoc
+- `io.micronaut.docs.http.server.bind.type.ShoppingCartController` (Python: yes): httpServer/customArgumentBinding.adoc
+- `io.micronaut.docs.http.server.bind.type.ShoppingCartRequestArgumentBinder` (Python: yes): httpServer/customArgumentBinding.adoc
+- `io.micronaut.docs.http.server.bind.type.ShoppingCart` (Python: yes): httpServer/customArgumentBinding.adoc
+- `io.micronaut.docs.http.server.cors.CorsController` (Python: yes): httpServer/serverConfiguration/cors/annotationBasedCors.adoc
+- `io.micronaut.docs.http.server.executeon.PersonController` (Python: yes): httpServer/reactiveServer.adoc
+- `io.micronaut.docs.http.server.netty.websocket.ChatClientWebSocket` (Python: yes): httpServer/websocket/websocketClient.adoc
+- `io.micronaut.docs.http.server.netty.websocket.ChatServerWebSocket` (Python: yes): httpServer/websocket/websocketServer.adoc
+- `io.micronaut.docs.http.server.netty.websocket.ReactivePojoChatServerWebSocket` (Python: yes): httpServer/websocket/websocketServer.adoc
+- `io.micronaut.docs.http.server.reactive.PersonController` (Python: yes): httpServer/reactiveServer.adoc
+- `io.micronaut.docs.http.server.response.textplain.TextPlainController` (Python: yes): httpServer/plainTextResponses.adoc
+- `io.micronaut.docs.http.server.secondary.SecondaryNettyServer` (Python: yes): httpServer/serverConfiguration/secondaryServers.adoc
+- `io.micronaut.docs.http.server.secondary.SecondaryServerTest` (Python: yes): httpServer/serverConfiguration/secondaryServers.adoc
+- `io.micronaut.docs.http.server.stream.StreamController` (Python: yes): httpServer/binding.adoc, httpServer/serverIO.adoc
+- `io.micronaut.docs.httpclientexceptionbody.BindHttpClientExceptionBodySpec` (Python: yes): httpClient/lowLevelHttpClient/bindErrors.adoc
+- `io.micronaut.docs.httpclientexceptionbody.BooksController` (Python: yes): httpClient/lowLevelHttpClient/bindErrors.adoc
+- `io.micronaut.docs.i18n.I18nSpec` (Python: yes): i18n/bundle.adoc
+- `io.micronaut.docs.i18n.MessageSourceFactory` (Python: yes): i18n/bundle.adoc
+- `io.micronaut.docs.inject.aliasfor.ComposedZip` (Python: no): ioc/annotationMetadata.adoc
+- `io.micronaut.docs.inject.anninheritance.BaseSqlRepository` (Python: no): ioc/annotationMetadata.adoc
+- `io.micronaut.docs.inject.anninheritance.BookRepository` (Python: no): ioc/annotationMetadata.adoc
+- `io.micronaut.docs.inject.anninheritance.SqlRepository` (Python: no): ioc/annotationMetadata.adoc
+- `io.micronaut.docs.inject.generics.CylinderProvider` (Python: yes): ioc/qualifiers.adoc
+- `io.micronaut.docs.inject.generics.Engine` (Python: yes): ioc/qualifiers.adoc
+- `io.micronaut.docs.inject.generics.V6Engine` (Python: yes): ioc/qualifiers.adoc
+- `io.micronaut.docs.inject.generics.V6` (Python: yes): ioc/qualifiers.adoc
+- `io.micronaut.docs.inject.generics.V8Engine` (Python: yes): ioc/qualifiers.adoc
+- `io.micronaut.docs.inject.generics.V8` (Python: yes): ioc/qualifiers.adoc
+- `io.micronaut.docs.inject.generics.Vehicle` (Python: yes): ioc/qualifiers.adoc
+- `io.micronaut.docs.inject.intro.Engine` (Python: yes): ioc/beans.adoc
+- `io.micronaut.docs.inject.intro.V8Engine` (Python: yes): ioc/beans.adoc
+- `io.micronaut.docs.inject.intro.VehicleSpec` (Python: yes): ioc/beans.adoc
+- `io.micronaut.docs.inject.intro.Vehicle` (Python: yes): appendix/architecture/iocArch.adoc, ioc/beans.adoc
+- `io.micronaut.docs.inject.qualifiers.named.Engine` (Python: yes): ioc/qualifiers.adoc
+- `io.micronaut.docs.inject.qualifiers.named.V6Engine` (Python: yes): ioc/qualifiers.adoc
+- `io.micronaut.docs.inject.qualifiers.named.V8Engine` (Python: yes): ioc/qualifiers.adoc, ioc/typed.adoc
+- `io.micronaut.docs.inject.qualifiers.named.Vehicle` (Python: yes): ioc/qualifiers.adoc
+- `io.micronaut.docs.inject.retainable.CodeValidator` (Python: yes): ioc/annotationMetadata.adoc
+- `io.micronaut.docs.inject.retainable.Limit` (Python: yes): ioc/annotationMetadata.adoc
+- `io.micronaut.docs.inject.retainable.MinLength` (Python: yes): ioc/annotationMetadata.adoc
+- `io.micronaut.docs.inject.retainable.RetainableSpec` (Python: yes): ioc/annotationMetadata.adoc
+- `io.micronaut.docs.inject.scope.RefreshEventSpec` (Python: yes): ioc/scopes/refreshable.adoc, ioc/scopes/refreshable.adoc
+- `io.micronaut.docs.inject.tracer.TimingTracerProvider` (Python: no): ioc/iocDebugging/beanResolutionTracers.adoc
+- `io.micronaut.docs.inject.tracer.TimingTracerSpec` (Python: no): ioc/iocDebugging/beanResolutionTracers.adoc
+- `io.micronaut.docs.inject.tracer.TimingTracer` (Python: no): ioc/iocDebugging/beanResolutionTracers.adoc
+- `io.micronaut.docs.inject.typed.EngineSpec` (Python: yes): ioc/typed.adoc
+- `io.micronaut.docs.inject.typed.V8Engine` (Python: yes): ioc/typed.adoc
+- `io.micronaut.docs.injectionpoint.Cylinders` (Python: yes): ioc/factories.adoc
+- `io.micronaut.docs.injectionpoint.EngineFactory` (Python: yes): ioc/factories.adoc
+- `io.micronaut.docs.injectionpoint.Vehicle` (Python: yes): ioc/factories.adoc
+- `io.micronaut.docs.ioc.beans.ArgumentStructureSpec` (Python: yes): ioc/introspection/introspectionTypeArguments.adoc
+- `io.micronaut.docs.ioc.beans.Business` (Python: yes): ioc/introspection/staticAtCreator.adoc
+- `io.micronaut.docs.ioc.beans.Catalog` (Python: yes): ioc/introspection/introspectionTypeArguments.adoc
+- `io.micronaut.docs.ioc.beans.Delivery` (Python: no): ioc/introspection/introspectionConstructors.adoc
+- `io.micronaut.docs.ioc.beans.Greeter` (Python: no): ioc/introspection/introspectionIncludeInjected.adoc
+- `io.micronaut.docs.ioc.beans.IntrospectionSpec` (Python: yes): appendix/architecture/introspectionArch.adoc, ioc/introspection/atIntrospected.adoc, ioc/introspection/beanWrapperApi.adoc, ioc/introspection/introspectionConstructors.adoc
+- `io.micronaut.docs.ioc.beans.PersonConfiguration` (Python: yes): ioc/introspection/introspectedAnnotationOnAConfigurationClass.adoc
+- `io.micronaut.docs.ioc.beans.Person` (Python: yes): ioc/introspection/atIntrospected.adoc
+- `io.micronaut.docs.ioc.beans.Shipment` (Python: no): ioc/introspection/introspectionConstructors.adoc
+- `io.micronaut.docs.ioc.beans.User` (Python: no): ioc/introspection/accessKind.adoc
+- `io.micronaut.docs.ioc.beans.Vehicle` (Python: no): ioc/introspection/atCreator.adoc
+- `io.micronaut.docs.ioc.builders.IntrospectionBuilderSpec` (Python: no): ioc/introspection/introspectionBuilders.adoc
+- `io.micronaut.docs.ioc.builders.Person` (Python: no): ioc/introspection/introspectionBuilders.adoc
+- `io.micronaut.docs.ioc.hierarchy.Hierarchies` (Python: yes): ioc/introspection/typeHierarchyRecords.adoc
+- `io.micronaut.docs.ioc.hierarchy.Payload` (Python: yes): ioc/introspection/typeHierarchyRecords.adoc
+- `io.micronaut.docs.ioc.hierarchy.TypeHierarchyTest` (Python: yes): ioc/introspection/typeHierarchyRecords.adoc
+- `io.micronaut.docs.ioc.injection.ctor.Vehicle` (Python: yes): ioc/injection/constructorInjection.adoc
+- `io.micronaut.docs.ioc.injection.field.Vehicle` (Python: yes): ioc/injection/fieldInjection.adoc
+- `io.micronaut.docs.ioc.injection.method.Vehicle` (Python: yes): ioc/injection/methodInjection.adoc
+- `io.micronaut.docs.ioc.injection.nullable.Vehicle` (Python: yes): ioc/injection/nullableInjection.adoc
+- `io.micronaut.docs.ioc.introspection.Book` (Python: no): ioc/introspection/introspectedProperty.adoc
+- `io.micronaut.docs.ioc.introspection.IntrospectedPropertyTest` (Python: no): ioc/introspection/introspectedProperty.adoc
+- `io.micronaut.docs.ioc.introspection.PersonSpec` (Python: yes): ioc/introspection/introspectedAccessorsStyle.adoc
+- `io.micronaut.docs.ioc.introspection.Person` (Python: yes): ioc/introspection/introspectedAccessorsStyle.adoc
+- `io.micronaut.docs.ioc.introspection.User` (Python: no): ioc/introspection/introspectedProperty.adoc
+- `io.micronaut.docs.ioc.introspection.pck.foobar.package-info` (Python: no): ioc/introspection/atIntrospected.adoc
+- `io.micronaut.docs.ioc.mappers.AdditionalMappers` (Python: yes): ioc/beanMappers/beanMappersMerging/beanMappersMergingStrategy.adoc
+- `io.micronaut.docs.ioc.mappers.ChristmasMappers` (Python: yes): ioc/beanMappers/beanMappersMerging.adoc
+- `io.micronaut.docs.ioc.mappers.ChristmasTypes` (Python: yes): ioc/beanMappers/beanMappersMerging.adoc
+- `io.micronaut.docs.ioc.mappers.ContactEntity` (Python: yes): ioc/beanMappers.adoc
+- `io.micronaut.docs.ioc.mappers.ContactForm` (Python: yes): ioc/beanMappers.adoc
+- `io.micronaut.docs.ioc.mappers.ContactMappers` (Python: yes): ioc/beanMappers.adoc
+- `io.micronaut.docs.ioc.mappers.MappersSpec` (Python: yes): ioc/beanMappers.adoc, ioc/beanMappers/beanMappersMerging.adoc
+- `io.micronaut.docs.ioc.mappers.ProductDTO` (Python: yes): ioc/beanMappers.adoc
+- `io.micronaut.docs.ioc.mappers.ProductMappers` (Python: yes): ioc/beanMappers.adoc
+- `io.micronaut.docs.ioc.mappers.Product` (Python: yes): ioc/beanMappers.adoc
+- `io.micronaut.docs.ioc.mappers.SimpleMapperSpec` (Python: yes): ioc/beanMappers.adoc
+- `io.micronaut.docs.ioc.scopes.Driver` (Python: yes): ioc/scopes/metaScopes.adoc
+- `io.micronaut.docs.lifecycle.Cache` (Python: yes): ioc/lifecycle.adoc
+- `io.micronaut.docs.lifecycle.ConnectionFactory` (Python: yes): ioc/lifecycle.adoc
+- `io.micronaut.docs.lifecycle.Connection` (Python: yes): ioc/lifecycle.adoc
+- `io.micronaut.docs.lifecycle.MessageConsumer` (Python: yes): ioc/lifecycle.adoc
+- `io.micronaut.docs.lifecycle.MessagePublisher` (Python: yes): ioc/lifecycle.adoc
+- `io.micronaut.docs.lifecycle.PreDestroyBean` (Python: yes): ioc/lifecycle.adoc
+- `io.micronaut.docs.lifecycle.V8Engine` (Python: yes): ioc/lifecycle.adoc
+- `io.micronaut.docs.netty.LogbookNettyClientCustomizer` (Python: yes): httpServer/serverConfiguration/nettyClientPipeline.adoc
+- `io.micronaut.docs.netty.LogbookNettyServerCustomizer` (Python: yes): httpServer/serverConfiguration/nettyServerPipeline.adoc
+- `io.micronaut.docs.propagation.MdcService` (Python: yes): contextPropagation.adoc
+- `io.micronaut.docs.propagation.reactor.HelloController` (Python: yes): contextPropagation/reactorContextPropagation.adoc
+- `io.micronaut.docs.qualifiers.annotation.V8` (Python: yes): ioc/qualifiers.adoc
+- `io.micronaut.docs.qualifiers.annotation.Vehicle` (Python: yes): ioc/qualifiers.adoc
+- `io.micronaut.docs.qualifiers.annotationmember.Cylinders` (Python: yes): ioc/qualifiers.adoc
+- `io.micronaut.docs.qualifiers.annotationmember.V6Engine` (Python: yes): ioc/qualifiers.adoc
+- `io.micronaut.docs.qualifiers.annotationmember.V8Engine` (Python: yes): ioc/qualifiers.adoc
+- `io.micronaut.docs.qualifiers.annotationmember.Vehicle` (Python: yes): ioc/qualifiers.adoc
+- `io.micronaut.docs.qualifiers.any.VehicleSpec` (Python: yes): ioc/qualifiers.adoc
+- `io.micronaut.docs.qualifiers.any.Vehicle` (Python: yes): ioc/qualifiers.adoc, ioc/qualifiers.adoc
+- `io.micronaut.docs.qualifiers.replaces.defaultimpl.CustomResponseStrategy` (Python: yes): ioc/replaces.adoc
+- `io.micronaut.docs.qualifiers.replaces.defaultimpl.DefaultResponseStrategy` (Python: yes): ioc/replaces.adoc
+- `io.micronaut.docs.qualifiers.replaces.defaultimpl.ResponseStrategy` (Python: yes): ioc/replaces.adoc
+- `io.micronaut.docs.reactor.ReactorContextPropagationSpec` (Python: no): languageSupport/kotlin/kotlinContextPropagation.adoc, languageSupport/kotlin/kotlinContextPropagation.adoc, languageSupport/kotlin/kotlinContextPropagation.adoc
+- `io.micronaut.docs.replaces.BookFactory` (Python: yes): ioc/replaces.adoc
+- `io.micronaut.docs.replaces.CustomBookFactory` (Python: yes): ioc/replaces.adoc
+- `io.micronaut.docs.replaces.MockBookService` (Python: yes): ioc/replaces.adoc
+- `io.micronaut.docs.replaces.TextBookFactory` (Python: yes): ioc/replaces.adoc
+- `io.micronaut.docs.requires.JdbcBookService` (Python: yes): ioc/conditionalBeans.adoc, ioc/replaces.adoc
+- `io.micronaut.docs.requires.RequiresJdbc` (Python: yes): ioc/conditionalBeans.adoc
+- `io.micronaut.docs.resources.MyResourceLoader` (Python: yes): resources.adoc
+- `io.micronaut.docs.respondingnotfound.BooksController` (Python: yes): httpServer/serverIO.adoc
+- `io.micronaut.docs.server.asyncbody.MessageController` (Python: yes): httpServer/asyncRequestBody.adoc
+- `io.micronaut.docs.server.asyncbody.PeopleController` (Python: yes): httpServer/asyncRequestBody.adoc, httpServer/asyncRequestBody.adoc, httpServer/asyncRequestBody.adoc
+- `io.micronaut.docs.server.asyncbody.SpamFilter` (Python: yes): httpServer/asyncRequestBody.adoc
+- `io.micronaut.docs.server.binding.BindingController` (Python: yes): httpServer/binding.adoc, httpServer/binding.adoc, httpServer/binding.adoc, httpServer/binding.adoc, httpServer/binding.adoc
+- `io.micronaut.docs.server.binding.BookmarkController` (Python: yes): httpServer/binding.adoc
+- `io.micronaut.docs.server.binding.MovieTicketBean` (Python: yes): httpServer/binding.adoc
+- `io.micronaut.docs.server.binding.MovieTicketController` (Python: yes): httpServer/binding.adoc
+- `io.micronaut.docs.server.binding.PointController` (Python: yes): httpServer/binding.adoc
+- `io.micronaut.docs.server.body.BodyLogController` (Python: yes): httpServer/byteBody/byteBodyExample.adoc
+- `io.micronaut.docs.server.body.BodyLogFilter` (Python: yes): httpServer/byteBody/byteBodyExample.adoc
+- `io.micronaut.docs.server.body.MessageController` (Python: yes): httpServer/reactiveServer/bodyAnnotation.adoc, httpServer/reactiveServer/bodyAnnotation.adoc
+- `io.micronaut.docs.server.callbacks.ReportRoutes` (Python: yes): httpServer/serverEvents.adoc
+- `io.micronaut.docs.server.consumes.ConsumesController` (Python: yes): httpServer/consumesAnnotation.adoc
+- `io.micronaut.docs.server.endpoint.AlertsEndpoint` (Python: yes): management/buildingEndpoints/endpointSensitivity.adoc
+- `io.micronaut.docs.server.endpoint.CurrentDateEndpoint` (Python: yes): management/buildingEndpoints/endpointAnnotation.adoc, management/buildingEndpoints/endpointMethod.adoc, management/buildingEndpoints/endpointMethod.adoc, management/buildingEndpoints/endpointMethod.adoc
+- `io.micronaut.docs.server.endpoint.MessageEndpoint` (Python: yes): management/buildingEndpoints/endpointMethod.adoc, management/buildingEndpoints/endpointMethod.adoc
+- `io.micronaut.docs.server.exception.BookController` (Python: yes): httpServer/errorHandling/exceptionHandler/customExceptionHandler.adoc
+- `io.micronaut.docs.server.exception.OutOfStockExceptionHandler` (Python: yes): httpServer/errorHandling/exceptionHandler/customExceptionHandler.adoc
+- `io.micronaut.docs.server.exception.OutOfStockException` (Python: yes): httpServer/errorHandling/exceptionHandler/customExceptionHandler.adoc
+- `io.micronaut.docs.server.filters.SecurityHeaderPopulator` (Python: yes): httpServer/filters/responseHeaderPopulator.adoc
+- `io.micronaut.docs.server.filters.TraceFilter` (Python: yes): httpServer/filters/httpServerFilter/httpServerFilterExample.adoc
+- `io.micronaut.docs.server.filters.TraceService` (Python: yes): httpServer/filters/httpServerFilter/httpServerFilterExample.adoc
+- `io.micronaut.docs.server.filters.bodybuffer.ChecksumController` (Python: yes): httpServer/filters/filterBodyBuffer.adoc
+- `io.micronaut.docs.server.filters.bodybuffer.ChecksumFilter` (Python: yes): httpServer/filters/filterBodyBuffer.adoc
+- `io.micronaut.docs.server.filters.filtermethods.TraceFilter` (Python: yes): httpServer/filters/filtermethods/filtermethodsexample.adoc
+- `io.micronaut.docs.server.filters.filtermethods.TraceService` (Python: yes): httpServer/filters/filtermethods/filtermethodsexample.adoc
+- `io.micronaut.docs.server.filters.filtermethods.continuations.TraceFilter` (Python: yes): httpServer/filters/filtermethods/continuations.adoc
+- `io.micronaut.docs.server.form.FormController` (Python: no): httpServer/form/formBinding.adoc, httpServer/form/formBinding.adoc, httpServer/form/formBinding.adoc, httpServer/form/formBinding.adoc, httpServer/form/formBinding.adoc, httpServer/form/formBinding.adoc, httpServer/form/formBinding.adoc
+- `io.micronaut.docs.server.form.PersonController` (Python: yes): httpServer/formData.adoc, httpServer/formData.adoc
+- `io.micronaut.docs.server.formdata.ProfileController` (Python: yes): httpServer/formUploads.adoc, httpServer/formUploads.adoc, httpServer/formUploads.adoc, httpServer/formUploads.adoc
+- `io.micronaut.docs.server.formdata.SignupController` (Python: yes): httpServer/formUploads.adoc
+- `io.micronaut.docs.server.formdata.TermsFilter` (Python: yes): httpServer/formUploads.adoc
+- `io.micronaut.docs.server.functional.AuditedRoutes` (Python: yes): httpServer/functionalRoutes/functionalRoutesAnnotations.adoc, httpServer/functionalRoutes/functionalRoutesAnnotations.adoc
+- `io.micronaut.docs.server.functional.BodyRoutes` (Python: yes): httpServer/functionalRoutes/functionalRoutesBody.adoc
+- `io.micronaut.docs.server.functional.ConditionRoutes` (Python: yes): httpServer/functionalRoutes/functionalRoutesConditions.adoc, httpServer/functionalRoutes/functionalRoutesConditions.adoc, httpServer/functionalRoutes/functionalRoutesConditions.adoc, httpServer/functionalRoutes/functionalRoutesConditions.adoc, httpServer/functionalRoutes/functionalRoutesConditions.adoc, httpServer/functionalRoutes/functionalRoutesConditions.adoc
+- `io.micronaut.docs.server.functional.ErrorRoutes` (Python: yes): httpServer/functionalRoutes/functionalRoutesErrors.adoc
+- `io.micronaut.docs.server.functional.FormLocatorRoutes` (Python: no): httpServer/functionalRoutes/functionalRoutesLocators.adoc
+- `io.micronaut.docs.server.functional.FormRoutes` (Python: yes): httpServer/functionalRoutes/functionalRoutesForms.adoc
+- `io.micronaut.docs.server.functional.GroupRoutes` (Python: yes): httpServer/functionalRoutes/functionalRoutesFilters.adoc, httpServer/functionalRoutes/functionalRoutesFilters.adoc, httpServer/functionalRoutes/functionalRoutesGroups.adoc, httpServer/functionalRoutes/functionalRoutesGroups.adoc
+- `io.micronaut.docs.server.functional.HelloRoutes` (Python: yes): httpServer/functionalRoutes.adoc
+- `io.micronaut.docs.server.functional.ItemRoutes` (Python: yes): httpServer/functionalRoutes/functionalRoutesDeclaring.adoc
+- `io.micronaut.docs.server.functional.LocatorRoutes` (Python: yes): httpServer/functionalRoutes/functionalRoutesLocators.adoc
+- `io.micronaut.docs.server.functional.MainApplication` (Python: yes): httpServer/functionalRoutes/functionalRoutesMain.adoc, httpServer/functionalRoutes/functionalRoutesMain.adoc, httpServer/functionalRoutes/functionalRoutesMain.adoc
+- `io.micronaut.docs.server.functional.RespondRoutes` (Python: yes): httpServer/functionalRoutes/functionalRoutesRespond.adoc
+- `io.micronaut.docs.server.functional.StaticResourceRoutes` (Python: yes): httpServer/functionalRoutes/functionalRoutesStaticResources.adoc, httpServer/functionalRoutes/functionalRoutesStaticResources.adoc, httpServer/functionalRoutes/functionalRoutesStaticResources.adoc
+- `io.micronaut.docs.server.functional.StreamRoutes` (Python: yes): httpServer/functionalRoutes/functionalRoutesStreaming.adoc
+- `io.micronaut.docs.server.functional.ValidatedRoutes` (Python: yes): httpServer/functionalRoutes/functionalRoutesLimitations.adoc, httpServer/functionalRoutes/functionalRoutesLimitations.adoc
+- `io.micronaut.docs.server.functional.WebSocketRoutes` (Python: yes): httpServer/functionalRoutes/functionalRoutesWebSocket.adoc, httpServer/functionalRoutes/functionalRoutesWebSocket.adoc, httpServer/functionalRoutes/functionalRoutesWebSocket.adoc, httpServer/functionalRoutes/functionalRoutesWebSocket.adoc
+- `io.micronaut.docs.server.intro.Application` (Python: yes): httpServer/runningServer.adoc, quickStart/ideSetup.adoc
+- `io.micronaut.docs.server.intro.HelloClientSpec` (Python: yes): quickStart/creatingClient.adoc
+- `io.micronaut.docs.server.intro.HelloClient` (Python: yes): quickStart/creatingClient.adoc
+- `io.micronaut.docs.server.intro.HelloControllerSpec` (Python: yes): httpServer/runningServer.adoc, quickStart/creatingClient.adoc
+- `io.micronaut.docs.server.intro.HelloController` (Python: yes): appendix/architecture/httpServerArch.adoc, httpServer.adoc, quickStart/creatingServer.adoc
+- `io.micronaut.docs.server.json.PersonController` (Python: yes): httpServer/errorHandling/globalErrorHandling.adoc, httpServer/errorHandling/globalErrorHandling.adoc, httpServer/errorHandling/localErrorHandling.adoc, httpServer/errorHandling/localErrorHandling.adoc, httpServer/jsonBinding/bindingUsingCompletableFuture.adoc, httpServer/jsonBinding/bindingUsingPOJOs.adoc, httpServer/jsonBinding/bindingUsingReactiveFrameworks.adoc
+- `io.micronaut.docs.server.request.MessageController` (Python: yes): httpServer/requestResponse.adoc, httpServer/requestResponse.adoc, httpServer/requestResponse.adoc
+- `io.micronaut.docs.server.response.ContentDispositionController` (Python: yes): httpServer/contentDispositionAnnotation.adoc, httpServer/contentDispositionAnnotation.adoc
+- `io.micronaut.docs.server.response.ProducesController` (Python: yes): httpServer/producesAnnotation.adoc
+- `io.micronaut.docs.server.response.StatusController` (Python: yes): httpServer/statusAnnotation.adoc, httpServer/statusAnnotation.adoc, httpServer/statusAnnotation.adoc
+- `io.micronaut.docs.server.routes.IssuesControllerTest` (Python: yes): httpServer/routing.adoc, httpServer/routing.adoc
+- `io.micronaut.docs.server.routes.IssuesController` (Python: yes): httpServer/routing.adoc, httpServer/routing.adoc
+- `io.micronaut.docs.server.routes.MyRoutes` (Python: no): httpServer/routing.adoc
+- `io.micronaut.docs.server.routing.BackwardCompatibleController` (Python: yes): httpServer/routing.adoc
+- `io.micronaut.docs.server.routing.RouteConditionController` (Python: yes): httpServer/routing.adoc
+- `io.micronaut.docs.server.sse.HeadlineController` (Python: yes): httpServer/sse.adoc
+- `io.micronaut.docs.server.sse.Headline` (Python: yes): httpServer/sse.adoc
+- `io.micronaut.docs.server.transfer.DownloadController` (Python: yes): httpServer/transfers.adoc
+- `io.micronaut.docs.server.upload.BytesUploadController` (Python: yes): httpServer/uploads.adoc
+- `io.micronaut.docs.server.upload.CompletedUploadController` (Python: yes): httpServer/uploads.adoc
+- `io.micronaut.docs.server.upload.UploadController` (Python: yes): httpServer/uploads.adoc, httpServer/uploads.adoc
+- `io.micronaut.docs.server.upload.WholeBodyUploadController` (Python: yes): httpServer/uploads.adoc
+- `io.micronaut.docs.server.uris.UriTemplateTest` (Python: yes): httpServer/routing.adoc
+- `io.micronaut.docs.sse.AsyncEventStreamSpec` (Python: yes): httpClient/clientAnnotation/clientAnnotationStreaming.adoc
+- `io.micronaut.docs.sse.HeadlineClient` (Python: yes): httpClient/clientAnnotation/clientAnnotationStreaming.adoc
+- `io.micronaut.docs.sse.HeadlineController` (Python: yes): httpClient/clientAnnotation/clientAnnotationStreaming.adoc
+- `io.micronaut.docs.streaming.AsyncHeadlineClientSpec` (Python: yes): httpClient/clientAnnotation/clientAnnotationStreaming.adoc, httpClient/clientAnnotation/clientAnnotationStreaming.adoc
+- `io.micronaut.docs.streaming.AsyncHeadlineClient` (Python: yes): httpClient/clientAnnotation/clientAnnotationStreaming.adoc
+- `io.micronaut.docs.streaming.HeadlineClient` (Python: yes): httpClient/clientAnnotation/clientAnnotationStreaming.adoc
+- `io.micronaut.docs.streaming.HeadlineControllerSpec` (Python: yes): httpClient/clientAnnotation/clientAnnotationStreaming.adoc, httpClient/lowLevelHttpClient/clientStreaming.adoc
+- `io.micronaut.docs.streaming.HeadlineController` (Python: yes): httpClient/lowLevelHttpClient/clientStreaming.adoc
+- `io.micronaut.docs.taskexecutors.HelloWorldController` (Python: yes): httpServer/serverConfiguration/threadPools/virtualThreads.adoc
+- `io.micronaut.docs.web.router.routematch.RouteMatchTest` (Python: yes): httpServer/routing.adoc
+- `io.micronaut.docs.web.router.version.VersionedController` (Python: yes): httpServer/apiVersioning.adoc
+- `io.micronaut.docs.writable.TemplateController` (Python: yes): httpServer/serverIO.adoc
+- `micronaut.docs.asyncio.AsyncBackendController` (Python: yes): languageSupport/python/asyncAwait.adoc, languageSupport/python/asyncAwait.adoc
+- `micronaut.docs.asyncio.AsyncDemoController` (Python: yes): languageSupport/python/asyncAwait.adoc, languageSupport/python/asyncAwait.adoc, languageSupport/python/asyncAwait.adoc, languageSupport/python/asyncAwait.adoc, languageSupport/python/asyncAwait.adoc
+- `micronaut.docs.asyncio.BackendClient` (Python: yes): languageSupport/python/asyncAwait.adoc, languageSupport/python/asyncAwait.adoc
+- `micronaut.docs.asyncio.async_routes` (Python: yes): languageSupport/python/asyncAwait.adoc, languageSupport/python/asyncAwait.adoc
+- `micronaut.docs.asyncio.streaming.StreamController` (Python: yes): languageSupport/python/asyncAwait/asyncioStreaming.adoc, languageSupport/python/asyncAwait/asyncioStreaming.adoc, languageSupport/python/asyncAwait/asyncioStreaming.adoc, languageSupport/python/asyncAwait/asyncioStreaming.adoc
+- `micronaut.docs.asyncio.streaming.TickClient` (Python: yes): languageSupport/python/asyncAwait/asyncioStreaming.adoc
+- `micronaut.docs.javabases.LocalEventListenerSpec` (Python: yes): languageSupport/python/javaInterfaces.adoc
+- `micronaut.docs.javabases.PythonGreeter` (Python: yes): languageSupport/python/extendingJavaClasses.adoc
+- `micronaut.docs.javabases.QueueInitializer` (Python: yes): languageSupport/python/extendingJavaClasses.adoc
+- `micronaut.docs.javainterfaces.PythonMessageSender` (Python: yes): languageSupport/python/javaInterfaces.adoc
+- `micronaut.docs.placeholders.BookClient` (Python: yes): languageSupport/python/decorators.adoc
+- `micronaut.docs.reflection.AuditedRecord` (Python: yes): languageSupport/python/generatedClasses.adoc
+- `micronaut.docs.sourceroots.GreetingServiceSpec` (Python: yes): languageSupport/python/sourceRoots.adoc
+- `micronaut.docs.tostring.Feature` (Python: yes): languageSupport/python/generatedClasses.adoc
+
+## Prose: Pages outside `languageSupport/` with language-specific prose or code
+
+Candidates were taken from: column 8 of `docs-pages.tsv`, every `[.lang-*]` role block (10 pages), every `[source.multi-language-sample,…]` block (1 page), inline `[source,java|kotlin|groovy|python]` blocks, `dependency::` macros, Gradle/Maven/CLI fragments, lists of languages and IDE setup. Pages whose only code is `snippet::` and that say nothing about a language are not listed.
+
+| Page | What is language-specific there | Need | Note |
+|---|---|---|---|
+| aop/adapterAdvice.adoc | 2 inline Java examples, no snippet | nothing | Java stands for all languages, as for Python |
+| aop/aroundAdvice.adoc | NOTE: a Python decorator cannot be repeated | sentence | Interceptor implements `MethodInterceptor.Required`; whether `annotation()` can declare a repeatable annotation is not shown (unsure) |
+| aop/interceptorLifecycle.adoc | 4 role blocks: Java/Groovy/Kotlin `lazyInterceptorsPerTarget` vs Python runtime proxy; 2 inline Java | sentence | Pick the role TypeScript belongs to. TS beans go through the compile-time pipeline, no `RuntimeProxy` found in the TS modules; `proxyTarget` untested (unsure) |
+| aop/introductionAdvice.adoc | "annotate your abstract classes or interfaces" | sentence | No decorator on an interface; class with `provided()` or abstract method (tsProvided) |
+| aop/lifecycleAdvice.adoc | 1 inline Java | nothing | |
+| aop/retry.adoc | `dependency::`, 1 inline Java | nothing | |
+| aop/scheduling.adoc | `dependency::` | sentence | A scheduled job runs on one event loop; `@EveryLoop` (tsEventLoops) |
+| aop/springAop.adoc | 1 inline Java | nothing | |
+| aop/validation.adoc | `dependency::` | nothing | |
+| appendix/architecture/aopArch.adoc | 2 inline Java | nothing | |
+| appendix/architecture/compilerArch.adoc | Compiler per language (APT, KAPT/KSP, Groovy AST) | sentence | Add the TypeScript compiler (`micronaut-inject-typescript`, drives `tsc`) |
+| appendix/architecture/httpServerArch.adoc | Inline Java `main` | nothing | |
+| appendix/architecture/introspectionArch.adoc | Kotlin data classes, Groovy properties; 2 inline Java | nothing | |
+| appendix/architecture/iocArch.adoc | 2 inline Java | nothing | |
+| appendix/breaks.adoc | Groovy and Kotlin upgrade notes | nothing | |
+| appendix/faq.adoc | "supports any JVM language with the Annotation Processor API" | sentence | Statement is out of date for Python too |
+| appendix/problems.adoc | Groovy `@Singleton` import | nothing | |
+| appendix/usingsnapshots.adoc | Gradle and Maven repository fragments | nothing | |
+| cli.adoc | `mn create-app`, `--lang` values | limitation | No command-line tool for TypeScript (tsLimitations) |
+| cli/commands.adoc | `--lang groovy`, generated `.java` files | nothing | Covered by the limitation on cli.adoc |
+| cli/createProject.adoc | `--lang` flag, Groovy and Kotlin subsections | limitation | No `--lang typescript`; say so beside the two subsections |
+| cli/features.adoc | `mn create-app --features` | nothing | |
+| cli/reloading.adoc | Dev-mode commands | nothing | |
+| cli/reloading/automaticRestart.adoc | `./gradlew`, `mvnw` | nothing | |
+| cloud/cloudConfiguration.adoc | 3 inline Java | nothing | |
+| cloud/cloudConfiguration/distributedConfigurationConsul.adoc | `mn create-app` | nothing | |
+| cloud/serviceDiscovery/serviceDiscoveryRoute53.adoc | 2 inline Java | nothing | |
+| config.adoc | Groovy config, HOCON via Kotlin module | nothing | |
+| config/banner.adoc | `./gradlew run`, `Application.main` | nothing | Depends on the missing "building and running" subject (task 2) |
+| config/configurationProperties.adoc | 5 inline Java: setters, `@AccessorsStyle`, `@ReadableBytes` on a setter parameter; callouts about getters and setters | sentence | TS binds the fields of a class (tsData). Where a setter-parameter annotation goes in TS is not shown (unsure) |
+| config/environments/defaultEnvironment.adoc | Inline Java `main` | nothing | As config/banner |
+| config/evaluatedExpressions.adoc | 2 Groovy and 6 Java inline blocks | nothing | |
+| config/immutableConfig.adoc | `@ConfigurationProperties` on an interface; "Java record, Kotlin data class or frozen Python dataclass"; Kotlin default parameters | limitation | No decorator on an interface (tsDecorators). Whether a TS class binds through its constructor with `@ConfigurationInject` is untested (unsure) |
+| config/propertySource.adoc | `.groovy` tip, `./gradlew run --args`, Java `main` | nothing | |
+| config/valueAnnotation.adoc | 4 Groovy and 3 Java inline fields | sentence | Field form `@Value("${x}") private x!: T`. A placeholder must not sit in a template literal; whether the build rejects one is not shown (unsure) |
+| configurations/dataAccess.adoc | Groovy build fragment | nothing | |
+| configurations/dataAccess/cassandraSupport.adoc | `mn create-app --features` | nothing | |
+| configurations/dataAccess/hibernateSupport.adoc | `mn create-app --features` | nothing | |
+| configurations/dataAccess/mongoSupport.adoc | Groovy fragment, CLI | nothing | |
+| configurations/dataAccess/neo4jSupport.adoc | `dependency::`, CLI | nothing | |
+| configurations/dataAccess/postgresSupport.adoc | Groovy fragment, CLI | nothing | |
+| configurations/dataAccess/redisSupport.adoc | Groovy fragment, CLI | nothing | |
+| configurations/dataAccess/sqlSupport.adoc | CLI | nothing | |
+| contextPropagation.adoc | 10 inline Java; Kotlin coroutine notes | sentence | Whether the propagated context follows an `await` on an event loop is not documented (unsure) |
+| contextPropagation/httpFilterContextPropagation.adoc | 2 Java includes | nothing | |
+| devMode.adoc | `mnDev`, `mn:dev`, `pyronaut dev` | nothing | Covered by devModeLimits |
+| devMode/devModeLaunch.adoc | Embedded compiler per language (Groovy, Kotlin, Python) | nothing | Covered by devModeLimits |
+| devMode/devModeLimits.adoc | "Builds and languages" table; Kotlin and Python paragraphs | limitation | No TypeScript compiler in `dev`, `dev-livereload`, `dev-test-report` (no file there names TypeScript) |
+| devMode/devModeReload.adoc | "Python modules" section | nothing | |
+| devMode/devModeStart.adoc | Gradle, Maven, Pyronaut sections | nothing | |
+| devMode/devModeTest.adoc | pytest engine, GraalPy contexts | nothing | |
+| devMode/devModeWatch.adoc | 1 inline Java; TCK harness writes Java | nothing | |
+| httpClient/clientAnnotation.adoc | "declared on any interface or abstract class" | sentence | TS client is a class with `provided()` (tsProvided) |
+| httpClient/clientAnnotation/clientAnnotationStreaming.adoc | Callout: "The Python example adapts these reads to an async generator"; inline Java `Flux` | sentence | `for await` over a `Publisher`, `AsyncIterable` result (tsAsync) |
+| httpClient/clientAnnotation/clientJackson.adoc | 1 inline Java | nothing | |
+| httpClient/clientAnnotation/clientParameters.adoc | 2 inline Java | nothing | |
+| httpClient/clientAnnotation/clientRetry.adoc | `dependency::` | nothing | |
+| httpClient/clientHttp2.adoc | 1 inline Java | nothing | |
+| httpClient/clientSample.adoc | Links to the Java, Groovy and Kotlin guides | nothing | |
+| httpClient/lowLevelHttpClient/clientBasics.adoc | Inline Java and Kotlin field injection of `HttpClient`; Kotlin `\$` escaping | code variant | TS field: `@Client("…") @Inject private client!: HttpClient`; no escaping in a plain string |
+| httpClient/lowLevelHttpClient/clientConfiguration.adoc | 4 inline Java | nothing | |
+| httpClient/proxyClient.adoc | 1 inline Java | nothing | |
+| httpServer/byteBody/byteBodyTrailers.adoc | 1 inline Java | nothing | |
+| httpServer/datavalidation.adoc | `dependency::` | nothing | |
+| httpServer/filters/filtermethods/filtermethodproceed.adoc | 1 Java include | nothing | |
+| httpServer/functionalRoutes/functionalRoutesFilters.adoc | NOTE: Python `and_()`, `or_()` | nothing | No keyword clash in TS |
+| httpServer/functionalRoutes/functionalRoutesLimitations.adoc | "no Kotlin DSL or `suspend` handlers" | sentence | No TS source uses `HttpRoutes`; whether functional routes work from TS is untested (unsure) |
+| httpServer/functionalRoutes/functionalRoutesStreaming.adoc | "Kotlin Coroutines" section with Kotlin code | sentence | Async-generator counterpart, same doubt as above (unsure) |
+| httpServer/functionalRoutes/functionalRoutesWebSocket.adoc | `dependency::` | nothing | |
+| httpServer/http2Server.adoc | Groovy build fragment | nothing | |
+| httpServer/jsonBinding/serializationUsingJacksonDatabind.adoc | Kotlin data class warning and code | nothing | |
+| httpServer/jsonBinding/serializeUsingMicronautSerialization.adoc | `dependency::` | nothing | |
+| httpServer/reactiveServer.adoc | `@ExecuteOn`, Kotlin `suspend`, Reactor `subscribeOn` | sentence | TS runs on the event loop; a blocking Java call is a promise on a virtual thread (tsAsync). What `@ExecuteOn` does on a TS controller is untested (unsure) |
+| httpServer/routing.adoc | 3 role blocks around `DefaultRouteBuilder` (Java/Groovy/Kotlin vs Python); Groovy tip | sentence | TS needs its own block. A TS class extending `DefaultRouteBuilder` is untested (unsure) |
+| httpServer/serverConfiguration/accessLogger.adoc | Logback XML | nothing | |
+| httpServer/serverConfiguration/cors/annotationBasedCors.adoc | 1 inline Java | nothing | |
+| httpServer/serverEvents.adoc | 2 inline Java | nothing | |
+| httpServer/serverIO.adoc | Table of reactive return types (`Publisher`, `Flux`) | sentence | `AsyncIterable<T>` and async generators (tsTypes, tsAsync) |
+| httpServer/trainingRun.adoc | 1 inline Java | nothing | |
+| httpServer/transfers.adoc | 2 inline Java | nothing | |
+| httpServer/uploads.adoc | 3 inline Java | nothing | Multipart is untested in TS |
+| httpServer/websocket.adoc | `dependency::` | nothing | |
+| httpServer/websocket/websocketClient.adoc | Abstract class with abstract `send` methods; `mn create-websocket-client` | sentence | Abstract methods as `provided()`; no TS source uses WebSocket (unsure) |
+| httpServer/websocket/websocketServer.adoc | `mn create-websocket-server` | nothing | |
+| introduction.adoc | "support for Java, Kotlin, Groovy and Python" | sentence | Add TypeScript, as experimental |
+| introduction/whatsNew.adoc | Language support summary; dev-mode commands | sentence | Announce the experimental support |
+| ioc.adoc | Role block (Java/Groovy/Kotlin): stand-alone IoC, Gradle plugin, `ApplicationContext.run` | limitation | Hidden on a TS tab; no build plugin for TS |
+| ioc/android.adoc | Groovy build fragments, 1 inline Java | nothing | |
+| ioc/annotationMetadata.adoc | KSP note on `index()`; mapper on the `annotationProcessor`/`kapt` classpath; 4 inline Java | sentence | Where a TS build puts annotation mappers, and that `@Inherited`/`@AliasFor` annotations are declared by a class handed to `annotation()` (tsDecorators); neither is tested (unsure) |
+| ioc/beanConfigurations.adoc | `package-info` examples; Java and Kotlin note | limitation | No package-level annotation in TS |
+| ioc/beanImport.adoc | `dependency::`, 1 inline Java | nothing | |
+| ioc/classImport.adoc | `dependency::`, 2 inline Java | nothing | |
+| ioc/conditionalBeans.adoc | 3 inline Java `@Requires` forms | nothing | Member syntax is explained once in tsDecorators |
+| ioc/contextEvents.adoc | `dependency::` | nothing | |
+| ioc/how.adoc | "AST transformations (for Groovy) and annotation processors (for Java)" | sentence | |
+| ioc/injection/fieldInjection.adoc | 4 role blocks (Java/Groovy/Kotlin, Python, Kotlin `lateinit`) | sentence | `!` on the field; `private`/`readonly` need no reflection (tsDecorators) |
+| ioc/injection/methodInjection.adoc | 1 role block: reflection warning for private methods | nothing | Warning does not apply |
+| ioc/injection/nullableInjection.adoc | Per-language intro, callout and `@Nullable` considerations (6 role blocks) | sentence | `Engine \| null` |
+| ioc/introspection/accessKind.adoc | "not possible in Kotlin or Python" | sentence | TS data classes declare fields, which are the properties; `accessKind` untested (unsure) |
+| ioc/introspection/atCreator.adoc | Role blocks: several constructors vs Python single `__init__` | sentence | A TS class has one constructor; join the Python note |
+| ioc/introspection/atIntrospected.adoc | `package-info` block; Kotlin and Python note | sentence | Add `lang-typescript` to the note |
+| ioc/introspection/introspectedAccessorsStyle.adoc | Callout: "In Python, use normal dataclass attributes" | sentence | In TS an accessor is a method and not a property (tsTypes) |
+| ioc/introspection/introspectionBuilders.adoc | Groovy `@Builder` note | nothing | |
+| ioc/introspection/introspectionHierarchy.adoc | 2 inline Java | nothing | |
+| ioc/introspection/introspectionTypeArguments.adoc | NOTE: Python has no wildcard or array type; 2 inline Java | sentence | TS has no wildcard, and `T[]` is a `List` |
+| ioc/introspection/kotlinAndBeanIntrospection.adoc | Kotlin-only page | nothing | TS counterpart is tsData |
+| ioc/introspection/makingABeanAvailableForIntrospection.adoc | Processor dependency per language (`kapt`, `compileOnly`) | sentence | TS needs no processor dependency of its own |
+| ioc/introspection/propertyMembers.adoc | 2 inline Java; Groovy accessors | nothing | |
+| ioc/iocDebugging.adoc | `./gradlew run`, `./mvnw mn:run` | nothing | |
+| ioc/lifecycle.adoc | 1 inline Java | sentence | `@PostConstruct` and `@PreDestroy` run once for each event loop (tsDecorators) |
+| ioc/mixin.adoc | 4 inline Java | nothing | |
+| ioc/nullabilityAnnotations.adoc | Kotlin interoperability questions; 2 inline Java | sentence | TS says nullability with `T \| null` and `x?: T`, not with annotations |
+| ioc/nullabilityAnnotations/jspecify.adoc | 1 inline Java | nothing | |
+| ioc/reflection.adoc | 5 inline Java | nothing | |
+| ioc/scopes/builtInScopes/eagerInit.adoc | 3 inline Java `main` | sentence | `@Context`, eager initialization and `micronaut.typescript.warm-up` (tsDecorators, tsRuntime) |
+| ioc/scopes/metaScopes.adoc | `multi-language-sample` blocks for Java, Groovy, Kotlin, Python | code variant | The only hand-written language tabs in the guide; add `annotation(Requires(…), DefaultScope(Singleton))` |
+| ioc/types.adoc | Per-language table of injectable container types (Python table, JVM table) | section | A TS table: `T[]`, `Map`, `T \| null`, `Provider`; what injects is only partly tested (unsure) |
+| languageSupport.adoc | "The current list of supported languages is: Java, Groovy, Kotlin … and Python" | sentence | Chapter introduction; TS is listed in the toc but not here |
+| logging/logback.adoc | `dependency::`, XML | nothing | |
+| logging/loggingMessages.adoc | 1 inline Java | nothing | |
+| management.adoc | `mn create-app --features` | nothing | |
+| management/buildingEndpoints/endpointAnnotation.adoc | 1 inline Java | nothing | `@Endpoint` is untested in TS |
+| management/buildingEndpoints/endpointConfiguration.adoc | 1 inline Java | nothing | |
+| management/providedEndpoints/environmentEndpoint.adoc | 2 inline Java | nothing | |
+| management/providedEndpoints/healthEndpoint/healthLogging.adoc | Logback XML | nothing | |
+| management/providedEndpoints/healthEndpoint/healthMonitoringTask.adoc | `dependency::` | nothing | |
+| management/providedEndpoints/infoEndpoint.adoc | Groovy build fragment | nothing | |
+| management/providedEndpoints/metricsEndpoint.adoc | CLI feature | nothing | |
+| quickStart.adoc | Role blocks: IDE advice for JVM languages and for Python | sentence | Editor advice for TS, with the limitation that an editor has no Java declarations yet |
+| quickStart/creatingServer.adoc | `mn create-app`; "Groovy, Java, or Kotlin"; where the file goes per language; `./gradlew run` | section | How a TS project is laid out and run today (`src/main/typescript/<package dir>`), or the limitation until a tool exists |
+| quickStart/creatingClient.adoc | "create an interface annotated with `@Client`" | sentence | Class with `provided()` |
+| quickStart/deployingApp.adoc | `./gradlew assemble`, `./mvnw package`, Docker | limitation | No build plugin for TS applications |
+| quickStart/ideSetup.adoc | Main class in `src/main/java` | sentence | How a TS application is started is not documented anywhere (unsure) |
+| quickStart/ideSetup/ideaSetup.adoc | Annotation processing in IntelliJ | nothing | |
+| quickStart/ideSetup/eclipseSetup.adoc | Buildship, M2Eclipse | nothing | |
+| quickStart/ideSetup/vsCodeSetup.adoc | Java extension pack, Micronaut tools | limitation | "An editor is not yet given the declarations of the Java API" (tsLimitations) |
+| serverlessFunctions/awsLambda.adoc | `mn create-function-app` | nothing | |
+| serverlessFunctions/azureFunction.adoc | `mn create-function-app` | nothing | |
+| serverlessFunctions/gcpCloudRun.adoc | CLI, shell | nothing | |
+| serverlessFunctions/gcpFunction.adoc | `mn create-function-app` | nothing | |
+
+Totals for the 140 pages listed: 92 `nothing`, 36 `sentence`, 2 `code variant`, 2 `section`, 8 `limitation`. 15 rows carry "(unsure)".
+
+Not decided, on purpose: inline `[source,java]` blocks were treated as "Java stands for every language", because the guide does the same for Python. If the aim is that a TypeScript reader never sees Java, about 60 more pages need a code variant; that is a policy choice, not a finding.
+
+## Python chapter against TypeScript chapter
+
+"Cover" is `yes`, `partly` or `none`. Rows with "—" in the first column are subjects no Python page has either.
+
+| Python page | Subject | TypeScript page | Cover | Applies to TypeScript? / what is missing |
+|---|---|---|---|---|
+| python.adoc | Chapter introduction | typescript.adoc | yes | |
+| pythonRuntime | GraalVM JDK, interpreter fallback | tsRuntime | yes | TS page has no "detecting the fallback" part |
+| pythonThreading | GIL, virtual threads, context pool | tsEventLoops, tsRuntime (Configuration) | yes | Different model, same subject |
+| decorators | Annotations as decorators, custom annotations, placeholder bodies | tsDecorators, tsProvided, tsShapes (annotations on a shape) | yes | |
+| sourceRoots | Main and test sources | tsModules | yes | |
+| typeOrdering | Forward references in type hints | none | none | Mostly not: TS types are erased. A class named as a value in a decorator before it is declared is not discussed (unsure) |
+| interfaces | Protocol/ABC as Java interface, introduction interfaces | tsProvided; one bullet in tsShapes | partly | Applies. No page says what Java type a TS interface with methods gets |
+| standardTypes | `datetime` and other library types to Java | tsTypes | yes | tsTypes has no row for `Date`, binary data or `java.time` |
+| javaCollections | Java collections by reference, serialization, persistence | tsData, tsEventLoops (lists), tsShapes (serializable) | partly | Applies. Scattered; nothing on what a Java `Map` or `List` is inside TS |
+| runtimeTypes | Guest classes as `Class` arguments, `java.time` values, numeric overloads | tsJavaImports (interface as a value, Overloads) | partly | Applies. Passing a TS class where Java takes a `Class` is shown only by `inject(Library)` |
+| javaImports | Importing Java types | tsJavaImports | yes | |
+| keywords | Python keywords, snake_case aliases, `io` packages | none | none | Python only. TS counterpart is missing: Java names that shadow JavaScript globals (`Error as OnError`, `Function`, `Event`) |
+| nestedTypes | Nested Java types | none | none | Applies; missing |
+| pythonExceptions | Guest exceptions and Java exceptions | tsExceptions | yes | TS states the limitation: cannot extend a Java exception |
+| functionalInterfaces | Callables as functional interfaces | tsJavaImports (Overloads) | partly | Applies. No page says a function is accepted for a functional interface; `interfaces.ts` relies on it |
+| javaInterfaces | Implementing Java interfaces | tsJavaInterfaces | yes | |
+| generatedClasses | The generated Java class: nesting, `toString`, runtime annotations, reflection | tsEventLoops (object never leaves its loop), tsData | partly | Applies. No page describes the Java class written for a TS class |
+| aopProxies | AOP on guest beans | none | none | Applies; missing. Only one sentence in tsJavaInterfaces (`MethodInterceptor.Required`) |
+| extendingJavaClasses | Extending Java classes | tsJavaInterfaces (Extending a Java class) | yes | |
+| typeChecking | Pyronaut type checker | none | none | Python only; `tsc` checks, one sentence in tsJavaImports |
+| staticCompilation | Python bodies to bytecode | none | none | Python only |
+| moduleScripts | Module-level annotations, classless controllers | none | none | Does not apply: no decorator on a module variable, "a bean is a class" (tsDecorators) |
+| moduleScripts/testing | Tests as modules | tsTesting | yes | |
+| graalTools | CPU sampler, Chrome inspector, DAP | none | none | Applies; missing. The runtime exposes no engine options (`JsConfiguration` has `event-loops` and `warm-up` only), so it may be a limitation (unsure) |
+| asyncAwait | `async def` routes | tsAsync | yes | |
+| asyncAwait/asyncioRuntime | Event-loop integration | tsEventLoops, tsRuntime | yes | |
+| asyncAwait/asyncioNetworking | asyncio sockets and TLS | none | none | Does not apply: no Node.js, no `fetch` (tsRuntime) |
+| asyncAwait/asyncioStreaming | `async for` over a `Publisher`, async generators | tsAsync | yes | |
+| asyncAwait/asyncioUnsupported | Unsupported runtime APIs | tsRuntime (web API list), tsLimitations | yes | |
+| overloads (toc-python.yml only) | Overloads and varargs | tsJavaInterfaces, tsJavaImports (Overloads) | yes | Varargs not mentioned |
+| — | Limitations page | tsLimitations | TS only | Python chapter has none |
+| — | Data shapes without a class | tsShapes | TS only | |
+| — | Building and running a project | none | missing | "There is no command-line tool or build plugin"; the only recipe is `test-suite-typescript/build.gradle.kts` (`TypeScriptCompile`, `--tsc`, `--packages`) |
+| — | Starting the application (main) | none | missing | Not documented; no TS source has a `main` (unsure how it is meant to work) |
+| — | Editor setup (`tsconfig`, declarations of the Java API) | none | missing | tsLimitations: editor not yet given the declarations |
+| — | npm packages | tsModules, last 5 lines | thin | `NpmPackages` tool, `node_modules` location, `exports` resolution, ESM only |
+| — | Setting up Vitest | tsTesting says what runs, not how | thin | `vitest` package, `-Pmicronaut.typescript.node-modules`, `micronaut-context-typescript-vitest` |
+| — | Browser client | none | missing | `http-browser-client` writes `META-INF/micronaut/http/browser-client.ts`; tested by `BrowserClientTest.java`, documented nowhere |
+| — | React views rendered on the server | none | missing | `example/react/pages.ts`, `ReactPageTest.java`; one clause in tsData |
+| — | Development mode and reload | none | missing | Not supported; say so (task 1, devModeLimits) |
+| — | Logging and `console` | none | missing | No `console` handling found in `context-typescript` (unsure) |
+| — | Native image | none | missing | Nothing in the TS modules about it (unsure) |
+| — | Debugging, source maps, stack traces | tsExceptions (line numbers) | thin | |
+
+Totals for the 30 Python pages: 16 `yes`, 5 `partly`, 9 `none`. Of the 9: 3 Python only (keywords, typeChecking, staticCompilation), 3 not applicable (typeOrdering, moduleScripts, asyncioNetworking), 3 that apply and are missing (nestedTypes, aopProxies, graalTools).
+
+## `[source,typescript]` blocks of the TypeScript chapter
+
+"Kind" is `include` (the block already pulls a tagged region of a suite source with `include::`) or `inline` (typed into the page). For `include` blocks the last column names the source; they can become `snippet::` once the macro is pointed at the module file (for example `snippet::docs.books[tags="bean",source="main"]`; whether the macro accepts a lower-case module name was not run). `tsRuntime.adoc` and `tsLimitations.adoc` have no TypeScript block.
+
+| Page | Line | Description | Kind | Tested equivalent in `test-suite-typescript/src` |
+|---|---|---|---|---|
+| typescript.adoc | 5 | Hello controller, whole file | include | `main/typescript/example/hello.ts`; test `HelloControllerTest.ts` |
+| tsEventLoops.adoc | 13 | Singleton with per-loop map | include | `main/typescript/docs/books.ts` tag `bean` |
+| tsEventLoops.adoc | 27 | `@EveryLoop` method clearing cache | inline | No. Only as a string in `RuntimeSpec.groovy` |
+| tsEventLoops.adoc | 54 | Plain object handed to Java | inline | No. Nearest: `orders.ts` `counter()` returns `new Pairs()`; `PlainClassSpec.groovy` |
+| tsAsync.adoc | 30 | Route that returns a promise | inline | No. `greeter.ts` `greetLater` and `books.ts` `findLater` are bean methods, not routes |
+| tsAsync.adoc | 45 | Server-sent events, async generators | include | `main/typescript/example/ticker.ts` tag `events` (page adds a closing `}` by hand) |
+| tsDecorators.adoc | 3 | Decorators with members, on parameters | inline | No. `account.ts` has `@Header` on a parameter only |
+| tsDecorators.adoc | 31 | Injected fields of a bean | include | `main/typescript/docs/fields.ts` tag `fields`; test `FieldsTest.ts` |
+| tsDecorators.adoc | 67 | Declaring annotations with `annotation()` | inline | Partly: `shop.ts` `Featured = annotation(Qualifier)`, used in `orders.ts`. No form with members |
+| tsJavaImports.adoc | 3 | Three `java:` import lines | inline | Partly: `books.ts` tag `imports` |
+| tsJavaImports.adoc | 16 | `int` on constructor properties | inline | Yes, near: `books.ts` tags `imports` + `data` (`Book`, `pages: int`) |
+| tsJavaImports.adoc | 38 | Catching a Java exception | inline | No. `CaughtTest.ts` catches a TS error that Java threw, not a Java class |
+| tsJavaInterfaces.adoc | 5 | Implementing `Function.Required` | inline | No. `interfaces.ts` has the merged-interface form only |
+| tsJavaInterfaces.adoc | 27 | One method for two overloads | inline | No |
+| tsJavaInterfaces.adoc | 40 | Class merged with interface | include | `main/typescript/docs/interfaces.ts` tag `merged`; test `InterfacesTest.ts` |
+| tsJavaInterfaces.adoc | 60 | Class extending a Java class | include | `main/typescript/docs/extending.ts` tag `extends`; test `ExtendingTest.ts` |
+| tsProvided.adoc | 5 | Client with `provided()` bodies | include | `test/typescript/docs/clients.ts` tag `client` |
+| tsProvided.adoc | 14 | Abstract client method, `@ts-expect-error` | include | `test/typescript/docs/clients.ts` tag `abstractClient` |
+| tsData.adoc | 3 | Serdeable data class, imports | include | `main/typescript/docs/books.ts` tags `imports`, `data` |
+| tsData.adoc | 21 | Class bound to configuration | inline | No. Only in `FrameworkSpec.groovy` |
+| tsShapes.adoc | 3 | Interface with only properties | include | `main/typescript/docs/books.ts` tag `shape` |
+| tsShapes.adoc | 17 | Object types written in place | inline | No. Only in `ShapeSpec.groovy` |
+| tsShapes.adoc | 41 | Annotations on a shape | include | `main/typescript/docs/annotated.ts` tag `annotated`; test `AnnotatedShapeTest.java` |
+| tsTypes.adoc | 74 | Inferred `int` and `double` | inline | No. Only in `InferenceSpec.groovy` |
+| tsTypes.adoc | 110 | Accessors as getter and setter | inline | No. Only in `InferenceSpec.groovy` |
+| tsTypes.adoc | 135 | String enum crossing to Java | inline | Yes, near: `main/typescript/example/shirts.ts` (`Fit`, `Grade`, `ShirtController`); test `ShirtsTest.ts` |
+| tsTypes.adoc | 172 | Named string union as enum | inline | Yes, near: `shirts.ts` `Cut` and `longer`; test `ShirtsTest.ts` |
+| tsTypes.adoc | 192 | Doc comment on a route | inline | No. Only in `DocumentationSpec.groovy` |
+| tsExceptions.adoc | 3 | Error class with a property | include | `main/typescript/docs/books.ts` tag `error` |
+| tsExceptions.adoc | 11 | Controller with error handler | include | `main/typescript/docs/books.ts` tag `controller` |
+| tsModules.adoc | 9 | Relative import of a sibling | inline | Yes: line 3 of `GreeterTest.ts` and `greeter.test.ts` (needs a tag) |
+| tsModules.adoc | 18 | Test types built on application's | inline | Yes, near: `test/typescript/example/orders.ts` (`Offer extends Item`, `Discontinued`, `Orders.cheapest`); test `OtherSourceSetTest.java`. Other names |
+| tsModules.adoc | 56 | Import from a library jar | inline | No. `fields.ts` imports `../example/greeter` in one source set; the jar case is in `LibraryJarSpec.groovy` |
+| tsTesting.adoc | 3 | Vitest file with `inject` | include | `test/typescript/docs/books.test.ts` tag `test` |
+| tsTesting.adoc | 26 | JUnit test class as decorators | include | `test/typescript/example/GreeterTest.ts` tag `test` |
+
+Totals: 35 blocks, 15 `include`, 20 `inline`. Of the 20 inline: 5 have a tested near-equivalent (tsJavaImports 16, tsTypes 135 and 172, tsModules 9 and 18), 2 a partial one (tsDecorators 67, tsJavaImports 3), 13 none. "Near" means the same construct under other names, so the page text or the suite source has to change before a `snippet::` fits. `tsJavaInterfaces.adoc` line 54 is a `[source,java]` include of `Notice.java` and is not counted.
+
+## Snippet classes Python does not resolve
+
+36 references, 27 classes, 16 pages. "Stated" means the guide says why; "inferred" means the Java example makes the reason likely and nothing says it; "not shown" means neither.
+
+| Class (references) | Page | Why Python lacks it | Evidence | Same reason for TypeScript? |
+|---|---|---|---|---|
+| aop.binding.Audit (1) | aop/aroundAdvice | A Python decorator cannot be repeated; the annotation is declared in Java and imported | Stated: NOTE on the page; `PaymentService.py` imports the Java `Audit` | Probably: nothing in the TS modules declares a repeatable annotation (unsure) |
+| aop.lifecycle.pertarget.Audited (1) | aop/interceptorLifecycle | `lazyInterceptorsPerTarget` has no meaning for a runtime proxy | Stated: `[.lang-python]` note; the block is Java/Groovy/Kotlin only | No: TS beans are not runtime proxies. `proxyTarget` is untested in TS (unsure) |
+| aop.lifecycle.pertarget.AuditInterceptor (1) | aop/interceptorLifecycle | Same | Stated | As above |
+| aop.lifecycle.pertarget.AuditInterceptorSpec (1) | aop/interceptorLifecycle | Same | Stated | As above |
+| devmode.tck.GreetingRegistryReloadTest (2) | devMode/devModeWatch | The TCK harness writes and compiles Java sources | Inferred: "The sources the test writes are Java" | Yes, and more: dev mode has no TypeScript compiler |
+| server.form.FormController (7) | httpServer/form/formBinding | Not shown. Python has `form/PersonController.py` only | Not shown | Unknown: no TS source uses multipart or uploads (unsure) |
+| server.functional.FormLocatorRoutes (1) | functionalRoutes/functionalRoutesLocators | Not shown. Python has `FormRoutes.py` and `LocatorRoutes.py`, not the two combined | Not shown | No functional route is ported or tested in TS at all |
+| server.routes.MyRoutes (1) | httpServer/routing | Python declares routes as module functions, not as a `DefaultRouteBuilder` subclass | Stated: `[.lang-python]` block | No: TS has no module scripts. A TS subclass of `DefaultRouteBuilder` is untested, so a sample or a limitation is needed (unsure) |
+| inject.anninheritance.SqlRepository (1) | ioc/annotationMetadata | Annotation declared with `@Inherited` and an `@AliasFor` member; a Python annotation is a function whose parameters are the members | Inferred from decorators.adoc "Custom Annotations" | Partly: TS declares members by a class handed to `annotation()`, but no test declares `@Inherited` or `@AliasFor` (unsure) |
+| inject.anninheritance.BaseSqlRepository (1) | ioc/annotationMetadata | Uses the annotation above | Inferred | As above |
+| inject.anninheritance.BookRepository (1) | ioc/annotationMetadata | Uses the annotation above | Inferred | As above |
+| inject.aliasfor.ComposedZip (1) | ioc/annotationMetadata | `@AliasFor(annotation = Size.class, …)` on an annotation member | Inferred | As above |
+| ioc.beans.User (1) | ioc/introspection/accessKind | "Introspections on fields are not possible in Kotlin or Python" (Kotlin lacks it too) | Stated: IMPORTANT on the page | No: a TS class declares fields. `accessKind` itself is untested in TS (unsure) |
+| ioc.beans.Vehicle (1) | ioc/introspection/atCreator | A Python class has a single `__init__`, so no constructor to choose | Stated: `[.lang-python]` note | Yes: a TS class has one constructor |
+| ioc.introspection.pck.foobar.package-info (1) | ioc/introspection/atIntrospected | `package-info` exists in Java and Groovy only (Kotlin lacks it too) | Stated: `[.lang-kotlin.lang-python]` note | Yes |
+| ioc.introspection.Book (1) | ioc/introspection/introspectedProperty | `@Introspected.Property` on `title()` and `title(String)`: needs two methods of one name | Inferred from overloads.adoc ("Python has no method overloading") | Probably yes: one method of a name in TS (unsure) |
+| ioc.introspection.IntrospectedPropertyTest (1) | ioc/introspection/introspectedProperty | Test of the class above | Inferred | As above |
+| ioc.introspection.User (1) | ioc/introspection/introspectedProperty | `@JsonGetter`/`@JsonSetter` on same-named methods | Inferred | As above |
+| ioc.builders.Person (1) | ioc/introspection/introspectionBuilders | Private constructor with a nested static `Builder` class | Not shown | Unknown: no TS test uses `@Introspected(builder = …)` (unsure) |
+| ioc.builders.IntrospectionBuilderSpec (1) | ioc/introspection/introspectionBuilders | Test of the class above | Not shown | As above |
+| ioc.beans.Shipment (1) | ioc/introspection/introspectionConstructors | `constructors = true` describes several constructors; Python has one | Inferred from the atCreator note | Yes: one constructor |
+| ioc.beans.Delivery (1) | ioc/introspection/introspectionConstructors | `@Executable` on a second constructor | Inferred | Yes |
+| ioc.beans.Greeter (1) | ioc/introspection/introspectionIncludeInjected | Not shown | Not shown | Unknown: `includeInjected` is untested in TS (unsure) |
+| inject.tracer.TimingTracer (1) | ioc/iocDebugging/beanResolutionTracers | A tracer exists before the context and cannot be a bean | Inferred from the page text | Yes, more so: a TS object needs an application context and an event loop (`LifecycleSpec`: "an object no application context created is refused") |
+| inject.tracer.TimingTracerSpec (1) | ioc/iocDebugging/beanResolutionTracers | Registers the tracer on `ApplicationContextBuilder` | Inferred | As above |
+| inject.tracer.TimingTracerProvider (1) | ioc/iocDebugging/beanResolutionTracers | `ServiceLoader` provider created before any context | Inferred | As above |
+| reactor.ReactorContextPropagationSpec (3) | languageSupport/kotlin/kotlinContextPropagation | Page of the Kotlin chapter; Java and Groovy do not resolve it either | Stated by where the page is | Yes: not a TypeScript subject |
+
+Totals by evidence: stated 9 classes (11 references), inferred 13 classes (14 references), not shown 5 classes (11 references). By what follows for TypeScript: same reason holds for 10 classes (devmode TCK, `Vehicle`, `package-info`, `Shipment`, `Delivery`, 3 tracer classes, Reactor spec, and `Audit` with doubt); does not hold for 5 (3 per-target classes, `MyRoutes`, `User`), where TypeScript needs a sample or its own limitation; open for 12 (form binding, functional form locator, 4 annotation classes, 3 `@Introspected.Property` classes, 2 builder classes, `Greeter`).
+
+## Not verified
+
+- How a TypeScript application is built and started outside `test-suite-typescript`. Several task 1 rows are "nothing" only because that belongs in one missing section.
+- Whether features no TypeScript test touches work at all: functional routes, WebSocket, multipart, `@ExecuteOn`, `@Endpoint`, `DefaultRouteBuilder` subclasses, repeatable or inherited annotations, `@Introspected` members `accessKind`, `builder`, `includeInjected`. I marked these "(unsure)" and did not run anything.
+- Whether `snippet::` resolves a lower-case module file such as `docs/books.ts` with `source="main"`. `docs.pl` suggests it does; I did not run the docs build.
+- The treatment of inline `[source,java]` blocks as needing nothing follows the Python precedent and is a judgement.
+- "Inferred" reasons in task 4 are my reading of the Java example, not something the repository says.
