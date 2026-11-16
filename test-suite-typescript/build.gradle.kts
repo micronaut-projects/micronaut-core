@@ -14,6 +14,11 @@ dependencies {
     typescriptCompiler("io.micronaut.serde:micronaut-serde-jackson:${libs.versions.micronaut.serde.get()}")
     // a visitor that writes a client for the browser from the routes of the controllers
     typescriptCompiler(projects.micronautHttpBrowserClient)
+    // the visitors of validation, for the examples of the guide that validate, as the suites of the other languages have
+    typescriptCompiler(platform(libs.test.boms.micronaut.validation))
+    typescriptCompiler(libs.micronaut.validation.processor) {
+        exclude(group = "io.micronaut")
+    }
 
     implementation(projects.micronautRuntime)
     implementation(projects.micronautContextTypescript)
@@ -21,6 +26,10 @@ dependencies {
     implementation("io.micronaut.serde:micronaut-serde-jackson:${libs.versions.micronaut.serde.get()}")
 
     testImplementation(projects.micronautHttpClient)
+    testImplementation(platform(libs.test.boms.micronaut.validation))
+    testImplementation(libs.micronaut.validation) {
+        exclude(group = "io.micronaut")
+    }
     // runs the test files written against Vitest, as dynamic tests of JUnit
     testImplementation(projects.micronautContextTypescriptVitest)
     testImplementation(libs.micronaut.test.junit5) {
