@@ -126,4 +126,16 @@ export class PersonControllerSpec {
         }
     }
 
+    @Test
+    async testSaveInvalidJson(): Promise<void> {
+        try {
+            await this.client.exchange(HttpRequest.POST("/people", '{"'));
+            Assertions.fail("the body is no JSON");
+        } catch (e) {
+            Assertions.assertTrue(e instanceof HttpClientResponseException);
+            const error = e as HttpClientResponseException;
+            Assertions.assertTrue(error.getMessage()!.startsWith("Invalid JSON: Unexpected end-of-input"), error.getMessage());
+            Assertions.assertEquals(HttpStatus.BAD_REQUEST, error.getStatus());
+        }
+    }
 }

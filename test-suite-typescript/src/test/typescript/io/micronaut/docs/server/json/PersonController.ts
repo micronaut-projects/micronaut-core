@@ -2,6 +2,7 @@ import { Requires } from "java:io.micronaut.context.annotation";
 import { HttpRequest, HttpResponse, HttpStatus } from "java:io.micronaut.http";
 import { Body, Controller, Error, Get, Post } from "java:io.micronaut.http.annotation";
 import { JsonError, Link } from "java:io.micronaut.http.hateoas";
+import { JsonSyntaxException } from "java:io.micronaut.json";
 import { RuntimeException, Throwable } from "java:java.lang";
 import type { int } from "micronaut";
 import { Person } from "./Person";
@@ -68,6 +69,17 @@ export class PersonController {
     throwError(): string {
         throw new RuntimeException("Something went wrong");
     }
+
+    // tag::localError[]
+    @Error
+    jsonError(request: HttpRequest<unknown>, e: JsonSyntaxException): HttpResponse<JsonError> { // <1>
+        const error = new JsonError("Invalid JSON: " + e.getMessage()) // <2>
+            .link(Link.SELF, Link.of(request.getUri()));
+
+        return HttpResponse.status<JsonError>(HttpStatus.BAD_REQUEST, "Fix Your JSON")
+            .body(error); // <3>
+    }
+    // end::localError[]
 
     // tag::globalError[]
     @Error({ global: true }) // <1>

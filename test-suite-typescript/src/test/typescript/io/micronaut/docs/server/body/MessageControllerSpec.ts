@@ -12,6 +12,15 @@ export class MessageControllerSpec {
     private client!: HttpClient;
 
     @Test
+    async testEchoResponse(): Promise<void> {
+        const body = "My Text";
+        const response = await this.client.retrieve(
+            HttpRequest.POST("/receive/echo", body)
+                .contentType(MediaType.TEXT_PLAIN_TYPE));
+        Assertions.assertEquals(body, response);
+    }
+
+    @Test
     async testEchoReactiveResponse(): Promise<void> {
         const body = "My Text";
         const response = await this.client.retrieve(

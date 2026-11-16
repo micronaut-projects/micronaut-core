@@ -8,7 +8,7 @@ import { Assertions, Test } from "java:org.junit.jupiter.api";
 import { PersonController } from "./PersonController";
 
 @Property({ name: "spec.name", value: "PersonControllerFormTest" })
-@Property({ name: "micronaut.typescript.event-loops", value: "1" })
+@Property({ name: "micronaut.netty.event-loops.default.num-threads", value: "1" })
 @MicronautTest
 export class PersonControllerTest {
     @Inject
