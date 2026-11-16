@@ -38,8 +38,10 @@ import java.lang.classfile.attribute.MethodParameterInfo;
 import java.lang.reflect.AccessFlag;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -91,6 +93,8 @@ public final class JavaApiTypings {
     private static final String TARGET = "Ljava/lang/annotation/Target;";
     // import { A, type B, C as D } from "java:java.util", of a package of the JDK
     private static final Pattern JDK_IMPORT = Pattern.compile("import\\s+(?:type\\s+)?\\{([^}]*)}\\s*from\\s*[\"']java:(javax?\\.[\\w.]+)[\"']");
+    // where the chain of superclasses of the JDK is not followed further
+    private static final Set<String> JDK_ROOTS = Set.of("java/lang/Object", "java/lang/Enum", "java/lang/Record");
     private static final String BLOCKING = "Lio/micronaut/core/annotation/Blocking;";
     private static final String SINGLE_RESULT = "Lio/micronaut/core/async/annotation/SingleResult;";
     private static final String PUBLISHER_OF = "JavaPublisher<";
@@ -250,7 +254,30 @@ public final class JavaApiTypings {
             typings.read(entry);
         }
         classFiles.forEach(typings::accept);
+        typings.declareJdkSuperclasses();
         return typings.write();
+    }
+
+    // A class that extends a class of the JDK has the members of that class, getMessage of an exception among
+    // them, only where the class is declared. So the classes of the JDK that a declared class extends are declared
+    // too, up to Object. An enum and a record are declared without what they extend, as before.
+    private void declareJdkSuperclasses() throws IOException {
+        Deque<ClassModel> pending = new ArrayDeque<>(classes.values());
+        while (!pending.isEmpty()) {
+            String superclass = pending.poll().superclass().map(ClassEntry::asInternalName).orElse(null);
+            if (superclass == null || !superclass.startsWith("java/") || JDK_ROOTS.contains(superclass) || classes.containsKey(superclass.replace('/', '.'))) {
+                continue;
+            }
+            try (InputStream stream = ClassLoader.getSystemResourceAsStream(superclass + ".class")) {
+                if (stream != null) {
+                    accept(stream.readAllBytes());
+                    ClassModel added = classes.get(superclass.replace('/', '.'));
+                    if (added != null) {
+                        pending.add(added);
+                    }
+                }
+            }
+        }
     }
 
     private void read(Path entry) throws IOException {
