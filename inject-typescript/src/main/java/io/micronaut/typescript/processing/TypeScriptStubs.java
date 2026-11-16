@@ -22,7 +22,6 @@ import io.micronaut.typescript.compiler.TypeScriptModel.Field;
 import io.micronaut.typescript.compiler.TypeScriptModel.Method;
 import io.micronaut.typescript.compiler.TypeScriptModel.Parameter;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
-import io.micronaut.typescript.compiler.TypeScriptModel.TypeReference;
 import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.SourceVersion;
@@ -38,7 +37,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CompletionStage;
 import java.util.function.BiPredicate;
 import java.util.function.Predicate;
 
@@ -124,7 +122,7 @@ final class TypeScriptStubs {
                 ExecutableElement executable = dataMethod.test(type, method) ? method(type, method) : null;
                 if (executable != null) {
                     index(executable, method.parameters(), method.annotations());
-                    if (givesNull(method.returnType())) {
+                    if (method.returnType().nullable()) {
                         nullable.add(executable);
                     }
                 }
@@ -147,7 +145,7 @@ final class TypeScriptStubs {
             ExecutableElement executable = method(type, method);
             if (executable != null) {
                 index(executable, method.parameters(), method.annotations());
-                if (givesNull(method.returnType())) {
+                if (method.returnType().nullable()) {
                     nullable.add(executable);
                 }
             }
@@ -183,13 +181,6 @@ final class TypeScriptStubs {
     boolean isNullable(Element element) {
         index();
         return nullable.contains(element);
-    }
-
-    // Whether a method may give null: as what it returns, or as what the promise or the publisher it returns gives.
-    // Micronaut reads the second from the method as well, as where a filter answers with no response.
-    private static boolean givesNull(TypeReference returned) {
-        return returned.nullable() || (returned.name().equals(CompletionStage.class.getName()) || returned.name().equals("org.reactivestreams.Publisher"))
-            && !returned.arguments().isEmpty() && returned.arguments().get(0).nullable();
     }
 
     TypeElement type(Type type) {

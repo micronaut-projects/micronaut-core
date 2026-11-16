@@ -243,37 +243,6 @@ export class Greetings {
         method.stringValues("io.micronaut.http.annotation.Get", "uris") == ["/greetings", "/hello"] as String[]
     }
 
-    void "test a method whose promise may give null is nullable"() {
-        given:
-        def definition = buildBeanDefinition("app", "Lookup", '''
-import { Controller, Get } from "java:io.micronaut.http.annotation";
-
-@Controller("/lookup")
-export class Lookup {
-    @Get("/later")
-    async later(): Promise<string | null> {
-        return null;
-    }
-
-    @Get("/always")
-    async always(): Promise<string> {
-        return "found";
-    }
-
-    @Get("/now")
-    now(): string | null {
-        return null;
-    }
-}
-''')
-        def nullable = { String name -> definition.executableMethods.find { it.methodName == name }.hasStereotype("jakarta.annotation.Nullable") || definition.executableMethods.find { it.methodName == name }.hasStereotype(io.micronaut.core.annotation.AnnotationUtil.NULLABLE) }
-
-        expect: "as one that returns null itself is, so that a filter or a route may answer with nothing"
-        nullable("later")
-        nullable("now")
-        !nullable("always")
-    }
-
     void "test a field of a Java type that is no string is refused where a decorator takes a string"() {
         when:
         buildBeanDefinition("app", "Greetings", '''
