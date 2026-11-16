@@ -44,6 +44,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -234,7 +235,9 @@ public final class TypeScriptCompile {
             if (packages != null) {
                 Files.createSymbolicLink(link, packages.toRealPath());
             }
-            declareJavaApi(project);
+            List<String> texts = new ArrayList<>(sources.values());
+            texts.addAll(library.values());
+            declareJavaApi(project, texts);
             if (packages != null && Files.isDirectory(packages.resolve("vitest"))) {
                 JavaApiTypings.writeTestModule(declarations);
             }
@@ -407,15 +410,9 @@ public final class TypeScriptCompile {
 
     // Writes the declarations of the Java types TypeScript can import, where the configuration of the project
     // includes them
-    private void declareJavaApi(Path project) throws IOException {
-        List<byte[]> jdk = new ArrayList<>();
-        for (String name : JDK_CLASSES) {
-            try (InputStream stream = ClassLoader.getSystemResourceAsStream(name.replace('.', '/') + ".class")) {
-                if (stream != null) {
-                    jdk.add(stream.readAllBytes());
-                }
-            }
-        }
+    private void declareJavaApi(Path project, Collection<String> sources) throws IOException {
+        // of the JDK, the types the sources import and a few that every application meets
+        List<byte[]> jdk = List.copyOf(JavaApiTypings.jdkTypes(sources, JDK_CLASSES).values());
         // a prefix selects the package it names and the ones below it
         Predicate<String> selected = name -> packages.stream().anyMatch(prefix -> (name + ".").startsWith(prefix.endsWith(".") ? prefix : prefix + "."));
         List<Path> present = classpath.stream().filter(Files::exists).toList();

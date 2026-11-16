@@ -39,6 +39,7 @@ import java.lang.reflect.AccessFlag;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -52,6 +53,8 @@ import java.util.TreeSet;
 import java.util.function.Predicate;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
@@ -86,6 +89,8 @@ public final class JavaApiTypings {
     private static final String NULLABLE = "Nullable;";
     private static final String INTERNAL = "Lio/micronaut/core/annotation/Internal;";
     private static final String TARGET = "Ljava/lang/annotation/Target;";
+    // import { A, type B, C as D } from "java:java.util", of a package of the JDK
+    private static final Pattern JDK_IMPORT = Pattern.compile("import\\s+(?:type\\s+)?\\{([^}]*)}\\s*from\\s*[\"']java:(javax?\\.[\\w.]+)[\"']");
     private static final String BLOCKING = "Lio/micronaut/core/annotation/Blocking;";
     private static final String SINGLE_RESULT = "Lio/micronaut/core/async/annotation/SingleResult;";
     private static final String PUBLISHER_OF = "JavaPublisher<";
@@ -176,6 +181,42 @@ public final class JavaApiTypings {
     private JavaApiTypings(Predicate<String> packages, Map<String, Map<String, String>> documentation) {
         this.packages = packages;
         this.documentation = documentation;
+    }
+
+    /**
+     * Reads the class files of the types of the JDK that sources import. The JDK is no class path that can be
+     * listed, and it is too large to declare whole, so a build declares of it what its sources name:
+     * {@code import { MessageDigest } from "java:java.security"}.
+     *
+     * @param sources The text of the TypeScript sources
+     * @param always The names of types to read whatever the sources import
+     * @return The class files that were found, by the name of the type. A name that is no type of the JDK is left
+     *     out, and the compiler then reports the import.
+     * @throws IOException If a class file cannot be read
+     */
+    public static Map<String, byte[]> jdkTypes(Collection<String> sources, Collection<String> always) throws IOException {
+        Set<String> names = new LinkedHashSet<>(always);
+        for (String source : sources) {
+            Matcher imports = JDK_IMPORT.matcher(source);
+            while (imports.find()) {
+                for (String imported : imports.group(1).split(",")) {
+                    // import { type Path, Files as F }
+                    String name = imported.strip().replaceFirst("^type\\s+", "").replaceFirst("\\s+as\\s+.*$", "");
+                    if (!name.isEmpty()) {
+                        names.add(imports.group(2) + "." + name);
+                    }
+                }
+            }
+        }
+        Map<String, byte[]> classFiles = new LinkedHashMap<>();
+        for (String name : names) {
+            try (InputStream stream = ClassLoader.getSystemResourceAsStream(name.replace('.', '/') + ".class")) {
+                if (stream != null) {
+                    classFiles.put(name, stream.readAllBytes());
+                }
+            }
+        }
+        return classFiles;
     }
 
     /**
