@@ -185,6 +185,52 @@ export class Broken {
         e.message.contains("src/app/source.ts(6,5): TS2322: Type 'string' is not assignable to type 'number'.")
     }
 
+    void "test a constant of a Java type is its value in a decorator"() {
+        given:
+        def definition = buildBeanDefinition("app", "Greetings", '''
+import { MediaType } from "java:io.micronaut.http";
+import { Controller, Get } from "java:io.micronaut.http.annotation";
+import { Order } from "java:io.micronaut.core.annotation";
+import { Ordered } from "java:io.micronaut.core.order";
+
+@Controller("/greetings")
+@Order(Ordered.HIGHEST_PRECEDENCE)
+export class Greetings {
+    @Get({ produces: MediaType.TEXT_PLAIN, consumes: [MediaType.TEXT_PLAIN, MediaType.APPLICATION_JSON] })
+    index(): string {
+        return "Hello";
+    }
+}
+''')
+        def method = definition.executableMethods.find { it.methodName == "index" }
+
+        expect: "a string where the member is one, in an array too, and a number"
+        method.stringValues("io.micronaut.http.annotation.Get", "produces") == ["text/plain"] as String[]
+        method.stringValues("io.micronaut.http.annotation.Get", "consumes") == ["text/plain", "application/json"] as String[]
+        definition.intValue(Order).getAsInt() == Integer.MIN_VALUE
+    }
+
+    void "test a field of a Java type that is no string is refused where a decorator takes a string"() {
+        when:
+        buildBeanDefinition("app", "Greetings", '''
+import { MediaType } from "java:io.micronaut.http";
+import { Controller, Get } from "java:io.micronaut.http.annotation";
+
+@Controller("/greetings")
+export class Greetings {
+    @Get({ produces: MediaType.TEXT_PLAIN_TYPE })
+    index(): string {
+        return "Hello";
+    }
+}
+''')
+
+        then: "by the TypeScript compiler, from the type the declarations give the field"
+        def e = thrown(RuntimeException)
+        e.message.contains("src/app/source.ts(7,")
+        e.message.contains("TS2769")
+    }
+
     void "test order annotation"() {
         given:
         def definition = buildBeanDefinition("app", "OrderedService", '''

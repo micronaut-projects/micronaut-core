@@ -80,15 +80,18 @@ final class DecoratorMirrors {
         return new Mirror((DeclaredType) type.asType(), values);
     }
 
-    private AnnotationValue value(Annotation decorator, ExecutableElement member, Object value, TypeMirror type) {
+    private AnnotationValue value(Annotation decorator, ExecutableElement member, Object written, TypeMirror type) {
         if (type.getKind() == TypeKind.ARRAY) {
             TypeMirror component = ((ArrayType) type).getComponentType();
             List<AnnotationValue> items = new ArrayList<>();
-            for (Object item : value instanceof List<?> list ? list : List.of(value)) {
+            for (Object item : written instanceof List<?> list ? list : List.of(written)) {
                 items.add(value(decorator, member, item, component));
             }
             return new Value(items);
         }
+        // a name of a Java type is a constant of an enum, or a constant the type declares, as MediaType.TEXT_PLAIN
+        Object declared = written instanceof EnumValue named ? constant(named) : null;
+        Object value = declared == null ? written : declared;
         Object converted = switch (type.getKind()) {
             case BOOLEAN -> value instanceof Boolean ? value : null;
             case BYTE -> value instanceof Number number ? (Object) number.byteValue() : null;
@@ -97,15 +100,30 @@ final class DecoratorMirrors {
             case LONG -> value instanceof Number number ? (Object) number.longValue() : null;
             case FLOAT -> value instanceof Number number ? (Object) number.floatValue() : null;
             case DOUBLE -> value instanceof Number number ? (Object) number.doubleValue() : null;
-            case CHAR -> value instanceof String text && text.length() == 1 ? (Object) text.charAt(0) : null;
+            case CHAR -> value instanceof Character ? value : value instanceof String text && text.length() == 1 ? (Object) text.charAt(0) : null;
             case DECLARED -> declared(value, (DeclaredType) type);
             default -> null;
         };
         if (converted == null) {
-            throw new IllegalStateException("The value " + value + " of the member " + member.getSimpleName() + " of @" + decorator.name()
-                + " is not a " + type);
+            throw new IllegalStateException("The value " + (written instanceof EnumValue named ? named.type() + "." + named.constant() : String.valueOf(value))
+                + " of the member " + member.getSimpleName() + " of @" + decorator.name() + " is not a " + type);
         }
         return new Value(converted);
+    }
+
+    // The value of a constant a Java type declares: a static final field the compiler knows the value of. Null for
+    // a constant of an enum, and for a field whose value is worked out when the class is loaded.
+    private @Nullable Object constant(EnumValue named) {
+        TypeElement type = elements.getTypeElement(named.type());
+        if (type == null || type.getKind() == ElementKind.ENUM) {
+            return null;
+        }
+        for (VariableElement field : ElementFilter.fieldsIn(elements.getAllMembers(type))) {
+            if (field.getSimpleName().contentEquals(named.constant())) {
+                return field.getConstantValue();
+            }
+        }
+        return null;
     }
 
     private @Nullable Object declared(Object value, DeclaredType type) {
