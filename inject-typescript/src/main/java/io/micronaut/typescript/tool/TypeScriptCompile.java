@@ -237,7 +237,7 @@ public final class TypeScriptCompile {
             }
             List<String> texts = new ArrayList<>(sources.values());
             texts.addAll(library.values());
-            Map<String, String> functionTypes = declareJavaApi(project, texts);
+            Map<String, JavaApiTypings.FunctionType> functionTypes = declareJavaApi(project, texts);
             if (packages != null && Files.isDirectory(packages.resolve("vitest"))) {
                 JavaApiTypings.writeTestModule(declarations);
             }
@@ -410,7 +410,7 @@ public final class TypeScriptCompile {
 
     // Writes the declarations of the Java types TypeScript can import, where the configuration of the project
     // includes them
-    private Map<String, String> declareJavaApi(Path project, Collection<String> sources) throws IOException {
+    private Map<String, JavaApiTypings.FunctionType> declareJavaApi(Path project, Collection<String> sources) throws IOException {
         // of the JDK, the types the sources import and a few that every application meets
         List<byte[]> jdk = List.copyOf(JavaApiTypings.jdkTypes(sources, JDK_CLASSES).values());
         // a prefix selects the package it names and the ones below it
@@ -424,7 +424,7 @@ public final class TypeScriptCompile {
 
     // Runs the Java compiler on nothing but a source to start on, with the processors of the class path and the one
     // that writes the Java types of the TypeScript sources
-    private boolean process(TypeScriptCompiler.Result compiled, Map<String, String> functionTypes, PrintStream messages) throws IOException {
+    private boolean process(TypeScriptCompiler.Result compiled, Map<String, JavaApiTypings.FunctionType> functionTypes, PrintStream messages) throws IOException {
         JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
         if (compiler == null) {
             messages.println("The TypeScript sources are compiled with the Java compiler, which this Java runtime does not have");

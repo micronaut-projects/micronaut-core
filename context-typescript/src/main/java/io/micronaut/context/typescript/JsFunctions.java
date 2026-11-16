@@ -25,7 +25,7 @@ import org.reactivestreams.Publisher;
 
 import java.util.Collection;
 import java.util.LinkedHashMap;
-import java.util.List;
+
 import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletionException;
@@ -56,15 +56,18 @@ final class JsFunctions {
     private static final String OBJECT = "java.lang.Object";
     // the functional interfaces of the JDK that the declarations write as functions
     private static final JsFunctionTypes STANDARD = to -> {
-        for (Class<?> type : List.of(Function.class, BiFunction.class, UnaryOperator.class, BinaryOperator.class, Supplier.class, Callable.class)) {
-            to.add(type, OBJECT);
-        }
-        for (Class<?> type : List.of(Consumer.class, BiConsumer.class, Runnable.class)) {
-            to.add(type, NOTHING);
-        }
-        to.add(Predicate.class, "boolean");
-        to.add(BiPredicate.class, "boolean");
-        to.add(java.util.Comparator.class, "int");
+        to.add(Function.class, 1, OBJECT);
+        to.add(BiFunction.class, 2, OBJECT);
+        to.add(UnaryOperator.class, 1, OBJECT);
+        to.add(BinaryOperator.class, 2, OBJECT);
+        to.add(Supplier.class, 0, OBJECT);
+        to.add(Callable.class, 0, OBJECT);
+        to.add(Consumer.class, 1, NOTHING);
+        to.add(BiConsumer.class, 2, NOTHING);
+        to.add(Runnable.class, 0, NOTHING);
+        to.add(Predicate.class, 1, "boolean");
+        to.add(BiPredicate.class, 2, "boolean");
+        to.add(java.util.Comparator.class, 2, "int");
     };
 
     private JsFunctions() {
@@ -77,25 +80,41 @@ final class JsFunctions {
      * @param listed The interfaces the build found, beside those of the JDK
      */
     static void register(HostAccess.Builder builder, Collection<? extends JsFunctionTypes> listed) {
-        Map<Class<?>, Returns> types = new LinkedHashMap<>();
-        STANDARD.list((type, returns) -> types.putIfAbsent(type, Returns.of(returns)));
+        Map<Class<?>, Listed> types = new LinkedHashMap<>();
+        STANDARD.list((type, parameters, returns) -> types.putIfAbsent(type, new Listed(parameters, Returns.of(returns))));
         for (JsFunctionTypes found : listed) {
-            found.list((type, returns) -> types.putIfAbsent(type, Returns.of(returns)));
+            found.list((type, parameters, returns) -> types.putIfAbsent(type, new Listed(parameters, Returns.of(returns))));
         }
-        types.forEach((type, returns) -> register(builder, type, returns));
+        types.forEach((type, known) -> register(builder, type, known.parameters(), known.returns()));
     }
 
-    private static <T> void register(HostAccess.Builder builder, Class<T> type, Returns returns) {
-        // Low precedence leaves the choice among the overloads of a Java method as the engine makes it for a function,
-        // and is still applied before the conversion of the engine, which would call the function on any thread. The
-        // engine prefers java.util.function.Function to another functional interface, which the declarations of
-        // the Java types count on: it keeps that place.
-        builder.targetTypeMapping(Value.class, type, JsFunctions::isFunction, function -> bound(function, type, returns),
-            type == Function.class ? HostAccess.TargetMappingPrecedence.HIGH : HostAccess.TargetMappingPrecedence.LOW);
+    // Every mapping is applied before the conversion of the engine, which would call the function on any thread.
+    // Their precedence decides which of two overloads that take a function is given it. The engine by itself
+    // prefers java.util.function.Function to another functional interface and reports an error between any other
+    // two, and the declarations of the Java types count on the first: Function keeps that place. Between two
+    // others, the function goes to the interface whose method takes as many parameters as the function declares,
+    // as a lambda of Java does: before(request => ...) and before((request, context) => ...) reach different
+    // overloads. A function that declares fewer parameters than either is still an error between the two.
+    private static <T> void register(HostAccess.Builder builder, Class<T> type, int parameters, Returns returns) {
+        if (type == Function.class) {
+            builder.targetTypeMapping(Value.class, type, JsFunctions::isFunction, function -> bound(function, type, returns),
+                HostAccess.TargetMappingPrecedence.HIGHEST);
+            return;
+        }
+        builder.targetTypeMapping(Value.class, type, value -> isFunction(value) && declared(value) == parameters,
+            function -> bound(function, type, returns), HostAccess.TargetMappingPrecedence.HIGH);
+        builder.targetTypeMapping(Value.class, type, value -> isFunction(value) && declared(value) != parameters,
+            function -> bound(function, type, returns), HostAccess.TargetMappingPrecedence.LOW);
     }
 
     private static boolean isFunction(@Nullable Value value) {
         return value != null && value.canExecute() && !value.isHostObject() && !value.isProxyObject();
+    }
+
+    // The number of parameters a function declares, before the first that has a default or takes the rest
+    private static int declared(Value function) {
+        Value length = function.getMember("length");
+        return length != null && length.fitsInInt() ? length.asInt() : -1;
     }
 
     private static <T> T bound(Value function, Class<T> type, Returns returns) {
@@ -142,6 +161,9 @@ final class JsFunctions {
 
     private static boolean isLater(Value value) {
         return value.isHostObject() ? value.asHostObject() instanceof java.util.concurrent.CompletionStage<?> : value.canInvokeMember("then");
+    }
+
+    private record Listed(int parameters, Returns returns) {
     }
 
     /**
@@ -206,7 +228,9 @@ final class JsFunctions {
         private Value call(Object[] given) {
             Object[] arguments = new Object[given.length];
             for (int i = 0; i < given.length; i++) {
-                arguments[i] = given[i] instanceof Value ? given[i] : JsConversions.toJs(loop, given[i]);
+                // the Java object that stands for an object of a TypeScript class is that object again
+                arguments[i] = given[i] instanceof Value ? given[i]
+                    : given[i] instanceof JsBeanHolder holder ? holder.micronautJsBean().instance(loop) : JsConversions.toJs(loop, given[i]);
             }
             return function.execute(arguments);
         }

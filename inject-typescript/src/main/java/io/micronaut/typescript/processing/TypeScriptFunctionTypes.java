@@ -23,6 +23,7 @@ import io.micronaut.sourcegen.model.MethodDef;
 import io.micronaut.sourcegen.model.ObjectDef;
 import io.micronaut.sourcegen.model.StatementDef;
 import io.micronaut.sourcegen.model.TypeDef;
+import io.micronaut.typescript.typings.JavaApiTypings.FunctionType;
 
 import javax.lang.model.element.Modifier;
 import java.nio.charset.StandardCharsets;
@@ -55,17 +56,18 @@ final class TypeScriptFunctionTypes {
     }
 
     /**
-     * @param functions The interfaces by binary name, with the binary name of the type their method returns
+     * @param functions The interfaces by binary name
      * @return The class that lists them
      */
-    static ObjectDef generate(Map<String, String> functions) {
-        Map<String, String> ordered = new TreeMap<>(functions);
+    static ObjectDef generate(Map<String, FunctionType> functions) {
+        Map<String, FunctionType> ordered = new TreeMap<>(functions);
         MethodDef list = MethodDef.builder("list").addModifiers(Modifier.PUBLIC).overrides().addParameter("to", LISTED).returns(TypeDef.VOID)
             .build((aThis, parameters) -> {
                 List<StatementDef> statements = new ArrayList<>();
-                ordered.forEach((type, returns) -> statements.add(
+                ordered.forEach((type, function) -> statements.add(
                     // the class path of the application may lack what that of the build had: the next one is still listed
-                    parameters.get(0).invoke("add", TypeDef.VOID, new ExpressionDef.Constant(CLASS, ClassTypeDef.of(type.replace('$', '.'))), ExpressionDef.constant(returns))
+                    parameters.get(0).invoke("add", TypeDef.VOID, new ExpressionDef.Constant(CLASS, ClassTypeDef.of(type.replace('$', '.'))),
+                            ExpressionDef.constant(function.parameters()), ExpressionDef.constant(function.returns()))
                         .doTry().doCatch(LinkageError.class, missing -> StatementDef.multi())));
                 return StatementDef.multi(statements);
             });
@@ -73,10 +75,10 @@ final class TypeScriptFunctionTypes {
             .addAnnotation(SINGLETON).addSuperinterface(FUNCTION_TYPES).addMethod(list).build();
     }
 
-    private static String hash(Map<String, String> functions) {
+    private static String hash(Map<String, FunctionType> functions) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            functions.forEach((type, returns) -> digest.update((type + " " + returns + "\n").getBytes(StandardCharsets.UTF_8)));
+            functions.forEach((type, function) -> digest.update((type + " " + function.parameters() + " " + function.returns() + "\n").getBytes(StandardCharsets.UTF_8)));
             return HexFormat.of().formatHex(digest.digest(), 0, 8);
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);

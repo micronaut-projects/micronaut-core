@@ -95,6 +95,7 @@ public final class JavaApiTypings {
     private static final Pattern JDK_IMPORT = Pattern.compile("import\\s+(?:type\\s+)?\\{([^}]*)}\\s*from\\s*[\"']java:(javax?\\.[\\w.]+)[\"']");
     // where the chain of superclasses of the JDK is not followed further
     private static final Set<String> JDK_ROOTS = Set.of("java/lang/Object", "java/lang/Enum", "java/lang/Record");
+    private static final Set<String> JDK_CLOSEABLE = Set.of("java/io/Closeable", "java/lang/AutoCloseable");
     private static final String BLOCKING = "Lio/micronaut/core/annotation/Blocking;";
     private static final String SINGLE_RESULT = "Lio/micronaut/core/async/annotation/SingleResult;";
     private static final String PUBLISHER_OF = "JavaPublisher<";
@@ -182,7 +183,7 @@ public final class JavaApiTypings {
     private final Map<String, Map<String, String>> documentation;
     private final Map<String, Boolean> functional = new HashMap<>();
     // the functional interfaces a function is offered for, with the type their method returns
-    private final Map<String, String> functions = new TreeMap<>();
+    private final Map<String, FunctionType> functions = new TreeMap<>();
     private final Set<String> leftOut = new TreeSet<>();
     private final Set<String> narrowed = new TreeSet<>();
     private int members;
@@ -269,16 +270,23 @@ public final class JavaApiTypings {
     private void declareJdkSuperclasses() throws IOException {
         Deque<ClassModel> pending = new ArrayDeque<>(classes.values());
         while (!pending.isEmpty()) {
-            String superclass = pending.poll().superclass().map(ClassEntry::asInternalName).orElse(null);
-            if (superclass == null || !superclass.startsWith("java/") || JDK_ROOTS.contains(superclass) || classes.containsKey(superclass.replace('/', '.'))) {
-                continue;
-            }
-            try (InputStream stream = ClassLoader.getSystemResourceAsStream(superclass + ".class")) {
-                if (stream != null) {
-                    accept(stream.readAllBytes());
-                    ClassModel added = classes.get(superclass.replace('/', '.'));
-                    if (added != null) {
-                        pending.add(added);
+            ClassModel model = pending.poll();
+            List<String> extended = new ArrayList<>();
+            model.superclass().map(ClassEntry::asInternalName).filter(superclass -> superclass.startsWith("java/") && !JDK_ROOTS.contains(superclass))
+                .ifPresent(extended::add);
+            // and what can be closed says so, an upload among them
+            model.interfaces().stream().map(ClassEntry::asInternalName).filter(JDK_CLOSEABLE::contains).forEach(extended::add);
+            for (String supertype : extended) {
+                if (classes.containsKey(supertype.replace('/', '.'))) {
+                    continue;
+                }
+                try (InputStream stream = ClassLoader.getSystemResourceAsStream(supertype + ".class")) {
+                    if (stream != null) {
+                        accept(stream.readAllBytes());
+                        ClassModel added = classes.get(supertype.replace('/', '.'));
+                        if (added != null) {
+                            pending.add(added);
+                        }
                     }
                 }
             }
@@ -510,12 +518,11 @@ public final class JavaApiTypings {
      * @param memberCount The number of constructors, methods and fields declared
      * @param overloadsLeftOut The overloads that are not declared, because GraalJS gives a function to another one
      * @param overloadsNarrowed The overloads that are declared without the function they would otherwise take
-     * @param functions The functional interfaces a parameter is declared to take a function for, by binary name,
-     *     with the binary name of the type their method returns, without type arguments, or {@code void}. The run
-     *     time hands a function to each of them as an object that calls it on its event loop.
+     * @param functions The functional interfaces a parameter is declared to take a function for, by binary name.
+     *     The run time hands a function to each of them as an object that calls it on its event loop.
      */
     public record Result(Map<String, String> files, int packageCount, int typeCount, int memberCount,
-                         List<String> overloadsLeftOut, List<String> overloadsNarrowed, Map<String, String> functions) {
+                         List<String> overloadsLeftOut, List<String> overloadsNarrowed, Map<String, FunctionType> functions) {
 
         /**
          * Writes the files, and the helper module beside them.
@@ -541,6 +548,16 @@ public final class JavaApiTypings {
     }
 
     private record HelperType(String name, int typeArguments) {
+    }
+
+    /**
+     * What the run time is told of a functional interface.
+     *
+     * @param parameters The number of parameters of its method, by which a function is given to one of two
+     *     overloads that take functions
+     * @param returns The binary name of the type its method returns, without type arguments, or {@code void}
+     */
+    public record FunctionType(int parameters, String returns) {
     }
 
     // What GraalJS can turn a JavaScript function into, in the order it prefers them
@@ -895,6 +912,9 @@ public final class JavaApiTypings {
                 ClassModel referenced = classes.get(supertypeName);
                 if (referenced != null && !isAnnotation(referenced) && !supertypeName.equals(name)) {
                     heritage.add(classType(supertype, scope));
+                } else if (supertypeName.equals("org.reactivestreams.Publisher")) {
+                    // a type that is a publisher is iterated as one
+                    heritage.add(type(supertype, scope));
                 }
             }
             if (!heritage.isEmpty()) {
@@ -1046,6 +1066,7 @@ public final class JavaApiTypings {
         // in that one parameter only, where GraalJS would give the function to the other overload or to neither.
         private Map<MethodModel, boolean[]> functionsRefused(List<MethodModel> methods) {
             Map<MethodModel, boolean[]> refused = new IdentityHashMap<>();
+            List<MethodModel[]> fewerFirst = new ArrayList<>();
             for (int i = 0; i < methods.size(); i++) {
                 for (int j = i + 1; j < methods.size(); j++) {
                     MethodModel first = methods.get(i);
@@ -1074,6 +1095,19 @@ public final class JavaApiTypings {
                     ParameterKind secondKind = kind(signature(second).arguments().get(position));
                     boolean firstTakesFunction = firstKind == ParameterKind.FUNCTION || firstKind == ParameterKind.FUNCTIONAL;
                     boolean secondTakesFunction = secondKind == ParameterKind.FUNCTION || secondKind == ParameterKind.FUNCTIONAL;
+                    if (firstKind == ParameterKind.FUNCTIONAL && secondKind == ParameterKind.FUNCTIONAL) {
+                        int firstArity = arity(signature(first).arguments().get(position));
+                        int secondArity = arity(signature(second).arguments().get(position));
+                        if (firstArity >= 0 && secondArity >= 0 && firstArity != secondArity) {
+                            // the run time gives a function to the interface whose method takes as many parameters
+                            // as the function declares: both overloads take one, the one of fewer parameters first,
+                            // as the compiler takes the first that fits
+                            if (firstArity > secondArity) {
+                                fewerFirst.add(new MethodModel[] {second, first});
+                            }
+                            continue;
+                        }
+                    }
                     // a map wins a function, java.util.function.Function wins it from another functional interface,
                     // and two other functional interfaces are an ambiguity GraalJS reports as an error
                     if (secondTakesFunction && (firstKind == ParameterKind.MAP || firstKind.compareTo(secondKind) <= 0 && firstTakesFunction)) {
@@ -1082,6 +1116,13 @@ public final class JavaApiTypings {
                     if (firstTakesFunction && (secondKind == ParameterKind.MAP || secondKind.compareTo(firstKind) <= 0 && secondTakesFunction)) {
                         refused.computeIfAbsent(first, ignored -> new boolean[count])[position] = true;
                     }
+                }
+            }
+            for (MethodModel[] pair : fewerFirst) {
+                int fewer = methods.indexOf(pair[0]);
+                int more = methods.indexOf(pair[1]);
+                if (fewer > more) {
+                    methods.add(more, methods.remove(fewer));
                 }
             }
             return refused;
@@ -1102,7 +1143,7 @@ public final class JavaApiTypings {
                 String returns = switch (result) {
                     case "void", "boolean" -> result;
                     case "int" -> helper("int");
-                    default -> functionTypeArgument(arguments, result.charAt(0) - '0', scope);
+                    default -> later(functionTypeArgument(arguments, result.charAt(0) - '0', scope));
                 };
                 return "(" + String.join(", ", parameters) + ") => " + returns;
             }
@@ -1128,15 +1169,37 @@ public final class JavaApiTypings {
                     return null;
                 }
                 if (isPublic(name)) {
-                    functions.put(name, erasure(method.methodTypeSymbol().returnType()));
+                    functions.put(name, new FunctionType(method.methodTypeSymbol().parameterCount(), erasure(method.methodTypeSymbol().returnType())));
                 }
-                String returned = type(signature.result(), functionScope);
-                // a function that gives its result later may be an async one: Java is handed a stage for its promise
-                String future = "JavaFuture<";
-                return "(" + rendered + ") => " + (returned.startsWith(future) ? "PromiseLike<" + returned.substring(future.length()) : returned);
+                String returned = later(type(signature.result(), functionScope));
+                if (isNullable(method, TypeAnnotation.TargetType.METHOD_RETURN, -1) && !returned.equals("void") && !returned.equals(ANY)) {
+                    returned = returned + " | null";
+                }
+                return "(" + rendered + ") => " + returned;
             } finally {
                 functionDepth--;
             }
+        }
+
+        // A function that gives its result later may be an async one: Java is handed a stage for its promise
+        private String later(String returned) {
+            String future = "JavaFuture<";
+            return returned.startsWith(future) ? "PromiseLike<" + returned.substring(future.length()) : returned;
+        }
+
+        // The number of parameters of the method of a functional interface, or -1 where it is not known
+        private int arity(Signature signature) {
+            if (!(signature instanceof Signature.ClassTypeSig type)) {
+                return -1;
+            }
+            String name = binaryName(type);
+            String shape = JDK_FUNCTIONS.get(name);
+            if (shape != null) {
+                return (shape.indexOf('>') + 1) / 2;
+            }
+            ClassModel model = classes.get(name);
+            MethodModel method = model == null ? null : singleAbstractMethod(model);
+            return method == null ? -1 : method.methodTypeSymbol().parameterCount();
         }
 
         private String functionTypeArgument(List<Signature.TypeArg> arguments, int index, Scope scope) {
@@ -1209,7 +1272,7 @@ public final class JavaApiTypings {
                         parameterType = parameterType + " | (" + function + ")";
                     }
                 }
-                if (THROWN.contains(parameterType)) {
+                if (THROWN.contains(parameterType) && functionDepth == 0) {
                     // an error of JavaScript is an exception where Java takes one
                     parameterType = parameterType + " | " + helper("ThrownError");
                 }

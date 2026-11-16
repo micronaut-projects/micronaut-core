@@ -44,8 +44,9 @@ public interface JsFunctionTypes {
 
         /**
          * @param type The interface
+         * @param parameters The number of parameters of its method
          * @param returns The binary name of the type its method returns, without type arguments, or {@code void}
          */
-        void add(Class<?> type, String returns);
+        void add(Class<?> type, int parameters, String returns);
     }
 }

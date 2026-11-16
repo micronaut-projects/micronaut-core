@@ -74,6 +74,12 @@ declare module "micronaut" {
         isEmpty(): boolean;
         get(): T;
         orElse(other: T | null): T | null;
+        orElseGet(supplier: () => T): T;
+        orElseThrow(): T;
+        ifPresent(action: (value: T) => void): void;
+        filter(predicate: (value: T) => boolean): JavaOptional<T>;
+        map<U>(mapper: (value: T) => U | null): JavaOptional<U>;
+        flatMap<U>(mapper: (value: T) => JavaOptional<U>): JavaOptional<U>;
     }
 
     /**

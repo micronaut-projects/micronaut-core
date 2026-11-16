@@ -150,16 +150,18 @@ class JavaApiRuntimeProbeTest {
         assertEquals("X", js("Java.type('java.util.Optional').of('x').map(value => value.toUpperCase()).get()"));
         // but not where another overload takes a Map. For a function the compiler chooses headers(Consumer), the
         // overload that takes one. GraalJS by itself prefers a Map to a functional interface whatever the order of
-        // declaration, tries the function as the map of headers(Map) and fails. With a function handed to a
-        // functional interface as an object that calls it on its loop, the two overloads rank the same and the call
-        // is refused as ambiguous. Leaving the conversion to Map out of the host access does not change the choice
-        // either.
-        ExecutionException ambiguous = assertThrows(ExecutionException.class, () -> js("""
+        // declaration, tries the function as the map of headers(Map) and fails. The run time hands a function to a
+        // functional interface itself, as an object that calls it on its loop, and ranks the interface whose method
+        // takes as many parameters as the function declares above a Map: this call reaches headers(Consumer).
+        assertEquals("1", js("""
             Java.type('io.micronaut.http.HttpResponse').ok('x').headers(headers => { headers.add('X-A', '1'); }).getHeaders().get('X-A')
             """));
-        System.out.println("overload chosen at run time differs from the declaration: " + ambiguous.getCause().getMessage());
+        // A function that declares another number of parameters ranks with the Map, and the call is refused
+        ExecutionException ambiguous = assertThrows(ExecutionException.class, () -> js("""
+            Java.type('io.micronaut.http.HttpResponse').ok('x').headers(() => { }).getHeaders().get('X-A')
+            """));
         assertTrue(ambiguous.getCause().getMessage().contains("Multiple applicable overloads"), ambiguous.getCause().getMessage());
-        // The declarations therefore leave headers(Consumer) out, and the compiler refuses this call.
+        // The declarations therefore still leave headers(Consumer) out, and the compiler refuses both calls.
         // Where one overload takes a function, it is declared with one, and GraalJS gives the function to it
         assertEquals("X-A=1", js("""
             const seen = [];

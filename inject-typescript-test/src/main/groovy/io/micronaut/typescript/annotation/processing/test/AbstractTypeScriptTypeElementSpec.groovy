@@ -71,7 +71,7 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
     private static TypeScriptCompiler compiler
 
     // the functional interfaces the declarations of the Java types offer a function for
-    private static Map<String, String> functionTypes = [:]
+    private static Map<String, JavaApiTypings.FunctionType> functionTypes = [:]
 
     // what the TypeScript compiler made of the sources of the compilation that is running
     private TypeScriptCompiler.Result compiled = new TypeScriptCompiler.Result([], [:])

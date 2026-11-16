@@ -74,6 +74,9 @@ class JsFunctionsTest {
                 this.registry.failing(() => { throw new TypeError('no such thing'); });
                 this.registry.promised(async (name) => name);
                 this.registry.data(() => ({ title: 'a copy', pages: [1, 2] }));
+                // two overloads that take a function: the parameters the function declares say which is meant
+                this.registry.before((request) => {});
+                this.registry.before((request, context) => {});
             }
             // a function that Java calls back on the loop it was handed over on runs there and then
             direct() {
@@ -94,8 +97,10 @@ class JsFunctionsTest {
         netty = new MultiThreadIoEventLoopGroup(LOOPS, NioIoHandler.newFactory());
         JsModuleFileSystem modules = new JsModuleFileSystem().module(MODULE, SOURCE);
         JsFunctionTypes listed = to -> {
-            to.add(Handler.class, String.class.getName());
-            to.add(LaterHandler.class, CompletionStage.class.getName());
+            to.add(Handler.class, 1, String.class.getName());
+            to.add(LaterHandler.class, 1, CompletionStage.class.getName());
+            to.add(Before.class, 1, "void");
+            to.add(ContextBefore.class, 2, "void");
         };
         group = JsEventLoopGroup.create(engine, netty, modules, JsEventLoop.hostAccess(List.of(), List.of(listed)), null);
         bean = new JsBean(group, MODULE, "Hooks", registry).onOneLoop();
@@ -185,6 +190,11 @@ class JsFunctionsTest {
     }
 
     @Test
+    void theParametersOfAFunctionChooseAmongOverloads() {
+        assertEquals(List.of("Before", "ContextBefore"), registry.before);
+    }
+
+    @Test
     void dataLeavesTheLoopAsACopy() {
         assertEquals(java.util.Map.of("title", "a copy", "pages", List.of(1, 2)), registry.data.get());
     }
@@ -193,6 +203,18 @@ class JsFunctionsTest {
     @FunctionalInterface
     public interface Handler {
         String handle(String name);
+    }
+
+    /** A filter of one parameter. */
+    @FunctionalInterface
+    public interface Before {
+        void filter(Object request);
+    }
+
+    /** And the same with two, which a method is overloaded with. */
+    @FunctionalInterface
+    public interface ContextBefore {
+        void filter(Object request, Object context);
     }
 
     /** One whose result arrives later. */
@@ -211,6 +233,15 @@ class JsFunctionsTest {
         volatile Runnable failing;
         volatile Handler promised;
         volatile Supplier<Object> data;
+        final List<String> before = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+        public void before(Before given) {
+            before.add("Before");
+        }
+
+        public void before(ContextBefore given) {
+            before.add("ContextBefore");
+        }
 
         public void function(Function<Object, Object> given) {
             function = given;

@@ -45,6 +45,7 @@ import io.micronaut.typescript.compiler.TypeScriptModel.Module;
 import io.micronaut.typescript.compiler.TypeScriptModel.Parameter;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
 import io.micronaut.typescript.compiler.TypeScriptModel.TypeReference;
+import io.micronaut.typescript.typings.JavaApiTypings;
 import org.jspecify.annotations.Nullable;
 
 import javax.annotation.processing.RoundEnvironment;
@@ -98,7 +99,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     private final @Nullable Consumer<ClassElement> classElements;
     private final Set<String> written = new HashSet<>();
     private final Map<String, String> stubSources = new LinkedHashMap<>();
-    private Map<String, String> functionTypes = Map.of();
+    private Map<String, JavaApiTypings.FunctionType> functionTypes = Map.of();
     private @Nullable TypeScriptProcessingEnvironment environment;
     private boolean processed;
 
@@ -137,7 +138,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
      * @param functions The interfaces by binary name, with the binary name of the type their method returns
      * @return This processor
      */
-    public TypeScriptBeanDefinitionProcessor functionTypes(Map<String, String> functions) {
+    public TypeScriptBeanDefinitionProcessor functionTypes(Map<String, JavaApiTypings.FunctionType> functions) {
         this.functionTypes = Map.copyOf(functions);
         return this;
     }
