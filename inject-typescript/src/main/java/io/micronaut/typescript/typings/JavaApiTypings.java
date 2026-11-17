@@ -1409,7 +1409,8 @@ public final class JavaApiTypings {
                     default -> "void";
                 };
                 case Signature.TypeVarSig variable -> scope.variables().getOrDefault(variable.identifier(), ANY);
-                case Signature.ArrayTypeSig array -> arrayOf(type(array.componentSignature(), scope));
+                case Signature.ArrayTypeSig array -> array.componentSignature() instanceof Signature.BaseTypeSig component && component.baseType() == 'B'
+                    ? helper("bytes") : arrayOf(type(array.componentSignature(), scope));
                 case Signature.ClassTypeSig classType -> classType(classType, scope);
             };
         }

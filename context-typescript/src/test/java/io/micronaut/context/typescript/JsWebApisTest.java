@@ -104,6 +104,27 @@ class JsWebApisTest {
                         origin: Math.abs(performance.timeOrigin + after - Date.now()) < 1000
                     });
                 }
+
+                text() {
+                    const encoded = new TextEncoder().encode("gr\\u00fc\\u00dfe \\u20ac");
+                    const decoder = new TextDecoder();
+                    let unknown;
+                    try {
+                        new TextDecoder("latin1");
+                    } catch (e) {
+                        unknown = e instanceof RangeError;
+                    }
+                    return JSON.stringify({
+                        array: encoded instanceof Uint8Array,
+                        bytes: Array.from(encoded),
+                        decoded: decoder.decode(encoded),
+                        view: decoder.decode(new DataView(encoded.buffer, 0, 2)),
+                        buffer: decoder.decode(encoded.buffer.slice(0, 2)),
+                        empty: decoder.decode(),
+                        encoding: new TextEncoder().encoding + " " + decoder.encoding,
+                        unknown
+                    });
+                }
             }
             """);
         group = JsEventLoopGroup.create(engine, netty, modules, JsEventLoop.hostAccess(List.of()), null);
@@ -151,6 +172,12 @@ class JsWebApisTest {
         // a promise of the second context is awaited on the loop's timers, and the two contexts share no global
         assertEquals("undefined TimeoutError true", seen);
         assertEquals("undefined", loop.submit(() -> loop.importModule("/app/platform.js").getContext().eval("js", "typeof mine").asString()).get(10, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void textIsEncodedAndDecodedAsUtf8() {
+        assertEquals("{\"array\":true,\"bytes\":[103,114,195,188,195,159,101,32,226,130,172],\"decoded\":\"grüße €\","
+            + "\"view\":\"gr\",\"buffer\":\"gr\",\"empty\":\"\",\"encoding\":\"utf-8 utf-8\",\"unknown\":true}", bean.call("text", STRING));
     }
 
     @Test

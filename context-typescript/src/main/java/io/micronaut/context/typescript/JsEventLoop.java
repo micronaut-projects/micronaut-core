@@ -32,6 +32,7 @@ import org.graalvm.polyglot.proxy.ProxyExecutable;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -384,7 +385,10 @@ public final class JsEventLoop implements AutoCloseable {
             return caught;
         });
         long created = System.nanoTime();
-        target.eval("js", JsWebApis.SOURCE).executeVoid((ProxyExecutable) arguments -> (System.nanoTime() - created) / 1_000_000d);
+        target.eval("js", JsWebApis.SOURCE).executeVoid(
+            (ProxyExecutable) arguments -> (System.nanoTime() - created) / 1_000_000d,
+            (ProxyExecutable) arguments -> arguments[0].asString().getBytes(StandardCharsets.UTF_8),
+            (ProxyExecutable) arguments -> new String(arguments[0].isHostObject() && arguments[0].asHostObject() instanceof byte[] given ? given : toBytes(arguments[0]), StandardCharsets.UTF_8));
     }
 
     /**
@@ -464,9 +468,14 @@ public final class JsEventLoop implements AutoCloseable {
                 value -> javaType(classes, value) != null,
                 value -> javaType(classes, value));
         }
+        // A Uint8Array or an array of numbers is copied where a Java method takes bytes. The engine does so itself
+        // for numbers a byte holds, and refuses the others: 200 is a byte of a Uint8Array, and -56 to Java.
+        builder.targetTypeMapping(Value.class, byte[].class, value -> !value.isHostObject() && value.hasArrayElements(), JsEventLoop::toBytes);
         // What an async generator returns is a publisher where a Java method takes one, as it is where a method of
         // a class returns it: session.sendAllAsync(ticks())
         builder.targetTypeMapping(Value.class, Publisher.class, JsEventLoop::isAsyncIterable, value -> JsFunctions.iterated(Objects.requireNonNull(CURRENT.get()), value));
+        // and where the method declares no more than Object, as the body of a response: HttpResponse.ok(lines())
+        builder.targetTypeMapping(Value.class, Object.class, JsEventLoop::isAsyncIterable, value -> JsFunctions.iterated(Objects.requireNonNull(CURRENT.get()), value));
         // An annotation is its Java type where a Java method takes a class, as annotation metadata is asked for
         // the value of one: metadata.stringValue(Named)
         builder.targetTypeMapping(Value.class, Class.class, value -> annotationType(value) != null, JsEventLoop::annotationType);
@@ -488,6 +497,18 @@ public final class JsEventLoop implements AutoCloseable {
         // and only until the loop goes on.
         builder.targetTypeMapping(Value.class, Object.class, JsConversions::isCopiedUntyped, JsConversions.ANY::convert);
         return builder.build();
+    }
+
+    private static byte[] toBytes(Value array) {
+        byte[] bytes = new byte[Math.toIntExact(array.getArraySize())];
+        for (int i = 0; i < bytes.length; i++) {
+            Value element = array.getArrayElement(i);
+            if (!element.isNumber()) {
+                throw new ClassCastException("An array that is given as bytes holds numbers: " + element + " at " + i);
+            }
+            bytes[i] = (byte) (element.fitsInInt() ? element.asInt() : (long) element.asDouble());
+        }
+        return bytes;
     }
 
     // An object of JavaScript that for await can iterate, on the loop that is handing it to Java

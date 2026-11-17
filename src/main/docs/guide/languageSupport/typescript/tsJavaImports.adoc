@@ -23,6 +23,23 @@ export class Page {
 }
 ----
 
+== Bytes
+
+A Java `byte[]` is the type `bytes` of the `micronaut` module: the bytes of an upload, of a file, of a digest. What Java hands over is its own array, which is read by index and has a `length`; each byte is a number from -128 to 127, and `Uint8Array.from(data)` copies them. Where a Java method takes bytes, a `Uint8Array` or an array of numbers is copied to a Java array, and bytes that came from Java are handed back as they are:
+
+[source,typescript]
+----
+import type { bytes } from "micronaut";
+
+@Post({ value: "/bytes", consumes: MediaType.MULTIPART_FORM_DATA, produces: MediaType.TEXT_PLAIN })
+uploadBytes(file: bytes, fileName: string): string {
+    Files.write(Paths.get(fileName), file);
+    return file.length + " bytes";
+}
+----
+
+`new TextEncoder().encode("text")` gives the bytes of a string in UTF-8, and `new TextDecoder().decode(data)` the string of such bytes.
+
 == Strings and numbers of Java as classes
 
 `String`, `Long`, `Integer` and the other classes of `java.lang` whose objects are values to TypeScript are imported where a Java method takes a class. The name is then the type of the value, and the class is a class of that value, with the static members of the Java class:

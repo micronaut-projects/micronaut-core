@@ -14,8 +14,9 @@ An event loop defines these web APIs:
 * `Event` and `EventTarget`
 * `AbortController` and `AbortSignal`
 * `performance.now()` and `performance.timeOrigin`
+* `TextEncoder` and `TextDecoder`, for UTF-8
 
-Assume that a web API that is not in this list is absent. `TextDecoder`, for example, is.
+Assume that a web API that is not in this list is absent. `btoa`, for example, is.
 
 == Configuration
 

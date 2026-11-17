@@ -73,6 +73,7 @@ final class TypeScriptModelExtractor {
     private static final Map<String, String> HELPER_TYPES = Map.ofEntries(
         Map.entry("int", "int"),
         Map.entry("long", "long"),
+        Map.entry("bytes", "byte[]"),
         Map.entry("JavaClass", "java.lang.Class"),
         Map.entry("JavaIterable", "java.lang.Iterable"),
         Map.entry("JavaCollection", "java.util.Collection"),

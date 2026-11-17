@@ -159,6 +159,62 @@ export class Reader {
         context?.close()
     }
 
+    void "bytes are Java's array to TypeScript, and an array of TypeScript is copied where Java takes bytes"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { ByteCodec } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import type { bytes, int } from "micronaut";
+
+@Singleton
+export class Wire {
+    size(data: bytes): int {
+        return data.length;
+    }
+
+    last(data: bytes): int {
+        return data[data.length - 1];
+    }
+
+    made(): bytes {
+        return new Uint8Array([104, 105, 200]);
+    }
+
+    same(data: bytes): bytes {
+        return data;
+    }
+
+    hex(): string {
+        const codec = new ByteCodec();
+        return codec.hex(new Uint8Array([1, 200, 255])) + " " + codec.hex([1, 2]) + " " + codec.hex(codec.of("hi"));
+    }
+
+    text(): string {
+        return String.fromCharCode(...Uint8Array.from(new ByteCodec().of("hi")));
+    }
+}
+''', [:])
+        def wire = getBean(context, "app.Wire")
+        byte[] data = [1, 2, -56]
+
+        expect: "a method is given the bytes of Java, which are read by index"
+        wire.size(data) == 3
+        wire.last(data) == -56
+
+        and: "what it returns is a Java array: a copy of an array of TypeScript, or the array it was given"
+        wire.made() == [104, 105, -56] as byte[]
+        wire.same(data).is(data)
+
+        and: "a Java method that takes bytes is given a Uint8Array, an array of numbers or bytes of Java"
+        wire.hex() == "01c8ff 0102 6869"
+
+        and: "the bytes Java returns are copied to a Uint8Array where TypeScript wants one"
+        wire.text() == "hi"
+
+        cleanup:
+        context?.close()
+    }
+
     void "what an async generator returns is a publisher where a Java method takes one"() {
         given:
         ApplicationContext context = buildContext('''\

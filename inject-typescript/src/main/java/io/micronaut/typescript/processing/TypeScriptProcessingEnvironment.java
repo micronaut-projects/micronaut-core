@@ -21,6 +21,7 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.annotation.MutableAnnotationMetadata;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.EnumElement;
+import io.micronaut.inject.ast.GenericPlaceholderElement;
 import io.micronaut.inject.ast.PrimitiveElement;
 import io.micronaut.typescript.compiler.TypeScriptDocumentation;
 import io.micronaut.typescript.compiler.TypeScriptModel.Annotation;
@@ -94,6 +95,8 @@ final class TypeScriptProcessingEnvironment {
         "int", "java.lang.Integer", "long", "java.lang.Long", "double", "java.lang.Double",
         "boolean", "java.lang.Boolean", "void", "java.lang.Void"
     );
+
+    private static final String BYTES = "byte[]";
 
     private final JavaVisitorContext java;
     private final Map<String, Type> types = new LinkedHashMap<>();
@@ -757,6 +760,10 @@ final class TypeScriptProcessingEnvironment {
             ClassElement bound = variables.get(name);
             return bound != null ? bound : javaType(Object.class.getName());
         }
+        if (name.equals(BYTES)) {
+            // the bytes of the helper module: Java's own array, which is no list of numbers
+            return PrimitiveElement.BYTE.toArray();
+        }
         String wrapper = BOXED.get(name);
         if (wrapper != null) {
             boolean isVoid = name.equals("void");
@@ -784,6 +791,16 @@ final class TypeScriptProcessingEnvironment {
         if (arguments.isEmpty()) {
             // a generic type named without type arguments is a raw type, as it is in Java
             return element.getDeclaredGenericPlaceholders().isEmpty() ? element : element.withTypeArguments(Map.of());
+        }
+        if (arguments.stream().anyMatch(PrimitiveElement.class::isInstance)) {
+            // bytes as a type argument, a publisher of them: an array of a primitive has no type of the Java
+            // compiler behind it, which binding by position asks every argument for
+            Map<String, ClassElement> bound = new LinkedHashMap<>();
+            List<? extends GenericPlaceholderElement> placeholders = element.getDeclaredGenericPlaceholders();
+            for (int i = 0; i < placeholders.size() && i < arguments.size(); i++) {
+                bound.put(placeholders.get(i).getVariableName(), arguments.get(i));
+            }
+            return element.withTypeArguments(bound);
         }
         return element.withTypeArguments(arguments);
     }

@@ -19,7 +19,8 @@ import io.micronaut.core.annotation.Internal;
 
 /**
  * The web APIs an event loop defines because GraalJS, an engine without a browser around it, does not: events, the
- * signal that tells of an abort, and the clock of {@code performance}. Packages written for any JavaScript run time
+ * signal that tells of an abort, the clock of {@code performance}, and the encoder and decoder of text as UTF-8,
+ * which is how TypeScript makes bytes of a string. Packages written for any JavaScript run time
  * expect them as they load; an assertion library announces its plugins with events, and a test runner tells a test
  * of its timeout through a signal.
  *
@@ -32,10 +33,10 @@ final class JsWebApis {
 
     /**
      * A function that defines the APIs on the global object. It takes what returns the milliseconds since the
-     * context was created, with fractions.
+     * context was created, with fractions, what gives the bytes of a text in UTF-8, and what reads such bytes.
      */
     static final String SOURCE = """
-        (function (elapsed) {
+        (function (elapsed, encode, decode) {
             if (typeof globalThis.DOMException === "undefined") {
                 globalThis.DOMException = class DOMException extends Error {
                     constructor(message = "", name = "Error") {
@@ -168,6 +169,42 @@ final class JsWebApis {
 
                     abort(reason) {
                         abort(this.signal, reason);
+                    }
+                };
+            }
+
+            if (typeof globalThis.TextEncoder === "undefined") {
+                globalThis.TextEncoder = class TextEncoder {
+                    get encoding() {
+                        return "utf-8";
+                    }
+
+                    encode(text = "") {
+                        return Uint8Array.from(encode(String(text)));
+                    }
+                };
+            }
+
+            if (typeof globalThis.TextDecoder === "undefined") {
+                globalThis.TextDecoder = class TextDecoder {
+                    constructor(label = "utf-8") {
+                        if (!/^(utf-?8|unicode-1-1-utf-8)$/i.test(String(label))) {
+                            throw new RangeError("TextDecoder decodes UTF-8 only: " + label);
+                        }
+                    }
+
+                    get encoding() {
+                        return "utf-8";
+                    }
+
+                    decode(input) {
+                        if (input === undefined) {
+                            return "";
+                        }
+                        // a buffer or a view of one is read as bytes; the bytes of Java are taken as they are
+                        const bytes = input instanceof ArrayBuffer ? new Uint8Array(input)
+                            : ArrayBuffer.isView(input) ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength) : input;
+                        return decode(bytes);
                     }
                 };
             }

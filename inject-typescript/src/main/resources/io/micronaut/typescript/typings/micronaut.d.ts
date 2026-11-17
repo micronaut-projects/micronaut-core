@@ -5,6 +5,13 @@ declare module "micronaut" {
     export type int = number;
     /** A Java long. A number, exact up to 2^53. */
     export type long = number;
+    /**
+     * A Java byte[]: the bytes of an upload, of a file, of a digest. What Java hands over is its own array, which
+     * is read by index and has a length, each byte a number from -128 to 127; `Uint8Array.from(bytes)` copies it.
+     * Where Java takes one, a `Uint8Array` or an array of numbers is copied to a Java array.
+     */
+    export interface bytes extends ArrayLike<int>, Iterable<int> {
+    }
 
     export type JavaClassDecorator = ClassDecorator;
     export type JavaMethodDecorator = MethodDecorator;
