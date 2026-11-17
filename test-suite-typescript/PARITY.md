@@ -80,7 +80,7 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/http/server/bind/annotation` | 3 | 3 | 3 | 3 | 0 | yes | candidate | AnnotatedRequestArgumentBinder with a custom annotation. |
 | `io/micronaut/docs/http/server/bind/type` | 3 | 3 | 3 | 3 | 3 | yes | covered | TypedRequestArgumentBinder. |
 | `io/micronaut/docs/http/server/cors` | 2 | 2 | 2 | 2 | 2 | yes | covered | @CrossOrigin on a controller. |
-| `io/micronaut/docs/http/server/executeon` | 1 | 1 | 1 | 1 | 0 | yes | candidate | @ExecuteOn; TS always runs on an event loop, so the example may be pointless. Verify. |
+| `io/micronaut/docs/http/server/executeon` | 1 | 1 | 1 | 1 | 2 | yes | covered | A route marked @ExecuteOn runs in a worker context of the executor; a test of its own says that it answers. |
 | `io/micronaut/docs/http/server/netty/websocket` | 7 | 7 | 5 | 7 | 6 | yes | partial | The two WebSocket servers are ported. The client keeps its session and the messages in fields, which each event loop has a copy of: left out with the other examples that keep state. |
 | `io/micronaut/docs/http/server/reactive` | 2 | 2 | 2 | 2 | 3 | yes | covered | Reactive controller with blocking work; TS has Promise and async generators. |
 | `io/micronaut/docs/http/server/response/textplain` | 3 | 3 | 3 | 3 | 3 | yes | covered | Plain-text responses for non-String return types. |
@@ -153,8 +153,8 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/server/filters` | 5 | 5 | 5 | 5 | 3 | yes | partial | HttpServerFilter and response header populator; filters untested in TS. |
 | `io/micronaut/docs/server/filters/bodybuffer` | 3 | 3 | 3 | 3 | 3 | yes | covered | Filter that buffers the request body and answers with a promise. |
 | `io/micronaut/docs/server/filters/filtermethods` | 3 | 3 | 3 | 3 | 3 | yes | covered | @ServerFilter with @RequestFilter/@ResponseFilter methods. |
-| `io/micronaut/docs/server/filters/filtermethods/continuations` | 2 | 2 | 2 | 2 | 2 | yes | covered | Filter continuations; blocking continuation must not run on an event loop. |
-| `io/micronaut/docs/server/form` | 5 | 4 | 4 | 3 | 0 | yes | candidate | PersonController keeps what it is sent in a field: left out until it is rewritten. FormController waits for a type for byte[] and for a meaning of @ExecuteOn. |
+| `io/micronaut/docs/server/filters/filtermethods/continuations` | 2 | 2 | 2 | 2 | 2 | yes | covered | The filter waits for the response with a blocking continuation, in a worker context, as the Java filter does. |
+| `io/micronaut/docs/server/form` | 5 | 4 | 4 | 3 | 0 | yes | candidate | PersonController keeps what it is sent in a field: left out until it is rewritten. FormController waits for a type for byte[]. |
 | `io/micronaut/docs/server/formdata` | 4 | 4 | 4 | 4 | 4 | yes | covered | Form data and multipart, read as a whole, by part and part by part. |
 | `io/micronaut/docs/server/functional` | 35 | 34 | 36 | 33 | 20 | yes | partial | Functional routes: 9 of the 17 classes of the guide are ported (Hello, Item, Body, Error, Form, Stream, Respond, StaticResource, FormLocator). Group, Condition, Locator, WebSocket, Audited, Validated and MainApplication wait for the rows of the backlog. |
 | `io/micronaut/docs/server/intro` | 5 | 5 | 5 | 5 | 4 | yes | partial | HelloController, HelloControllerSpec, HelloClient and HelloClientSpec are ported. Application has no TypeScript form: an application written in TypeScript has no main class. |
@@ -170,14 +170,14 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/server/suspend` | 0 | 0 | 16 | 0 | 0 | yes | not-applicable | Kotlin coroutine suspend controllers; Kotlin-only. |
 | `io/micronaut/docs/server/suspend/multiple` | 0 | 0 | 11 | 0 | 0 | no | not-applicable | Kotlin coroutine suspend controllers; Kotlin-only. |
 | `io/micronaut/docs/server/transfer` | 1 | 1 | 1 | 1 | 0 | yes | candidate | File transfers with SystemFile and StreamedFile; no Node file APIs, Java I/O only. |
-| `io/micronaut/docs/server/upload` | 5 | 5 | 5 | 5 | 3 | yes | partial | The streaming upload and the upload read as a whole body. The upload of bytes waits for a type for byte[], the completed upload for a meaning of @ExecuteOn. |
+| `io/micronaut/docs/server/upload` | 5 | 5 | 5 | 5 | 4 | yes | partial | The streaming upload, the upload read as a whole body and the completed upload, which blocks in a worker context. The upload of bytes waits for a type for byte[]. |
 | `io/micronaut/docs/server/uris` | 1 | 1 | 1 | 1 | 0 | yes | candidate | UriTemplate and UriMatchTemplate test. |
 | `io/micronaut/docs/server/urisyntax` | 0 | 1 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Groovy-only malformed URI test. |
 | `io/micronaut/docs/session` | 3 | 3 | 3 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; micronaut-session example documented in that module. |
 | `io/micronaut/docs/sourceroots` | 0 | 0 | 0 | 3 | 0 | yes | not-applicable | Python source roots page; TS counterpart is tsModules with OtherSourceSetTest. |
 | `io/micronaut/docs/sse` | 5 | 5 | 5 | 5 | 0 | yes | candidate | SSE declarative client and controller. |
 | `io/micronaut/docs/streaming` | 6 | 6 | 9 | 6 | 0 | yes | candidate | Streaming declarative client; Kotlin Flow variants are Kotlin-only. |
-| `io/micronaut/docs/taskexecutors` | 2 | 2 | 2 | 2 | 0 | yes | candidate | @ExecuteOn(BLOCKING) with virtual threads; TS runs on event loops, value doubtful. Verify. |
+| `io/micronaut/docs/taskexecutors` | 2 | 2 | 2 | 2 | 2 | yes | covered | @ExecuteOn(BLOCKING): the route runs in a worker context on a thread of the blocking executor. |
 | `io/micronaut/docs/tostring` | 0 | 0 | 0 | 2 | 0 | yes | not-applicable | Python __str__ of a generated class; Python-specific. |
 | `io/micronaut/docs/web/router/routematch` | 1 | 1 | 1 | 1 | 1 | yes | covered | RouteMatch lookup test against the router. |
 | `io/micronaut/docs/web/router/version` | 4 | 4 | 1 | 2 | 2 | yes | covered | @Version controller routing. |
@@ -273,7 +273,7 @@ References the `snippet::` macro resolves to a source, for each language.
 | `httpServer/jsonBinding/bindingUsingReactiveFrameworks.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
 | `httpServer/plainTextResponses.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `httpServer/producesAnnotation.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
-| `httpServer/reactiveServer.adoc` | 2 | 2 | 2 | 2 | 2 | 1 |
+| `httpServer/reactiveServer.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
 | `httpServer/reactiveServer/bodyAnnotation.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
 | `httpServer/requestResponse.adoc` | 3 | 3 | 3 | 3 | 3 | 3 |
 | `httpServer/routing.adoc` | 9 | 9 | 9 | 9 | 8 | 7 |
@@ -282,13 +282,13 @@ References the `snippet::` macro resolves to a source, for each language.
 | `httpServer/serverConfiguration/nettyClientPipeline.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
 | `httpServer/serverConfiguration/nettyServerPipeline.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
 | `httpServer/serverConfiguration/secondaryServers.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
-| `httpServer/serverConfiguration/threadPools/virtualThreads.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpServer/serverConfiguration/threadPools/virtualThreads.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `httpServer/serverEvents.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `httpServer/serverIO.adoc` | 3 | 3 | 3 | 3 | 3 | 2 |
 | `httpServer/sse.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
 | `httpServer/statusAnnotation.adoc` | 3 | 3 | 3 | 3 | 3 | 3 |
 | `httpServer/transfers.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
-| `httpServer/uploads.adoc` | 5 | 5 | 5 | 5 | 5 | 3 |
+| `httpServer/uploads.adoc` | 5 | 5 | 5 | 5 | 5 | 4 |
 | `httpServer/websocket/websocketClient.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
 | `httpServer/websocket/websocketServer.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
 | `i18n/bundle.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
@@ -512,7 +512,7 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.http.server.bind.type.ShoppingCartRequestArgumentBinder` (Python: yes, TypeScript: yes): httpServer/customArgumentBinding.adoc
 - `io.micronaut.docs.http.server.bind.type.ShoppingCart` (Python: yes, TypeScript: yes): httpServer/customArgumentBinding.adoc
 - `io.micronaut.docs.http.server.cors.CorsController` (Python: yes, TypeScript: yes): httpServer/serverConfiguration/cors/annotationBasedCors.adoc
-- `io.micronaut.docs.http.server.executeon.PersonController` (Python: yes, TypeScript: no): httpServer/reactiveServer.adoc
+- `io.micronaut.docs.http.server.executeon.PersonController` (Python: yes, TypeScript: yes): httpServer/reactiveServer.adoc
 - `io.micronaut.docs.http.server.netty.websocket.ChatClientWebSocket` (Python: yes, TypeScript: no): httpServer/websocket/websocketClient.adoc
 - `io.micronaut.docs.http.server.netty.websocket.ChatServerWebSocket` (Python: yes, TypeScript: yes): httpServer/websocket/websocketServer.adoc
 - `io.micronaut.docs.http.server.netty.websocket.ReactivePojoChatServerWebSocket` (Python: yes, TypeScript: yes): httpServer/websocket/websocketServer.adoc
@@ -693,7 +693,7 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.server.sse.Headline` (Python: yes, TypeScript: yes): httpServer/sse.adoc
 - `io.micronaut.docs.server.transfer.DownloadController` (Python: yes, TypeScript: no): httpServer/transfers.adoc
 - `io.micronaut.docs.server.upload.BytesUploadController` (Python: yes, TypeScript: no): httpServer/uploads.adoc
-- `io.micronaut.docs.server.upload.CompletedUploadController` (Python: yes, TypeScript: no): httpServer/uploads.adoc
+- `io.micronaut.docs.server.upload.CompletedUploadController` (Python: yes, TypeScript: yes): httpServer/uploads.adoc
 - `io.micronaut.docs.server.upload.UploadController` (Python: yes, TypeScript: yes): httpServer/uploads.adoc, httpServer/uploads.adoc
 - `io.micronaut.docs.server.upload.WholeBodyUploadController` (Python: yes, TypeScript: yes): httpServer/uploads.adoc
 - `io.micronaut.docs.server.uris.UriTemplateTest` (Python: yes, TypeScript: no): httpServer/routing.adoc
@@ -705,7 +705,7 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.streaming.HeadlineClient` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientAnnotationStreaming.adoc
 - `io.micronaut.docs.streaming.HeadlineControllerSpec` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientAnnotationStreaming.adoc, httpClient/lowLevelHttpClient/clientStreaming.adoc
 - `io.micronaut.docs.streaming.HeadlineController` (Python: yes, TypeScript: no): httpClient/lowLevelHttpClient/clientStreaming.adoc
-- `io.micronaut.docs.taskexecutors.HelloWorldController` (Python: yes, TypeScript: no): httpServer/serverConfiguration/threadPools/virtualThreads.adoc
+- `io.micronaut.docs.taskexecutors.HelloWorldController` (Python: yes, TypeScript: yes): httpServer/serverConfiguration/threadPools/virtualThreads.adoc
 - `io.micronaut.docs.web.router.routematch.RouteMatchTest` (Python: yes, TypeScript: yes): httpServer/routing.adoc
 - `io.micronaut.docs.web.router.version.VersionedController` (Python: yes, TypeScript: yes): httpServer/apiVersioning.adoc
 - `io.micronaut.docs.writable.TemplateController` (Python: yes, TypeScript: yes): httpServer/serverIO.adoc
