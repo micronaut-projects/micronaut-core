@@ -57,7 +57,7 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/context/events/listener` | 2 | 2 | 2 | 1 | 0 | yes | candidate | Left out: the listener counts the events it was given (BL111). |
 | `io/micronaut/docs/core/beans` | 0 | 0 | 4 | 0 | 0 | yes | not-applicable | Kotlin data classes and inline value classes; Kotlin-only. |
 | `io/micronaut/docs/data` | 0 | 0 | 0 | 8 | 0 | no | candidate | Python-only Micronaut Data JDBC repositories; not in guide; needs data dependencies; TS repositories unverified. |
-| `io/micronaut/docs/datavalidation/groups` | 4 | 4 | 4 | 4 | 0 | yes | candidate | A validation group is a Java interface used as a value, which TypeScript has no form for: an exported class compiles and Micronaut Validation refuses it as no interface (to be decided). |
+| `io/micronaut/docs/datavalidation/groups` | 4 | 4 | 4 | 4 | 4 | yes | covered | Validation groups: FinalValidation is declared with javaInterface(Default) (D35), which the build writes as a Java interface. |
 | `io/micronaut/docs/datavalidation/params` | 2 | 2 | 2 | 2 | 2 | yes | covered | Validation of the parameters of a controller method. |
 | `io/micronaut/docs/datavalidation/pogo` | 3 | 3 | 3 | 3 | 3 | yes | covered | Validation of a body that is a class. |
 | `io/micronaut/docs/devmode/tck` | 3 | 3 | 3 | 0 | 0 | yes | unsupported | Python skipped: dev-tck harness compiles Java sources with javac; holds for TypeScript too. |
@@ -164,7 +164,7 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/server/request` | 2 | 2 | 2 | 2 | 2 | yes | covered | HttpRequest/HttpResponse access in a controller. |
 | `io/micronaut/docs/server/request_scope` | 0 | 0 | 4 | 0 | 0 | no | not-applicable | Kotlin-only @RequestScope regression test; not in guide, no Java or Python counterpart. |
 | `io/micronaut/docs/server/response` | 6 | 6 | 6 | 6 | 6 | yes | covered | Statuses, content types and the content disposition, inline as well since 17 Nov 2026. |
-| `io/micronaut/docs/server/routes` | 4 | 4 | 4 | 2 | 2 | yes | partial | IssuesController is ported. MyRoutes extends DefaultRouteBuilder and registers its route in an injection method, which runs on the object of every event loop: the route is registered once for each loop (to be decided). Its varargs call works since 17 Nov 2026. |
+| `io/micronaut/docs/server/routes` | 4 | 4 | 4 | 2 | 4 | yes | covered | Programmatic routes: IssuesController, and MyRoutes, which extends DefaultRouteBuilder and has one object since D34. The route names Integer.TYPE where Java names Integer, since the controller method takes an int. |
 | `io/micronaut/docs/server/routing` | 4 | 4 | 4 | 4 | 4 | yes | covered | Route conditions and backward-compatible routing. |
 | `io/micronaut/docs/server/sse` | 3 | 3 | 3 | 5 | 3 | yes | partial | Server-sent events controller; analogue example/ticker.ts with async generators. |
 | `io/micronaut/docs/server/suspend` | 0 | 0 | 16 | 0 | 0 | yes | not-applicable | Kotlin coroutine suspend controllers; Kotlin-only. |
@@ -240,7 +240,7 @@ References the `snippet::` macro resolves to a source, for each language.
 | `httpServer/contentDispositionAnnotation.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
 | `httpServer/customArgumentBinding.adoc` | 6 | 6 | 6 | 6 | 6 | 6 |
 | `httpServer/datavalidation.adoc` | 5 | 5 | 5 | 5 | 5 | 5 |
-| `httpServer/datavalidation/validationGroups.adoc` | 5 | 5 | 5 | 5 | 5 | 0 |
+| `httpServer/datavalidation/validationGroups.adoc` | 5 | 5 | 5 | 5 | 5 | 5 |
 | `httpServer/errorHandling/exceptionHandler/customExceptionHandler.adoc` | 3 | 3 | 3 | 3 | 3 | 3 |
 | `httpServer/errorHandling/globalErrorHandling.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
 | `httpServer/errorHandling/localErrorHandling.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
@@ -276,7 +276,7 @@ References the `snippet::` macro resolves to a source, for each language.
 | `httpServer/reactiveServer.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
 | `httpServer/reactiveServer/bodyAnnotation.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
 | `httpServer/requestResponse.adoc` | 3 | 3 | 3 | 3 | 3 | 3 |
-| `httpServer/routing.adoc` | 9 | 9 | 9 | 9 | 8 | 8 |
+| `httpServer/routing.adoc` | 9 | 9 | 9 | 9 | 8 | 9 |
 | `httpServer/runningServer.adoc` | 2 | 2 | 2 | 2 | 2 | 1 |
 | `httpServer/serverConfiguration/cors/annotationBasedCors.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `httpServer/serverConfiguration/nettyClientPipeline.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
@@ -339,7 +339,7 @@ References the `snippet::` macro resolves to a source, for each language.
 | `languageSupport/typescript.adoc` | 1 | 0 | 0 | 0 | 0 | 1 |
 | `languageSupport/typescript/tsAsync.adoc` | 1 | 0 | 0 | 0 | 0 | 1 |
 | `languageSupport/typescript/tsData.adoc` | 1 | 0 | 0 | 0 | 0 | 1 |
-| `languageSupport/typescript/tsDecorators.adoc` | 1 | 0 | 0 | 0 | 0 | 1 |
+| `languageSupport/typescript/tsDecorators.adoc` | 2 | 0 | 0 | 0 | 0 | 2 |
 | `languageSupport/typescript/tsEventLoops.adoc` | 1 | 0 | 0 | 0 | 0 | 1 |
 | `languageSupport/typescript/tsExceptions.adoc` | 2 | 0 | 0 | 0 | 0 | 2 |
 | `languageSupport/typescript/tsJavaInterfaces.adoc` | 3 | 1 | 0 | 0 | 0 | 2 |
@@ -463,10 +463,10 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.context.events.async.SampleEventListenerSpec` (Python: yes, TypeScript: no): ioc/contextEvents.adoc
 - `io.micronaut.docs.context.events.async.SampleEventListener` (Python: yes, TypeScript: no): ioc/contextEvents.adoc
 - `io.micronaut.docs.context.events.listener.SampleEventListener` (Python: yes, TypeScript: no): ioc/contextEvents.adoc
-- `io.micronaut.docs.datavalidation.groups.EmailControllerSpec` (Python: yes, TypeScript: no): httpServer/datavalidation/validationGroups.adoc, httpServer/datavalidation/validationGroups.adoc
-- `io.micronaut.docs.datavalidation.groups.EmailController` (Python: yes, TypeScript: no): httpServer/datavalidation/validationGroups.adoc
-- `io.micronaut.docs.datavalidation.groups.Email` (Python: yes, TypeScript: no): httpServer/datavalidation/validationGroups.adoc
-- `io.micronaut.docs.datavalidation.groups.FinalValidation` (Python: yes, TypeScript: no): httpServer/datavalidation/validationGroups.adoc
+- `io.micronaut.docs.datavalidation.groups.EmailControllerSpec` (Python: yes, TypeScript: yes): httpServer/datavalidation/validationGroups.adoc, httpServer/datavalidation/validationGroups.adoc
+- `io.micronaut.docs.datavalidation.groups.EmailController` (Python: yes, TypeScript: yes): httpServer/datavalidation/validationGroups.adoc
+- `io.micronaut.docs.datavalidation.groups.Email` (Python: yes, TypeScript: yes): httpServer/datavalidation/validationGroups.adoc
+- `io.micronaut.docs.datavalidation.groups.FinalValidation` (Python: -, TypeScript: yes): httpServer/datavalidation/validationGroups.adoc, languageSupport/typescript/tsDecorators.adoc
 - `io.micronaut.docs.datavalidation.params.EmailControllerSpec` (Python: yes, TypeScript: yes): httpServer/datavalidation.adoc
 - `io.micronaut.docs.datavalidation.params.EmailController` (Python: yes, TypeScript: yes): httpServer/datavalidation.adoc
 - `io.micronaut.docs.datavalidation.pogo.EmailControllerSpec` (Python: yes, TypeScript: yes): httpServer/datavalidation.adoc
@@ -686,7 +686,7 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.server.response.StatusController` (Python: yes, TypeScript: yes): httpServer/statusAnnotation.adoc, httpServer/statusAnnotation.adoc, httpServer/statusAnnotation.adoc
 - `io.micronaut.docs.server.routes.IssuesControllerTest` (Python: yes, TypeScript: yes): httpServer/routing.adoc, httpServer/routing.adoc
 - `io.micronaut.docs.server.routes.IssuesController` (Python: yes, TypeScript: yes): httpServer/routing.adoc, httpServer/routing.adoc
-- `io.micronaut.docs.server.routes.MyRoutes` (Python: no, TypeScript: no): httpServer/routing.adoc
+- `io.micronaut.docs.server.routes.MyRoutes` (Python: no, TypeScript: yes): httpServer/routing.adoc
 - `io.micronaut.docs.server.routing.BackwardCompatibleController` (Python: yes, TypeScript: yes): httpServer/routing.adoc
 - `io.micronaut.docs.server.routing.RouteConditionController` (Python: yes, TypeScript: yes): httpServer/routing.adoc
 - `io.micronaut.docs.server.sse.HeadlineController` (Python: yes, TypeScript: yes): httpServer/sse.adoc
