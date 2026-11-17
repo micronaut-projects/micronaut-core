@@ -21,7 +21,7 @@ TypeScript support is under development. This is what an application cannot do t
 * An npm package has to be written as ECMAScript modules.
 * The state of a bean is per event loop. See <<tsEventLoops, Event Loops and State>>.
 * The propagated context of a call is gone after the first `await` of the method or function that was called.
-* A bean that extends a Java class runs its injection methods on the object of every event loop, and a change they make to the Java object is made once for each loop: a route builder written in TypeScript registers its routes several times.
+* A bean that extends a Java class has one object, on one event loop: a call from another loop waits for it.
 
 == Tests
 

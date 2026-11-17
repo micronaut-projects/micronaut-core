@@ -90,6 +90,8 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     private static final String CAUGHT_FUNCTION = "__micronautCaught";
     private static final String REPEATABLE = "java.lang.annotation.Repeatable";
     private static final String JAVA_TYPE_FUNCTION = "__micronautJavaType";
+    // a constant the emitted JavaScript declares with the helper that declares a Java interface
+    private static final java.util.regex.Pattern JAVA_INTERFACE_CONSTANT = java.util.regex.Pattern.compile("\\bconst\\s+(\\w+)\\s*=\\s*(?:\\(0,\\s*)?[\\w$.]*javaInterface\\)?\\(");
     private static final String SINGLETON = "jakarta.inject.Singleton";
     private static final String DEFAULT_SCOPE = "io.micronaut.context.annotation.DefaultScope";
     private static final String ADVICE = "Keep state that every request must see in a Java bean. The option " + LOOP_STATE_MESSAGES + "=false stops these messages";
@@ -304,11 +306,14 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     // of TypeScript, the code that catches it expects an error of the class: what a catch block caught goes
     // through a function of the run time, which the build writes at the start of the block.
     // An annotation that TypeScript declares is a function at run time. Its module tells it the Java type the build
-    // wrote for it, which is what the annotation is where a Java method takes a class.
+    // wrote for it, which is what the annotation is where a Java method takes a class. So is an interface declared
+    // with javaInterface.
     private static String namingAnnotations(String path, String source, TypeScriptProcessingEnvironment current) {
         StringBuilder named = new StringBuilder();
         for (Type type : current.types().values()) {
-            if (type.isAnnotation() && path.equals(current.modulePath(type.qualifiedName()))) {
+            boolean declaredInterface = type.kind() == TypeScriptModel.TypeKind.INTERFACE && type.methods().isEmpty() && type.fields().isEmpty()
+                && JAVA_INTERFACE_CONSTANT.matcher(source).results().anyMatch(found -> found.group(1).equals(type.name()));
+            if ((type.isAnnotation() || declaredInterface) && path.equals(current.modulePath(type.qualifiedName()))) {
                 named.append("typeof ").append(JAVA_TYPE_FUNCTION).append(" === \"function\" && ").append(JAVA_TYPE_FUNCTION).append('(')
                     .append(type.name()).append(", \"").append(type.qualifiedName()).append("\");\n");
             }

@@ -66,6 +66,7 @@ final class TypeScriptModelExtractor {
     private static final String HELPER_MODULE = "\"micronaut\".";
     private static final String ANNOTATION_FUNCTION = "annotation";
     private static final String ANNOTATED_FUNCTION = "annotated";
+    private static final String JAVA_INTERFACE_FUNCTION = "javaInterface";
     private static final String HELPER_MODULE_NAME = "micronaut";
     private static final String PROVIDED_FUNCTION = "provided";
 
@@ -206,7 +207,8 @@ final class TypeScriptModelExtractor {
             }
             case "CallExpression" -> {
                 int callee = file.child(node, "expression");
-                if (file.is(callee, "Identifier") && (ANNOTATION_FUNCTION.equals(file.text(callee)) || ANNOTATED_FUNCTION.equals(file.text(callee)))) {
+                if (file.is(callee, "Identifier") && (ANNOTATION_FUNCTION.equals(file.text(callee)) || ANNOTATED_FUNCTION.equals(file.text(callee))
+                    || JAVA_INTERFACE_FUNCTION.equals(file.text(callee)))) {
                     decorator = true;
                 }
             }
@@ -425,6 +427,8 @@ final class TypeScriptModelExtractor {
         private final Map<String, ShapeAnnotations> shapeAnnotations = new HashMap<>();
         // the calls that declare an annotation, by the name of the constant they are assigned to
         private final Map<String, Integer> annotationDeclarations = new LinkedHashMap<>();
+        // the Java interfaces the module declares as constants, javaInterface(Default), with the call
+        private final Map<String, Integer> interfaceDeclarations = new LinkedHashMap<>();
         // the classes whose properties are the members of an annotation, by the name of the annotation
         private final Map<String, Integer> memberClasses = new HashMap<>();
         // the class whose fields are being read
@@ -528,6 +532,10 @@ final class TypeScriptModelExtractor {
                         continue;
                     }
                     Resolved callee = resolved(file.child(initializer, "expression"));
+                    if (callee != null && callee.qualifiedName().equals(HELPER_MODULE + JAVA_INTERFACE_FUNCTION)) {
+                        interfaceDeclarations.put(name, initializer);
+                        continue;
+                    }
                     if (callee != null && callee.qualifiedName().equals(HELPER_MODULE + ANNOTATION_FUNCTION)) {
                         annotationDeclarations.put(name, initializer);
                         declaredAnnotations.add(qualify(name));
@@ -659,6 +667,7 @@ final class TypeScriptModelExtractor {
             findShapeAnnotations();
             List<Type> types = new ArrayList<>();
             annotationDeclarations.forEach((name, call) -> types.add(annotationType(name, call)));
+            interfaceDeclarations.forEach((name, call) -> types.add(javaInterfaceType(name, call)));
             for (int declaration : declarations) {
                 String name = file.text(file.child(declaration, "name"));
                 if (name != null) {
@@ -1411,6 +1420,25 @@ final class TypeScriptModelExtractor {
                 members.add(new Method(member, false, true, List.of(), List.of(), type, List.of()));
             }
             return new Type(packageName, name, TypeKind.ANNOTATION, List.of(), null, List.of(), stereotypes, null, members, List.of(), defaults, null, List.of());
+        }
+
+        /**
+         * Reads the declaration of a Java interface that is a value, as a validation group is: an interface without
+         * methods that extends the interfaces it is given, and which the constant is where Java takes a class.
+         */
+        private Type javaInterfaceType(String name, int call) {
+            List<TypeReference> extended = new ArrayList<>();
+            for (int argument : file.list(call, "arguments")) {
+                TypeReference reference = file.is(argument, "Identifier") || file.is(argument, "PropertyAccessExpression")
+                    ? named(argument, List.of()) : null;
+                if (reference == null) {
+                    throw new TypeScriptCompilationException(List.of(file.fileName() + ": the interface " + name
+                        + " extends interfaces, which are named: " + file.sourceText(argument).strip()));
+                }
+                extended.add(reference);
+            }
+            mark(name, file.child(file.parent(call), "name"));
+            return new Type(packageName, name, TypeKind.INTERFACE, List.of(), null, extended, List.of(), null, List.of(), List.of(), Map.of(), name, List.of());
         }
 
         /**

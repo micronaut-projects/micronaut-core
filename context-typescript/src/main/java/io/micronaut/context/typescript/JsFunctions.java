@@ -262,7 +262,7 @@ final class JsFunctions {
             for (int i = 0; i < given.length; i++) {
                 // the Java object that stands for an object of a TypeScript class is that object again
                 arguments[i] = given[i] instanceof Value ? given[i]
-                    : given[i] instanceof JsBeanHolder holder ? holder.micronautJsBean().instance(loop) : JsConversions.toJs(loop, given[i]);
+                    : given[i] instanceof JsBeanHolder holder ? holder.micronautJsBean().on(loop) : JsConversions.toJs(loop, given[i]);
             }
             return function.execute(arguments);
         }

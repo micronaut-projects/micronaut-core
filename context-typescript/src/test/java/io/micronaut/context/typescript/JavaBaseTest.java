@@ -149,14 +149,15 @@ class JavaBaseTest {
     }
 
     @Test
-    void eachLoopHasItsObjectAndAllOfThemAreTheOneJavaObject() {
+    void theBeanHasOneObjectWhichEveryLoopReaches() {
         SalesType sales = new SalesType("Sales");
 
+        // there is one Java object, so there is one JavaScript object: what one loop leaves, the next finds
         List<String> rendered = group.loops().stream().map(loop -> loop.submit(() -> {
             sales.bean.call("add", Value::asInt);
             return sales.render();
         }).join()).toList();
-        assertEquals(List.of("Report by Sam, for sales: total 4", "Report by Sam, for sales: total 4"), rendered);
+        assertEquals(List.of("Report by Sam, for sales: total 4", "Report by Sam, for sales: total 5"), rendered);
     }
 
     @Test

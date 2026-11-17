@@ -5,6 +5,7 @@ import io.micronaut.core.bind.annotation.Bindable
 import io.micronaut.http.annotation.Controller
 import io.micronaut.http.annotation.Get
 import io.micronaut.inject.BeanDefinition
+import io.micronaut.typescript.annotation.processing.test.fixture.Group
 import io.micronaut.typescript.annotation.processing.test.fixture.Marked
 import io.micronaut.typescript.annotation.processing.test.fixture.StubInterceptor
 
@@ -372,6 +373,43 @@ export class NamedBinder implements Marked<typeof Named> {
 
         and: "the annotation answers what TypeScript may ask a class"
         binder.names() == "app.Named Named"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "javaInterface declares a Java interface that is a class where Java takes one"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Group } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import { javaInterface } from "micronaut";
+import type { JavaClass } from "micronaut";
+
+export const Marker = javaInterface(Group);
+
+@Singleton
+export class Groups {
+    group(): JavaClass {
+        return Marker;
+    }
+
+    names(): string {
+        return `${Marker.getName()} ${Marker.getSimpleName()}`;
+    }
+}
+''', [:])
+        def groups = getBean(context, "app.Groups")
+        Class marker = context.classLoader.loadClass("app.Marker")
+
+        expect: "the build wrote an interface without methods that extends the interfaces it was given"
+        marker.isInterface()
+        marker.interfaces as List == [Group]
+        marker.declaredMethods.length == 0
+
+        and: "the constant is that interface where Java takes a class, and answers what TypeScript may ask a class"
+        groups.group().is(marker)
+        groups.names() == "app.Marker Marker"
 
         cleanup:
         context?.close()

@@ -75,6 +75,9 @@ public final class JsBean {
     private boolean classOnly;
     // whether this stands for one object, which JavaScript created on one loop
     private boolean objectOnly;
+    // whether the bean has one object, on the first loop, because its class extends a Java class: there is one Java
+    // object, and what the class does to it is done once
+    private boolean single;
     // the Java object of the generated type, which the JavaScript object of each loop is told of
     private @Nullable Object holder;
     // set once, by whoever creates the bean, before the bean is handed to anyone
@@ -276,6 +279,14 @@ public final class JsBean {
     public JsBean extending(Object javaObject, String... methods) {
         this.javaObject = javaObject;
         this.javaMethods = methods.clone();
+        if (!objectOnly) {
+            // a bean: Micronaut created the one Java object, and the bean has one JavaScript object tied to it
+            single = true;
+            JsEventLoopGroup group = boundGroup;
+            if (group != null && home == null) {
+                home = group.first();
+            }
+        }
         JsEventLoop owner = home;
         if (objectOnly && owner != null) {
             // an object TypeScript created is there already: it is tied to the Java object that was created for it
@@ -491,7 +502,7 @@ public final class JsBean {
 
     // Whether a call made on a loop runs there: not the call of an object that lives on another loop
     private boolean runsOn(@Nullable JsEventLoop loop) {
-        return loop != null && (!objectOnly || loop == home);
+        return loop != null && (!(objectOnly || single) || loop == home);
     }
 
     /**
@@ -516,6 +527,24 @@ public final class JsBean {
         }
         instances = new Value[group.size()];
         boundGroup = group;
+        if (single && home == null) {
+            home = group.first();
+        }
+    }
+
+    /**
+     * Gives JavaScript the bean on a loop: the object the loop has of it. A bean that has one object, on another
+     * loop, is given as its Java object instead, whose methods carry each call to that loop and wait for it.
+     *
+     * @param loop An event loop, on its thread
+     * @return The object of the loop, or the Java object of the bean
+     */
+    public Object on(JsEventLoop loop) {
+        Object standsFor = holder;
+        if (single && loop != home && standsFor != null) {
+            return standsFor;
+        }
+        return instance(loop);
     }
 
     /**
@@ -653,6 +682,12 @@ public final class JsBean {
             callAwaited(method, arguments);
             return;
         }
+        if (!runsOn(loop)) {
+            // the one object of the bean is on another loop, which makes the call; this loop does not wait for it
+            JsEventLoop owner = assigned(arguments);
+            reportLater(method, owner.submit(() -> owner.toCompletableFuture(invoke(owner, method, arguments), NOTHING)).thenCompose(Function.identity()));
+            return;
+        }
         // an event loop cannot wait for a promise that only it can settle
         reportLater(method, loop.toCompletableFuture(invoke(loop, method, arguments), NOTHING));
     }
@@ -675,7 +710,7 @@ public final class JsBean {
         List<CompletableFuture<Void>> others = new ArrayList<>();
         // a worker makes the calls when it creates its object, which is when it is first called
         for (JsEventLoop loop : group.loops()) {
-            if (loop != current) {
+            if (loop != current && (!single || loop == home)) {
                 others.add(loop.submit(() -> {
                     List<CompletableFuture<?>> returned = new ArrayList<>();
                     create(loop, returned);
@@ -685,7 +720,9 @@ public final class JsBean {
         }
         if (current != null) {
             others.forEach(other -> reportLater("the methods called as the bean is created", other));
-            instance(current);
+            if (runsOn(current)) {
+                instance(current);
+            }
             return;
         }
         try {
@@ -895,7 +932,7 @@ public final class JsBean {
      */
     public void callOnEveryLoop(String method, Object[] arguments) {
         // one object is on one loop
-        onEveryLoop(method, arguments, objectOnly);
+        onEveryLoop(method, arguments, objectOnly || single);
     }
 
     /**
@@ -974,7 +1011,7 @@ public final class JsBean {
      *     failed. The caller never waits, whichever thread it is.
      */
     public CompletableFuture<@Nullable Void> callOnEveryLoopAsync(String method, Object[] arguments) {
-        return onEveryLoopAsync(method, arguments, objectOnly);
+        return onEveryLoopAsync(method, arguments, objectOnly || single);
     }
 
     private CompletableFuture<@Nullable Void> onEveryLoopAsync(String method, Object[] arguments, boolean existing) {
@@ -1073,6 +1110,10 @@ public final class JsBean {
         if (instance == null && objectOnly) {
             throw new IllegalStateException("An object of the TypeScript class [" + exportName + "] of [" + module
                 + "] belongs to the event loop that created it, and is called on another: a JavaScript object does not leave its loop");
+        }
+        if (instance == null && single && loop != home) {
+            throw new IllegalStateException("The TypeScript class [" + exportName + "] of [" + module
+                + "] extends a Java class: the bean has one object, on another event loop, which its Java object reaches");
         }
         if (instance == null) {
             Object[] arguments = new Object[dependencies.length];
@@ -1254,7 +1295,7 @@ public final class JsBean {
             return kept.value();
         }
         if (value instanceof JsBeanHolder holder) {
-            return holder.micronautJsBean().instance(loop);
+            return holder.micronautJsBean().on(loop);
         }
         if (value instanceof Copied marked) {
             String plan = marked.plan();

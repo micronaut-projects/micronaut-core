@@ -92,6 +92,10 @@ public final class JsModuleFileSystem implements FileSystem {
         // each declared annotation is a function of its own, which the module that declares it names by its Java type
         export const annotation = () => (...args) => declared(...args);
         export const annotated = () => undefined;
+        // a Java interface the build wrote, which its module names; nothing calls it
+        export const javaInterface = () => () => {
+            throw new TypeError("A Java interface that TypeScript declares is a class to Java, and no function");
+        };
         export const provided = () => {
             throw new Error("This method is provided by the framework, which has not implemented it: its class is not a bean the framework completes");
         };

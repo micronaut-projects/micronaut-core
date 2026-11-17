@@ -69,7 +69,7 @@ export class Quarterly extends Sales {
         and: "Micronaut injected the method of the Java class"
         sales.running()
 
-        and: "every event loop has its object, and each is tied to the one Java object"
+        and: "the bean has one object, which a call from any event loop reaches"
         eventLoops(context).loops().collect { loop -> loop.submit { sales.describe() }.get(5, TimeUnit.SECONDS) }.unique() == ["described: Report by nobody, for sales: - north, - south"]
 
         cleanup:
@@ -108,6 +108,68 @@ export class Joined extends Report<string> {
 
         expect: "the arguments beyond the separator are the array, a spread array gives its items, and one argument is the other overload"
         joined.calls() as List == ["3: a-b-c", "1: a", "2: a-b", "one: x", "2: a-b"]
+
+        cleanup:
+        context.close()
+    }
+
+    void "a bean that extends a Java class has one object, so that what its injection method does to the Java object is done once"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { BeanContext } from "java:io.micronaut.context";
+import { Inject, Singleton } from "java:jakarta.inject";
+import { Report } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import type { int, JavaList } from "micronaut";
+
+@Singleton
+export class Counted extends Report<string> {
+    private readonly seen: string[] = [];
+    calls = 0;
+
+    constructor() {
+        super();
+    }
+
+    lines(): JavaList<string> {
+        return this.seen as unknown as JavaList<string>;
+    }
+
+    @Inject
+    register(context: BeanContext): void {
+        this.calls++;
+        this.seen.push("registered");
+    }
+
+    count(): int {
+        return this.calls;
+    }
+
+    add(line: string): int {
+        this.seen.push(line);
+        return this.seen.length;
+    }
+}
+
+@Singleton
+export class User {
+    constructor(private readonly counted: Counted) {
+    }
+
+    added(line: string): int {
+        return this.counted.add(line);
+    }
+}
+''')
+        def counted = getBean(context, "app.Counted")
+        def user = getBean(context, "app.User")
+        def loops = eventLoops(context).loops()
+
+        expect: "the injection method ran once, on the one object"
+        counted.count() == 1
+
+        and: "every loop reaches that object, directly or through the Java object of the bean, and sees what the others left"
+        loops.collect { loop -> loop.submit { user.added("from " + loop.index()) }.get(5, TimeUnit.SECONDS) } == (2..loops.size() + 1).toList()
+        counted.render().startsWith("Report by nobody: - registered, - from 0")
 
         cleanup:
         context.close()

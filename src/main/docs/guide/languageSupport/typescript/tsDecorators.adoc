@@ -106,3 +106,11 @@ export class V8Engine implements Engine {
 <2> Members, of which the optional one may be left out. An annotation that requires no member but `value` also takes the value alone: `@Cylinders(8)`.
 
 Where a member needs a default value or an annotation of its own, the members are declared by a class and the class is handed to `annotation`.
+
+== Declaring a Java interface as a value
+
+Some annotations take a Java interface as a class, which an interface of TypeScript is not: it exists only for the compiler. A validation group is one. `javaInterface` of the `micronaut` module declares a Java interface without methods that extends the interfaces it is given, and the constant is that interface where Java takes a class:
+
+snippet::io.micronaut.docs.datavalidation.groups.FinalValidation[tags="clazz", indent=0, language="typescript"]
+
+<1> The build writes `public interface FinalValidation extends Default {}`. `@NotBlank({ groups: FinalValidation })` and `@Validated({ groups: FinalValidation })` name it.

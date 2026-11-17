@@ -458,7 +458,7 @@ public final class JsConversions {
         }
         if (value instanceof JsBeanHolder holder) {
             // the object of a bean on this loop, or the one object that Java was handed in its place
-            return holder.micronautJsBean().instance(loop);
+            return holder.micronautJsBean().on(loop);
         }
         return value instanceof JsDataObject data ? loop.dataObject(data) : value;
     }
@@ -579,7 +579,7 @@ public final class JsConversions {
             return member.jsValue();
         }
         if (value instanceof JsBeanHolder holder) {
-            return holder.micronautJsBean().instance(loop);
+            return holder.micronautJsBean().on(loop);
         }
         if (value instanceof Optional<?> optional) {
             return copyToJs(loop, optional.orElse(null));

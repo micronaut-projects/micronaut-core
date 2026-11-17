@@ -124,7 +124,7 @@ public final class VitestRun {
             generated = null;
         }
         if (generated != null && JsBeanHolder.class.isAssignableFrom(generated) && context.getBean(generated) instanceof JsBeanHolder holder) {
-            return holder.micronautJsBean().instance(loop);
+            return holder.micronautJsBean().on(loop);
         }
         throw new IllegalArgumentException("The application has no bean of the class " + (type.hasMember("name") ? type.getMember("name") : type));
     }
