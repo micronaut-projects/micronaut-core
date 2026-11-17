@@ -19,6 +19,8 @@ import io.micronaut.context.BeanContext;
 import io.micronaut.context.BeanProvider;
 import io.micronaut.context.annotation.Context;
 import io.micronaut.context.annotation.Requires;
+import io.micronaut.context.event.BeanPreDestroyEvent;
+import io.micronaut.context.event.BeanPreDestroyEventListener;
 import io.micronaut.context.polyglot.TargetTypeMapping;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.inject.qualifiers.Qualifiers;
@@ -42,7 +44,7 @@ import java.util.concurrent.ExecutorService;
 @Context
 @Requires(beans = JsBeanHolder.class)
 @Experimental
-public final class JsRuntime implements AutoCloseable {
+public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListener<JsBeanHolder> {
 
     // The applications of this JVM that run JavaScript. A static method has no bean to tell it which one it belongs to.
     private static final List<JsRuntime> RUNNING = new CopyOnWriteArrayList<>();
@@ -194,6 +196,19 @@ public final class JsRuntime implements AutoCloseable {
      */
     public JsEventLoopGroup group() {
         return group;
+    }
+
+    /**
+     * Listens for the beans written in TypeScript that are about to be destroyed, and does nothing with them. A
+     * context destroys what listens for destruction last, and a bean runs what precedes its destruction on the event
+     * loops: so the contexts are closed after the beans that still need them.
+     *
+     * @param event The event
+     * @return The bean
+     */
+    @Override
+    public JsBeanHolder onPreDestroy(BeanPreDestroyEvent<JsBeanHolder> event) {
+        return event.getBean();
     }
 
     @Override

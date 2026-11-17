@@ -168,7 +168,7 @@ export class Desk {
         stub.contains("public Salute formal;")
         stub.contains("implements JsBeanHolder, JsInjectedFields")
         stub.contains('.injected(this)')
-        stub.contains('return new Object[]{"counter",this.counter,"context",this.context,"formal",this.formal,"plain",this.plain,"sign",this.sign,"limit",this.limit,"note",this.note};')
+        stub.contains('return new Object[]{"counter",this.counter,"context",JsBlockingMethods.of(this.context).returning("getBean").returning("findBean").returning("getBeansOfType").returning("getProxyTargetBean").returning("findOrInstantiateBean").returning("getAttribute").returning("removeAttribute").returning("createBean").returning("destroyBean").build(),"formal",this.formal,"plain",this.plain,"sign",this.sign,"limit",this.limit,"note",this.note};')
 
         and: "nothing else of the class is a field of the Java type"
         !stub.contains("visits")

@@ -17,6 +17,7 @@ package io.micronaut.context.typescript;
 
 import io.micronaut.context.polyglot.PolyglotValueConverter;
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.inject.proxy.InterceptedBeanProxy;
 import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.proxy.ProxyExecutable;
 import org.jspecify.annotations.Nullable;
@@ -75,6 +76,8 @@ public final class JsBean {
     private @Nullable Object holder;
     // set once, by whoever creates the bean, before the bean is handed to anyone
     private @Nullable JsEventLoopGroup boundGroup;
+    // whether an application context is creating the bean, which has no loops until it is created
+    private boolean initializing;
     private final String module;
     private final String exportName;
     private final Object[] dependencies;
@@ -164,7 +167,8 @@ public final class JsBean {
     }
 
     /**
-     * Says that an object is what a method of a factory made, for the Java type generated for the factory. Micronaut
+     * Says that an object is what a method of a factory made, or a static method that creates a bean, for the Java
+     * type generated for the class. Micronaut
      * calls such a method once and keeps what it returns as a bean, which every event loop then calls. A JavaScript
      * object belongs to the loop that created it, so the one the method made cannot serve them all. The bean is
      * therefore given an object on each loop as a bean written as a class is: a loop that has none calls the method
@@ -182,7 +186,7 @@ public final class JsBean {
      * @return What the method returned
      */
     public static <T> @Nullable T produced(@Nullable T made, JsBean factory, String method, Object[] arguments) {
-        if (made instanceof JsBeanHolder holder && !factory.objectOnly && !factory.classOnly) {
+        if (made instanceof JsBeanHolder holder && !factory.objectOnly) {
             JsBean bean = holder.micronautJsBean();
             if (bean.objectOnly && bean.javaObject == null && bean.producer == null) {
                 bean.holder = made;
@@ -545,7 +549,21 @@ public final class JsBean {
      * @param arguments The arguments
      */
     public void callVoid(String method, Object[] arguments) {
+        if (boundGroup == null && initializing) {
+            // called by a listener that is told of the bean before Micronaut has created it
+            creationCalls.add(new CreationCall(method, arguments.clone()));
+            return;
+        }
         call(method, NOTHING, arguments);
+    }
+
+    /**
+     * Says that an application context is creating the bean and has injected it. The bean is given its event loops
+     * when it is created. Until then a call that returns nothing is kept as what Micronaut calls is kept, and made
+     * on the object of every loop: a listener for beans that are initialized may configure the bean that way.
+     */
+    public void initializing() {
+        this.initializing = true;
     }
 
     /**
@@ -945,6 +963,21 @@ public final class JsBean {
         if (instance == null && copied != null) {
             instance = loop.dataObject(copied);
             hold(loop, instance);
+        }
+        if (instance == null && holder instanceof InterceptedBeanProxy<?> proxy) {
+            // A proxy that stands in front of the bean, as Micronaut gives a refreshable one: the bean behind it is
+            // another Java object, with JavaScript objects of its own, and is replaced when it is refreshed. What
+            // a class is handed follows it.
+            Object standsFor = holder;
+            instance = loop.following(() -> {
+                if (proxy.interceptedTarget() instanceof JsBeanHolder behind && behind != standsFor) {
+                    return behind.micronautJsBean().instance(loop);
+                }
+                throw new IllegalStateException("The proxy of the TypeScript class [" + exportName + "] of [" + module + "] has no bean of the class behind it");
+            });
+            hold(loop, instance);
+            loop.remember(instance, standsFor);
+            return instance;
         }
         Producer made = producer;
         if (instance == null && made != null) {

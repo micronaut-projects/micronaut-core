@@ -16,6 +16,7 @@
 package io.micronaut.typescript.processing;
 
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.sourcegen.model.ClassTypeDef;
 import io.micronaut.sourcegen.model.ExpressionDef;
 import io.micronaut.typescript.compiler.TypeScriptModel.Annotation;
@@ -47,6 +48,7 @@ final class TypeScriptExecutors {
     private static final String EXECUTE_ON = "io.micronaut.scheduling.annotation.ExecuteOn";
     private static final String VALUE = "value";
     private static final String FACTORY = "io.micronaut.context.annotation.Factory";
+    private static final String CREATOR = "io.micronaut.core.annotation.Creator";
 
     private TypeScriptExecutors() {
     }
@@ -105,11 +107,37 @@ final class TypeScriptExecutors {
     }
 
     /**
+     * @param written What a field of a class starts as where the source writes a literal, or null
+     * @param type The name of the Java type of the field
+     * @return The literal as Java writes it for a field of that type, or null where there is none or the two do
+     *     not agree
+     */
+    static @Nullable ExpressionDef initialValue(@Nullable Object written, String type) {
+        return switch (type) {
+            case "int", "java.lang.Integer" -> written instanceof Number number ? ExpressionDef.primitiveConstant(number.intValue()) : null;
+            case "long", "java.lang.Long" -> written instanceof Number number ? ExpressionDef.primitiveConstant(number.longValue()) : null;
+            case "double", "java.lang.Double" -> written instanceof Number number ? ExpressionDef.primitiveConstant(number.doubleValue()) : null;
+            case "boolean", "java.lang.Boolean" -> written instanceof Boolean ? ExpressionDef.primitiveConstant(written) : null;
+            case "java.lang.String" -> written instanceof String ? ExpressionDef.constant(written) : null;
+            default -> null;
+        };
+    }
+
+    /**
      * @param declared A class
      * @return Whether it is a factory, whose methods make beans
      */
     static boolean isFactory(@Nullable Type declared) {
         return declared != null && declared.annotations().stream().anyMatch(annotation -> annotation.name().equals(FACTORY));
+    }
+
+    /**
+     * @param method A static method
+     * @return Whether Micronaut creates the bean with it: what it returns is the object of the bean, as what a
+     *     method of a factory returns is
+     */
+    static boolean isCreator(MethodElement method) {
+        return method.getNativeType() instanceof Method declared && declared.annotations().stream().anyMatch(annotation -> annotation.name().equals(CREATOR));
     }
 
     private static @Nullable String executor(List<Annotation> annotations, Elements elements) {

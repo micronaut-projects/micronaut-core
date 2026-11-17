@@ -927,9 +927,11 @@ final class TypeScriptModelExtractor {
             List<Method> accessors = new ArrayList<>();
             for (int member : file.list(declaration, "members")) {
                 // A protected method is kept for the case that it overrides a method of a Java class, which Java
-                // then calls. Nothing else that is private or protected is of interest to Java.
+                // then calls. Nothing else that is private or protected is of interest to Java, but for the
+                // constructor: it says what an object of the class is created with, whoever may write new, and
+                // the object JavaScript has is created with that whether Micronaut or a static method asks for it.
                 boolean isProtected = has(member, "ProtectedKeyword");
-                if (has(member, "PrivateKeyword") || isProtected && !file.is(member, "MethodDeclaration")) {
+                if (!file.is(member, "Constructor") && (has(member, "PrivateKeyword") || isProtected && !file.is(member, "MethodDeclaration"))) {
                     continue;
                 }
                 if (file.is(member, "Constructor")) {
@@ -981,8 +983,46 @@ final class TypeScriptModelExtractor {
             boolean isAbstractClass = has(declaration, "AbstractKeyword") || methods.stream().anyMatch(method -> method.isAbstract() && !method.isStatic());
             TypeKind kind = isInterface ? TypeKind.INTERFACE : isAbstractClass ? TypeKind.ABSTRACT_CLASS : TypeKind.CLASS;
             return new Type(packageName, name, kind, typeParameters(declaration), superclass, interfaces,
-                isInterface ? shapeAnnotations(name, annotations(declaration)) : annotations(declaration), constructor, methods, List.of(), Map.of(),
+                isInterface ? shapeAnnotations(name, annotations(declaration)) : annotations(declaration), constructor, methods, List.of(),
+                isInterface ? Map.of() : initialValues(declaration),
                 exportName(declaration, name), isInterface ? properties(declaration, name) : fields(declaration));
+        }
+
+        /**
+         * What the fields of a class start as, where that is written as a literal: {@code limit: int = 10}, or
+         * {@code constructor(public axles: int = 2)}. Java creates the object of a data class too, when it binds the
+         * configuration to one or instantiates one through its introspection, and gives the field that value then.
+         */
+        private Map<String, Object> initialValues(int declaration) {
+            Map<String, Object> values = new LinkedHashMap<>();
+            for (int member : file.list(declaration, "members")) {
+                if (file.is(member, "PropertyDeclaration") && !has(member, "StaticKeyword")) {
+                    initialValue(values, member);
+                } else if (file.is(member, "Constructor")) {
+                    for (int parameter : file.list(member, "parameters")) {
+                        if (has(parameter, "PublicKeyword") || has(parameter, "PrivateKeyword") || has(parameter, "ProtectedKeyword") || has(parameter, "ReadonlyKeyword")) {
+                            initialValue(values, parameter);
+                        }
+                    }
+                }
+            }
+            return values;
+        }
+
+        private void initialValue(Map<String, Object> values, int declaration) {
+            String name = file.text(file.child(declaration, "name"));
+            int initializer = file.child(declaration, "initializer");
+            if (name == null || initializer == 0) {
+                return;
+            }
+            boolean negative = file.is(initializer, "PrefixUnaryExpression") && file.is(file.child(initializer, "operand"), "NumericLiteral")
+                && String.valueOf(file.sourceText(initializer)).strip().startsWith("-");
+            switch (negative ? "NumericLiteral" : file.kindName(initializer)) {
+                case "StringLiteral", "NoSubstitutionTemplateLiteral", "NumericLiteral", "TrueKeyword", "FalseKeyword" -> values.put(name, value(initializer));
+                default -> {
+                    // anything else is worked out when the object is created, which only JavaScript does
+                }
+            }
         }
 
         /** The properties an interface or an object type declares. A method written as a property is one too. */

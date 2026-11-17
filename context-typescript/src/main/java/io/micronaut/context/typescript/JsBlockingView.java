@@ -15,6 +15,7 @@
  */
 package io.micronaut.context.typescript;
 
+import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.proxy.ProxyExecutable;
 import org.graalvm.polyglot.proxy.ProxyObject;
@@ -50,13 +51,46 @@ final class JsBlockingView implements ProxyObject {
                 member = (ProxyExecutable) arguments -> loop.blocking(method.prepare(arguments));
             } else if (direct != null) {
                 // called here and now: the data it returns becomes what TypeScript declares it to be
-                member = (ProxyExecutable) arguments -> JsConversions.dataToJs(loop, call(direct.prepare(arguments)));
+                member = (ProxyExecutable) arguments -> direct(key, direct, arguments);
+            } else if (methods.returning().contains(key) && host().canInvokeMember(key)) {
+                // called as the engine calls any method: the bean that comes back is the object of this loop
+                Value called = host().getMember(key);
+                member = (ProxyExecutable) arguments -> returned(called, arguments);
             } else {
                 member = host().getMember(key);
             }
             resolved.put(key, member);
         }
         return member;
+    }
+
+    // A method the build wrote the call of. The build knows the methods of a name that are given data or return
+    // it, and not the others of that name: one of those is called as the engine calls any method.
+    private @Nullable Object direct(String name, JsBlockingMethods.Method direct, Value[] arguments) {
+        java.util.concurrent.Callable<?> prepared;
+        try {
+            prepared = direct.prepare(arguments);
+        } catch (IllegalArgumentException e) {
+            if (!host().canInvokeMember(name)) {
+                throw e;
+            }
+            return returned(host().getMember(name), arguments);
+        }
+        return JsConversions.dataToJs(loop, call(prepared));
+    }
+
+    private @Nullable Object returned(Value method, Value[] arguments) {
+        Value result;
+        try {
+            result = method.execute((Object[]) arguments);
+        } catch (PolyglotException e) {
+            if (e.isHostException()) {
+                // as the method threw it: TypeScript catches what Java threw
+                throw JsExceptions.sneak(e.asHostException());
+            }
+            throw e;
+        }
+        return result.isHostObject() ? JsConversions.dataToJs(loop, result.asHostObject()) : result;
     }
 
     @SuppressWarnings("unchecked")

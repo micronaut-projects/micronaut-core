@@ -6,6 +6,8 @@ To the application context and to every Java caller a TypeScript `@Singleton` is
 
 A call runs where the caller is. On the thread of an event loop it runs at once in that loop's context. From any other thread it is carried to a loop, and the caller waits for the result or receives a `CompletionStage`. The exception is a method marked with `@ExecuteOn`, which a thread of its executor runs itself, in a worker context; see <<tsAsync, Promises and Blocking Calls>>.
 
+A bean that a proxy stands in front of, as Micronaut gives a `@Refreshable` one, is handed to a class as an object that follows the bean: each use of it reaches the object the bean has at that moment, so a class that was given the bean once sees the new one after a refresh.
+
 == State is per loop
 
 The fields of a bean and the variables of a module exist once for each loop. What one loop assigns, the others do not see:

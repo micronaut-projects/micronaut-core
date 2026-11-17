@@ -20,9 +20,14 @@ import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.GenericPlaceholderElement;
 import io.micronaut.inject.ast.MethodElement;
+import io.micronaut.inject.ast.ParameterElement;
 
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * Picks the methods of a Java type that TypeScript does not call as they are: the build writes the call of each into
@@ -34,6 +39,7 @@ final class JavaObjectMethods {
     private static final String BLOCKING = "io.micronaut.core.annotation.Blocking";
     private static final String SINGLE_RESULT = "io.micronaut.core.async.annotation.SingleResult";
     private static final String PUBLISHER = "org.reactivestreams.Publisher";
+    private static final String ARGUMENT = "io.micronaut.core.type.Argument";
 
     private JavaObjectMethods() {
     }
@@ -71,6 +77,84 @@ final class JavaObjectMethods {
         for (MethodElement method : type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance())) {
             if (method.isPublic() && method.hasStereotype(SINGLE_RESULT) && method.booleanValue(SINGLE_RESULT).orElse(true)
                 && method.getReturnType().getName().equals(PUBLISHER)) {
+                methods.add(method);
+            }
+        }
+        return methods;
+    }
+
+    /**
+     * @param method A method of a Java type, with the type arguments the type is named with
+     * @param isContainer Whether a type only holds other values, as a collection or an optional does
+     * @return Whether it returns an object of the application that only the call names: a bean by its class, as
+     *     {@code getBean(Vehicle)} does through a type variable of its own, or what the object is declared to
+     *     hold, as a provider of a bean. Java has the Java object of such a bean, and TypeScript is to be given the
+     *     object its event loop has.
+     */
+    static boolean returnsObject(MethodElement method, Predicate<ClassElement> isContainer) {
+        ClassElement returned = method.getGenericReturnType();
+        if (returned.isArray()) {
+            return false;
+        }
+        if (isContainer.test(returned)) {
+            returned = returned.getFirstTypeArgument().orElse(null);
+        }
+        if (returned instanceof TypeScriptClassElement) {
+            return true;
+        }
+        if (returned instanceof GenericPlaceholderElement placeholder) {
+            for (GenericPlaceholderElement declared : method.getDeclaredTypeVariables()) {
+                if (declared.getVariableName().equals(placeholder.getVariableName())) {
+                    // the call names the type by a class, as getBean(Vehicle) or findBean(Argument.of(Vehicle))
+                    for (ParameterElement parameter : method.getParameters()) {
+                        String name = parameter.getType().getName();
+                        if (name.equals(Class.class.getName()) || name.equals(ARGUMENT)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * @param type A Java type that TypeScript is given a view of
+     * @return The names of the type and of every public type it extends or implements. A view that TypeScript
+     *     hands to a Java method is the Java object again where the method declares one of them.
+     */
+    static Set<String> withSupertypes(ClassElement type) {
+        Set<String> names = new LinkedHashSet<>();
+        collect(type, names, 0);
+        return names;
+    }
+
+    private static void collect(ClassElement type, Set<String> names, int depth) {
+        if (depth > 32 || type.getName().equals(Object.class.getName()) || !type.isPublic() || !names.add(type.getName())) {
+            return;
+        }
+        type.getSuperType().ifPresent(extended -> collect(extended, names, depth + 1));
+        type.getInterfaces().forEach(implemented -> collect(implemented, names, depth + 1));
+    }
+
+    /**
+     * @param type A Java type
+     * @param isContainer Whether a type only holds other values
+     * @param called The names of the methods TypeScript already calls through a view of the object
+     * @return One method for each other name that has a method which {@link #returnsObject returns an object of the
+     *     application}. The engine calls a method of such a name as it calls any, and the view of the object gives
+     *     TypeScript the object of its loop for the Java object that comes back.
+     */
+    static List<MethodElement> returningObjects(ClassElement type, Predicate<ClassElement> isContainer, Set<String> called) {
+        // a type of the JDK hands out no bean: a string has a method that returns what a function gives it
+        if (isNoJavaObject(type) || type.getName().startsWith("java.") || type.getName().startsWith("javax.")) {
+            return List.of();
+        }
+        Set<String> names = new HashSet<>(called);
+        List<MethodElement> methods = new ArrayList<>();
+        for (MethodElement method : type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance())) {
+            if (method.isPublic() && !names.contains(method.getName()) && returnsObject(method, isContainer)) {
+                names.add(method.getName());
                 methods.add(method);
             }
         }

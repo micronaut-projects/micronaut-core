@@ -229,7 +229,7 @@ export class Crate extends Parcel {
         !source.contains("setSlug")
 
         and: "a field the class keeps to itself is kept and has neither, and a method runs on a JavaScript object created from the copy"
-        source.contains("protected Double opened;")
+        source.contains("protected Double opened = 0.0d;")
         !source.contains("getOpened")
         source.contains('JsRuntime.data(this, "/app/source.js", "Book").call("describe", java.lang.String.class, new Object[]{})')
         source.contains("public void readPolyglotValue(Value object)")

@@ -25,8 +25,10 @@ import org.reactivestreams.Publisher;
 
 import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletionException;
 import java.util.function.BiConsumer;
@@ -82,10 +84,34 @@ final class JsFunctions {
     static void register(HostAccess.Builder builder, Collection<? extends JsFunctionTypes> listed) {
         Map<Class<?>, Listed> types = new LinkedHashMap<>();
         STANDARD.list((type, parameters, returns) -> types.putIfAbsent(type, new Listed(parameters, Returns.of(returns))));
+        Set<Class<?>> viewed = new LinkedHashSet<>();
+        viewed.add(Object.class);
         for (JsFunctionTypes found : listed) {
-            found.list((type, parameters, returns) -> types.putIfAbsent(type, new Listed(parameters, Returns.of(returns))));
+            found.list(new JsFunctionTypes.Listed() {
+                @Override
+                public void add(Class<?> type, int parameters, String returns) {
+                    types.putIfAbsent(type, new Listed(parameters, Returns.of(returns)));
+                }
+
+                @Override
+                public void view(Class<?> type) {
+                    viewed.add(type);
+                }
+            });
         }
         types.forEach((type, known) -> register(builder, type, known.parameters(), known.returns()));
+        viewed.forEach(type -> unwrap(builder, type));
+    }
+
+    // A view of a Java object that TypeScript hands to a Java method is the object again. The engine would hand
+    // over the view, or an object it makes of the declared interface that calls the view.
+    private static <T> void unwrap(HostAccess.Builder builder, Class<T> type) {
+        builder.targetTypeMapping(Value.class, type, value -> viewed(value, type) != null, value -> type.cast(viewed(value, type)),
+            HostAccess.TargetMappingPrecedence.HIGHEST);
+    }
+
+    private static @Nullable Object viewed(Value value, Class<?> type) {
+        return value.isProxyObject() && value.asProxyObject() instanceof JsBlockingView view && type.isInstance(view.target()) ? view.target() : null;
     }
 
     // Every mapping is applied before the conversion of the engine, which would call the function on any thread.

@@ -48,5 +48,15 @@ public interface JsFunctionTypes {
          * @param returns The binary name of the type its method returns, without type arguments, or {@code void}
          */
         void add(Class<?> type, int parameters, String returns);
+
+        /**
+         * Names a Java type that TypeScript is given a view of in place of an object it is injected with, or a type
+         * such a type extends or implements. A view that TypeScript hands to a Java method is the Java object again
+         * where the method declares that type.
+         *
+         * @param type The type
+         */
+        default void view(Class<?> type) {
+        }
     }
 }

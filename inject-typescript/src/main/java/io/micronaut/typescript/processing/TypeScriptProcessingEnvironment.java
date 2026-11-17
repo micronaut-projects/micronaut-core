@@ -73,6 +73,8 @@ final class TypeScriptProcessingEnvironment {
     private static final String POST_CONSTRUCT = "jakarta.annotation.PostConstruct";
     private static final Set<String> PARAMETER_INJECTION_STEREOTYPES = Set.of("jakarta.inject.Inject", "jakarta.inject.Qualifier",
         "io.micronaut.context.annotation.Value", "io.micronaut.context.annotation.Property", "io.micronaut.context.annotation.Parameter");
+    private static final String FACTORY = "io.micronaut.context.annotation.Factory";
+    private static final String BEAN = "io.micronaut.context.annotation.Bean";
     // injected last by a class that has injected fields: see addInjectionHooks
     private static final Method INJECTION_HOOK = new Method(INJECTION_HOOK_NAME, false, false, List.of(), List.of(), TypeReference.VOID,
         List.of(new Annotation("jakarta.inject.Inject", Map.of())));
@@ -549,6 +551,10 @@ final class TypeScriptProcessingEnvironment {
      * @return Whether it is marked to run after injection. One that returns a promise is waited for where a thread
      *     can wait, as the method of a test is: to Java it returns nothing.
      */
+    private static boolean isBeanField(Field field) {
+        return !field.isStatic() && !field.name().startsWith("#") && field.annotations().stream().anyMatch(annotation -> annotation.name().equals(BEAN));
+    }
+
     static boolean isAfterInjection(Method method) {
         return method.annotations().stream().anyMatch(annotation -> annotation.name().equals(POST_CONSTRUCT));
     }
@@ -561,6 +567,24 @@ final class TypeScriptProcessingEnvironment {
      */
     private void addInjectionHooks() {
         for (Type type : List.copyOf(types.values())) {
+            if (type.isClass() && type.annotations().stream().anyMatch(annotation -> annotation.name().equals(FACTORY))
+                && type.fields().stream().anyMatch(TypeScriptProcessingEnvironment::isBeanField)) {
+                // A field of a factory that is marked as a bean. Java would read the field of its own object, which
+                // never holds what the class assigned: the field is read from the JavaScript object as a method
+                // without parameters is called, and makes its bean as a method of the factory does.
+                List<Method> methods = new ArrayList<>(type.methods());
+                List<Field> fields = new ArrayList<>();
+                for (Field field : type.fields()) {
+                    if (isBeanField(field)) {
+                        methods.add(new Method(field.name(), false, false, List.of(), List.of(), field.type(), field.annotations(), false, field.name()));
+                    } else {
+                        fields.add(field);
+                    }
+                }
+                type = new Type(type.packageName(), type.name(), type.kind(), type.typeParameters(), type.superclass(), type.interfaces(),
+                    type.annotations(), type.constructor(), methods, type.enumConstants(), type.memberDefaults(), type.exportName(), fields);
+                types.put(type.qualifiedName(), type);
+            }
             // A class the configuration is bound to is bound again in place when the configuration changes, which
             // nobody is told of either: the copies the event loops have of it are brought up to date the same way
             boolean injected = isData(type) ? isConfiguration(type) : type.fields().stream().anyMatch(this::isInjected);

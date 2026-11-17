@@ -134,7 +134,8 @@ public final class TypeScriptModel {
      * @param enumConstants The names of the constants of the Java enum that stands for an enum, one for each member
      *     and in their order: a member {@code ExtraLarge} is the constant {@code EXTRA_LARGE}
      * @param memberDefaults The default values of the members of an annotation, by the name of the member. For an
-     *     enum, the value each member has in JavaScript, a string or a number, where the compiler knows it.
+     *     enum, the value each member has in JavaScript, a string or a number, where the compiler knows it. For a
+     *     class, what a field starts as where that is written as a literal, by the name of the field.
      * @param exportName The name the module exports the type with, {@code default} for the default export, or null
      *     if the module keeps it to itself
      * @param fields The fields of a class, private ones included, and the properties its constructor declares

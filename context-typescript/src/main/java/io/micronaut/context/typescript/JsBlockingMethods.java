@@ -23,8 +23,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Callable;
 
 /**
@@ -37,19 +39,34 @@ import java.util.concurrent.Callable;
  * @param target The Java object
  * @param methods The blocking methods by name
  * @param directMethods The methods that do not block and are given data or return it, by name
+ * @param returning The names of the methods that return an object of the application which only the call names, as
+ *     {@code getBean(Vehicle)} returns a bean
  */
 @Experimental
-public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<String, Method> directMethods) {
+public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<String, Method> directMethods, Set<String> returning) {
 
     /**
      * @param target The Java object
      * @param methods The blocking methods by name
      * @param directMethods The methods that do not block and are given data or return it, by name. They run on the
      *     event loop, with the arguments converted to the types the build knows and what they return converted back.
+     * @param returning The names of the methods that return an object of the application which only the call
+     *     names. The engine calls them as it calls any method, and TypeScript is given the object its loop has for
+     *     the Java object that comes back.
      */
     public JsBlockingMethods {
         methods = Map.copyOf(methods);
         directMethods = Map.copyOf(directMethods);
+        returning = Set.copyOf(returning);
+    }
+
+    /**
+     * @param target The Java object
+     * @param methods The blocking methods by name
+     * @param directMethods The methods that do not block and are given data or return it, by name
+     */
+    public JsBlockingMethods(Object target, Map<String, Method> methods, Map<String, Method> directMethods) {
+        this(target, methods, directMethods, Set.of());
     }
 
     /**
@@ -69,6 +86,19 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
      */
     public static Builder of(Object target, JsBlockingCalls calls) {
         return new Builder(target, calls);
+    }
+
+    /**
+     * Starts the description of a Java object that has no method the generated type calls by a number: only methods
+     * the engine calls, of which TypeScript is given the object of its loop for a bean that comes back.
+     *
+     * @param target The Java object
+     * @return A builder to name the methods
+     */
+    public static Builder of(Object target) {
+        return new Builder(target, (method, object, arguments) -> {
+            throw new IllegalArgumentException("Not a method the generated type calls: " + method);
+        });
     }
 
     /**
@@ -102,6 +132,7 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
         private final JsBlockingCalls calls;
         private final Map<String, List<Overload>> overloads = new LinkedHashMap<>();
         private final Map<String, List<Overload>> direct = new LinkedHashMap<>();
+        private final Set<String> returning = new LinkedHashSet<>();
 
         private Builder(Object target, JsBlockingCalls calls) {
             this.target = target;
@@ -129,6 +160,19 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
          */
         public Builder direct(String name, int number, Class<?>... parameterTypes) {
             direct.computeIfAbsent(name, ignored -> new ArrayList<>()).add(new Overload(number, List.of(parameterTypes)));
+            return this;
+        }
+
+        /**
+         * Names a method that returns an object of the application which only the call names: a bean by its
+         * class, as {@code getBean(Vehicle)}. Java has the Java object of such a bean. TypeScript is given the
+         * object its event loop has.
+         *
+         * @param name The name of the method, for all its overloads
+         * @return This builder
+         */
+        public Builder returning(String name) {
+            returning.add(name);
             return this;
         }
 
@@ -173,7 +217,7 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
             overloads.forEach((name, candidates) -> methods.put(name, arguments -> prepare(name, List.copyOf(candidates), arguments, true)));
             Map<String, Method> directMethods = new LinkedHashMap<>();
             direct.forEach((name, candidates) -> directMethods.put(name, arguments -> prepare(name, List.copyOf(candidates), arguments, false)));
-            return new JsBlockingMethods(target, methods, directMethods);
+            return new JsBlockingMethods(target, methods, directMethods, returning);
         }
 
         private Callable<?> prepare(String name, List<Overload> declared, Value[] arguments, boolean leavesLoop) {

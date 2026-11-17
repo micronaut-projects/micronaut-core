@@ -44,7 +44,11 @@ export class EngineFactory {
 }
 ----
 
-Micronaut calls the method once and keeps the bean. A JavaScript object belongs to the event loop that created it, so each other loop calls the method again for its own object, with the same arguments, when it first needs the bean. A factory method therefore runs once for each loop, as the constructor of a bean does: it should make the object and do nothing that must happen only once. What the method returns is an object of a class the application exports, or data, which is copied. A field of a factory cannot make a bean.
+Micronaut calls the method once and keeps the bean. A JavaScript object belongs to the event loop that created it, so each other loop calls the method again for its own object, with the same arguments, when it first needs the bean. A factory method therefore runs once for each loop, as the constructor of a bean does: it should make the object and do nothing that must happen only once. What the method returns is an object of a class the application exports, or data, which is copied. An object literal is not an object of a class and cannot be a bean.
+
+A field of a factory that is marked `@Bean` makes a bean as a method without parameters does, from what the field holds on each loop. A static method marked `@Creator` on a bean is treated the same way: each loop calls it for its own object.
+
+A listener for beans that are initialized, a `BeanInitializedEventListener`, is told of a bean before the bean has its event loops. What it calls on the bean that returns nothing is kept and made on the object of every loop as the loop creates it, in the order Micronaut would have made the calls. A method that returns a value cannot be called there.
 
 == Injected fields
 

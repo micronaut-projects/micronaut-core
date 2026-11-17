@@ -133,4 +133,86 @@ export class Vehicle {
         cleanup:
         context.close()
     }
+
+    void "a field of a factory that is marked as a bean makes one"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Bean, Factory } from "java:io.micronaut.context.annotation";
+import { Named, Singleton } from "java:jakarta.inject";
+import type { int } from "micronaut";
+
+@Factory
+export class CylinderFactory {
+    @Bean
+    @Named("V8")
+    readonly v8: int = 8;
+
+    @Bean
+    @Named("V6")
+    readonly v6: int = 2 * 3;
+}
+
+@Singleton
+export class Engine {
+    constructor(@Named("V8") private readonly cylinders: int, @Named("V6") private readonly fewer: int) {
+    }
+
+    describe(): string {
+        return this.cylinders + " and " + this.fewer;
+    }
+}
+''')
+
+        expect: "the value the class assigned, also where no literal says it"
+        getBean(context, "app.Engine").describe() == "8 and 6"
+
+        cleanup:
+        context.close()
+    }
+
+    void "a bean that a static method creates has an object on every event loop"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Creator } from "java:io.micronaut.core.annotation";
+import { Singleton } from "java:jakarta.inject";
+import type { int } from "micronaut";
+
+@Singleton
+export class Engine {
+    private constructor(private readonly cylinders: int) {
+    }
+
+    @Creator
+    static getDefault(): Engine {
+        return new Engine(6);
+    }
+
+    start(): string {
+        return "started " + this.cylinders;
+    }
+}
+''', ["micronaut.server.port": -1, "micronaut.netty.event-loops.default.num-threads": 3], true)
+        def engine = getBean(context, "app.Engine")
+
+        expect:
+        eventLoops(context).loops().collect { loop -> loop.submit { engine.start() }.get(5, TimeUnit.SECONDS) } == ["started 6"] * 3
+
+        cleanup:
+        context.close()
+    }
+
+    void "an annotation declared in TypeScript names a class of another package"() {
+        when:
+        String annotation = buildStubSources("app", '''\
+import { Requires } from "java:io.micronaut.context.annotation";
+import { ApplicationContext } from "java:io.micronaut.context";
+import { annotation } from "micronaut";
+
+export const NeedsContext = annotation(Requires({ beans: ApplicationContext }));
+''')["app.NeedsContext"]
+
+        then: "the Java annotation the build writes imports it"
+        annotation.contains("import io.micronaut.context.ApplicationContext;")
+        annotation.contains("beans = ApplicationContext.class")
+    }
 }

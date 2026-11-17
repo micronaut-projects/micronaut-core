@@ -18,8 +18,11 @@ package io.micronaut.context.typescript;
 import io.micronaut.context.BeanProvider;
 import io.micronaut.context.event.BeanCreatedEvent;
 import io.micronaut.context.event.BeanCreatedEventListener;
+import io.micronaut.context.event.BeanInitializedEventListener;
+import io.micronaut.context.event.BeanInitializingEvent;
 import io.micronaut.context.exceptions.BeanInstantiationException;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.order.Ordered;
 import jakarta.inject.Singleton;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -30,7 +33,7 @@ import org.slf4j.LoggerFactory;
  */
 @Singleton
 @Internal
-final class JsBeanBinder implements BeanCreatedEventListener<JsBeanHolder> {
+final class JsBeanBinder implements BeanCreatedEventListener<JsBeanHolder>, BeanInitializedEventListener<JsBeanHolder>, Ordered {
 
     private static final Logger LOG = LoggerFactory.getLogger(JsBeanBinder.class);
 
@@ -40,6 +43,21 @@ final class JsBeanBinder implements BeanCreatedEventListener<JsBeanHolder> {
     JsBeanBinder(BeanProvider<JsRuntime> runtime, JsConfiguration configuration) {
         this.runtime = runtime;
         this.configuration = configuration;
+    }
+
+    @Override
+    public int getOrder() {
+        // before any listener of the application, which may call the bean it is told of
+        return Ordered.HIGHEST_PRECEDENCE;
+    }
+
+    @Override
+    public JsBeanHolder onInitialized(BeanInitializingEvent<JsBeanHolder> event) {
+        JsBeanHolder holder = event.getBean();
+        // The bean has no event loops until it is created. What a listener calls on it before then is kept, and
+        // every loop makes the call on its object, as with what Micronaut itself calls while it creates the bean.
+        holder.micronautJsBean().initializing();
+        return holder;
     }
 
     @Override

@@ -183,4 +183,52 @@ export class Desk {
         cleanup:
         context?.close()
     }
+
+    void "a bean that a method of an injected Java object returns is the object of the event loop"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { ApplicationContext, BeanProvider } from "java:io.micronaut.context";
+import { Singleton } from "java:jakarta.inject";
+import type { int } from "micronaut";
+
+export abstract class Engine {
+    abstract cylinders(): int;
+}
+
+@Singleton
+export class V8Engine extends Engine {
+    readonly name: string = "V8";
+
+    cylinders(): int {
+        return 8;
+    }
+}
+
+@Singleton
+export class Garage {
+    constructor(private readonly context: ApplicationContext, private readonly provider: BeanProvider<Engine>, private readonly own: V8Engine) {
+    }
+
+    describe(): string {
+        const found = this.context.getBean(V8Engine);
+        const byType = this.context.getBean(Engine);
+        const maybe = this.context.findBean(V8Engine);
+        let count = 0;
+        let same = true;
+        for (const engine of this.context.getBeansOfType(Engine)) {
+            count++;
+            same = same && engine === this.own;
+        }
+        return [found === this.own, found instanceof V8Engine, found.name, byType === this.own, maybe.get() === this.own, count, same,
+            this.provider.get() === this.own, this.context.containsBean(V8Engine)].join(" ");
+    }
+}
+''')
+
+        expect: "the bean the context hands out is the object the class was given, with its fields and its class"
+        getBean(context, "app.Garage").describe() == "true true V8 true true 1 true true true"
+
+        cleanup:
+        context.close()
+    }
 }

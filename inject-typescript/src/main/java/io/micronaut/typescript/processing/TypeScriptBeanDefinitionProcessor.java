@@ -213,6 +213,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             if (bean && !classElement.isData() && type.exportName() == null) {
                 visitorContext.fail("The class [" + classElement.getName() + "] is a bean, but its module does not export it, so it cannot be created. Declare it with export", classElement);
             }
+            reportShapeOnly(classElement, type, current, visitorContext);
             if (stateMessages) {
                 reportLoopState(classElement, type, visitorContext);
             }
@@ -325,13 +326,15 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     private void writeStubs(TypeScriptProcessingEnvironment current) {
         SourceGenerator generator = SourceGenerators.findByLanguage(VisitorContext.Language.JAVA)
             .orElseThrow(() -> new IllegalStateException("The Java source generator of Micronaut Sourcegen is not on the processor path"));
-        List<ObjectDef> definitions = new ArrayList<>(new TypeScriptStubGenerator(current).generate());
+        TypeScriptStubGenerator stubs = new TypeScriptStubGenerator(current);
+        List<ObjectDef> definitions = new ArrayList<>(stubs.generate());
         // and a test of JUnit for each test file written against Vitest, which declares no class of its own
         Set<String> typeNames = new HashSet<>();
         definitions.forEach(definition -> typeNames.add(definition.getName()));
         definitions.addAll(TypeScriptTestFiles.generate(modules, typeNames, javaVisitorContext));
         // and the list of the functional interfaces a function may be handed to, which stands for no type
-        ObjectDef functions = functionTypes.isEmpty() || modules.isEmpty() ? null : TypeScriptFunctionTypes.generate(functionTypes);
+        ObjectDef functions = functionTypes.isEmpty() && stubs.viewedTypes().isEmpty() || modules.isEmpty() ? null
+            : TypeScriptFunctionTypes.generate(functionTypes, stubs.viewedTypes());
         if (functions != null) {
             definitions.add(functions);
         }
@@ -339,7 +342,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             try {
                 StringWriter source = new StringWriter();
                 generator.write(definition, source);
-                String text = source.toString();
+                String text = TypeScriptAnnotationStubs.withImports(source.toString(), current.types().get(definition.getName()));
                 if (definition != functions) {
                     stubSources.put(definition.getName(), text);
                 }
@@ -407,6 +410,19 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             }
         } catch (IOException e) {
             javaVisitorContext.fail("Failed to write " + path + ": " + e.getMessage(), null);
+        }
+    }
+
+    // A class named in an implements clause gives only its shape: the Java type of this class is not one of it, so
+    // Micronaut does not find the bean by that class, nor replace it. TypeScript accepts the clause, and Java has
+    // no form for it.
+    private static void reportShapeOnly(TypeScriptClassElement classElement, Type type, TypeScriptProcessingEnvironment current, TypeScriptVisitorContext visitorContext) {
+        for (TypeReference reference : type.interfaces()) {
+            Type declared = current.types().get(reference.name());
+            if (declared != null && declared.isClass() && !current.isData(declared)) {
+                visitorContext.warn("[" + classElement.getName() + "] implements the class [" + declared.qualifiedName() + "], which gives it the shape of that class and nothing more: "
+                    + "to Micronaut it is not a [" + declared.name() + "]. Write extends to make it one", classElement);
+            }
         }
     }
 

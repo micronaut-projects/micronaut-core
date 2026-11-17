@@ -141,6 +141,27 @@ public final class JsEventLoop implements AutoCloseable {
             };
         })()
         """;
+    // What stands for a bean that a proxy stands in front of, as that of a refreshable bean: every use of it goes to
+    // the object the bean has at that moment, so that it follows the bean when the bean is created again
+    private static final String FOLLOWING = """
+        (current) => new Proxy({}, {
+            get(ignored, key) {
+                const target = current();
+                const value = Reflect.get(target, key, target);
+                return typeof value === "function" ? value.bind(target) : value;
+            },
+            set(ignored, key, value) {
+                const target = current();
+                return Reflect.set(target, key, value, target);
+            },
+            has(ignored, key) {
+                return Reflect.has(current(), key);
+            },
+            getPrototypeOf() {
+                return Reflect.getPrototypeOf(current());
+            },
+        })
+        """;
     // GraalJS gives a Java object a prototype of its own, which is where a member the object does not have is looked
     // up. There are two: one for a Java object that implements a functional interface, which JavaScript sees as a
     // function and which some publishers of Reactor are, and one for any other. A `then` there makes a stage awaitable whichever Java call returned it, and an async iterator makes a
@@ -234,6 +255,8 @@ public final class JsEventLoop implements AutoCloseable {
     private @Nullable Value javaObjects;
     // ties an object of a class that extends a Java class to its Java object, evaluated when first needed
     private @Nullable Value javaTie;
+    // makes the object that follows a bean behind a proxy, evaluated when first needed
+    private @Nullable Value following;
     // the mapping of each class an object was handed to Java as, by the constructor of the class
     private final Map<Value, Optional<JsClassMapping<?>>> classMappings = new HashMap<>();
     private final Map<Integer, ScheduledFuture<?>> timers = new HashMap<>();
@@ -1022,6 +1045,23 @@ public final class JsEventLoop implements AutoCloseable {
                 copy.putMember(member, now.getMember(member));
             }
         }
+    }
+
+    /**
+     * Gives an object that follows another: each time it is used, it is the object the supplier gives then. It is
+     * what a class is handed for a bean that a proxy stands in front of. To be called on the loop's thread.
+     *
+     * @param current Gives the object that is meant at the moment, on the loop's thread
+     * @return The object
+     */
+    Value following(Supplier<Value> current) {
+        requireEventLoop();
+        Value factory = following;
+        if (factory == null) {
+            factory = context.eval("js", FOLLOWING);
+            following = factory;
+        }
+        return factory.execute((ProxyExecutable) ignored -> current.get());
     }
 
     // The group tells its loops where it keeps which shared objects any of them has copied

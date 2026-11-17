@@ -155,7 +155,8 @@ export class Welcome {
         stubs["app.Greeter"].contains('this.micronautJsBean.call("greet", java.lang.String.class, new Object[]{name})')
         stubs["app.Greeter"].contains('this.micronautJsBean.callAsync("later", java.lang.String.class, new Object[]{name})')
         stubs["app.Greeter"].contains('this.micronautJsBean.callPublisher("spell", java.lang.String.class, new Object[]{word})')
-        stubs["app.Welcome"].contains('new io.micronaut.context.typescript.JsBean("/app/source.js", "Welcome", new Object[]{greeter,context})')
+        // the context is given as a view of it: a bean it hands out is the object of the loop that asks
+        stubs["app.Welcome"].contains('new io.micronaut.context.typescript.JsBean("/app/source.js", "Welcome", new Object[]{greeter,JsBlockingMethods.of(context).returning("getBean")')
     }
 
     void "each application runs its own JavaScript"() {

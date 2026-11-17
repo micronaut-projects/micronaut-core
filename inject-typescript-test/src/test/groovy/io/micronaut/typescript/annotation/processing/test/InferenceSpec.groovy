@@ -168,9 +168,9 @@ export class Shelf {
 
         and: "a field holds what it starts as"
         book.contains("protected List<String> tags;")
-        book.contains("protected double copies;")
-        book.contains("protected boolean sold;")
-        book.contains("protected String note;")
+        book.contains("protected double copies = 1.0d;")
+        book.contains("protected boolean sold = false;")
+        book.contains("protected String note = \"none\";")
 
         when:
         ApplicationContext context = buildContext(SOURCE)

@@ -25,7 +25,6 @@ import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.polyglot.processing.GuestConversions;
 import io.micronaut.polyglot.processing.JavaSignatures;
 import io.micronaut.sourcegen.model.AnnotationDef;
-import io.micronaut.sourcegen.model.AnnotationObjectDef;
 import io.micronaut.sourcegen.model.ClassDef;
 import io.micronaut.sourcegen.model.ClassTypeDef;
 import io.micronaut.sourcegen.model.ExpressionDef;
@@ -37,8 +36,6 @@ import io.micronaut.sourcegen.model.ParameterDef;
 import io.micronaut.sourcegen.model.StatementDef;
 import io.micronaut.sourcegen.model.TypeDef;
 import io.micronaut.typescript.compiler.TypeScriptModel.Annotation;
-import io.micronaut.typescript.compiler.TypeScriptModel.ClassValue;
-import io.micronaut.typescript.compiler.TypeScriptModel.EnumValue;
 import io.micronaut.typescript.compiler.TypeScriptModel.Field;
 import io.micronaut.typescript.compiler.TypeScriptModel.Method;
 import io.micronaut.typescript.compiler.TypeScriptModel.SuperArgument;
@@ -51,8 +48,6 @@ import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.SourceVersion;
 import javax.lang.model.element.Modifier;
-import java.lang.annotation.Retention;
-import java.lang.annotation.RetentionPolicy;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -128,12 +123,23 @@ final class TypeScriptStubGenerator {
     private static final int MAX_RESULT_VIEWS = 32;
     private static final TypeDef ARGUMENT_LIST = TypeDef.parameterized(java.util.List.class, TypeDef.wildcard());
     private static final ClassTypeDef MARKER = ClassTypeDef.of(RUNTIME_PACKAGE + "JsConstruction");
-    private static final String LIST = "java.util.List";
 
     private final TypeScriptProcessingEnvironment environment;
+    private final TypeScriptAnnotationStubs annotations;
+    // the Java types TypeScript is given a view of, with what they extend and implement, by binary name
+    private final Set<String> viewedTypes = new java.util.TreeSet<>();
 
     TypeScriptStubGenerator(TypeScriptProcessingEnvironment environment) {
         this.environment = environment;
+        this.annotations = new TypeScriptAnnotationStubs(environment);
+    }
+
+    /**
+     * @return The Java types TypeScript is given a view of, once the definitions are generated: an object the
+     *     class is injected with whose methods block, or are given or return what TypeScript has an object of
+     */
+    Set<String> viewedTypes() {
+        return viewedTypes;
     }
 
     /**
@@ -147,7 +153,7 @@ final class TypeScriptStubGenerator {
                 continue;
             }
             if (type.isAnnotation()) {
-                definitions.add(annotationType(type));
+                definitions.add(annotations.annotationType(type));
                 continue;
             }
             TypeScriptClassElement element = environment.classElement(type);
@@ -213,7 +219,7 @@ final class TypeScriptStubGenerator {
             builder.addAnnotation(AnnotationDef.builder(ClassTypeDef.of("io.micronaut.core.annotation.Vetoed")).build());
             for (Annotation annotation : declared.annotations()) {
                 if (TypeScriptProcessingEnvironment.isReadFromTestClass(annotation.name())) {
-                    builder.addAnnotation(annotation(annotation));
+                    builder.addAnnotation(annotations.annotation(annotation));
                 }
             }
         }
@@ -323,6 +329,7 @@ final class TypeScriptStubGenerator {
             List<BlockingCall> calls = isContainer(field.type()) ? List.of() : viewCalls(field.type(), field.javaName(), blockingCalls, resultViews);
             if (!calls.isEmpty()) {
                 fieldViews.put(field, calls);
+                viewedTypes.addAll(JavaObjectMethods.withSupertypes(field.type()));
             }
         }
         if (!injectedFields.isEmpty()) {
@@ -350,9 +357,10 @@ final class TypeScriptStubGenerator {
             Map<Integer, List<BlockingCall>> blocking = new LinkedHashMap<>();
             for (int i = 0; i < injected; i++) {
                 List<BlockingCall> calls = isContainer(constructorParameters[i].getType()) ? List.of()
-                    : viewCalls(constructorParameters[i].getType(), BLOCKING_FIELD + blockingCalls.size(), blockingCalls, resultViews);
+                    : viewCalls(constructorParameters[i].getType(), BLOCKING_FIELD + i, blockingCalls, resultViews);
                 if (!calls.isEmpty()) {
                     blocking.put(i, calls);
+                    viewedTypes.addAll(JavaObjectMethods.withSupertypes(constructorParameters[i].getType()));
                 }
             }
             blocking.values().forEach(calls -> builder.addField(FieldDef.builder(calls.get(0).field(), calls.get(0).fieldType()).addModifiers(Modifier.PRIVATE).build()));
@@ -565,7 +573,7 @@ final class TypeScriptStubGenerator {
                 if (test && method.getNativeType() instanceof Method written) {
                     for (Annotation annotation : written.annotations()) {
                         if (TypeScriptProcessingEnvironment.isReadFromTestClass(annotation.name())) {
-                            definition.addAnnotation(annotation(annotation));
+                            definition.addAnnotation(annotations.annotation(annotation));
                         }
                     }
                 }
@@ -594,7 +602,7 @@ final class TypeScriptStubGenerator {
                     if (everyLoop || everyObject) {
                         return callOnEveryLoop(method, bean, parameters, everyLoop ? "Loop" : "Object");
                     }
-                    return call(method, bean, parameters, described, !isStatic && TypeScriptExecutors.isFactory(declared));
+                    return call(method, bean, parameters, described, isStatic ? TypeScriptExecutors.isCreator(method) : TypeScriptExecutors.isFactory(declared));
                 };
                 if (testStatic) {
                     // on the loop the objects of the test are on, so that both see the static fields of the class
@@ -669,6 +677,8 @@ final class TypeScriptStubGenerator {
         } else {
             builder.addSuperinterface(JS_DATA_OBJECT);
         }
+        // a Java interface the class implements: the methods it declares for it are methods of the Java type too
+        element.getInterfaces().forEach(implemented -> builder.addSuperinterface(JavaSignatures.parameterizedType(implemented)));
         // An exported class that extends Error is an exception to Java. It is copied like data, on top of the Java
         // exception that every error of TypeScript is, which keeps the message and the error that was thrown.
         boolean exception = environment.isException(type);
@@ -691,7 +701,11 @@ final class TypeScriptStubGenerator {
             String name = property.javaName();
             TypeDef fieldType = JavaSignatures.sourceSignatureType(property.type());
             // a subclass keeps the properties its constructor is given, and reads and writes all of them, so the field is open to it
-            builder.addField(FieldDef.builder(name, fieldType).addModifiers(Modifier.PROTECTED).build());
+            FieldDef.FieldDefBuilder kept = FieldDef.builder(name, fieldType).addModifiers(Modifier.PROTECTED);
+            ExpressionDef initial = TypeScriptExecutors.initialValue(property.owner().memberDefaults().get(field.name()), property.type().getName());
+            // what the class writes as a literal is what the field starts as in Java too, which creates such an
+            // object where it binds the configuration or instantiates one through its introspection
+            builder.addField(initial == null ? kept.build() : kept.initializer(initial).build());
             if (property.hidden()) {
                 // what the class keeps to itself is kept for it, and is nothing Java reads or writes
                 continue;
@@ -1089,6 +1103,11 @@ final class TypeScriptStubGenerator {
                 blockingCalls.set(call.number(), viewed);
             }
         }
+        // A bean that a method returns by a type variable of its own, as getBean(Vehicle): the engine calls it, and
+        // the view hands TypeScript the object of its loop. Such a name has no number.
+        Set<String> called = calls.stream().map(call -> call.method().getName()).collect(java.util.stream.Collectors.toSet());
+        JavaObjectMethods.returningObjects(dependency, TypeScriptStubGenerator::isContainer, called).forEach(method ->
+            calls.add(new BlockingCall(-1, field, JavaSignatures.sourceSignatureType(dependency), method, true, -1, false)));
         return calls;
     }
 
@@ -1145,8 +1164,14 @@ final class TypeScriptStubGenerator {
     // What JavaScript is given for a Java object: a view of it whose blocking methods return promises, and whose
     // methods that take or return data have it converted
     private static ExpressionDef view(ExpressionDef dependency, ExpressionDef holder, List<BlockingCall> calls) {
-        ExpressionDef view = JS_BLOCKING_METHODS.invokeStatic("of", JS_BLOCKING_BUILDER, dependency, holder);
+        // the generated type calls the methods that have a number, and is not asked where a view has none of them
+        ExpressionDef view = calls.stream().anyMatch(call -> call.number() >= 0) ? JS_BLOCKING_METHODS.invokeStatic("of", JS_BLOCKING_BUILDER, dependency, holder)
+            : JS_BLOCKING_METHODS.invokeStatic("of", JS_BLOCKING_BUILDER, dependency);
         for (BlockingCall call : calls) {
+            if (call.number() < 0) {
+                view = view.invoke("returning", JS_BLOCKING_BUILDER, ExpressionDef.constant(call.method().getName()));
+                continue;
+            }
             List<ExpressionDef> description = new ArrayList<>();
             description.add(ExpressionDef.constant(call.method().getName()));
             description.add(ExpressionDef.constant(call.number()));
@@ -1821,118 +1846,6 @@ final class TypeScriptStubGenerator {
             }
         }
         return TypeDef.variable(placeholder.getVariableName(), bounds);
-    }
-
-    private AnnotationObjectDef annotationType(Type type) {
-        AnnotationObjectDef.AnnotationObjectDefBuilder builder = AnnotationObjectDef.builder(type.qualifiedName())
-            .addModifiers(Modifier.PUBLIC)
-            .addAnnotation(AnnotationDef.builder(Retention.class).addMember("value", RetentionPolicy.RUNTIME).build());
-        for (Annotation stereotype : type.annotations()) {
-            // an annotation of TypeScript is always kept for the run time, which is written above
-            if (!stereotype.name().equals(Retention.class.getName())) {
-                builder.addAnnotation(annotation(stereotype));
-            }
-        }
-        for (Method member : type.methods()) {
-            TypeDef memberType = memberType(member.returnType());
-            AnnotationObjectDef.AnnotationMemberDefBuilder definition = AnnotationObjectDef.AnnotationMemberDef.builder(member.name(), memberType);
-            for (Annotation annotation : member.annotations()) {
-                definition.addAnnotation(annotation(annotation));
-            }
-            Object defaultValue = type.memberDefaults().get(member.name());
-            if (defaultValue != null) {
-                definition.withDefault(defaultValue(defaultValue, member.returnType(), memberType));
-            }
-            builder.addMember(definition.build());
-        }
-        return builder.build();
-    }
-
-    private static TypeDef memberType(TypeReference reference) {
-        // a list is how TypeScript writes the array a member of a Java annotation is
-        if (reference.name().equals(LIST) && reference.arguments().size() == 1) {
-            return memberType(reference.arguments().get(0)).array();
-        }
-        return switch (reference.name()) {
-            case "int", "long", "double", "boolean" -> TypeDef.primitive(reference.name());
-            case "java.lang.String" -> TypeDef.STRING;
-            default -> ClassTypeDef.of(reference.name());
-        };
-    }
-
-    private ExpressionDef defaultValue(Object value, TypeReference reference, TypeDef memberType) {
-        if (memberType instanceof TypeDef.Array arrayType) {
-            TypeReference component = reference.arguments().get(0);
-            List<?> items = value instanceof List<?> list ? list : List.of(value);
-            Object[] converted = new Object[items.size()];
-            for (int i = 0; i < converted.length; i++) {
-                converted[i] = memberValue(items.get(i), component.name());
-            }
-            // an annotation default is written as an array initializer, which is how an array constant is rendered
-            return new ExpressionDef.Constant(arrayType, converted);
-        }
-        Object converted = memberValue(value, reference.name());
-        if (converted instanceof ExpressionDef expression) {
-            return expression;
-        }
-        return memberType instanceof TypeDef.Primitive ? ExpressionDef.primitiveConstant(converted) : ExpressionDef.constant(converted);
-    }
-
-    /** An annotation as it is written on a Java declaration. */
-    private AnnotationDef annotation(Annotation annotation) {
-        AnnotationDef.AnnotationDefBuilder builder = AnnotationDef.builder(ClassTypeDef.of(annotation.name()));
-        annotation.members().forEach((member, value) -> {
-            String memberTypeName = memberTypeName(annotation.name(), member);
-            if (value instanceof List<?> list) {
-                List<Object> values = new ArrayList<>();
-                for (Object item : list) {
-                    values.add(memberValue(item, memberTypeName));
-                }
-                builder.addMember(member, values);
-            } else {
-                builder.addMember(member, memberValue(value, memberTypeName));
-            }
-        });
-        return builder.build();
-    }
-
-    /** The value of an annotation member as sourcegen writes it, converted to the type the member declares. */
-    private Object memberValue(Object value, @Nullable String memberTypeName) {
-        return switch (value) {
-            case Number number -> switch (String.valueOf(memberTypeName)) {
-                case "long" -> (Object) number.longValue();
-                case "double" -> (Object) number.doubleValue();
-                case "float" -> (Object) number.floatValue();
-                case "short" -> (Object) number.shortValue();
-                case "byte" -> (Object) number.byteValue();
-                default -> number instanceof Double && memberTypeName == null ? (Object) number : (Object) number.intValue();
-            };
-            case ClassValue type -> ClassTypeDef.of(type.name());
-            case EnumValue constant -> ClassTypeDef.of(constant.type()).getStaticField(constant.constant(), ClassTypeDef.of(constant.type()));
-            case Annotation nested -> annotation(nested);
-            default -> value;
-        };
-    }
-
-    /** The name of the type of a member of an annotation, or of its component if it is an array. */
-    private @Nullable String memberTypeName(String annotationName, String member) {
-        Type declared = environment.types().get(annotationName);
-        if (declared != null) {
-            for (Method candidate : declared.methods()) {
-                if (candidate.name().equals(member)) {
-                    TypeReference type = candidate.returnType();
-                    return type.name().equals(LIST) && type.arguments().size() == 1 ? type.arguments().get(0).name() : type.name();
-                }
-            }
-            return null;
-        }
-        return environment.java().getClassElement(annotationName)
-            .flatMap(annotationType -> annotationType.getEnclosedElements(ElementQuery.ALL_METHODS.named(member)).stream().findFirst())
-            .map(method -> {
-                ClassElement type = method.getReturnType();
-                return type.isArray() ? type.fromArray().getName() : type.getName();
-            })
-            .orElse(null);
     }
 
     /**

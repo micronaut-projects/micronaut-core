@@ -33,7 +33,9 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 
 /**
  * Writes the list of the functional interfaces of Java that the TypeScript of a compilation may hand a function to:
@@ -57,10 +59,13 @@ final class TypeScriptFunctionTypes {
 
     /**
      * @param functions The interfaces by binary name
+     * @param viewed The binary names of the Java types TypeScript is given a view of, with what they extend and
+     *     implement: a view handed to a Java method that declares one of them is the Java object again
      * @return The class that lists them
      */
-    static ObjectDef generate(Map<String, FunctionType> functions) {
+    static ObjectDef generate(Map<String, FunctionType> functions, Set<String> viewed) {
         Map<String, FunctionType> ordered = new TreeMap<>(functions);
+        Set<String> views = new TreeSet<>(viewed);
         MethodDef list = MethodDef.builder("list").addModifiers(Modifier.PUBLIC).overrides().addParameter("to", LISTED).returns(TypeDef.VOID)
             .build((aThis, parameters) -> {
                 List<StatementDef> statements = new ArrayList<>();
@@ -69,16 +74,20 @@ final class TypeScriptFunctionTypes {
                     parameters.get(0).invoke("add", TypeDef.VOID, new ExpressionDef.Constant(CLASS, ClassTypeDef.of(type.replace('$', '.'))),
                             ExpressionDef.constant(function.parameters()), ExpressionDef.constant(function.returns()))
                         .doTry().doCatch(LinkageError.class, missing -> StatementDef.multi())));
+                views.forEach(type -> statements.add(
+                    parameters.get(0).invoke("view", TypeDef.VOID, new ExpressionDef.Constant(CLASS, ClassTypeDef.of(type.replace('$', '.'))))
+                        .doTry().doCatch(LinkageError.class, missing -> StatementDef.multi())));
                 return StatementDef.multi(statements);
             });
-        return ClassDef.builder(PACKAGE + ".$JsFunctionTypes$" + hash(ordered)).addModifiers(Modifier.PUBLIC, Modifier.FINAL)
+        return ClassDef.builder(PACKAGE + ".$JsFunctionTypes$" + hash(ordered, views)).addModifiers(Modifier.PUBLIC, Modifier.FINAL)
             .addAnnotation(SINGLETON).addSuperinterface(FUNCTION_TYPES).addMethod(list).build();
     }
 
-    private static String hash(Map<String, FunctionType> functions) {
+    private static String hash(Map<String, FunctionType> functions, Set<String> views) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             functions.forEach((type, function) -> digest.update((type + " " + function.parameters() + " " + function.returns() + "\n").getBytes(StandardCharsets.UTF_8)));
+            views.forEach(type -> digest.update(("view " + type + "\n").getBytes(StandardCharsets.UTF_8)));
             return HexFormat.of().formatHex(digest.digest(), 0, 8);
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
