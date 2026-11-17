@@ -401,7 +401,7 @@ final class TypeScriptStubGenerator {
                     bean = bean.invoke("injected", JS_BEAN, aThis);
                 }
                 // the JavaScript object of each loop is told of the Java object, which it reaches Java as
-                bean = bean.invoke("holder", JS_BEAN, aThis);
+                bean = TypeScriptExecutors.executedOn(bean.invoke("holder", JS_BEAN, aThis), JS_BEAN, declared, environment.types(), environment.java().getElements());
                 if (javaBase != null) {
                     List<ExpressionDef> named = new ArrayList<>();
                     named.add(aThis);

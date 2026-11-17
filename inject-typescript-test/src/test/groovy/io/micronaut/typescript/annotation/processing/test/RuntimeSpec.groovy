@@ -9,7 +9,10 @@ import reactor.core.publisher.Flux
 import spock.lang.AutoCleanup
 import spock.util.concurrent.PollingConditions
 
+import io.micronaut.inject.qualifiers.Qualifiers
+
 import java.util.concurrent.Callable
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.TimeUnit
 
 /**
@@ -324,6 +327,99 @@ export class Rates {
 
         cleanup:
         cached.close()
+    }
+
+    void "a method marked to run on an executor runs in a worker context of it"() {
+        given:
+        String source = '''\
+import { Singleton } from "java:jakarta.inject";
+import { TaskExecutors } from "java:io.micronaut.scheduling";
+import { ExecuteOn } from "java:io.micronaut.scheduling.annotation";
+import { BlockingWork } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import type { int } from "micronaut";
+
+@Singleton
+export class Reports {
+    private calls: int = 0;
+
+    @ExecuteOn(TaskExecutors.IO)
+    slow(): string {
+        BlockingWork.sleep(20);
+        return BlockingWork.thread();
+    }
+
+    @ExecuteOn(TaskExecutors.IO)
+    count(): int {
+        return ++this.calls;
+    }
+
+    quick(): string {
+        return BlockingWork.thread();
+    }
+}
+
+@ExecuteOn(TaskExecutors.BLOCKING)
+export class Archive {
+    read(): string {
+        return BlockingWork.thread();
+    }
+
+    @ExecuteOn(TaskExecutors.IO)
+    write(): string {
+        return BlockingWork.thread();
+    }
+}
+
+@Singleton
+@ExecuteOn("scheduled")
+export class ColdArchive extends Archive {
+    restore(): string {
+        return BlockingWork.thread();
+    }
+
+    static where(): string {
+        return BlockingWork.thread();
+    }
+}
+'''
+        ApplicationContext workers = buildContext(source, ["micronaut.server.port": -1, "micronaut.netty.event-loops.default.num-threads": 2, "micronaut.typescript.workers": 2], true)
+        def reports = getBean(workers, "app.Reports")
+        ExecutorService io = workers.getBean(ExecutorService, Qualifiers.byName("io"))
+        Closure onIo = { Closure call -> io.submit(call as Callable).get(20, TimeUnit.SECONDS) }
+
+        when: "a thread of the executor calls the method, as the server calls a route"
+        List<String> names = onIo { [Thread.currentThread().name, reports.slow()] }
+
+        then: "that thread runs it"
+        names[0] == names[1]
+
+        and: "a method that is not marked is carried to an event loop from the same thread"
+        onIo { reports.quick() } != onIo { Thread.currentThread().name }
+        eventLoops(workers).loops().collect { loop -> loop.submit { Thread.currentThread().name }.get(5, TimeUnit.SECONDS) }.contains(onIo { reports.quick() })
+
+        and: "the worker has an object of the bean, which is not the object of an event loop"
+        onIo { reports.count() } == 1
+        onIo { reports.count() } == 2
+        eventLoops(workers).first().submit { reports.count() }.get(5, TimeUnit.SECONDS) == 1
+
+        and: "an event loop that calls the method runs it itself, as Java runs a method where it is called"
+        eventLoops(workers).first().submit { [Thread.currentThread().name, reports.slow()] }.get(5, TimeUnit.SECONDS).unique().size() == 1
+
+        when:
+        Map<String, String> stubs = buildStubSources("app", source)
+
+        then: "the generated type names the methods of each executor"
+        stubs["app.Reports"].contains('.executedOn("io", "slow", "count")')
+        !stubs["app.Reports"].contains('"quick")')
+
+        and: "a method is marked by its own annotation, and otherwise by that of the class of the bean"
+        stubs["app.ColdArchive"].contains('.executedOn("scheduled", "restore", "read")')
+        stubs["app.ColdArchive"].contains('.executedOn("io", "write")')
+        stubs["app.Archive"].contains('.executedOn("blocking", "read")')
+        stubs["app.Archive"].contains('.executedOn("io", "write")')
+
+        cleanup:
+        workers.close()
     }
 
     void "a blocking method of a Java bean is awaited and runs off the event loop"() {

@@ -4,7 +4,7 @@ A GraalJS context accepts one thread at a time, so Micronaut gives every event l
 
 To the application context and to every Java caller a TypeScript `@Singleton` is one bean. Behind it each event loop has its own JavaScript object, created the first time the bean is called on that loop. Within a loop, TypeScript beans hold each other's JavaScript objects, so a call from one to another is an ordinary JavaScript call.
 
-A call runs where the caller is. On the thread of an event loop it runs at once in that loop's context. From any other thread it is carried to a loop, and the caller waits for the result or receives a `CompletionStage`.
+A call runs where the caller is. On the thread of an event loop it runs at once in that loop's context. From any other thread it is carried to a loop, and the caller waits for the result or receives a `CompletionStage`. The exception is a method marked with `@ExecuteOn`, which a thread of its executor runs itself, in a worker context; see <<tsAsync, Promises and Blocking Calls>>.
 
 == State is per loop
 

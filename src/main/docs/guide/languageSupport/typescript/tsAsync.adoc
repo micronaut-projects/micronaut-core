@@ -41,6 +41,56 @@ async later(name: string): Promise<string> {
 
 NOTE: An event loop never waits for another loop. A method that a test calls and that returns a promise is the one case where a thread waits for a promise: the thread JUnit calls the test on.
 
+== Code that blocks
+
+A blocking method of an injected Java object is awaited, as the table says, and needs nothing more. Other code holds the thread it runs on: a static Java method such as `Files.write`, a method of a Java object the code created itself, or a long computation in TypeScript. On an event loop that holds up every request of the loop. Mark such a method with `@ExecuteOn`, as in Java:
+
+[source,typescript]
+----
+import { HttpResponse, MediaType } from "java:io.micronaut.http";
+import { Controller, Post } from "java:io.micronaut.http.annotation";
+import { CompletedFileUpload } from "java:io.micronaut.http.multipart";
+import { TaskExecutors } from "java:io.micronaut.scheduling";
+import { ExecuteOn } from "java:io.micronaut.scheduling.annotation";
+import { File } from "java:java.io";
+import { Files, Paths } from "java:java.nio.file";
+
+@Controller("/upload")
+export class CompletedUploadController {
+
+    @Post({ value: "/completed", consumes: MediaType.MULTIPART_FORM_DATA, produces: MediaType.TEXT_PLAIN })
+    @ExecuteOn(TaskExecutors.BLOCKING) // <1>
+    uploadCompleted(file: CompletedFileUpload): HttpResponse<string> {
+        const tempFile = File.createTempFile(file.getFilename(), "temp");
+        Files.write(Paths.get(tempFile.getAbsolutePath()), file.getBytes()); // <2>
+        return HttpResponse.ok("Uploaded");
+    }
+}
+----
+<1> The server calls the route on a thread of the executor that is named, as it does for a Java controller.
+<2> The call blocks that thread, and no event loop.
+
+Such a method runs in a _worker context_: a JavaScript context that has no thread of its own, which the threads of the executor enter one at a time. The thread that calls the method runs it, so nothing changes threads. Where the method is `async`, what follows an `await` runs on a thread of the same executor.
+
+* A worker has its own object of every bean it is called for, as an event loop has. What <<tsEventLoops, Event Loops and State>> says of the state of a loop holds for a worker.
+* Each executor has up to `micronaut.typescript.workers` workers, four unless configured. As many marked methods run at the same time as the executor has workers, and a call that finds them all taken waits for one. A worker is created when it is first needed and loads the modules of the application for itself, so the number trades memory for blocking calls that run at once.
+* `@ExecuteOn` on a class marks its methods. A method is marked by its own annotation, and otherwise by that of the class of the bean.
+* The annotation acts where Java reads it, which is where the framework calls the method: a route, and a method of a filter. A call from TypeScript, or from Java code that runs on an event loop, runs where it is made, as a call of a Java method does.
+* A function that TypeScript hands to Java stays on the event loop that created it, whatever thread calls it. A route registered as a function is not moved by an executor it is given.
+
+A filter can therefore wait for the response as a Java filter does:
+
+[source,typescript]
+----
+@RequestFilter
+@ExecuteOn(TaskExecutors.BLOCKING)
+filterRequest(request: HttpRequest<any>, continuation: FilterContinuation<MutableHttpResponse<any>>): void {
+    const response = continuation.proceed(); // <1>
+    response.getHeaders().add("X-Trace-Enabled", "true");
+}
+----
+<1> The worker waits here until the route has answered. It serves nothing else meanwhile, so a filter written with `async` and `await`, which holds no worker, is the better choice for a filter every request passes.
+
 == Server-sent events
 
 An async generator is a `Publisher` to Micronaut, which starts it when the response is subscribed to and asks for one item at a time. With the content type `text/event-stream` each item is sent as an event, over HTTP/1.1, HTTP/2 or HTTP/3:

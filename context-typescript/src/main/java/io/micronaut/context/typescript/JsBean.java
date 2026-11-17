@@ -26,8 +26,10 @@ import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 
 /**
@@ -42,6 +44,9 @@ import java.util.function.Function;
  * loop never waits for another.</li>
  * <li>A JavaScript object does not leave its loop. An argument that belongs to another loop is refused, whether or
  * not that loop happens to be idle, and a result is converted to Java on the loop before it is handed on.</li>
+ * <li>A method marked to run on an executor, with {@link #executedOn(String, String...)}, is not carried to a loop
+ * when another thread calls it. That thread enters a worker context of the executor and runs the method there
+ * itself, on the object the worker has of the bean, so that the method may block.</li>
  * </ul>
  */
 @Experimental
@@ -92,6 +97,12 @@ public final class JsBean {
     private @Nullable JsEventLoop home;
     // one slot for each loop, written and read by that loop's thread alone
     private @Nullable Value[] instances = new Value[0];
+    // the methods marked to run on an executor, each followed by the name of its executor
+    private String[] executedOn = new String[0];
+    // The object each worker context has of the bean, read and written by the thread that is in the worker. The
+    // event loops are known when the bean is bound and have a slot each. A worker is created when it is first
+    // needed, and the bean keeps its object here, so that the object goes when the bean does.
+    private volatile @Nullable Map<JsEventLoop, Value> workerObjects;
 
     /**
      * Creates the bean of a generated type. It cannot be called until it is bound to the event loops, which the
@@ -145,7 +156,7 @@ public final class JsBean {
         bound.objectOnly = true;
         bound.bind(group);
         bound.home = loop;
-        bound.instances[loop.index()] = object;
+        bound.hold(loop, object);
         loop.remember(object, javaObject);
         return bound;
     }
@@ -222,7 +233,7 @@ public final class JsBean {
         JsEventLoop owner = home;
         if (objectOnly && owner != null) {
             // an object TypeScript created is there already: it is tied to the Java object that was created for it
-            Value object = instances[owner.index()];
+            Value object = held(owner);
             if (object != null) {
                 owner.extend(object, javaObject, javaMethods);
             }
@@ -241,6 +252,85 @@ public final class JsBean {
     public JsBean injected(JsInjectedFields fields) {
         this.injectedFields = fields;
         return this;
+    }
+
+    /**
+     * Names methods that are marked to run on an executor, as {@code @ExecuteOn} marks them. Whoever calls such a
+     * method is expected to do so on a thread of that executor, as the HTTP server does for a route. The thread then
+     * enters a worker context of the executor and runs the method there, where it may block without holding up an
+     * event loop. A worker has its own object of the bean, as each event loop has.
+     *
+     * <p>A call made on an event loop still runs on that loop, as a method of Java runs on the thread that calls
+     * it. So does every call where the application has no executor of the name.</p>
+     *
+     * @param executor The name of the executor
+     * @param methods The names of the methods
+     * @return This bean
+     */
+    public JsBean executedOn(String executor, String... methods) {
+        String[] marked = java.util.Arrays.copyOf(executedOn, executedOn.length + methods.length * 2);
+        for (int i = 0; i < methods.length; i++) {
+            marked[executedOn.length + i * 2] = methods[i];
+            marked[executedOn.length + i * 2 + 1] = executor;
+        }
+        this.executedOn = marked;
+        return this;
+    }
+
+    // The worker contexts a call made by a thread that is no event loop runs in, where the method is marked to run
+    // on an executor. An object of one loop is called on that loop, and so is a call that is given one.
+    private JsWorkers.@Nullable Pool workers(String method, Object... arguments) {
+        String[] marked = executedOn;
+        if (marked.length == 0 || home != null) {
+            return null;
+        }
+        for (int i = 0; i < marked.length; i += 2) {
+            if (marked[i].equals(method)) {
+                for (Object argument : arguments) {
+                    if (ownerOf(argument, 0) != null) {
+                        return null;
+                    }
+                }
+                return group().workers(marked[i + 1]);
+            }
+        }
+        return null;
+    }
+
+    // The object a loop or a worker has of the bean
+    private @Nullable Value held(JsEventLoop loop) {
+        int index = loop.index();
+        if (index < instances.length) {
+            return instances[index];
+        }
+        Map<JsEventLoop, Value> ofWorkers = workerObjects;
+        return ofWorkers == null ? null : ofWorkers.get(loop);
+    }
+
+    private void hold(JsEventLoop loop, @Nullable Value object) {
+        int index = loop.index();
+        if (index < instances.length) {
+            instances[index] = object;
+            return;
+        }
+        Map<JsEventLoop, Value> ofWorkers = workerObjects;
+        if (ofWorkers == null) {
+            if (object == null) {
+                return;
+            }
+            synchronized (this) {
+                ofWorkers = workerObjects;
+                if (ofWorkers == null) {
+                    ofWorkers = new ConcurrentHashMap<>();
+                    workerObjects = ofWorkers;
+                }
+            }
+        }
+        if (object == null) {
+            ofWorkers.remove(loop);
+        } else {
+            ofWorkers.put(loop, object);
+        }
     }
 
     /**
@@ -339,6 +429,16 @@ public final class JsBean {
         JsEventLoop loop = group().current();
         if (loop != null) {
             return converter.convert(invoke(loop, method, arguments));
+        }
+        JsWorkers.Pool workers = workers(method, arguments);
+        if (workers != null) {
+            // the calling thread is the one that may block: it runs the method itself
+            JsEventLoop worker = workers.enter();
+            try {
+                return leaving(converter.convert(invoke(worker, method, arguments)), method);
+            } finally {
+                workers.leave(worker);
+            }
         }
         JsEventLoop assigned = assigned(arguments);
         try {
@@ -456,6 +556,7 @@ public final class JsBean {
         JsEventLoopGroup group = group();
         JsEventLoop current = group.current();
         List<CompletableFuture<Void>> others = new ArrayList<>();
+        // a worker makes the calls when it creates its object, which is when it is first called
         for (JsEventLoop loop : group.loops()) {
             if (loop != current) {
                 others.add(loop.submit(() -> {
@@ -493,7 +594,7 @@ public final class JsBean {
         @Nullable Object[] fields = injected.micronautJsFields();
         JsEventLoop current = group.current();
         List<CompletableFuture<Object>> others = new ArrayList<>();
-        for (JsEventLoop loop : group.loops()) {
+        for (JsEventLoop loop : group.contexts()) {
             if (loop != current) {
                 others.add(loop.submit(() -> {
                     assign(loop, fields);
@@ -515,7 +616,7 @@ public final class JsBean {
 
     // On a loop's thread: gives the object of the loop, if it has one, what the injected fields hold
     private void assign(JsEventLoop loop, @Nullable Object[] fields) {
-        Value instance = instances[loop.index()];
+        Value instance = held(loop);
         if (instance != null) {
             for (int i = 0; i + 1 < fields.length; i += 2) {
                 instance.putMember(String.valueOf(fields[i]), given(loop, fields[i + 1]));
@@ -608,6 +709,23 @@ public final class JsBean {
                 return CompletableFuture.failedFuture(e);
             }
         }
+        JsWorkers.Pool workers = loop == null ? workers(method, arguments) : null;
+        if (workers != null) {
+            // The calling thread starts the method itself in a worker nobody is in. Where every worker is taken the
+            // call is left with one of them, since the caller does not wait.
+            JsEventLoop worker = workers.tryEnter();
+            if (worker == null) {
+                JsEventLoop taken = workers.next();
+                return taken.submit(() -> taken.toCompletableFuture(invoke(taken, method, arguments), converter)).thenCompose(Function.identity());
+            }
+            try {
+                return worker.toCompletableFuture(invoke(worker, method, arguments), converter);
+            } catch (Exception e) {
+                return CompletableFuture.failedFuture(e);
+            } finally {
+                workers.leave(worker);
+            }
+        }
         JsEventLoop assigned = assigned(arguments);
         return assigned.submit(() -> assigned.toCompletableFuture(invoke(assigned, method, arguments), converter)).thenCompose(Function.identity());
     }
@@ -626,7 +744,8 @@ public final class JsBean {
     public <T> Publisher<T> callPublisher(String method, PolyglotValueConverter<T> converter, Object... arguments) {
         return subscriber -> {
             JsEventLoop current = group().current();
-            JsEventLoop loop = current != null && runsOn(current) ? current : assigned(arguments);
+            JsWorkers.Pool workers = current == null ? workers(method, arguments) : null;
+            JsEventLoop loop = current != null && runsOn(current) ? current : workers != null ? workers.next() : assigned(arguments);
             loop.execute(() -> {
                 Publisher<T> publisher;
                 try {
@@ -695,14 +814,15 @@ public final class JsBean {
 
     // On a loop's thread: the call, or nothing where only the loops that have an object are meant and this has none
     private @Nullable Value invoke(JsEventLoop loop, String method, Object[] arguments, boolean existing) {
-        return existing && instances[loop.index()] == null ? null : invoke(loop, method, arguments);
+        // a worker is not given an object to be told something every object is told
+        return (existing || loop.worker() != null) && held(loop) == null ? null : invoke(loop, method, arguments);
     }
 
     private void onEveryLoop(String method, Object[] arguments, boolean existing) {
         JsEventLoopGroup group = group();
         JsEventLoop current = group.current();
         List<CompletableFuture<Object>> others = new ArrayList<>();
-        for (JsEventLoop loop : group.loops()) {
+        for (JsEventLoop loop : group.contexts()) {
             if (loop != current) {
                 others.add(loop.submit(() -> {
                     invoke(loop, method, arguments, existing);
@@ -744,7 +864,7 @@ public final class JsBean {
         JsEventLoopGroup group = group();
         JsEventLoop current = group.current();
         List<CompletableFuture<Object>> finished = new ArrayList<>();
-        for (JsEventLoop loop : group.loops()) {
+        for (JsEventLoop loop : group.contexts()) {
             if (loop == current) {
                 try {
                     finished.add(settled(loop, invoke(loop, method, arguments, existing)));
@@ -782,15 +902,15 @@ public final class JsBean {
     // Creates the object of a loop if it has none. What the methods called at creation return is added to the list,
     // for whoever waits for it; without a list nobody does, and a promise that is rejected is logged.
     private Value create(JsEventLoop loop, @Nullable List<CompletableFuture<?>> returned) {
-        Value instance = instances[loop.index()];
+        Value instance = held(loop);
         if (instance == null && classOnly) {
             instance = loop.exported(module, exportName);
-            instances[loop.index()] = instance;
+            hold(loop, instance);
         }
         JsDataObject copied = data;
         if (instance == null && copied != null) {
             instance = loop.dataObject(copied);
-            instances[loop.index()] = instance;
+            hold(loop, instance);
         }
         if (instance == null && objectOnly) {
             throw new IllegalStateException("An object of the TypeScript class [" + exportName + "] of [" + module
@@ -817,7 +937,7 @@ public final class JsBean {
             }
             // Kept before the fields are assigned: where Micronaut permits two classes to hold each other, the
             // second finds the object of the first here, and not another one in the making
-            instances[loop.index()] = instance;
+            hold(loop, instance);
             Object standsFor = holder;
             if (standsFor != null) {
                 loop.remember(instance, standsFor);
@@ -832,7 +952,7 @@ public final class JsBean {
                     assign(loop, injected.micronautJsFields());
                 } catch (Exception e) {
                     // an object that has some of its fields is not handed to anyone
-                    instances[loop.index()] = null;
+                    hold(loop, null);
                     throw e;
                 }
             }
@@ -849,7 +969,7 @@ public final class JsBean {
                     }
                 } catch (Exception e) {
                     // nor is one whose method that runs after injection failed: the next call tries again
-                    instances[loop.index()] = null;
+                    hold(loop, null);
                     throw e;
                 }
             }

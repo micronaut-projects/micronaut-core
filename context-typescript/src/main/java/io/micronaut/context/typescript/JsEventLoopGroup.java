@@ -33,6 +33,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * The event loops of an application: one JavaScript context for each executor it is given, all of one engine so that
@@ -50,11 +51,82 @@ public final class JsEventLoopGroup implements AutoCloseable {
 
     // the shared objects, of classes the configuration is bound to, that a loop has made its copy of
     private final Set<Object> sharedData = Collections.synchronizedSet(Collections.newSetFromMap(new IdentityHashMap<>()));
+    // what the loops were created with, and told since, which a worker created later is given too
+    private final Engine engine;
+    private final JsModuleFileSystem modules;
+    private final HostAccess hostAccess;
+    private final @Nullable Executor blockingExecutor;
+    private volatile List<JsJavaBaseMapping<?>> javaBases = List.of();
+    private volatile Map<Class<?>, List<JsClassMapping<?>>> laterSubclasses = Map.of();
+    // the worker contexts, for an application that has said where its executors are found
+    private volatile @Nullable JsWorkers workers;
 
-    private JsEventLoopGroup(List<JsEventLoop> loops) {
+    private JsEventLoopGroup(List<JsEventLoop> loops, Engine engine, JsModuleFileSystem modules, HostAccess hostAccess, @Nullable Executor blockingExecutor) {
         this.loops = List.copyOf(loops);
+        this.engine = engine;
+        this.modules = modules;
+        this.hostAccess = hostAccess;
+        this.blockingExecutor = blockingExecutor;
         this.loops.forEach(loop -> loop.shareWith(sharedData));
         this.loops.forEach(loop -> loop.join(this));
+    }
+
+    /**
+     * Says where the executors are found that a method may be marked to run on, by their names. Such a method then
+     * runs in a worker context when a thread that is no event loop calls it: a context that the threads of its
+     * executor enter one at a time, in which the method may block. Until this is called, such a method runs on an
+     * event loop as any other does.
+     *
+     * @param executors Finds an executor by its name, or gives {@code null} where there is none of that name
+     * @param most How many worker contexts an executor may have, at least one. They are created as they are needed.
+     */
+    public void workers(Function<String, ? extends @Nullable Executor> executors, int most) {
+        if (most < 1) {
+            throw new IllegalArgumentException("An executor needs at least one worker context");
+        }
+        this.workers = new JsWorkers(this, engine, modules, hostAccess, blockingExecutor, executors, most);
+    }
+
+    /**
+     * @param executor The name of an executor
+     * @return Its worker contexts, or {@code null} where the application has no executor of that name
+     */
+    JsWorkers.@Nullable Pool workers(String executor) {
+        JsWorkers known = workers;
+        return known == null ? null : known.pool(executor);
+    }
+
+    /**
+     * @return The worker contexts that have been created, of every executor
+     */
+    List<JsEventLoop> startedWorkers() {
+        JsWorkers known = workers;
+        return known == null ? List.of() : known.started();
+    }
+
+    /**
+     * @return The event loops, and after them the worker contexts that have been created: every context that may
+     *     have an object of a bean
+     */
+    List<JsEventLoop> contexts() {
+        List<JsEventLoop> started = startedWorkers();
+        if (started.isEmpty()) {
+            return loops;
+        }
+        List<JsEventLoop> all = new ArrayList<>(loops);
+        all.addAll(started);
+        return all;
+    }
+
+    // Gives a worker that was just created what the loops were given
+    void adopt(JsEventLoop worker) {
+        worker.shareWith(sharedData);
+        worker.join(this);
+        worker.javaBases(javaBases);
+        Map<Class<?>, List<JsClassMapping<?>>> later = laterSubclasses;
+        if (!later.isEmpty()) {
+            worker.laterSubclasses(later);
+        }
     }
 
     /**
@@ -65,6 +137,7 @@ public final class JsEventLoopGroup implements AutoCloseable {
      */
     void javaBases(List<JsJavaBaseMapping<?>> mappings) {
         List<JsJavaBaseMapping<?>> known = List.copyOf(mappings);
+        this.javaBases = known;
         loops.forEach(loop -> loop.javaBases(known));
     }
 
@@ -87,6 +160,7 @@ public final class JsEventLoopGroup implements AutoCloseable {
         // the most derived class is asked first, since an object of it is one of every class it extends
         later.values().forEach(subclasses -> subclasses.sort((left, right) -> depth(right, subclasses) - depth(left, subclasses)));
         Map<Class<?>, List<JsClassMapping<?>>> known = Map.copyOf(later);
+        this.laterSubclasses = known;
         loops.forEach(loop -> loop.laterSubclasses(known));
     }
 
@@ -104,7 +178,8 @@ public final class JsEventLoopGroup implements AutoCloseable {
     /**
      * Brings the copies the loops have of a shared object up to date: Micronaut has injected the Java object again,
      * as it does when the configuration it is bound to changes. A thread that is no event loop waits until every
-     * loop has done so. An event loop brings its own copy up to date and does not wait for the others.
+     * loop has done so, and every worker context. An event loop brings its own copy up to date and does not wait for
+     * the others.
      *
      * @param data The Java object
      */
@@ -115,7 +190,7 @@ public final class JsEventLoopGroup implements AutoCloseable {
         }
         JsEventLoop current = current();
         List<CompletableFuture<Object>> others = new ArrayList<>();
-        for (JsEventLoop loop : loops) {
+        for (JsEventLoop loop : contexts()) {
             if (loop != current) {
                 others.add(loop.submit(() -> {
                     loop.refresh(data);
@@ -165,7 +240,7 @@ public final class JsEventLoopGroup implements AutoCloseable {
             loops.forEach(JsEventLoop::close);
             throw failure;
         }
-        return new JsEventLoopGroup(loops);
+        return new JsEventLoopGroup(loops, engine, modules, hostAccess, blockingExecutor);
     }
 
     /**
@@ -183,11 +258,12 @@ public final class JsEventLoopGroup implements AutoCloseable {
     }
 
     /**
-     * @return The loop of this group the calling thread runs, or {@code null} when the thread is none of them
+     * @return The loop of this group the calling thread runs, or the worker context of this group the thread has
+     *     entered, or {@code null} when the thread is neither
      */
     public @Nullable JsEventLoop current() {
         JsEventLoop loop = JsEventLoop.current();
-        return loop != null && loop.index() < loops.size() && loops.get(loop.index()) == loop ? loop : null;
+        return loop != null && loop.group() == this ? loop : null;
     }
 
     /**
@@ -241,6 +317,10 @@ public final class JsEventLoopGroup implements AutoCloseable {
      */
     @Override
     public void close() {
+        JsWorkers known = workers;
+        if (known != null) {
+            known.close();
+        }
         loops.forEach(JsEventLoop::close);
     }
 }

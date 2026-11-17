@@ -32,6 +32,7 @@ public final class JsConfiguration {
 
     private int eventLoops = Runtime.getRuntime().availableProcessors();
     private boolean warmUp;
+    private int workers = 4;
 
     /**
      * @return How many event loops run JavaScript when the application has no server whose event loops it shares
@@ -52,6 +53,29 @@ public final class JsConfiguration {
             throw new IllegalArgumentException("An application needs at least one event loop");
         }
         this.eventLoops = eventLoops;
+    }
+
+    /**
+     * @return How many worker contexts each executor may have that a method is marked to run on
+     */
+    public int getWorkers() {
+        return workers;
+    }
+
+    /**
+     * Sets how many worker contexts each executor may have that a method is marked to run on with
+     * {@code @ExecuteOn}. Such a method runs in a worker context, where it may block, and as many of them run at the
+     * same time as the executor has workers: a call that finds them all taken waits for one. A worker is created
+     * when it is first needed, and each has the application's modules and its own object of every bean it is called
+     * for, so the number is a trade of memory for blocking calls that run at once. The default is four.
+     *
+     * @param workers The number of workers, at least one
+     */
+    public void setWorkers(int workers) {
+        if (workers < 1) {
+            throw new IllegalArgumentException("An executor needs at least one worker context");
+        }
+        this.workers = workers;
     }
 
     /**

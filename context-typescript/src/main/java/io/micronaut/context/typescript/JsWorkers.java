@@ -1,0 +1,284 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.context.typescript;
+
+import io.micronaut.core.annotation.Internal;
+import org.graalvm.polyglot.Engine;
+import org.graalvm.polyglot.HostAccess;
+import org.jspecify.annotations.Nullable;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Function;
+
+/**
+ * The worker contexts of an application: for each executor that a method is marked to run on, a few JavaScript
+ * contexts that the threads of that executor enter one at a time. JavaScript runs on one thread at a time in a
+ * context, so a method that blocks would hold up everything else its event loop serves. In a worker it holds up one
+ * context of several, and no event loop.
+ *
+ * <p>A worker is created when a call finds every worker of its executor taken, until the executor has as many as it
+ * may have. It imports the modules it is called for and has its own object of every bean, as an event loop has.</p>
+ */
+@Internal
+final class JsWorkers implements AutoCloseable {
+
+    private final JsEventLoopGroup group;
+    private final Engine engine;
+    private final JsModuleFileSystem modules;
+    private final HostAccess hostAccess;
+    private final @Nullable Executor blockingExecutor;
+    private final Function<String, ? extends @Nullable Executor> executors;
+    private final int most;
+    private final Map<String, Pool> pools = new ConcurrentHashMap<>();
+    // the workers of every executor, in the order they were created: a worker is numbered after the event loops
+    private final List<JsEventLoop> started = new CopyOnWriteArrayList<>();
+    private final AtomicInteger numbers = new AtomicInteger();
+    private final ReentrantLock creating = new ReentrantLock();
+    private @Nullable ScheduledThreadPoolExecutor timers;
+    private volatile boolean closed;
+
+    /**
+     * @param group The event loops the workers stand beside
+     * @param engine The engine the contexts share
+     * @param modules The modules the contexts can import
+     * @param hostAccess What JavaScript may reach of Java, as the event loops have it
+     * @param blockingExecutor Runs the blocking calls of Java, or {@code null} to give each a virtual thread
+     * @param executors Finds an executor by its name, or gives {@code null} where the application has none of it
+     * @param most How many workers an executor may have
+     */
+    JsWorkers(JsEventLoopGroup group,
+              Engine engine,
+              JsModuleFileSystem modules,
+              HostAccess hostAccess,
+              @Nullable Executor blockingExecutor,
+              Function<String, ? extends @Nullable Executor> executors,
+              int most) {
+        this.group = group;
+        this.engine = engine;
+        this.modules = modules;
+        this.hostAccess = hostAccess;
+        this.blockingExecutor = blockingExecutor;
+        this.executors = executors;
+        this.most = most;
+    }
+
+    /**
+     * @param executor The name of an executor
+     * @return Its workers, or {@code null} where the application has no executor of that name
+     */
+    @Nullable Pool pool(String executor) {
+        Pool known = pools.get(executor);
+        if (known == null && !closed) {
+            Executor found = executors.apply(executor);
+            if (found != null) {
+                known = pools.computeIfAbsent(executor, name -> new Pool(name, found));
+            }
+        }
+        return known;
+    }
+
+    /**
+     * @return The workers that have been created, of every executor
+     */
+    List<JsEventLoop> started() {
+        return started;
+    }
+
+    private ScheduledExecutorService timers() {
+        creating.lock();
+        try {
+            ScheduledThreadPoolExecutor scheduler = timers;
+            if (scheduler == null) {
+                // it runs no JavaScript: it hands a timer that is due to the worker it belongs to
+                scheduler = new ScheduledThreadPoolExecutor(1, task -> {
+                    Thread thread = new Thread(task, "typescript-worker-timers");
+                    thread.setDaemon(true);
+                    return thread;
+                });
+                scheduler.setRemoveOnCancelPolicy(true);
+                timers = scheduler;
+            }
+            return scheduler;
+        } finally {
+            creating.unlock();
+        }
+    }
+
+    /**
+     * Closes the contexts. A worker that a thread is still in is waited for a moment, and then cancelled.
+     */
+    @Override
+    public void close() {
+        closed = true;
+        creating.lock();
+        try {
+            ScheduledThreadPoolExecutor scheduler = timers;
+            if (scheduler != null) {
+                scheduler.shutdownNow();
+            }
+        } finally {
+            creating.unlock();
+        }
+        for (JsEventLoop worker : started) {
+            JsWorkerExecutor executor = worker.worker();
+            if (executor == null) {
+                continue;
+            }
+            executor.shutdownNow();
+            boolean idle = false;
+            try {
+                idle = executor.awaitTermination(2, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            if (idle) {
+                executor.enter();
+                try {
+                    worker.close();
+                } finally {
+                    executor.leave();
+                }
+            } else {
+                worker.cancel();
+            }
+        }
+    }
+
+    /**
+     * The workers of one executor.
+     */
+    final class Pool {
+
+        private final String name;
+        private final Executor executor;
+        private final List<JsEventLoop> workers = new CopyOnWriteArrayList<>();
+        private final AtomicInteger next = new AtomicInteger();
+
+        private Pool(String name, Executor executor) {
+            this.name = name;
+            this.executor = executor;
+        }
+
+        /**
+         * Enters a worker for a call the calling thread waits for: one that no thread is in, or a new one while the
+         * executor may have more, and otherwise the next in turn once the thread that is in it has left.
+         *
+         * @return The worker, which the calling thread leaves with {@link #leave(JsEventLoop)}
+         */
+        JsEventLoop enter() {
+            JsEventLoop free = tryEnter();
+            if (free != null) {
+                return free;
+            }
+            JsEventLoop taken = workers.get(Math.floorMod(next.getAndIncrement(), workers.size()));
+            executorOf(taken).enter();
+            return taken;
+        }
+
+        /**
+         * Enters a worker that no thread is in, or a new one while the executor may have more.
+         *
+         * @return The worker, which the calling thread leaves with {@link #leave(JsEventLoop)}, or {@code null} when
+         *     every worker is taken
+         */
+        @Nullable JsEventLoop tryEnter() {
+            for (JsEventLoop worker : workers) {
+                if (executorOf(worker).tryEnter()) {
+                    return worker;
+                }
+            }
+            return create();
+        }
+
+        /**
+         * @return A worker to hand a task to, which no thread waits for: one with nothing to do if there is one
+         */
+        JsEventLoop next() {
+            for (JsEventLoop worker : workers) {
+                if (!executorOf(worker).busy()) {
+                    return worker;
+                }
+            }
+            JsEventLoop created = create();
+            if (created != null) {
+                leave(created);
+                return created;
+            }
+            return workers.get(Math.floorMod(next.getAndIncrement(), workers.size()));
+        }
+
+        /**
+         * @param worker A worker the calling thread entered
+         */
+        void leave(JsEventLoop worker) {
+            executorOf(worker).leave();
+        }
+
+        // Creates a worker, which the calling thread has entered, unless the executor has as many as it may have
+        private @Nullable JsEventLoop create() {
+            creating.lock();
+            try {
+                if (workers.size() >= most) {
+                    return null;
+                }
+                if (closed) {
+                    throw new IllegalStateException("The application has closed its JavaScript contexts");
+                }
+                JsWorkerExecutor entered = new JsWorkerExecutor(executor, JsWorkers.this::timers);
+                entered.enter();
+                try {
+                    JsEventLoop worker = JsEventLoop.worker(engine, entered, modules, hostAccess, group.size() + numbers.getAndIncrement(),
+                        blockingExecutor, "worker " + workers.size() + " of the executor [" + name + "]");
+                    entered.worker(worker);
+                    group.adopt(worker);
+                    workers.add(worker);
+                    started.add(worker);
+                    return worker;
+                } catch (RuntimeException e) {
+                    entered.leave();
+                    throw e;
+                }
+            } finally {
+                creating.unlock();
+            }
+        }
+
+        private static JsWorkerExecutor executorOf(JsEventLoop worker) {
+            JsWorkerExecutor executor = worker.worker();
+            if (executor == null) {
+                throw new IllegalStateException("Not a worker");
+            }
+            return executor;
+        }
+
+        /**
+         * @return The workers created so far
+         */
+        List<JsEventLoop> workers() {
+            return new ArrayList<>(workers);
+        }
+    }
+}

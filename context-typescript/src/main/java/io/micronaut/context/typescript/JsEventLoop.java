@@ -61,6 +61,11 @@ import java.util.function.Supplier;
  * web APIs of {@link JsWebApis}, and
  * the conversion between promises and {@link CompletionStage}s, which hops back to the loop when a stage completes
  * on another thread.</p>
+ *
+ * <p>A worker context is the exception to the single thread. It is everything an event loop is, on the threads of an
+ * executor: one of them is in it at a time, for a call that may block, and the next call may be made by another. What
+ * says which thread runs a context is therefore not the thread it was created on but the one that has entered it,
+ * which for an event loop is the same thread for its whole life.</p>
  */
 @Experimental
 public final class JsEventLoop implements AutoCloseable {
@@ -201,7 +206,8 @@ public final class JsEventLoop implements AutoCloseable {
     // the contexts created beside the one of the application, closed with the loop
     private final List<Context> ownedContexts = new ArrayList<>();
     private @Nullable Context bridge;
-    private final Thread thread;
+    // what the loop is called where a thread is told that it is not the one: by its thread, or as the worker it is
+    private final String name;
     private final int index;
     private final Executor blockingExecutor;
     private final Value promiseFactory;
@@ -233,19 +239,19 @@ public final class JsEventLoop implements AutoCloseable {
     private int lastTimer;
     private volatile Consumer<Throwable> uncaughtErrorHandler = Throwable::printStackTrace;
 
-    private JsEventLoop(Engine engine, ScheduledExecutorService executor, JsModuleFileSystem modules, HostAccess hostAccess, int index, Executor blockingExecutor) {
+    private JsEventLoop(Engine engine, ScheduledExecutorService executor, JsModuleFileSystem modules, HostAccess hostAccess, int index, Executor blockingExecutor, @Nullable String name) {
         this.executor = executor;
         this.modules = modules;
         this.index = index;
         this.blockingExecutor = blockingExecutor;
-        this.thread = Thread.currentThread();
+        this.name = name != null ? name : "its event loop thread [" + Thread.currentThread().getName() + "]";
         this.engine = engine;
         this.hostAccess = hostAccess;
         this.context = Context.newBuilder("js")
             .engine(engine)
             .allowIO(IOAccess.newBuilder().fileSystem(modules).build())
             .allowHostAccess(hostAccess)
-            .allowHostClassLookup(name -> true)
+            .allowHostClassLookup(className -> true)
             .option("js.esm-eval-returns-exports", "true")
             .build();
         this.promiseFactory = context.eval("js", "(register) => new Promise((resolve, reject) => { register(resolve, reject); })");
@@ -483,7 +489,49 @@ public final class JsEventLoop implements AutoCloseable {
     // Starts the creation of a context on the thread of an executor, so that the loops of a group are created together
     static CompletableFuture<JsEventLoop> start(Engine engine, ScheduledExecutorService executor, JsModuleFileSystem modules, HostAccess hostAccess, int index, @Nullable Executor blockingExecutor) {
         Executor blocking = blockingExecutor != null ? blockingExecutor : VIRTUAL_THREADS;
-        return CompletableFuture.supplyAsync(() -> new JsEventLoop(engine, executor, modules, hostAccess, index, blocking), executor);
+        return CompletableFuture.supplyAsync(() -> new JsEventLoop(engine, executor, modules, hostAccess, index, blocking, null), executor);
+    }
+
+    /**
+     * Creates a worker: a context that has no thread of its own, which the threads of an executor enter one at a
+     * time. To be called by a thread that has entered the executor of the worker. That thread is in the worker when
+     * this returns.
+     *
+     * @param engine The engine
+     * @param executor What the worker runs on
+     * @param modules The modules the context can import
+     * @param hostAccess What JavaScript may reach of Java, as the event loops of the engine have it
+     * @param index The number of the worker, which follows those of the event loops
+     * @param blockingExecutor Runs the blocking calls of Java, or {@code null} to give each a virtual thread
+     * @param name What the worker is called
+     * @return The worker
+     */
+    static JsEventLoop worker(Engine engine, JsWorkerExecutor executor, JsModuleFileSystem modules, HostAccess hostAccess, int index, @Nullable Executor blockingExecutor, String name) {
+        return new JsEventLoop(engine, executor, modules, hostAccess, index, blockingExecutor != null ? blockingExecutor : VIRTUAL_THREADS, name);
+    }
+
+    // Says which worker the calling thread is in, or that it has left the one it was in
+    static void entered(@Nullable JsEventLoop worker) {
+        if (worker == null) {
+            CURRENT.remove();
+        } else {
+            CURRENT.set(worker);
+        }
+    }
+
+    /**
+     * @return What the threads of an executor enter this context through, or {@code null} for an event loop, which
+     *     is one thread
+     */
+    @Nullable JsWorkerExecutor worker() {
+        return executor instanceof JsWorkerExecutor entered ? entered : null;
+    }
+
+
+    // Stops what runs in the contexts and closes them, from a thread that is not in them
+    void cancel() {
+        ownedContexts.forEach(owned -> owned.close(true));
+        context.close(true);
     }
 
     static JsEventLoop await(CompletableFuture<JsEventLoop> created) {
@@ -506,10 +554,11 @@ public final class JsEventLoop implements AutoCloseable {
     }
 
     /**
-     * @return Whether the calling thread is the one that runs this loop's context
+     * @return Whether the calling thread is the one that runs this loop's context: the thread of an event loop, or
+     *     the thread that has entered a worker
      */
     public boolean inEventLoop() {
-        return Thread.currentThread() == thread;
+        return CURRENT.get() == this;
     }
 
     /**
@@ -1047,7 +1096,7 @@ public final class JsEventLoop implements AutoCloseable {
 
     private void requireEventLoop() {
         if (!inEventLoop()) {
-            throw new IllegalStateException("A JavaScript context is only used on its event loop thread [" + thread.getName() + "], not on [" + Thread.currentThread().getName() + "]");
+            throw new IllegalStateException("A JavaScript context is only used on " + name + ", not on [" + Thread.currentThread().getName() + "]");
         }
     }
 }

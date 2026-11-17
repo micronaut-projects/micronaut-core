@@ -1,0 +1,132 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.typescript.processing;
+
+import io.micronaut.core.annotation.Internal;
+import io.micronaut.sourcegen.model.ClassTypeDef;
+import io.micronaut.sourcegen.model.ExpressionDef;
+import io.micronaut.typescript.compiler.TypeScriptModel.Annotation;
+import io.micronaut.typescript.compiler.TypeScriptModel.EnumValue;
+import io.micronaut.typescript.compiler.TypeScriptModel.Method;
+import io.micronaut.typescript.compiler.TypeScriptModel.Type;
+import org.jspecify.annotations.Nullable;
+
+import javax.lang.model.element.TypeElement;
+import javax.lang.model.element.VariableElement;
+import javax.lang.model.util.ElementFilter;
+import javax.lang.model.util.Elements;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Finds the methods of a TypeScript class that are marked to run on an executor, with {@code @ExecuteOn} on the
+ * method or on the class. Whoever reads the annotation, as the HTTP server does for a route, calls the method on a
+ * thread of that executor. The generated type tells the run time which methods those are, so that such a call runs in
+ * a worker context of the executor and is not carried back to an event loop.
+ */
+@Internal
+final class TypeScriptExecutors {
+
+    private static final String EXECUTE_ON = "io.micronaut.scheduling.annotation.ExecuteOn";
+    private static final String VALUE = "value";
+
+    private TypeScriptExecutors() {
+    }
+
+    /**
+     * @param bean What creates the run-time object of a bean
+     * @param beanType The type of the run-time object
+     * @param declared The class
+     * @param types The classes of the compilation by their Java names, for the methods the class inherits
+     * @param elements The Java types of the compilation, for a name that is a constant of one
+     * @return The expression, which names the methods marked to run on an executor where there are any
+     */
+    static ExpressionDef executedOn(ExpressionDef bean, ClassTypeDef beanType, @Nullable Type declared, Map<String, Type> types, Elements elements) {
+        ExpressionDef marked = bean;
+        for (Map.Entry<String, List<String>> executor : methods(declared, types, elements).entrySet()) {
+            List<ExpressionDef> named = new ArrayList<>();
+            named.add(ExpressionDef.constant(executor.getKey()));
+            executor.getValue().forEach(method -> named.add(ExpressionDef.constant(method)));
+            marked = marked.invoke("executedOn", beanType, named);
+        }
+        return marked;
+    }
+
+    /**
+     * @param declared A class
+     * @param types The classes of the compilation by their Java names
+     * @param elements The Java types of the compilation
+     * @return The names of its methods that are marked to run on an executor, by the name of the executor. A method
+     *     is marked by its own annotation, and otherwise by that of the class the bean is of: Java reads an
+     *     annotation of a type from that type alone, and a method the class inherits is a method of the bean.
+     */
+    static Map<String, List<String>> methods(@Nullable Type declared, Map<String, Type> types, Elements elements) {
+        Map<String, List<String>> marked = new LinkedHashMap<>();
+        if (declared == null) {
+            return marked;
+        }
+        String ofClass = executor(declared.annotations(), elements);
+        Set<String> seen = new HashSet<>();
+        Set<String> visited = new HashSet<>();
+        Type current = declared;
+        while (current != null && visited.add(current.packageName() + "." + current.name())) {
+            for (Method method : current.methods()) {
+                // the method of the most derived class is the one that runs
+                if (method.isStatic() || method.property() != null || !seen.add(method.name())) {
+                    continue;
+                }
+                String ofMethod = executor(method.annotations(), elements);
+                String executor = ofMethod != null ? ofMethod : ofClass;
+                if (executor != null) {
+                    marked.computeIfAbsent(executor, ignored -> new ArrayList<>()).add(method.name());
+                }
+            }
+            current = current.superclass() == null ? null : types.get(current.superclass().name());
+        }
+        return marked;
+    }
+
+    private static @Nullable String executor(List<Annotation> annotations, Elements elements) {
+        for (Annotation annotation : annotations) {
+            if (!annotation.name().equals(EXECUTE_ON)) {
+                continue;
+            }
+            Object value = annotation.members().get(VALUE);
+            // the name is written as it is, or as the constant of a Java type that holds it, as TaskExecutors.IO
+            Object name = value instanceof EnumValue constant ? constant(constant, elements) : value;
+            if (name instanceof String text && !text.isEmpty()) {
+                return text;
+            }
+        }
+        return null;
+    }
+
+    private static @Nullable Object constant(EnumValue named, Elements elements) {
+        TypeElement type = elements.getTypeElement(named.type());
+        if (type != null) {
+            for (VariableElement field : ElementFilter.fieldsIn(elements.getAllMembers(type))) {
+                if (field.getSimpleName().contentEquals(named.constant())) {
+                    return field.getConstantValue();
+                }
+            }
+        }
+        return null;
+    }
+}

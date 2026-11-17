@@ -25,6 +25,7 @@ micronaut:
   typescript:
     event-loops: 8
     warm-up: true
+    workers: 4
 ----
 
-`event-loops` is the number of event loops, and of JavaScript contexts, when the application has no Netty server; with the server, TypeScript runs on the event loops of the server's worker group. `warm-up` creates the JavaScript object of every bean on every loop when the application starts, and not when a loop first calls the bean.
+`event-loops` is the number of event loops, and of JavaScript contexts, when the application has no Netty server; with the server, TypeScript runs on the event loops of the server's worker group. `warm-up` creates the JavaScript object of every bean on every loop when the application starts, and not when a loop first calls the bean. `workers` is how many worker contexts each executor may have that a method is marked to run on with `@ExecuteOn`; see <<tsAsync, Promises and Blocking Calls>>.

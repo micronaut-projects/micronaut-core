@@ -21,6 +21,7 @@ import io.micronaut.context.annotation.Context;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.context.polyglot.TargetTypeMapping;
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.inject.qualifiers.Qualifiers;
 import io.micronaut.scheduling.TaskExecutors;
 import jakarta.annotation.PreDestroy;
 import jakarta.inject.Named;
@@ -58,12 +59,14 @@ public final class JsRuntime implements AutoCloseable {
      *     The build writes one for every TypeScript class whose objects are data.
      * @param functions The functional interfaces of Java that TypeScript may hand a function to, which the build
      *     lists for every compilation
+     * @param configuration How the TypeScript of the application runs
      */
     JsRuntime(JsEventLoopExecutors executors,
               BeanContext beanContext,
               @Named(TaskExecutors.BLOCKING) BeanProvider<ExecutorService> blockingExecutor,
               List<TargetTypeMapping<?>> mappings,
-              List<JsFunctionTypes> functions) {
+              List<JsFunctionTypes> functions,
+              JsConfiguration configuration) {
         // A Java exception that only passed through JavaScript arrives as the exception it is, and an error of
         // JavaScript as the Java exception the build wrote for its class
         List<JsExceptionMapping<?>> errors = new ArrayList<>();
@@ -100,6 +103,8 @@ public final class JsRuntime implements AutoCloseable {
             }
         }
         this.group.laterSubclasses(classes);
+        // a method marked to run on an executor runs in a worker context of it, on the threads of that executor
+        this.group.workers(name -> beanContext.findBean(ExecutorService.class, Qualifiers.byName(name)).orElse(null), configuration.getWorkers());
         this.engine = created;
         this.modules = modules;
         RUNNING.add(this);
