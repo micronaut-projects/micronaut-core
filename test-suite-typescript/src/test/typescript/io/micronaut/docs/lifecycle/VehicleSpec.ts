@@ -12,8 +12,6 @@ export class VehicleSpec {
     @Inject
     private context!: ApplicationContext;
 
-    @Inject
-    private injected!: Vehicle;
 
     @Test
     testStartVehicle(): void {
@@ -23,7 +21,7 @@ export class VehicleSpec {
         console.log(vehicle.start());
         // end::start[]
 
-        const engine = this.injected.engine;
+        const engine = vehicle.engine;
         Assertions.assertTrue(engine instanceof V8Engine);
         Assertions.assertTrue(engine instanceof V8Engine && engine.isInitialized());
     }

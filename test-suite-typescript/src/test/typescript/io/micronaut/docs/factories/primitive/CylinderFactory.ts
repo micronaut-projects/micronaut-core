@@ -9,14 +9,10 @@ import type { int } from "micronaut";
 export class CylinderFactory {
     @Bean
     @Named("V8") // <1>
-    v8(): int {
-        return 8;
-    }
+    readonly v8: int = 8;
 
     @Bean
     @Named("V6") // <1>
-    v6(): int {
-        return 6;
-    }
+    readonly v6: int = 6;
 }
 // end::class[]

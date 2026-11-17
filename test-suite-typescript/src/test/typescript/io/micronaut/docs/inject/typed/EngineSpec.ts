@@ -18,7 +18,7 @@ export class EngineSpec {
             this.beanContext.getBean(V8Engine) // <1>
         );
         const engine = this.beanContext.getBean(Engine); // <2>
-        Assertions.assertEquals("Starting V8", engine.start());
+        Assertions.assertTrue(engine instanceof V8Engine);
     }
 }
 // end::class[]

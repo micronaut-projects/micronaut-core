@@ -1,3 +1,4 @@
+import { ApplicationContext } from "java:io.micronaut.context";
 import { MicronautTest } from "java:io.micronaut.test.extensions.junit5.annotation";
 import { Inject } from "java:jakarta.inject";
 import { IllegalArgumentException } from "java:java.lang";
@@ -12,21 +13,12 @@ import { ProductMappers2 } from "./ProductMappers2";
 @MicronautTest
 export class MappersSpec {
     @Inject
-    private productMappers!: ProductMappers;
-
-    @Inject
-    private productMappers2!: ProductMappers2;
-
-    @Inject
-    private christmasMappers!: ChristmasMappers;
-
-    @Inject
-    private additionalMappers!: AdditionalMappers;
+    private context!: ApplicationContext;
 
     @Test
     testMappers(): void {
         // tag::mappers[]
-        const productMappers = this.productMappers;
+        const productMappers = this.context.getBean(ProductMappers);
 
         const productDTO = productMappers.toProductDTO(new Product(
             "MacBook",
@@ -42,7 +34,7 @@ export class MappersSpec {
 
     @Test
     testError(): void {
-        const productMappers = this.productMappers2;
+        const productMappers = this.context.getBean(ProductMappers2);
 
         Assertions.assertThrows(IllegalArgumentException, () =>
             productMappers.toProductDTO(new Product(
@@ -56,7 +48,7 @@ export class MappersSpec {
     @Test
     testMerging(): void {
         // tag::merge[]
-        const mappers = this.christmasMappers;
+        const mappers = this.context.getBean(ChristmasMappers);
 
         const result = mappers.merge(
             new PresentPackaging(1, "red"),
@@ -73,7 +65,7 @@ export class MappersSpec {
     @Test
     testAdditionalMappers(): void {
         // tag::additional[]
-        const mappers = this.additionalMappers;
+        const mappers = this.context.getBean(AdditionalMappers);
 
         let result = mappers.merge(
             new PresentPackaging(1, "red"),

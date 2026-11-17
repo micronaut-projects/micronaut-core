@@ -8,6 +8,7 @@ import { Greeter } from "./Greeter";
 import { Manufacturer } from "./Manufacturer";
 import { Person } from "./Person";
 import { Shipment } from "./Shipment";
+import { User } from "./User";
 
 @MicronautTest
 export class IntrospectionSpec {
@@ -25,6 +26,19 @@ export class IntrospectionSpec {
         // end::usage[]
 
         Assertions.assertEquals("Fred", name);
+    }
+
+    @Test
+    testUser(): void {
+        const introspection = BeanIntrospection.getIntrospection(User);
+        const user = introspection.instantiate("Apple");
+        const age = introspection.getProperty("age").orElseThrow();
+
+        Assertions.assertEquals("Apple", introspection.getProperty("name").orElseThrow().get(user));
+        Assertions.assertEquals(18, age.get(user));
+        Assertions.assertEquals(2, introspection.getBeanProperties().size());
+        age.set(user, 23);
+        Assertions.assertEquals(23, age.get(user));
     }
 
     @Test
