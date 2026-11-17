@@ -99,6 +99,8 @@ public final class JsBean {
     private @Nullable Value[] instances = new Value[0];
     // the methods marked to run on an executor, each followed by the name of its executor
     private String[] executedOn = new String[0];
+    // for the object a method of a factory made: the factory, the method and what it was given
+    private volatile @Nullable Producer producer;
     // The object each worker context has of the bean, read and written by the thread that is in the worker. The
     // event loops are known when the bean is bound and have a slot each. A worker is created when it is first
     // needed, and the bean keeps its object here, so that the object goes when the bean does.
@@ -159,6 +161,38 @@ public final class JsBean {
         bound.hold(loop, object);
         loop.remember(object, javaObject);
         return bound;
+    }
+
+    /**
+     * Says that an object is what a method of a factory made, for the Java type generated for the factory. Micronaut
+     * calls such a method once and keeps what it returns as a bean, which every event loop then calls. A JavaScript
+     * object belongs to the loop that created it, so the one the method made cannot serve them all. The bean is
+     * therefore given an object on each loop as a bean written as a class is: a loop that has none calls the method
+     * of the factory itself, on the object it has of the factory and with what the method was given.
+     *
+     * <p>Anything that is not an object TypeScript created, such as data, which is copied, is returned as it is.
+     * So is an object of a class that extends a Java class, which is tied to the one Java object it was created
+     * with.</p>
+     *
+     * @param made What the method returned, as Java was handed it
+     * @param factory The factory
+     * @param method The name of the method
+     * @param arguments What the method was given
+     * @param <T> The type the method declares
+     * @return What the method returned
+     */
+    public static <T> @Nullable T produced(@Nullable T made, JsBean factory, String method, Object[] arguments) {
+        if (made instanceof JsBeanHolder holder && !factory.objectOnly && !factory.classOnly) {
+            JsBean bean = holder.micronautJsBean();
+            if (bean.objectOnly && bean.javaObject == null && bean.producer == null) {
+                bean.holder = made;
+                bean.producer = new Producer(factory, method, arguments.clone());
+                // every loop has an object of it from now on, as of any bean
+                bean.home = null;
+                bean.objectOnly = false;
+            }
+        }
+        return made;
     }
 
     /**
@@ -912,6 +946,21 @@ public final class JsBean {
             instance = loop.dataObject(copied);
             hold(loop, instance);
         }
+        Producer made = producer;
+        if (instance == null && made != null) {
+            // what a method of a factory made: this loop has the method make its own
+            Value product = made.factory().invoke(loop, made.method(), made.arguments());
+            if (product == null || product.isNull() || !JsEventLoop.isObject(product)) {
+                throw new IllegalStateException("The method [" + made.method() + "] of the factory [" + made.factory().exportName + "] of [" + made.factory().module
+                    + "] returned an object of the TypeScript class [" + exportName + "] on the event loop the bean was created on, and none on another");
+            }
+            instance = product;
+            hold(loop, instance);
+            Object standsFor = holder;
+            if (standsFor != null) {
+                loop.remember(instance, standsFor);
+            }
+        }
         if (instance == null && objectOnly) {
             throw new IllegalStateException("An object of the TypeScript class [" + exportName + "] of [" + module
                 + "] belongs to the event loop that created it, and is called on another: a JavaScript object does not leave its loop");
@@ -1164,6 +1213,16 @@ public final class JsBean {
      * @param value The argument
      */
     private record Kept(Object value) {
+    }
+
+    /**
+     * What made the object of a bean that a factory makes.
+     *
+     * @param factory The factory
+     * @param method The name of its method
+     * @param arguments What the method was given
+     */
+    private record Producer(JsBean factory, String method, Object[] arguments) {
     }
 
     /**

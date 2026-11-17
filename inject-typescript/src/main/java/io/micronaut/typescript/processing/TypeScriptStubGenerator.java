@@ -594,7 +594,7 @@ final class TypeScriptStubGenerator {
                     if (everyLoop || everyObject) {
                         return callOnEveryLoop(method, bean, parameters, everyLoop ? "Loop" : "Object");
                     }
-                    return call(method, bean, parameters, described);
+                    return call(method, bean, parameters, described, !isStatic && TypeScriptExecutors.isFactory(declared));
                 };
                 if (testStatic) {
                     // on the loop the objects of the test are on, so that both see the static fields of the class
@@ -1533,9 +1533,13 @@ final class TypeScriptStubGenerator {
 
     /** The body of a method: the call of the method of the same name on the JavaScript object of the loop. */
     private static StatementDef call(MethodElement method, ExpressionDef bean, List<? extends ExpressionDef> parameters, @Nullable ExpressionDef described) {
+        return call(method, bean, parameters, described, false);
+    }
+
+    private static StatementDef call(MethodElement method, ExpressionDef bean, List<? extends ExpressionDef> parameters, @Nullable ExpressionDef described, boolean ofFactory) {
         MethodElement implemented = method instanceof TypeScriptMethodElement written ? written.javaMethod() : null;
         boolean typeVariables = !method.getDeclaredTypeVariables().isEmpty() || implemented != null && !implemented.getDeclaredTypeVariables().isEmpty();
-        return call(jsName(method), method.getGenericReturnType(), typeVariables, given(method, parameters), bean, described);
+        return call(jsName(method), method.getGenericReturnType(), typeVariables, given(method, parameters), bean, described, ofFactory);
     }
 
     // What a method is called by on the JavaScript object. A property that TypeScript writes as an accessor is a
@@ -1549,6 +1553,11 @@ final class TypeScriptStubGenerator {
     }
 
     private static StatementDef call(String method, ClassElement returnType, boolean typeVariables, List<ExpressionDef> given, ExpressionDef bean, @Nullable ExpressionDef described) {
+        return call(method, returnType, typeVariables, given, bean, described, false);
+    }
+
+    private static StatementDef call(String method, ClassElement returnType, boolean typeVariables, List<ExpressionDef> given, ExpressionDef bean, @Nullable ExpressionDef described,
+                                     boolean ofFactory) {
         ExpressionDef name = ExpressionDef.constant(method);
         ExpressionDef arguments = OBJECT_ARRAY.instantiate(given);
         TypeDef declared = JavaSignatures.sourceSignatureType(returnType);
@@ -1569,7 +1578,12 @@ final class TypeScriptStubGenerator {
         // A converter kept without its type argument returns an object, which is what the declared type says it is.
         // So does a call for a type variable, which is asked for as an object.
         boolean untyped = described != null || returnType instanceof GenericPlaceholderElement;
-        return bean.invoke("call", untyped ? TypeDef.OBJECT : declared, name, described != null ? described : classLiteral(returnType), arguments).cast(cast).returning();
+        ExpressionDef result = bean.invoke("call", untyped ? TypeDef.OBJECT : declared, name, described != null ? described : classLiteral(returnType), arguments);
+        if (ofFactory) {
+            // what a factory makes is a bean, which has an object on every loop: each has the method make its own
+            result = JS_BEAN.invokeStatic("produced", TypeDef.OBJECT, result, bean, name, OBJECT_ARRAY.instantiate(given));
+        }
+        return result.cast(cast).returning();
     }
 
     // Whether a method is marked to run on every event loop. It has nothing to return then: each loop would give its
@@ -1814,7 +1828,10 @@ final class TypeScriptStubGenerator {
             .addModifiers(Modifier.PUBLIC)
             .addAnnotation(AnnotationDef.builder(Retention.class).addMember("value", RetentionPolicy.RUNTIME).build());
         for (Annotation stereotype : type.annotations()) {
-            builder.addAnnotation(annotation(stereotype));
+            // an annotation of TypeScript is always kept for the run time, which is written above
+            if (!stereotype.name().equals(Retention.class.getName())) {
+                builder.addAnnotation(annotation(stereotype));
+            }
         }
         for (Method member : type.methods()) {
             TypeDef memberType = memberType(member.returnType());

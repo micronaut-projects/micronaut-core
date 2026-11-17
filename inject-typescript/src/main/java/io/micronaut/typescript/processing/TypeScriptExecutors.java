@@ -46,6 +46,7 @@ final class TypeScriptExecutors {
 
     private static final String EXECUTE_ON = "io.micronaut.scheduling.annotation.ExecuteOn";
     private static final String VALUE = "value";
+    private static final String FACTORY = "io.micronaut.context.annotation.Factory";
 
     private TypeScriptExecutors() {
     }
@@ -101,6 +102,14 @@ final class TypeScriptExecutors {
             current = current.superclass() == null ? null : types.get(current.superclass().name());
         }
         return marked;
+    }
+
+    /**
+     * @param declared A class
+     * @return Whether it is a factory, whose methods make beans
+     */
+    static boolean isFactory(@Nullable Type declared) {
+        return declared != null && declared.annotations().stream().anyMatch(annotation -> annotation.name().equals(FACTORY));
     }
 
     private static @Nullable String executor(List<Annotation> annotations, Elements elements) {
