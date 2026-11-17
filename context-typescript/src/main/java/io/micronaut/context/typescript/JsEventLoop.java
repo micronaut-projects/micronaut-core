@@ -183,7 +183,7 @@ public final class JsEventLoop implements AutoCloseable {
     // publisher the subject of `for await`. Both are getters that answer undefined for any other Java object, so
     // that only stages and publishers are awaitable or iterable. Objects of JavaScript itself are not touched.
     private static final String JAVA_INTEROP = """
-        (samples, isAwaitable, toPromise, isPublisher, subscribe) => {
+        (samples, isAwaitable, toPromise, isPublisher, subscribe, isStandIn, standsFor) => {
             const iterate = (publisher) => () => {
                 const subscription = subscribe(publisher);
                 return {
@@ -222,6 +222,24 @@ public final class JsEventLoop implements AutoCloseable {
                         return isPublisher(this) ? iterate(this) : undefined;
                     }
                 });
+                // A member the Java object does not have is looked up here next. Where the Java object is the copy
+                // of an object of a data class, or the Java object of a bean, which a Java method handed over as it
+                // is, the member is read from the object TypeScript has for it: response.body().title reads the
+                // title, though the body arrived as Java has it. The engine asks only when it reads: an assignment
+                // goes to the Java object, which refuses it.
+                Object.setPrototypeOf(prototype, new Proxy(Object.getPrototypeOf(prototype), {
+                    get(target, key, receiver) {
+                        if (typeof key === 'string' && isStandIn(receiver)) {
+                            const object = standsFor(receiver);
+                            if (object === null || object === undefined) {
+                                return undefined;
+                            }
+                            const member = object[key];
+                            return typeof member === 'function' ? member.bind(object) : member;
+                        }
+                        return Reflect.get(target, key, receiver);
+                    }
+                }));
                 installed++;
             }
             return installed;
@@ -274,6 +292,8 @@ public final class JsEventLoop implements AutoCloseable {
     private @Nullable Value following;
     // reaches the methods an object has from its class, evaluated when first needed
     private @Nullable Value inheritance;
+    // the copies made of data that Java handed over as it is, by the Java object, for as long as that is held
+    private final Map<Object, Object> standIns = new java.util.WeakHashMap<>();
     // the mapping of each class an object was handed to Java as, by the constructor of the class
     private final Map<Value, Optional<JsClassMapping<?>>> classMappings = new HashMap<>();
     private final Map<Integer, ScheduledFuture<?>> timers = new HashMap<>();
@@ -307,7 +327,10 @@ public final class JsEventLoop implements AutoCloseable {
             (ProxyExecutable) arguments -> isAwaitable(arguments[0]),
             (ProxyExecutable) arguments -> awaitableToPromise(arguments[0]),
             (ProxyExecutable) arguments -> isPublisher(arguments[0]),
-            (ProxyExecutable) arguments -> JsPublisherIterator.subscribe(this, publisherOf(arguments[0])));
+            (ProxyExecutable) arguments -> JsPublisherIterator.subscribe(this, publisherOf(arguments[0])),
+            (ProxyExecutable) arguments -> arguments[0].isHostObject()
+                && (arguments[0].asHostObject() instanceof JsDataObject || arguments[0].asHostObject() instanceof JsBeanHolder),
+            (ProxyExecutable) arguments -> standsFor(arguments[0].asHostObject()));
         if (installed.asInt() == 0) {
             context.close();
             throw new IllegalStateException("GraalJS gives a Java object no prototype of its own: the option js.foreign-object-prototype must not be disabled");
@@ -1131,6 +1154,20 @@ public final class JsEventLoop implements AutoCloseable {
             inheritance = known;
         }
         return known;
+    }
+
+    // The object this loop has for a Java object that a Java method handed to TypeScript as it is: the object of a
+    // bean, or a copy of data, which is made once for each Java object so that what is read twice is the same
+    private @Nullable Object standsFor(Object java) {
+        try {
+            if (java instanceof JsBeanHolder holder) {
+                return holder.micronautJsBean().instance(this);
+            }
+            return standIns.computeIfAbsent(java, copied -> JsConversions.toJs(this, copied));
+        } catch (RuntimeException e) {
+            // an object of another loop, for example: it has no member this loop can read
+            return null;
+        }
     }
 
     // The group tells its loops where it keeps which shared objects any of them has copied

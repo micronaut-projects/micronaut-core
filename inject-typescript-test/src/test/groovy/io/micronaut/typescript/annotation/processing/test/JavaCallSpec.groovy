@@ -19,6 +19,7 @@ import io.micronaut.context.ApplicationContext
 import io.micronaut.context.RuntimeBeanDefinition
 import io.micronaut.core.type.Argument
 import io.micronaut.typescript.annotation.processing.test.fixture.ElsewhereInterceptor
+import io.micronaut.typescript.annotation.processing.test.fixture.Envelope
 import io.micronaut.typescript.annotation.processing.test.fixture.Store
 import io.micronaut.typescript.annotation.processing.test.fixture.Untyped
 
@@ -88,6 +89,69 @@ export class Library {
 
         and: "an object of TypeScript that it is given is the Java type of its class"
         library.given() == "app.Book true"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "data that a Java object from outside hands over is read as the object of its class"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Singleton } from "java:jakarta.inject";
+import type { Envelope } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import type { int } from "micronaut";
+
+@Introspected
+export class Book {
+    constructor(readonly title: string, public pages: int) {
+    }
+
+    label(): string {
+        return `${this.title} (${this.pages})`;
+    }
+}
+
+@Singleton
+export class Reader {
+    read(envelope: Envelope<Book>): string {
+        const book = envelope.body();
+        return `${book.title} ${book.pages} ${book.label()}`;
+    }
+
+    found(envelope: Envelope<Book>): string {
+        const label = envelope.getBody().map((book) => book.label());
+        return label.isPresent() ? label.get() : "none";
+    }
+
+    write(envelope: Envelope<Book>): string {
+        const book = envelope.body();
+        try {
+            book.pages = 500;
+            return "written";
+        } catch (e) {
+            return e instanceof TypeError ? "refused" : String(e);
+        }
+    }
+
+    missing(envelope: Envelope<Book>): string {
+        return String((envelope.body() as any).isbn) + " " + String((envelope as any).isbn);
+    }
+}
+''', [:])
+        def book = new CompiledIntrospector(context.classLoader).getIntrospection(context.classLoader.loadClass("app.Book")).instantiate("Dune", 412)
+        def reader = getBean(context, "app.Reader")
+
+        expect: "the fields and the methods of the class are found on the copy Java holds"
+        reader.read(new Envelope(book)) == "Dune 412 Dune (412)"
+        reader.found(new Envelope(book)) == "Dune (412)"
+
+        and: "it is read only: an assignment fails, where it would otherwise be lost"
+        reader.write(new Envelope(book)) == "refused"
+        book.pages == 412
+
+        and: "a member neither has is undefined, as it is of any other Java object"
+        reader.missing(new Envelope(book)) == "undefined undefined"
 
         cleanup:
         context?.close()
