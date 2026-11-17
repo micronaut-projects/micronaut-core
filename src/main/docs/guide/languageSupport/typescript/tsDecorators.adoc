@@ -26,7 +26,7 @@ A member takes what the annotation takes in Java: a string, a number, a boolean,
 
 A type that an annotation declares is reached through the annotation, as in Java: `@Mapper.Mapping({ to: "price", from: "#{product.price * 2}" })` on a method, `Mapper.ConflictStrategy.ERROR` as the value of a member.
 
-A decorator does nothing when the application runs: the build has already read it from the source. An annotation is still a value: it is its Java type where a Java method takes a class, so `definition.intValue(Size, "min")` asks annotation metadata for a member of `@Size`.
+A decorator does nothing when the application runs: the build has already read it from the source. An annotation is still a value: it is its Java type where a Java method takes a class, so `definition.intValue(Size, "min")` asks annotation metadata for a member of `@Size`. An annotation that TypeScript declares is the class a method returns too, and `typeof` names it as a type argument: a binder of the HTTP client `implements AnnotatedClientRequestBinder<typeof NameAuthorization>` and has `getAnnotationType(): JavaClass<typeof NameAuthorization> { return NameAuthorization; }`. An annotation that Java allows on annotation types, as `@Bindable`, is written on the class that declares the members.
 
 == Factories
 

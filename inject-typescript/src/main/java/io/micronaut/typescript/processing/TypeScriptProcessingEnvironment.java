@@ -780,7 +780,7 @@ final class TypeScriptProcessingEnvironment {
             // nothing of Java stands for it
             return javaType(declared.getNativeType().kind() == TypeKind.UNION ? String.class.getName() : Object.class.getName());
         }
-        ClassElement element = declared != null ? declared : javaType(name);
+        ClassElement element = declared != null ? declared : declaredAnnotation(name) ? annotationType(name) : javaType(name);
         if (arguments.isEmpty()) {
             // a generic type named without type arguments is a raw type, as it is in Java
             return element.getDeclaredGenericPlaceholders().isEmpty() ? element : element.withTypeArguments(Map.of());
@@ -792,6 +792,17 @@ final class TypeScriptProcessingEnvironment {
         MutableAnnotationMetadata nullable = new MutableAnnotationMetadata();
         nullable.addDeclaredAnnotation(AnnotationUtil.NULLABLE, Map.of());
         return new TypeUseClassElement(type, java.getElementAnnotationMetadataFactory().buildMutable(nullable));
+    }
+
+    private boolean declaredAnnotation(String name) {
+        Type type = types.get(name);
+        return type != null && type.isAnnotation();
+    }
+
+    // An annotation the sources declare is a Java type once its source is compiled. Until then, where the sources
+    // of the classes are written, it is named, which is all that the type argument of a supertype asks of it.
+    private ClassElement annotationType(String name) {
+        return java.getClassElement(name).orElseGet(() -> ClassElement.of(name));
     }
 
     private ClassElement javaType(String name) {

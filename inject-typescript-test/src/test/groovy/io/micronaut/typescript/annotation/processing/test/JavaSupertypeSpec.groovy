@@ -1,9 +1,11 @@
 package io.micronaut.typescript.annotation.processing.test
 
 import io.micronaut.context.ApplicationContext
+import io.micronaut.core.bind.annotation.Bindable
 import io.micronaut.http.annotation.Controller
 import io.micronaut.http.annotation.Get
 import io.micronaut.inject.BeanDefinition
+import io.micronaut.typescript.annotation.processing.test.fixture.Marked
 import io.micronaut.typescript.annotation.processing.test.fixture.StubInterceptor
 
 /**
@@ -321,6 +323,55 @@ export abstract class Titles {
         titles.find("1") == "find[1]"
         titles.size() == 1
         titles.own() == "own find[7] of 1: 1 in all, the first is find[0]"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "an annotation the sources declare is the class a Java method returns and the type argument of the interface"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { AliasFor } from "java:io.micronaut.context.annotation";
+import { Bindable } from "java:io.micronaut.core.bind.annotation";
+import { Singleton } from "java:jakarta.inject";
+import { Marked } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import { annotation } from "micronaut";
+import type { JavaClass } from "micronaut";
+
+@Bindable
+class NamedMembers {
+    @AliasFor({ member: "name" })
+    value?: string = "";
+
+    @AliasFor({ member: "value" })
+    name?: string = "";
+}
+export const Named = annotation(NamedMembers);
+
+@Singleton
+export class NamedBinder implements Marked<typeof Named> {
+    getAnnotationType(): JavaClass<typeof Named> {
+        return Named;
+    }
+
+    names(): string {
+        return `${Named.getName()} ${Named.getSimpleName()}`;
+    }
+}
+''', [:])
+        def binder = getBean(context, "app.NamedBinder")
+
+        expect: "the method returns the Java type of the annotation, which the interface is implemented for"
+        binder instanceof Marked
+        binder.annotationType.name == "app.Named"
+        binder.annotationType.isAnnotation()
+        binder.class.genericInterfaces.any { it.typeName == "${Marked.name}<app.Named>" }
+
+        and: "an annotation of annotation types is written on the class that declares the members"
+        binder.annotationType.isAnnotationPresent(Bindable)
+
+        and: "the annotation answers what TypeScript may ask a class"
+        binder.names() == "app.Named Named"
 
         cleanup:
         context?.close()

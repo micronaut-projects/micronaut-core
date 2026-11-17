@@ -130,11 +130,13 @@ declare module "micronaut" {
     /**
      * An annotation declared in TypeScript. It is applied by its name where no member is required, and called with
      * its members otherwise, as an annotation of the Java API is. Where it requires no member but `value`, it is
-     * also called with that value alone, as `@Cylinders(8)`.
+     * also called with that value alone, as `@Cylinders(8)`. It is the class of the annotation too, where a Java
+     * method takes or returns one: `getAnnotationType() { return Cylinders; }`.
      */
     export type DeclaredAnnotation<M> =
         ([RequiredAnnotationMembers<M>] extends [never] ? AnnotationDecorator & (() => AnnotationDecorator) : unknown)
-        & ((members: M | SoleAnnotationValue<M>) => AnnotationDecorator);
+        & ((members: M | SoleAnnotationValue<M>) => AnnotationDecorator)
+        & JavaClass;
 
     /**
      * Declares an annotation from a class: its properties are the members, an initializer is the default of an

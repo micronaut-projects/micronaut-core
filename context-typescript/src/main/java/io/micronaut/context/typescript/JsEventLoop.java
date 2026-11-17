@@ -308,13 +308,18 @@ public final class JsEventLoop implements AutoCloseable {
         this.name = name != null ? name : "its event loop thread [" + Thread.currentThread().getName() + "]";
         this.engine = engine;
         this.hostAccess = hostAccess;
-        this.context = Context.newBuilder("js")
+        Context.Builder builder = Context.newBuilder("js")
             .engine(engine)
             .allowIO(IOAccess.newBuilder().fileSystem(modules).build())
             .allowHostAccess(hostAccess)
             .allowHostClassLookup(className -> true)
-            .option("js.esm-eval-returns-exports", "true")
-            .build();
+            .option("js.esm-eval-returns-exports", "true");
+        ClassLoader application = modules.classLoader();
+        if (application != null) {
+            // a Java type a module names is one of the application, whichever thread the loop was created on
+            builder.hostClassLoader(application);
+        }
+        this.context = builder.build();
         this.promiseFactory = context.eval("js", "(register) => new Promise((resolve, reject) => { register(resolve, reject); })");
         this.asyncIterator = context.eval("js", "(value) => value != null && typeof value[Symbol.asyncIterator] === 'function' ? value[Symbol.asyncIterator]() : null");
         this.objectOf = context.eval("js", "(prototype) => Object.create(prototype)");
@@ -351,7 +356,9 @@ public final class JsEventLoop implements AutoCloseable {
         target.eval("js", "globalThis.queueMicrotask = (callback) => { Promise.resolve().then(callback); };");
         // Names the Java type of an annotation that TypeScript declares: the build writes the call into its module
         target.eval("js", "globalThis." + JsModuleFileSystem.JAVA_TYPE_MEMBER + " = (annotation, type) => { if (typeof annotation === 'function') { "
-            + "Object.defineProperty(annotation, '" + JsModuleFileSystem.JAVA_TYPE_MEMBER + "', { get: () => Java.type(type), configurable: true }); } };");
+            + "Object.defineProperty(annotation, '" + JsModuleFileSystem.JAVA_TYPE_MEMBER + "', { get: () => Java.type(type), configurable: true }); "
+            // it is the class of the annotation where Java takes one, and answers what TypeScript may ask a class
+            + "annotation.getName = () => type; annotation.getSimpleName = () => type.substring(Math.max(type.lastIndexOf('.'), type.lastIndexOf('$')) + 1); } };");
         // What a class extends in place of a Java class, which JavaScript cannot extend: the build writes the call
         // into the module. A constructor with a prototype of its own, which creates an ordinary object and takes no
         // part in creating the Java object: that one exists before any JavaScript object does.

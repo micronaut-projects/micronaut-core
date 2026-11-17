@@ -739,9 +739,13 @@ public final class JavaApiTypings {
                             for (AnnotationValue target : array.values()) {
                                 if (target instanceof AnnotationValue.OfEnum constant) {
                                     String elementType = constant.constantName().stringValue();
-                                    // not a constructor, another annotation or a type use: no decorator can sit there
+                                    // not a constructor or a type use: no decorator can sit there
                                     if (Set.of("TYPE", "METHOD", "FIELD", "PARAMETER").contains(elementType)) {
                                         targets.add(elementType);
+                                    } else if (elementType.equals("ANNOTATION_TYPE")) {
+                                        // an annotation is declared by a class of its members, which carries what
+                                        // Java writes on the annotation type
+                                        targets.add("TYPE");
                                     }
                                 }
                             }

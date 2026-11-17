@@ -190,6 +190,8 @@ final class TypeScriptModelExtractor {
                 }
             }
             case "TypeReference" -> lookup(file, file.child(node, "typeName"), false);
+            // the type of a constant, typeof Metadata, which names an annotation the sources declare
+            case "TypeQuery" -> lookup(file, file.child(node, "exprName"), false);
             // a type named by the module that exports it, import("./books").Book
             case "ImportType" -> lookup(file, file.child(node, "qualifier"), false);
             case "ExpressionWithTypeArguments" -> lookup(file, file.child(node, "expression"), false);
@@ -1646,6 +1648,12 @@ final class TypeScriptModelExtractor {
                 case "TypeReference" -> {
                     TypeReference reference = named(file.child(node, "typeName"), file.list(node, "typeArguments"));
                     return reference != null ? reference : TypeReference.OBJECT;
+                }
+                case "TypeQuery" -> {
+                    // the type of the constant that declares an annotation is to Java the annotation type
+                    Resolved constant = resolved(file.child(node, "exprName"));
+                    String annotation = constant == null ? null : annotationName(constant.qualifiedName());
+                    return annotation != null ? TypeReference.of(annotation) : TypeReference.OBJECT;
                 }
                 case "ImportType" -> {
                     // the type a module exports, named without importing it: how the compiler writes a type it

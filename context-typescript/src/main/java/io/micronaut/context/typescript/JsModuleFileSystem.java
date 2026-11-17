@@ -118,6 +118,13 @@ public final class JsModuleFileSystem implements FileSystem {
     }
 
     /**
+     * @return The class loader of the application, where the file system reads its class path, or null
+     */
+    @Nullable ClassLoader classLoader() {
+        return classLoader;
+    }
+
+    /**
      * Creates a file system of what the build wrote to the class path: the modules the compiler emitted, which are
      * read when they are first imported, and the names they import from Java, which are read now.
      *
