@@ -13,19 +13,19 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/annotation/nested` | 0 | 0 | 0 | 3 | 0 | no | not-applicable | Python nested-types page example (nested Java annotation types); Python-specific. |
 | `io/micronaut/docs/annotation/requestattributes` | 5 | 5 | 5 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; client @RequestAttribute example, feature itself probably works. |
 | `io/micronaut/docs/annotation/retry` | 2 | 2 | 2 | 3 | 0 | yes | candidate | Declarative client with @Retryable and @Fallback. |
-| `io/micronaut/docs/aop/advice` | 2 | 2 | 2 | 3 | 0 | no | candidate | Timed annotation shared by advice/method and advice/type. |
-| `io/micronaut/docs/aop/advice/method` | 1 | 1 | 1 | 1 | 0 | yes | candidate | Around advice applied to a single method. |
-| `io/micronaut/docs/aop/advice/type` | 1 | 1 | 1 | 1 | 0 | yes | candidate | Around advice applied to a whole class. |
-| `io/micronaut/docs/aop/around` | 4 | 4 | 6 | 4 | 0 | yes | candidate | @Around with MethodInterceptor.Required; TS-written advice is proven in FrameworkSpec. |
+| `io/micronaut/docs/aop/advice` | 2 | 2 | 2 | 3 | 3 | no | covered | A test of the two factories, as Python has it. |
+| `io/micronaut/docs/aop/advice/method` | 1 | 1 | 1 | 1 | 1 | yes | covered | Advice on a method of a factory, which runs around the methods of what it makes. |
+| `io/micronaut/docs/aop/advice/type` | 1 | 1 | 1 | 1 | 1 | yes | covered | Advice on a factory, which applies to what it makes. |
+| `io/micronaut/docs/aop/around` | 4 | 4 | 6 | 4 | 4 | yes | covered | Around advice with an interceptor written in TypeScript, which runs whoever calls the method. |
 | `io/micronaut/docs/aop/around_reactive` | 5 | 0 | 5 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Java/Kotlin reactive interceptor test. |
-| `io/micronaut/docs/aop/binding` | 5 | 5 | 4 | 5 | 0 | yes | candidate | @InterceptorBinding with members; declare with annotation(), Python kept these annotations in Java. |
-| `io/micronaut/docs/aop/introduction` | 4 | 4 | 4 | 4 | 0 | yes | candidate | Introduction advice; target must be an abstract class, an interface takes no decorator. |
+| `io/micronaut/docs/aop/binding` | 5 | 5 | 4 | 5 | 0 | yes | candidate | A repeatable annotation cannot be declared in TypeScript, and the interceptor records what it saw (BL125, BL111). |
+| `io/micronaut/docs/aop/introduction` | 4 | 4 | 4 | 4 | 4 | yes | covered | Introduction advice: an abstract class whose methods the framework implements. |
 | `io/micronaut/docs/aop/introduction/generics` | 6 | 0 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Java-only regression test. |
-| `io/micronaut/docs/aop/lifecycle` | 5 | 5 | 5 | 5 | 0 | yes | candidate | Constructor and lifecycle interception; lifecycle methods run once per event loop. |
-| `io/micronaut/docs/aop/lifecycle/pertarget` | 4 | 4 | 4 | 0 | 0 | yes | candidate | Python skipped for its runtime proxies; TS advice is compile-time, likely works, unverified. |
-| `io/micronaut/docs/aop/lifecycle/pertarget/labelled` | 5 | 5 | 5 | 5 | 0 | yes | candidate | Per-target interceptor that injects the bean it intercepts. |
-| `io/micronaut/docs/aop/retry` | 11 | 11 | 11 | 11 | 0 | yes | candidate | @Retryable and @CircuitBreaker; @Retryable proven in FrameworkSpec; attempt counters are per event loop. |
-| `io/micronaut/docs/aop/scheduled` | 3 | 2 | 2 | 2 | 0 | yes | candidate | @Scheduled jobs; proven in FrameworkSpec; a job runs on one loop. |
+| `io/micronaut/docs/aop/lifecycle` | 5 | 5 | 5 | 5 | 0 | yes | candidate | Advice around a constructor registers the product in a bean that keeps it, and sets a flag on one object (BL111). |
+| `io/micronaut/docs/aop/lifecycle/pertarget` | 4 | 4 | 4 | 0 | 0 | yes | candidate | The interceptor counts its calls (BL111). |
+| `io/micronaut/docs/aop/lifecycle/pertarget/labelled` | 5 | 5 | 5 | 5 | 5 | yes | covered | An interceptor for each target that is given its label when it is created. |
+| `io/micronaut/docs/aop/retry` | 11 | 11 | 11 | 11 | 11 | yes | covered | Retries and circuit breakers, by annotation and by the programmatic API. Counters of attempts are local to a call where Java keeps them in fields, the reactive form of the programmatic API is not written (BL125), and two services are async so that a retry does not sleep on an event loop. |
+| `io/micronaut/docs/aop/scheduled` | 3 | 2 | 2 | 2 | 2 | yes | partial | Scheduled methods and the injected task scheduler; no test, as in Java. |
 | `io/micronaut/docs/aop/validation` | 3 | 0 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Java-only validation test. |
 | `io/micronaut/docs/asyncio` | 0 | 0 | 0 | 16 | 0 | yes | not-applicable | Python asyncio page; TS counterpart is tsAsync, shown with example/ticker.ts. |
 | `io/micronaut/docs/asyncio/streaming` | 0 | 0 | 0 | 5 | 0 | yes | not-applicable | Python-native streaming adapters; TS uses async generators (tsAsync). |
@@ -190,13 +190,13 @@ References the `snippet::` macro resolves to a source, for each language.
 
 | Page | Snippets | Java | Groovy | Kotlin | Python | TypeScript |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `aop/aroundAdvice.adoc` | 10 | 10 | 10 | 10 | 9 | 0 |
-| `aop/interceptorLifecycle.adoc` | 6 | 6 | 6 | 6 | 3 | 0 |
-| `aop/introductionAdvice.adoc` | 4 | 4 | 4 | 4 | 4 | 0 |
+| `aop/aroundAdvice.adoc` | 10 | 10 | 10 | 10 | 9 | 6 |
+| `aop/interceptorLifecycle.adoc` | 6 | 6 | 6 | 6 | 3 | 3 |
+| `aop/introductionAdvice.adoc` | 4 | 4 | 4 | 4 | 4 | 4 |
 | `aop/lifecycleAdvice.adoc` | 4 | 4 | 4 | 4 | 4 | 0 |
-| `aop/retry.adoc` | 16 | 16 | 16 | 16 | 16 | 0 |
-| `aop/scheduling.adoc` | 6 | 6 | 6 | 6 | 6 | 0 |
-| `appendix/architecture/aopArch.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `aop/retry.adoc` | 16 | 16 | 16 | 16 | 16 | 16 |
+| `aop/scheduling.adoc` | 6 | 6 | 6 | 6 | 6 | 6 |
+| `appendix/architecture/aopArch.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
 | `appendix/architecture/httpServerArch.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `appendix/architecture/introspectionArch.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `appendix/architecture/iocArch.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
@@ -376,37 +376,37 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.annotation.headers.PetClient` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientHeaders.adoc
 - `io.micronaut.docs.annotation.retry.PetClient` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientRetry.adoc
 - `io.micronaut.docs.annotation.retry.PetFallback` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientFallback.adoc
-- `io.micronaut.docs.aop.advice.method.MyFactory` (Python: yes, TypeScript: no): aop/aroundAdvice.adoc
-- `io.micronaut.docs.aop.advice.type.MyFactory` (Python: yes, TypeScript: no): aop/aroundAdvice.adoc
-- `io.micronaut.docs.aop.around.AroundSpec` (Python: yes, TypeScript: no): aop/aroundAdvice.adoc
-- `io.micronaut.docs.aop.around.NotNullExample` (Python: yes, TypeScript: no): aop/aroundAdvice.adoc, appendix/architecture/aopArch.adoc
-- `io.micronaut.docs.aop.around.NotNullInterceptor` (Python: yes, TypeScript: no): aop/aroundAdvice.adoc
-- `io.micronaut.docs.aop.around.NotNull` (Python: yes, TypeScript: no): aop/aroundAdvice.adoc, appendix/architecture/aopArch.adoc
+- `io.micronaut.docs.aop.advice.method.MyFactory` (Python: yes, TypeScript: yes): aop/aroundAdvice.adoc
+- `io.micronaut.docs.aop.advice.type.MyFactory` (Python: yes, TypeScript: yes): aop/aroundAdvice.adoc
+- `io.micronaut.docs.aop.around.AroundSpec` (Python: yes, TypeScript: yes): aop/aroundAdvice.adoc
+- `io.micronaut.docs.aop.around.NotNullExample` (Python: yes, TypeScript: yes): aop/aroundAdvice.adoc, appendix/architecture/aopArch.adoc
+- `io.micronaut.docs.aop.around.NotNullInterceptor` (Python: yes, TypeScript: yes): aop/aroundAdvice.adoc
+- `io.micronaut.docs.aop.around.NotNull` (Python: yes, TypeScript: yes): aop/aroundAdvice.adoc, appendix/architecture/aopArch.adoc
 - `io.micronaut.docs.aop.binding.AuditBindingSpec` (Python: yes, TypeScript: no): aop/aroundAdvice.adoc
 - `io.micronaut.docs.aop.binding.Audit` (Python: no, TypeScript: no): aop/aroundAdvice.adoc
 - `io.micronaut.docs.aop.binding.PaymentAuditInterceptor` (Python: yes, TypeScript: no): aop/aroundAdvice.adoc
 - `io.micronaut.docs.aop.binding.PaymentService` (Python: yes, TypeScript: no): aop/aroundAdvice.adoc
-- `io.micronaut.docs.aop.introduction.IntroductionSpec` (Python: yes, TypeScript: no): aop/introductionAdvice.adoc
-- `io.micronaut.docs.aop.introduction.StubExample` (Python: yes, TypeScript: no): aop/introductionAdvice.adoc
-- `io.micronaut.docs.aop.introduction.StubIntroduction` (Python: yes, TypeScript: no): aop/introductionAdvice.adoc
-- `io.micronaut.docs.aop.introduction.Stub` (Python: yes, TypeScript: no): aop/introductionAdvice.adoc
+- `io.micronaut.docs.aop.introduction.IntroductionSpec` (Python: yes, TypeScript: yes): aop/introductionAdvice.adoc
+- `io.micronaut.docs.aop.introduction.StubExample` (Python: yes, TypeScript: yes): aop/introductionAdvice.adoc
+- `io.micronaut.docs.aop.introduction.StubIntroduction` (Python: yes, TypeScript: yes): aop/introductionAdvice.adoc
+- `io.micronaut.docs.aop.introduction.Stub` (Python: yes, TypeScript: yes): aop/introductionAdvice.adoc
 - `io.micronaut.docs.aop.lifecycle.ProductBean` (Python: yes, TypeScript: no): aop/lifecycleAdvice.adoc
 - `io.micronaut.docs.aop.lifecycle.ProductInterceptors` (Python: yes, TypeScript: no): aop/lifecycleAdvice.adoc, aop/lifecycleAdvice.adoc
 - `io.micronaut.docs.aop.lifecycle.Product` (Python: yes, TypeScript: no): aop/lifecycleAdvice.adoc
 - `io.micronaut.docs.aop.lifecycle.pertarget.AuditInterceptorSpec` (Python: no, TypeScript: no): aop/interceptorLifecycle.adoc
 - `io.micronaut.docs.aop.lifecycle.pertarget.AuditInterceptor` (Python: no, TypeScript: no): aop/interceptorLifecycle.adoc
 - `io.micronaut.docs.aop.lifecycle.pertarget.Audited` (Python: no, TypeScript: no): aop/interceptorLifecycle.adoc
-- `io.micronaut.docs.aop.lifecycle.pertarget.labelled.Channel` (Python: yes, TypeScript: no): aop/interceptorLifecycle.adoc
-- `io.micronaut.docs.aop.lifecycle.pertarget.labelled.LabelInterceptorTest` (Python: yes, TypeScript: no): aop/interceptorLifecycle.adoc
-- `io.micronaut.docs.aop.lifecycle.pertarget.labelled.LabelInterceptor` (Python: yes, TypeScript: no): aop/interceptorLifecycle.adoc
-- `io.micronaut.docs.aop.retry.BookService` (Python: yes, TypeScript: no): aop/retry.adoc, aop/retry.adoc, aop/retry.adoc, aop/retry.adoc, aop/retry.adoc
-- `io.micronaut.docs.aop.retry.InventoryClient` (Python: yes, TypeScript: no): aop/retry.adoc, aop/retry.adoc
-- `io.micronaut.docs.aop.retry.InventoryService` (Python: yes, TypeScript: no): aop/retry.adoc
-- `io.micronaut.docs.aop.retry.NamedRetryBookService` (Python: yes, TypeScript: no): aop/retry.adoc, aop/retry.adoc
-- `io.micronaut.docs.aop.retry.PricingService` (Python: yes, TypeScript: no): aop/retry.adoc
-- `io.micronaut.docs.aop.retry.ProgrammaticBookService` (Python: yes, TypeScript: no): aop/retry.adoc, aop/retry.adoc, aop/retry.adoc, aop/retry.adoc, aop/retry.adoc
-- `io.micronaut.docs.aop.scheduled.ScheduledExample` (Python: yes, TypeScript: no): aop/scheduling.adoc, aop/scheduling.adoc, aop/scheduling.adoc, aop/scheduling.adoc, aop/scheduling.adoc
-- `io.micronaut.docs.aop.scheduled.TaskSchedulerInjectExample` (Python: yes, TypeScript: no): aop/scheduling.adoc
+- `io.micronaut.docs.aop.lifecycle.pertarget.labelled.Channel` (Python: yes, TypeScript: yes): aop/interceptorLifecycle.adoc
+- `io.micronaut.docs.aop.lifecycle.pertarget.labelled.LabelInterceptorTest` (Python: yes, TypeScript: yes): aop/interceptorLifecycle.adoc
+- `io.micronaut.docs.aop.lifecycle.pertarget.labelled.LabelInterceptor` (Python: yes, TypeScript: yes): aop/interceptorLifecycle.adoc
+- `io.micronaut.docs.aop.retry.BookService` (Python: yes, TypeScript: yes): aop/retry.adoc, aop/retry.adoc, aop/retry.adoc, aop/retry.adoc, aop/retry.adoc
+- `io.micronaut.docs.aop.retry.InventoryClient` (Python: yes, TypeScript: yes): aop/retry.adoc, aop/retry.adoc
+- `io.micronaut.docs.aop.retry.InventoryService` (Python: yes, TypeScript: yes): aop/retry.adoc
+- `io.micronaut.docs.aop.retry.NamedRetryBookService` (Python: yes, TypeScript: yes): aop/retry.adoc, aop/retry.adoc
+- `io.micronaut.docs.aop.retry.PricingService` (Python: yes, TypeScript: yes): aop/retry.adoc
+- `io.micronaut.docs.aop.retry.ProgrammaticBookService` (Python: yes, TypeScript: yes): aop/retry.adoc, aop/retry.adoc, aop/retry.adoc, aop/retry.adoc, aop/retry.adoc
+- `io.micronaut.docs.aop.scheduled.ScheduledExample` (Python: yes, TypeScript: yes): aop/scheduling.adoc, aop/scheduling.adoc, aop/scheduling.adoc, aop/scheduling.adoc, aop/scheduling.adoc
+- `io.micronaut.docs.aop.scheduled.TaskSchedulerInjectExample` (Python: yes, TypeScript: yes): aop/scheduling.adoc
 - `io.micronaut.docs.basics.BookControllerSpec` (Python: yes, TypeScript: no): httpClient/lowLevelHttpClient/clientPostRequests.adoc, httpClient/lowLevelHttpClient/clientPostRequests.adoc
 - `io.micronaut.docs.basics.HelloControllerSpec` (Python: yes, TypeScript: no): httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientPostRequests.adoc, httpClient/lowLevelHttpClient/clientPostRequests.adoc
 - `io.micronaut.docs.basics.HelloController` (Python: yes, TypeScript: no): httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientBasics.adoc
