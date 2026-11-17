@@ -37,20 +37,20 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/client/ssl` | 1 | 1 | 1 | 1 | 0 | yes | candidate | Client SSL configuration test. |
 | `io/micronaut/docs/client/upload` | 1 | 1 | 1 | 1 | 0 | yes | candidate | Multipart upload with the HTTP client. |
 | `io/micronaut/docs/client/versioning` | 1 | 1 | 1 | 1 | 2 | yes | covered | Client-side API versioning with @Version. |
-| `io/micronaut/docs/config/builder` | 8 | 8 | 8 | 8 | 0 | yes | candidate | @ConfigurationBuilder over Java builder classes; untested for TS. |
-| `io/micronaut/docs/config/converters` | 3 | 3 | 3 | 3 | 0 | yes | candidate | Custom TypeConverter bean; the TS compiler already writes converters for enums. |
-| `io/micronaut/docs/config/env` | 11 | 11 | 11 | 10 | 5 | yes | partial | @EachProperty and @EachBean; @EachProperty proven in FrameworkSpec. |
-| `io/micronaut/docs/config/immutable` | 6 | 4 | 6 | 5 | 0 | yes | candidate | Immutable configuration with @ConfigurationInject; readonly constructor properties. |
-| `io/micronaut/docs/config/importer` | 2 | 2 | 2 | 2 | 0 | yes | candidate | PropertySourceImporter; ServiceLoader registration may have to stay Java. |
-| `io/micronaut/docs/config/itfce` | 4 | 4 | 4 | 1 | 0 | yes | unsupported | @ConfigurationProperties on an interface: tsLimitations, no decorator on an interface. Abstract-class form unverified. |
-| `io/micronaut/docs/config/mapFormat` | 5 | 5 | 5 | 5 | 0 | yes | candidate | @MapFormat on a map property of a configuration class. |
-| `io/micronaut/docs/config/properties` | 5 | 5 | 8 | 5 | 0 | yes | candidate | @ConfigurationProperties class; supported per tsData. |
-| `io/micronaut/docs/config/property` | 2 | 2 | 2 | 1 | 0 | yes | candidate | @Property injection; supported per tsDecorators. |
+| `io/micronaut/docs/config/builder` | 8 | 8 | 8 | 8 | 0 | yes | candidate | @ConfigurationBuilder has no form: a configuration class cannot hold a builder, which is no data (BL124). |
+| `io/micronaut/docs/config/converters` | 3 | 3 | 3 | 3 | 3 | yes | covered | A type converter from a map to a date. The test asks the context for the property, since it cannot start a context with a map as a value. |
+| `io/micronaut/docs/config/env` | 11 | 11 | 11 | 10 | 11 | yes | covered | @EachProperty and @EachBean, the rate limits in order. One test of environment-variable keys starts a context. |
+| `io/micronaut/docs/config/immutable` | 6 | 4 | 6 | 5 | 6 | yes | covered | Configuration through the constructor, as a record has it, with validation. |
+| `io/micronaut/docs/config/importer` | 2 | 2 | 2 | 2 | 0 | yes | candidate | A property source importer is called before the context starts (BL123). |
+| `io/micronaut/docs/config/itfce` | 4 | 4 | 4 | 1 | 0 | yes | unsupported | Configuration as an interface has no form: an interface takes no decorator, and an abstract class with provided methods is no bean (BL124). |
+| `io/micronaut/docs/config/mapFormat` | 5 | 5 | 5 | 5 | 5 | yes | covered | @MapFormat on a map with numeric keys. |
+| `io/micronaut/docs/config/properties` | 5 | 5 | 8 | 5 | 5 | yes | covered | A class the configuration is bound to, with a nested configuration taken through the constructor. |
+| `io/micronaut/docs/config/property` | 2 | 2 | 2 | 1 | 2 | yes | covered | @Property on a field and on the parameter of an injected method. |
 | `io/micronaut/docs/config/validation` | 0 | 0 | 0 | 1 | 0 | no | candidate | Python-only test of validated configuration properties; not in guide; TS equivalent worth writing. |
-| `io/micronaut/docs/config/value` | 4 | 4 | 4 | 1 | 0 | yes | candidate | @Value injection; supported per tsDecorators, analogue docs/fields.ts. |
-| `io/micronaut/docs/context` | 1 | 1 | 1 | 1 | 0 | yes | candidate | Application class adding a PropertySource to the context builder. |
+| `io/micronaut/docs/config/value` | 4 | 4 | 4 | 1 | 4 | yes | covered | @Value on fields; one test class for each set of properties. |
+| `io/micronaut/docs/context` | 1 | 1 | 1 | 1 | 0 | yes | candidate | A main method that configures the application before it starts: no form (BL117). |
 | `io/micronaut/docs/context/annotation/primary` | 5 | 5 | 5 | 5 | 5 | yes | covered | @Primary selection among beans; proven in BeanDefinitionSpec. |
-| `io/micronaut/docs/context/env` | 3 | 3 | 3 | 3 | 0 | yes | candidate | Environment tests built with ApplicationContext.run; a Vitest file cannot configure its application. |
+| `io/micronaut/docs/context/env` | 3 | 3 | 3 | 3 | 1 | yes | partial | Environments and properties through @MicronautTest and @Property. Disabling the deduction of environments and the loading strategies start a context (BL123). |
 | `io/micronaut/docs/context/events` | 2 | 2 | 2 | 2 | 2 | yes | covered | The event and the bean that publishes it. The listeners count what they are given and are left out (BL111). |
 | `io/micronaut/docs/context/events/application` | 2 | 2 | 2 | 2 | 0 | yes | candidate | Left out: the listener counts the events it was given (BL111). |
 | `io/micronaut/docs/context/events/async` | 2 | 2 | 2 | 2 | 0 | yes | candidate | Left out: the listener counts the events it was given (BL111). |
@@ -63,7 +63,7 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/devmode/tck` | 3 | 3 | 3 | 0 | 0 | yes | unsupported | Python skipped: dev-tck harness compiles Java sources with javac; holds for TypeScript too. |
 | `io/micronaut/docs/devmode/watch` | 14 | 14 | 14 | 14 | 0 | yes | candidate | Watch API examples; needs micronaut-dev on the classpath; TS has no dev-mode suite yet. |
 | `io/micronaut/docs/events/factory` | 6 | 6 | 6 | 3 | 6 | yes | covered | A listener configures the factory before it is created: what it calls is made on the object of every loop. |
-| `io/micronaut/docs/expressions` | 8 | 4 | 4 | 5 | 0 | yes | candidate | Evaluated expressions #{...}; the custom context registrar stays Java, as in Python. |
+| `io/micronaut/docs/expressions` | 8 | 4 | 4 | 5 | 0 | yes | candidate | ExampleJob keeps state (BL111). The two examples of an evaluation context need Java helpers on the compiler class path and a decorator the declarations offer for methods only (BL124). |
 | `io/micronaut/docs/factories` | 7 | 7 | 7 | 7 | 6 | yes | partial | The factory and its vehicle. What a factory makes has an object on every loop (D32). The mock of an engine replaces a bean named by an interface, which is no value (BL109). |
 | `io/micronaut/docs/factories/nullable` | 4 | 4 | 4 | 4 | 4 | yes | covered | A factory for each configuration, with a class where Java returns a lambda (BL120). |
 | `io/micronaut/docs/factories/primitive` | 3 | 3 | 3 | 3 | 3 | yes | covered | Beans from the fields of a factory, read from the object each loop has. |
@@ -199,19 +199,19 @@ References the `snippet::` macro resolves to a source, for each language.
 | `appendix/architecture/aopArch.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
 | `appendix/architecture/httpServerArch.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `appendix/architecture/introspectionArch.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
-| `appendix/architecture/iocArch.adoc` | 2 | 2 | 2 | 2 | 2 | 1 |
+| `appendix/architecture/iocArch.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
 | `appendix/breaks.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
 | `cloud/clientSideLoadBalancing.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
-| `config/configurationProperties.adoc` | 9 | 9 | 9 | 9 | 9 | 0 |
-| `config/customTypeConverter.adoc` | 3 | 3 | 3 | 3 | 3 | 0 |
-| `config/eachBean.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
-| `config/eachProperty.adoc` | 4 | 4 | 4 | 4 | 4 | 0 |
-| `config/environments.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `config/configurationProperties.adoc` | 9 | 9 | 9 | 9 | 9 | 6 |
+| `config/customTypeConverter.adoc` | 3 | 3 | 3 | 3 | 3 | 3 |
+| `config/eachBean.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
+| `config/eachProperty.adoc` | 4 | 4 | 4 | 4 | 4 | 4 |
+| `config/environments.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `config/environments/disablingEnvironmentDetection.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
 | `config/evaluatedExpressions.adoc` | 3 | 3 | 2 | 2 | 3 | 0 |
-| `config/immutableConfig.adoc` | 5 | 5 | 4 | 5 | 5 | 0 |
-| `config/propertySource.adoc` | 7 | 7 | 7 | 7 | 7 | 0 |
-| `config/valueAnnotation.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `config/immutableConfig.adoc` | 5 | 5 | 4 | 5 | 5 | 4 |
+| `config/propertySource.adoc` | 7 | 7 | 7 | 7 | 7 | 1 |
+| `config/valueAnnotation.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
 | `contextPropagation.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
 | `contextPropagation/reactorContextPropagation.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
 | `devMode/devModeWatch.adoc` | 8 | 8 | 8 | 8 | 6 | 0 |
@@ -424,30 +424,30 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.config.builder.EngineConfig` (Python: yes, TypeScript: no): config/configurationProperties.adoc
 - `io.micronaut.docs.config.builder.EngineFactory` (Python: yes, TypeScript: no): config/configurationProperties.adoc
 - `io.micronaut.docs.config.builder.VehicleSpec` (Python: yes, TypeScript: no): config/configurationProperties.adoc
-- `io.micronaut.docs.config.converters.MapToLocalDateConverter` (Python: yes, TypeScript: no): config/customTypeConverter.adoc
-- `io.micronaut.docs.config.converters.MyConfigurationPropertiesSpec` (Python: yes, TypeScript: no): config/customTypeConverter.adoc
-- `io.micronaut.docs.config.converters.MyConfigurationProperties` (Python: yes, TypeScript: no): config/customTypeConverter.adoc
-- `io.micronaut.docs.config.env.DataSourceConfiguration` (Python: yes, TypeScript: no): config/eachProperty.adoc
-- `io.micronaut.docs.config.env.DataSourceFactory` (Python: yes, TypeScript: no): config/eachBean.adoc
-- `io.micronaut.docs.config.env.EachBeanTest` (Python: yes, TypeScript: no): config/eachBean.adoc
-- `io.micronaut.docs.config.env.EachPropertyTest` (Python: yes, TypeScript: no): config/eachProperty.adoc, config/eachProperty.adoc
-- `io.micronaut.docs.config.env.RateLimitsConfiguration` (Python: yes, TypeScript: no): config/eachProperty.adoc
+- `io.micronaut.docs.config.converters.MapToLocalDateConverter` (Python: yes, TypeScript: yes): config/customTypeConverter.adoc
+- `io.micronaut.docs.config.converters.MyConfigurationPropertiesSpec` (Python: yes, TypeScript: yes): config/customTypeConverter.adoc
+- `io.micronaut.docs.config.converters.MyConfigurationProperties` (Python: yes, TypeScript: yes): config/customTypeConverter.adoc
+- `io.micronaut.docs.config.env.DataSourceConfiguration` (Python: yes, TypeScript: yes): config/eachProperty.adoc
+- `io.micronaut.docs.config.env.DataSourceFactory` (Python: yes, TypeScript: yes): config/eachBean.adoc
+- `io.micronaut.docs.config.env.EachBeanTest` (Python: yes, TypeScript: yes): config/eachBean.adoc
+- `io.micronaut.docs.config.env.EachPropertyTest` (Python: yes, TypeScript: yes): config/eachProperty.adoc, config/eachProperty.adoc
+- `io.micronaut.docs.config.env.RateLimitsConfiguration` (Python: yes, TypeScript: yes): config/eachProperty.adoc
 - `io.micronaut.docs.config.env.RateLimitsFactory` (Python: yes, TypeScript: yes): ioc/types.adoc
-- `io.micronaut.docs.config.immutable.EngineConfig` (Python: yes, TypeScript: no): config/immutableConfig.adoc
-- `io.micronaut.docs.config.immutable.Engine` (Python: yes, TypeScript: no): config/immutableConfig.adoc
-- `io.micronaut.docs.config.immutable.ValueAddedTaxConfiguration` (Python: yes, TypeScript: no): config/immutableConfig.adoc
-- `io.micronaut.docs.config.immutable.VehicleSpec` (Python: yes, TypeScript: no): config/immutableConfig.adoc
+- `io.micronaut.docs.config.immutable.EngineConfig` (Python: yes, TypeScript: yes): config/immutableConfig.adoc
+- `io.micronaut.docs.config.immutable.Engine` (Python: yes, TypeScript: yes): config/immutableConfig.adoc
+- `io.micronaut.docs.config.immutable.ValueAddedTaxConfiguration` (Python: yes, TypeScript: yes): config/immutableConfig.adoc
+- `io.micronaut.docs.config.immutable.VehicleSpec` (Python: yes, TypeScript: yes): config/immutableConfig.adoc
 - `io.micronaut.docs.config.importer.DemoPropertySourceImporterTest` (Python: yes, TypeScript: no): config/propertySource.adoc
 - `io.micronaut.docs.config.importer.DemoPropertySourceImporter` (Python: yes, TypeScript: no): config/propertySource.adoc
 - `io.micronaut.docs.config.itfce.EngineConfig` (Python: yes, TypeScript: no): config/immutableConfig.adoc
-- `io.micronaut.docs.config.mapFormat.EngineConfig` (Python: yes, TypeScript: no): config/configurationProperties.adoc
-- `io.micronaut.docs.config.mapFormat.EngineImpl` (Python: yes, TypeScript: no): config/configurationProperties.adoc
-- `io.micronaut.docs.config.mapFormat.VehicleSpec` (Python: yes, TypeScript: no): config/configurationProperties.adoc
-- `io.micronaut.docs.config.properties.EngineConfig` (Python: yes, TypeScript: no): appendix/architecture/iocArch.adoc, config/configurationProperties.adoc
-- `io.micronaut.docs.config.properties.EngineImpl` (Python: yes, TypeScript: no): config/configurationProperties.adoc
-- `io.micronaut.docs.config.properties.VehicleSpec` (Python: yes, TypeScript: no): config/configurationProperties.adoc
-- `io.micronaut.docs.config.property.Engine` (Python: yes, TypeScript: no): config/valueAnnotation.adoc
-- `io.micronaut.docs.config.value.EngineImpl` (Python: yes, TypeScript: no): config/valueAnnotation.adoc
+- `io.micronaut.docs.config.mapFormat.EngineConfig` (Python: yes, TypeScript: yes): config/configurationProperties.adoc
+- `io.micronaut.docs.config.mapFormat.EngineImpl` (Python: yes, TypeScript: yes): config/configurationProperties.adoc
+- `io.micronaut.docs.config.mapFormat.VehicleSpec` (Python: yes, TypeScript: yes): config/configurationProperties.adoc
+- `io.micronaut.docs.config.properties.EngineConfig` (Python: yes, TypeScript: yes): appendix/architecture/iocArch.adoc, config/configurationProperties.adoc
+- `io.micronaut.docs.config.properties.EngineImpl` (Python: yes, TypeScript: yes): config/configurationProperties.adoc
+- `io.micronaut.docs.config.properties.VehicleSpec` (Python: yes, TypeScript: yes): config/configurationProperties.adoc
+- `io.micronaut.docs.config.property.Engine` (Python: yes, TypeScript: yes): config/valueAnnotation.adoc
+- `io.micronaut.docs.config.value.EngineImpl` (Python: yes, TypeScript: yes): config/valueAnnotation.adoc
 - `io.micronaut.docs.context.Application` (Python: yes, TypeScript: no): config/propertySource.adoc
 - `io.micronaut.docs.context.annotation.primary.Blue` (Python: yes, TypeScript: yes): ioc/qualifiers.adoc
 - `io.micronaut.docs.context.annotation.primary.ColorPicker` (Python: yes, TypeScript: yes): ioc/qualifiers.adoc
@@ -455,7 +455,7 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.context.annotation.primary.TestController` (Python: yes, TypeScript: yes): ioc/qualifiers.adoc
 - `io.micronaut.docs.context.env.ConfigurationLoadStrategySnippet` (Python: yes, TypeScript: no): appendix/breaks.adoc, config/propertySource.adoc, config/propertySource.adoc, config/propertySource.adoc
 - `io.micronaut.docs.context.env.DefaultEnvironmentSpec` (Python: yes, TypeScript: no): config/environments/disablingEnvironmentDetection.adoc
-- `io.micronaut.docs.context.env.EnvironmentSpec` (Python: yes, TypeScript: no): config/environments.adoc, config/propertySource.adoc
+- `io.micronaut.docs.context.env.EnvironmentSpec` (Python: yes, TypeScript: yes): config/environments.adoc, config/propertySource.adoc
 - `io.micronaut.docs.context.events.SampleEventEmitterBean` (Python: yes, TypeScript: yes): ioc/contextEvents.adoc
 - `io.micronaut.docs.context.events.SampleEvent` (Python: yes, TypeScript: yes): ioc/contextEvents.adoc
 - `io.micronaut.docs.context.events.application.SampleEventListenerSpec` (Python: yes, TypeScript: no): ioc/contextEvents.adoc
