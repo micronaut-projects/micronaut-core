@@ -74,6 +74,23 @@ public abstract class Report<T> {
         return running;
     }
 
+    /**
+     * @param separator What goes between the parts
+     * @param parts The parts, as many as the caller gives
+     * @return The parts, joined
+     */
+    public String joined(String separator, String... parts) {
+        return parts.length + ": " + String.join(separator, parts);
+    }
+
+    /**
+     * @param single One part
+     * @return The part alone, which the overload of fewer parameters says
+     */
+    public String joined(String single) {
+        return "one: " + single;
+    }
+
     @Inject
     public void context(BeanContext context) {
         this.running = context.isRunning();

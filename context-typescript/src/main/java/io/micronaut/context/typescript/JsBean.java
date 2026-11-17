@@ -268,7 +268,9 @@ public final class JsBean {
      * object. The generated type has a method for each that calls it, named with {@link #SUPER_PREFIX}.
      *
      * @param javaObject The object of the generated type itself
-     * @param methods The names of the methods of the Java class that a class may call or override
+     * @param methods The names of the methods of the Java class that a class may call or override. Where a name has
+     *     an overload that takes varargs, the name followed by {@code /} and the number of parameters of each such
+     *     overload, and by {@code #} and that of each other overload, follow: the bridge takes an array there
      * @return This bean
      */
     public JsBean extending(Object javaObject, String... methods) {

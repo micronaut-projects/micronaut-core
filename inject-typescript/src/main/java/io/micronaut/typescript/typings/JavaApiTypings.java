@@ -1349,6 +1349,10 @@ public final class JavaApiTypings {
                 if (!rest && isNullable(method, TypeAnnotation.TargetType.METHOD_FORMAL_PARAMETER, i) && !parameterType.equals(ANY)) {
                     parameterType = union(parameterType) + " | null";
                 }
+                if (rest && parameterType.equals("bytes")) {
+                    // byte... is given byte by byte, each a number
+                    parameterType = arrayOf(helper("int"));
+                }
                 parameters.add((rest ? "..." : "") + parameterName + ": " + parameterType);
             }
             return String.join(", ", parameters);

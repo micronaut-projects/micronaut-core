@@ -107,6 +107,10 @@ final class TypeScriptStubGenerator {
     private static final Map<String, String> PRIMITIVES = Map.of("java.lang.Byte", "byte", "java.lang.Short", "short", "java.lang.Integer", "int",
         "java.lang.Long", "long", "java.lang.Float", "float", "java.lang.Double", "double");
     private static final String SUPER_PREFIX = "micronautSuper$";
+    // how the name of an inherited method is told the number of parameters of an overload: one that takes varargs,
+    // and one that does not (JsBean.extending reads them)
+    private static final String VARARGS_ARITY = "/";
+    private static final String FIXED_ARITY = "#";
     private static final TypeDef.Array OBJECT_ARRAY = TypeDef.OBJECT.array();
     private static final ClassTypeDef CLASS = ClassTypeDef.of(Class.class);
     private static final String COMPLETION_STAGE = "java.util.concurrent.CompletionStage";
@@ -274,6 +278,8 @@ final class TypeScriptStubGenerator {
         // that extend it too, so that the one a subclass overrides is still the method of the Java class.
         ClassElement javaBase = element.javaBase();
         Set<String> javaMethods = new LinkedHashSet<>();
+        // the numbers of parameters of the overloads of each name, those that take varargs apart
+        Map<String, Set<String>> arities = new LinkedHashMap<>();
         if (javaBase != null) {
             Set<String> bridged = new HashSet<>();
             for (MethodElement method : javaBase.getEnclosedElements(ElementQuery.ALL_METHODS)) {
@@ -282,6 +288,8 @@ final class TypeScriptStubGenerator {
                     continue;
                 }
                 javaMethods.add(method.getName());
+                arities.computeIfAbsent(method.getName(), ignored -> new LinkedHashSet<>())
+                    .add((method.isVarArgs() ? VARARGS_ARITY : FIXED_ARITY) + method.getParameters().length);
                 if (element.directJavaBase() != null && bridged.add(erasedSignature(method))) {
                     builder.addMethod(superBridge(new JavaMethod(method, TypeScriptClassElement.typeArguments(javaBase, method))));
                 }
@@ -414,6 +422,14 @@ final class TypeScriptStubGenerator {
                     List<ExpressionDef> named = new ArrayList<>();
                     named.add(aThis);
                     javaMethods.forEach(name -> named.add(ExpressionDef.constant(name)));
+                    // A bridge has an array where the Java method has varargs, which no model of a Java method can
+                    // declare: where a name has such an overload, JavaScript is told the numbers of parameters of
+                    // each, and packs what a call gives beyond them into the array
+                    arities.forEach((name, counts) -> {
+                        if (counts.stream().anyMatch(count -> count.startsWith(VARARGS_ARITY))) {
+                            counts.forEach(count -> named.add(ExpressionDef.constant(name + count)));
+                        }
+                    });
                     bean = bean.invoke("extending", JS_BEAN, named);
                 }
                 statements.add(aThis.field(BEAN, JS_BEAN).assign(bean));

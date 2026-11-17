@@ -76,6 +76,43 @@ export class Quarterly extends Sales {
         context.close()
     }
 
+    void "a method of the Java class that takes varargs is given what a call passes beyond its fixed parameters"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Report } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import type { JavaList } from "micronaut";
+
+@Singleton
+export class Joined extends Report<string> {
+    constructor() {
+        super();
+    }
+
+    lines(): JavaList<string> {
+        return [] as unknown as JavaList<string>;
+    }
+
+    calls(): string[] {
+        return [
+            this.joined("-", "a", "b", "c"),
+            this.joined("-", "a"),
+            this.joined("-", ...["a", "b"]),
+            this.joined("x"),
+            this.joined("-", "a", "b")
+        ];
+    }
+}
+''')
+        def joined = getBean(context, "app.Joined")
+
+        expect: "the arguments beyond the separator are the array, a spread array gives its items, and one argument is the other overload"
+        joined.calls() as List == ["3: a-b-c", "1: a", "2: a-b", "one: x", "2: a-b"]
+
+        cleanup:
+        context.close()
+    }
+
     void "a class has the members of the Java class it extends"() {
         given:
         def definition = buildBeanDefinition("app", "Sales", SOURCE)
