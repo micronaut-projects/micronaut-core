@@ -23,6 +23,22 @@ export class Page {
 }
 ----
 
+== Strings and numbers of Java as classes
+
+`String`, `Long`, `Integer` and the other classes of `java.lang` whose objects are values to TypeScript are imported where a Java method takes a class. The name is then the type of the value, and the class is a class of that value, with the static members of the Java class:
+
+[source,typescript]
+----
+import { Long, String as JavaString } from "java:java.lang";
+
+const name = request.getAttribute("name", JavaString).orElse("none"); // <1>
+const method = definition.getRequiredMethod("pay", Long.TYPE);
+----
+
+<1> `name` is a `string`.
+
+A type that a type of the JDK declares inside itself is imported with it, and named through it: `WebSocket.Listener` of `java:java.net.http`.
+
 == Overloads
 
 GraalJS chooses among the overloads of a Java method when the method is called, and for a function it does not always choose what the declarations of the Java method would suggest: it prefers a parameter of type `Map` to a functional interface, and reports an error between two functional interfaces. The generated declarations leave out, or narrow, an overload that could not be reached, so that such a call is a compile error and not a failure at run time.

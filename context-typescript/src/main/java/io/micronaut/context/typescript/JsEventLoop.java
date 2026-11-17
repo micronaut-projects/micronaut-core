@@ -20,6 +20,7 @@ import io.micronaut.context.polyglot.TargetTypeMapping;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.core.async.publisher.Publishers;
 import io.micronaut.core.convert.ConversionService;
+import io.micronaut.core.propagation.PropagatedContext;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Engine;
 import org.graalvm.polyglot.HostAccess;
@@ -38,6 +39,7 @@ import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Callable;
@@ -267,6 +269,7 @@ public final class JsEventLoop implements AutoCloseable {
     private final Executor blockingExecutor;
     private final Value promiseFactory;
     private final Value asyncIterator;
+    private final Value asyncIterable;
     private final Value objectOf;
     private final Value instanceOf;
     private final Value arrayFactory;
@@ -322,6 +325,7 @@ public final class JsEventLoop implements AutoCloseable {
         this.context = builder.build();
         this.promiseFactory = context.eval("js", "(register) => new Promise((resolve, reject) => { register(resolve, reject); })");
         this.asyncIterator = context.eval("js", "(value) => value != null && typeof value[Symbol.asyncIterator] === 'function' ? value[Symbol.asyncIterator]() : null");
+        this.asyncIterable = context.eval("js", "(value) => value != null && typeof value[Symbol.asyncIterator] === 'function'");
         this.objectOf = context.eval("js", "(prototype) => Object.create(prototype)");
         this.instanceOf = context.eval("js", "(value, type) => value instanceof type");
         this.arrayFactory = context.eval("js", "() => []");
@@ -460,6 +464,9 @@ public final class JsEventLoop implements AutoCloseable {
                 value -> javaType(classes, value) != null,
                 value -> javaType(classes, value));
         }
+        // What an async generator returns is a publisher where a Java method takes one, as it is where a method of
+        // a class returns it: session.sendAllAsync(ticks())
+        builder.targetTypeMapping(Value.class, Publisher.class, JsEventLoop::isAsyncIterable, value -> JsFunctions.iterated(Objects.requireNonNull(CURRENT.get()), value));
         // An annotation is its Java type where a Java method takes a class, as annotation metadata is asked for
         // the value of one: metadata.stringValue(Named)
         builder.targetTypeMapping(Value.class, Class.class, value -> annotationType(value) != null, JsEventLoop::annotationType);
@@ -482,6 +489,13 @@ public final class JsEventLoop implements AutoCloseable {
         builder.targetTypeMapping(Value.class, Object.class, JsConversions::isCopiedUntyped, JsConversions.ANY::convert);
         return builder.build();
     }
+
+    // An object of JavaScript that for await can iterate, on the loop that is handing it to Java
+    private static boolean isAsyncIterable(Value value) {
+        JsEventLoop loop = CURRENT.get();
+        return loop != null && !value.isHostObject() && value.hasMembers() && loop.asyncIterable.execute(value).asBoolean();
+    }
+
 
     // The Java type of an annotation, which is a function to JavaScript that knows it. Null for any other value, and
     // for an annotation whose type the application does not have.
@@ -671,7 +685,10 @@ public final class JsEventLoop implements AutoCloseable {
      * @param task The task
      */
     public void execute(Runnable task) {
-        executor.execute(() -> guarded(task));
+        // what another thread hands over runs with the propagated context of that thread, as the call would have
+        // if it ran there: PropagatedContext.get() in a handler finds what a filter of the request added
+        Runnable carried = CURRENT.get() == this ? task : PropagatedContext.wrapCurrent(task);
+        executor.execute(() -> guarded(carried));
     }
 
     /**
@@ -682,7 +699,7 @@ public final class JsEventLoop implements AutoCloseable {
      * @return The value, completed on the loop's thread
      */
     public <T> CompletableFuture<T> submit(Supplier<T> task) {
-        return CompletableFuture.supplyAsync(task, executor);
+        return CompletableFuture.supplyAsync(CURRENT.get() == this ? task : PropagatedContext.wrapCurrent(task), executor);
     }
 
     /**

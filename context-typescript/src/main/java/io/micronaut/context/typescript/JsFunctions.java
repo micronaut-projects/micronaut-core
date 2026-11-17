@@ -155,6 +155,12 @@ final class JsFunctions {
         return loop.bridge().asValue(new Carried(loop, function, returns)).as(type);
     }
 
+    // What an async iterable of JavaScript is to a Java method that takes a publisher: its items are asked for on
+    // its loop, whichever thread subscribes, and leave the loop as what a function returns does
+    static Publisher<@Nullable Object> iterated(JsEventLoop loop, Value iterable) {
+        return subscriber -> loop.execute(() -> loop.toPublisher(iterable, JsFunctions::leaving).subscribe(subscriber));
+    }
+
     // What a caller on another thread may be handed: Java's own values, and copies of data
     @SuppressWarnings("NullAway") // a converter may give null, which the neutral interface does not say
     private static Object leaving(Value value) {

@@ -17,7 +17,9 @@ package io.micronaut.typescript.annotation.processing.test
 
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.RuntimeBeanDefinition
+import io.micronaut.core.propagation.PropagatedContext
 import io.micronaut.core.type.Argument
+import io.micronaut.typescript.annotation.processing.test.fixture.Carried
 import io.micronaut.typescript.annotation.processing.test.fixture.ElsewhereInterceptor
 import io.micronaut.typescript.annotation.processing.test.fixture.Envelope
 import io.micronaut.typescript.annotation.processing.test.fixture.Store
@@ -152,6 +154,61 @@ export class Reader {
 
         and: "a member neither has is undefined, as it is of any other Java object"
         reader.missing(new Envelope(book)) == "undefined undefined"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "what an async generator returns is a publisher where a Java method takes one"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Collector } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+async function* ticks(): AsyncGenerator<string> {
+    for (let i = 1; i <= 3; i++) {
+        yield "tick " + i;
+    }
+}
+
+@Singleton
+export class Ticker {
+    async collected(): Promise<string> {
+        const items = await new Collector().collect(ticks());
+        return items.toString();
+    }
+}
+''', [:])
+        def ticker = getBean(context, "app.Ticker")
+
+        expect: "Java subscribes, and is given the items as they are asked for"
+        ticker.collected().toCompletableFuture().get(10, TimeUnit.SECONDS) == "[tick 1, tick 2, tick 3]"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a call that is carried to an event loop runs with the propagated context of the caller"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { PropagatedContext } from "java:io.micronaut.core.propagation";
+import { Singleton } from "java:jakarta.inject";
+import { Carried } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+export class Reader {
+    label(): string {
+        const carried = PropagatedContext.getOrEmpty().find(Carried);
+        return carried.isPresent() ? carried.get().label() : "none";
+    }
+}
+''', [:])
+        def reader = getBean(context, "app.Reader")
+
+        expect: "what the calling thread propagates is there for the call, and gone after it"
+        reader.label() == "none"
+        PropagatedContext.getOrEmpty().plus(new Carried("acme")).propagate({ reader.label() } as Supplier) == "acme"
+        reader.label() == "none"
 
         cleanup:
         context?.close()

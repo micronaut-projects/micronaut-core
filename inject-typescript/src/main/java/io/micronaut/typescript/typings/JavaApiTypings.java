@@ -219,10 +219,24 @@ public final class JavaApiTypings {
             }
         }
         Map<String, byte[]> classFiles = new LinkedHashMap<>();
-        for (String name : names) {
+        Deque<String> pending = new ArrayDeque<>(names);
+        while (!pending.isEmpty()) {
+            String name = pending.poll();
+            if (classFiles.containsKey(name)) {
+                continue;
+            }
             try (InputStream stream = ClassLoader.getSystemResourceAsStream(name.replace('.', '/') + ".class")) {
                 if (stream != null) {
-                    classFiles.put(name, stream.readAllBytes());
+                    byte[] bytes = stream.readAllBytes();
+                    classFiles.put(name, bytes);
+                    // and the public types it declares inside itself, which are named through it: WebSocket.Listener
+                    String internalName = name.replace('.', '/');
+                    ClassFile.of().parse(bytes).findAttribute(Attributes.innerClasses()).ifPresent(inner -> inner.classes().forEach(nested -> {
+                        boolean member = nested.outerClass().map(outer -> outer.asInternalName().equals(internalName)).orElse(false);
+                        if (member && nested.has(AccessFlag.PUBLIC)) {
+                            pending.add(nested.innerClass().asInternalName().replace('/', '.'));
+                        }
+                    }));
                 }
             }
         }
@@ -659,7 +673,9 @@ public final class JavaApiTypings {
             } else {
                 writeClass(model, name, simpleName, indent);
             }
-            List<String> nested = classes.keySet().stream()
+            String value = SIMPLE_TYPES.get(name);
+            // a class that is a value has no namespace to hold nested types
+            List<String> nested = value != null && !value.equals(ANY) && !value.equals("void") ? List.of() : classes.keySet().stream()
                 .filter(candidate -> candidate.startsWith(name + "$") && candidate.indexOf('$', name.length() + 1) < 0)
                 .toList();
             if (!nested.isEmpty()) {
@@ -778,7 +794,49 @@ public final class JavaApiTypings {
             return type(type, Scope.EMPTY);
         }
 
+        // A class whose objects are values to TypeScript, a string or a number: java.lang.String, Long. Its name is
+        // the type of the value, and the class itself is a java.lang.Class of that value with the static members of
+        // the Java class. So find("name", String) gives an optional of string, and Long.TYPE and Long.max are there.
+        private void writeValueClass(ClassModel model, String name, String simpleName, String value, String indent) {
+            String inner = indent + "    ";
+            String valueType = value.equals("int") || value.equals("long") ? helper(value) : value;
+            body.append(indent).append("export type ").append(simpleName).append(" = ").append(valueType).append(";\n");
+            body.append(indent).append("export const ").append(simpleName).append(": ").append(helper("JavaClass")).append('<').append(valueType).append("> & {\n");
+            Set<String> methodNames = new TreeSet<>();
+            List<Member> methods = new ArrayList<>();
+            Set<String> keys = new TreeSet<>();
+            for (Member member : membersOf(model, name, Scope.EMPTY)) {
+                if (member.isStatic() && !member.isProtected() && keys.add(member.key())) {
+                    methods.add(member);
+                    methodNames.add(member.name());
+                }
+            }
+            for (FieldModel field : model.fields()) {
+                String fieldName = field.fieldName().stringValue();
+                if (!field.flags().has(AccessFlag.PUBLIC) || !field.flags().has(AccessFlag.STATIC) || field.flags().has(AccessFlag.SYNTHETIC)
+                    || methodNames.contains(fieldName)) {
+                    continue;
+                }
+                Signature signature = field.findAttribute(Attributes.signature())
+                    .map(attribute -> attribute.asTypeSignature())
+                    .orElseGet(() -> Signature.of(field.fieldTypeSymbol()));
+                body.append(inner).append("readonly ").append(fieldName).append(": ").append(type(signature, Scope.EMPTY)).append(";\n");
+                members++;
+            }
+            for (Member member : methods) {
+                line(inner, member.documentation());
+                body.append(inner).append(member.render().substring("static ".length())).append('\n');
+                members++;
+            }
+            body.append(indent).append("};\n");
+        }
+
         private void writeClass(ClassModel model, String name, String simpleName, String indent) {
+            String value = SIMPLE_TYPES.get(name);
+            if (value != null && !value.equals(ANY) && !value.equals("void")) {
+                writeValueClass(model, name, simpleName, value, indent);
+                return;
+            }
             Scope scope = Scope.EMPTY.with(typeParametersOf(model));
             String typeParameters = typeParameters(typeParametersOf(model), scope);
             boolean isInterface = model.flags().has(AccessFlag.INTERFACE);
@@ -914,6 +972,10 @@ public final class JavaApiTypings {
             for (Signature.ClassTypeSig supertype : supertypes) {
                 String supertypeName = binaryName(supertype);
                 ClassModel referenced = classes.get(supertypeName);
+                if (SIMPLE_TYPES.containsKey(supertypeName)) {
+                    // a value of TypeScript, which nothing extends
+                    continue;
+                }
                 if (referenced != null && !isAnnotation(referenced) && !supertypeName.equals(name)) {
                     heritage.add(classType(supertype, scope));
                 } else if (supertypeName.equals("org.reactivestreams.Publisher")) {

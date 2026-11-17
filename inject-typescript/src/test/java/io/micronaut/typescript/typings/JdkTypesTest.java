@@ -59,4 +59,32 @@ class JdkTypesTest {
         assertTrue(security.contains("class MessageDigest"), security);
         assertTrue(security.contains("static getInstance(arg0: string): MessageDigest;"), security);
     }
+
+    @Test
+    void theTypesATypeOfTheJdkDeclaresInsideItselfAreReadWithIt() throws IOException {
+        Map<String, byte[]> types = JavaApiTypings.jdkTypes(List.of("import { WebSocket } from \"java:java.net.http\";"), List.of());
+
+        assertTrue(types.containsKey("java.net.http.WebSocket$Listener"), types.keySet().toString());
+        JavaApiTypings.Result result = JavaApiTypings.generate(List.of(), List.copyOf(types.values()), name -> name.startsWith("java."), Map.of());
+        String http = result.files().get("java/java.net.http.d.ts");
+        assertTrue(http.contains("export namespace WebSocket {"), http);
+        assertTrue(http.contains("export abstract class Listener {"), http);
+    }
+
+    @Test
+    void aClassWhoseObjectsAreValuesIsTheTypeOfTheValueAndAClassOfIt() throws IOException {
+        Map<String, byte[]> types = JavaApiTypings.jdkTypes(List.of("import { Long, String as JavaString, BigDecimal } from \"java:java.lang\";",
+            "import { BigDecimal } from \"java:java.math\";"), List.of());
+        JavaApiTypings.Result result = JavaApiTypings.generate(List.of(), List.copyOf(types.values()), name -> name.startsWith("java."), Map.of());
+
+        String lang = result.files().get("java/java.lang.d.ts");
+        assertTrue(lang.contains("export type String = string;"), lang);
+        assertTrue(lang.contains("export const String: JavaClass<string> & {"), lang);
+        assertTrue(lang.contains("export type Long = long;"), lang);
+        assertTrue(lang.contains("export const Long: JavaClass<long> & {"), lang);
+        assertTrue(lang.contains("    readonly TYPE: JavaClass<long>;"), lang);
+        assertTrue(lang.contains("    max(arg0: long, arg1: long): long;"), lang);
+        // and nothing extends a value: a number is no supertype of BigDecimal
+        assertTrue(!result.files().get("java/java.math.d.ts").contains("extends number"), result.files().get("java/java.math.d.ts"));
+    }
 }

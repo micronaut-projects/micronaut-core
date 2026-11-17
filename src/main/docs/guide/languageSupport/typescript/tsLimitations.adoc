@@ -20,6 +20,7 @@ TypeScript support is under development. This is what an application cannot do t
 * The APIs of Node.js do not exist, and of the web APIs only those listed in <<tsRuntime, Runtime Requirements>>.
 * An npm package has to be written as ECMAScript modules.
 * The state of a bean is per event loop. See <<tsEventLoops, Event Loops and State>>.
+* The propagated context of a call is gone after the first `await` of the method or function that was called.
 
 == Tests
 

@@ -14,10 +14,15 @@ declare module "micronaut" {
     export type JavaDecoratorTarget = Function;
     export type JavaPropertyDescriptor = PropertyDescriptor;
 
+    // Names what a class is the class of. It is never there when the application runs: it lets the compiler work
+    // out the type argument where a class is given, so that find("name", String) is an optional of string.
+    const classOf: unique symbol;
+
     /** java.lang.Class */
     export interface JavaClass<T = any> {
         getName(): string;
         getSimpleName(): string;
+        readonly [classOf]?: T;
     }
 
     /**

@@ -91,6 +91,25 @@ filterRequest(request: HttpRequest<any>, continuation: FilterContinuation<Mutabl
 ----
 <1> The worker waits here until the route has answered. It serves nothing else meanwhile, so a filter written with `async` and `await`, which holds no worker, is the better choice for a filter every request passes.
 
+== An async generator where Java takes a publisher
+
+What an async generator returns is a `Publisher` where a Java method takes one, as it is where a method of a class returns it. Java subscribes to it from any thread, and the generator runs on its event loop, one item at a time as Java asks for them:
+
+[source,typescript]
+----
+async function* ticks(): AsyncGenerator<string> {
+    for (let i = 1; i <= 3; i++) {
+        yield "tick " + i;
+    }
+}
+
+routes.GET("/ticks").webSocket(ws => ws.onOpen((session, request) => session.sendAllAsync(ticks())));
+----
+
+== The propagated context
+
+A call that Java makes from another thread is carried to an event loop, and runs there with the propagated context of the calling thread: `PropagatedContext.get()` in a handler finds what a filter of the request added. The context is there until the method or the function returns. What runs after an `await` runs later, without it: read what is needed from the context first.
+
 == Server-sent events
 
 An async generator is a `Publisher` to Micronaut, which starts it when the response is subscribed to and asks for one item at a time. With the content type `text/event-stream` each item is sent as an event, over HTTP/1.1, HTTP/2 or HTTP/3:
