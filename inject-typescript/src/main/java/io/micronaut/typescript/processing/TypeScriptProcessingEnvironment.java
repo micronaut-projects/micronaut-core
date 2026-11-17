@@ -73,6 +73,7 @@ final class TypeScriptProcessingEnvironment {
     private static final String POST_CONSTRUCT = "jakarta.annotation.PostConstruct";
     private static final Set<String> PARAMETER_INJECTION_STEREOTYPES = Set.of("jakarta.inject.Inject", "jakarta.inject.Qualifier",
         "io.micronaut.context.annotation.Value", "io.micronaut.context.annotation.Property", "io.micronaut.context.annotation.Parameter");
+    private static final String CONFIGURATION_INJECT = "io.micronaut.context.annotation.ConfigurationInject";
     private static final String FACTORY = "io.micronaut.context.annotation.Factory";
     private static final String BEAN = "io.micronaut.context.annotation.Bean";
     // injected last by a class that has injected fields: see addInjectionHooks
@@ -583,6 +584,20 @@ final class TypeScriptProcessingEnvironment {
                 }
                 type = new Type(type.packageName(), type.name(), type.kind(), type.typeParameters(), type.superclass(), type.interfaces(),
                     type.annotations(), type.constructor(), methods, type.enumConstants(), type.memberDefaults(), type.exportName(), fields);
+                types.put(type.qualifiedName(), type);
+            }
+            Method constructor = type.constructor();
+            if (isConfiguration(type) && constructor != null && !constructor.parameters().isEmpty()
+                && constructor.annotations().stream().noneMatch(annotation -> annotation.name().equals(CONFIGURATION_INJECT))) {
+                // The constructor of a class the configuration is bound to declares properties, as that of a
+                // record does: it is given the configuration, and not beans. TypeScript has no place to say so on
+                // a constructor, where Java writes @ConfigurationInject.
+                List<Annotation> annotations = new ArrayList<>(constructor.annotations());
+                annotations.add(new Annotation(CONFIGURATION_INJECT, Map.of()));
+                type = new Type(type.packageName(), type.name(), type.kind(), type.typeParameters(), type.superclass(), type.interfaces(), type.annotations(),
+                    new Method(constructor.name(), constructor.isStatic(), constructor.isAbstract(), constructor.typeParameters(), constructor.parameters(),
+                        constructor.returnType(), annotations, constructor.isProtected(), constructor.property()),
+                    type.methods(), type.enumConstants(), type.memberDefaults(), type.exportName(), type.fields());
                 types.put(type.qualifiedName(), type);
             }
             // A class the configuration is bound to is bound again in place when the configuration changes, which

@@ -95,7 +95,7 @@ final class TypeScriptStubs {
         decorators.put(stub, type.annotations());
         if (type.isClass() || data.test(type)) {
             Method constructor = TypeScriptModel.constructor(type, types);
-            index(constructor(type), constructor == null ? List.of() : constructor.parameters(), List.of());
+            index(constructor(type), constructor == null ? List.of() : constructor.parameters(), constructor == null ? List.of() : constructor.annotations());
         }
         if (data.test(type)) {
             // the object is data: its Java type has the properties, and the methods Java can declare

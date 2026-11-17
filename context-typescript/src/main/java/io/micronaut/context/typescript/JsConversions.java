@@ -360,10 +360,20 @@ public final class JsConversions {
     /**
      * @param present Converts a value that is there
      * @param <T> The Java type of the value
-     * @return A converter that gives an empty optional for {@code null} and {@code undefined}
+     * @return A converter that gives an empty optional for {@code null} and {@code undefined}. An optional of Java
+     *     is taken as the optional it is: a method that implements a Java method which returns one is declared to
+     *     return one, and may as well return the value or {@code null}.
      */
     public static <T> PolyglotValueConverter<Optional<T>> optionalOf(PolyglotValueConverter<T> present) {
-        return value -> isNull(value) ? Optional.empty() : Optional.ofNullable(present.convert(value));
+        return value -> {
+            if (isNull(value)) {
+                return Optional.empty();
+            }
+            if (value.isHostObject() && value.asHostObject() instanceof Optional<?> given) {
+                return given.map(held -> present.convert(Value.asValue(held)));
+            }
+            return Optional.ofNullable(present.convert(value));
+        };
     }
 
     @SuppressWarnings("unchecked")

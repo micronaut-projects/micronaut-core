@@ -214,6 +214,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
                 visitorContext.fail("The class [" + classElement.getName() + "] is a bean, but its module does not export it, so it cannot be created. Declare it with export", classElement);
             }
             reportShapeOnly(classElement, type, current, visitorContext);
+            reportUnbound(classElement, type, current, visitorContext);
             if (stateMessages) {
                 reportLoopState(classElement, type, visitorContext);
             }
@@ -422,6 +423,20 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             if (declared != null && declared.isClass() && !current.isData(declared)) {
                 visitorContext.warn("[" + classElement.getName() + "] implements the class [" + declared.qualifiedName() + "], which gives it the shape of that class and nothing more: "
                     + "to Micronaut it is not a [" + declared.name() + "]. Write extends to make it one", classElement);
+            }
+        }
+    }
+
+    // A readonly field of a class the configuration is bound to has no setter, so nothing is bound to it, and it
+    // is not validated: it is what the class wrote and stays that. A property of the constructor is bound.
+    private static void reportUnbound(TypeScriptClassElement classElement, Type type, TypeScriptProcessingEnvironment current, TypeScriptVisitorContext visitorContext) {
+        if (!current.isConfiguration(type)) {
+            return;
+        }
+        for (Field field : type.fields()) {
+            if (field.readonly() && !field.parameter() && field.isPublic() && !field.isStatic()) {
+                visitorContext.warn("The field [" + field.name() + "] of [" + classElement.getName() + "] is readonly, so the configuration is not bound to it. "
+                    + "Declare it as a parameter of the constructor, which is given the configuration, or leave out readonly", classElement);
             }
         }
     }

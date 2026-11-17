@@ -146,4 +146,46 @@ export class EngineConfiguration implements Toggleable {
         cleanup:
         context.close()
     }
+
+    void "the constructor of a class the configuration is bound to is given the configuration"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { ConfigurationProperties } from "java:io.micronaut.context.annotation";
+import { Bindable } from "java:io.micronaut.core.bind.annotation";
+import { Singleton } from "java:jakarta.inject";
+import type { int } from "micronaut";
+
+@ConfigurationProperties("engine.crank-shaft")
+export class CrankShaft {
+    constructor(readonly rodLength: number | null) {
+    }
+}
+
+@ConfigurationProperties("engine")
+export class EngineConfig {
+    constructor(@Bindable({ defaultValue: "Ford" }) readonly manufacturer: string, readonly cylinders: int, readonly crankShaft: CrankShaft) {
+    }
+}
+
+@Singleton
+export class Engine {
+    constructor(private readonly config: EngineConfig) {
+    }
+
+    describe(): string {
+        return `${this.config.manufacturer} V${this.config.cylinders} ${this.config.crankShaft.rodLength}`;
+    }
+}
+''', ["engine.cylinders": "8", "engine.crank-shaft.rod-length": "7.5"])
+        def config = getBean(context, "app.EngineConfig")
+
+        expect: "a property of the constructor is a value of the configuration, and another configuration class is the bean"
+        config.getManufacturer() == "Ford"
+        config.getCylinders() == 8
+        config.getCrankShaft().getRodLength() == 7.5d
+        getBean(context, "app.Engine").describe() == "Ford V8 7.5"
+
+        cleanup:
+        context.close()
+    }
 }
