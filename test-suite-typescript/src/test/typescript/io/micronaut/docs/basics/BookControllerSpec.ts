@@ -26,6 +26,7 @@ export class BookControllerSpec {
         Assertions.assertEquals(HttpStatus.CREATED, response!.getStatus()); // <3>
         // check the body
         Assertions.assertTrue(message.isPresent());
+        Assertions.assertEquals("The Stand", message.get().title);
     }
 
     @Test
@@ -43,5 +44,6 @@ export class BookControllerSpec {
         Assertions.assertEquals(HttpStatus.CREATED, response!.getStatus()); // <3>
         // check the body
         Assertions.assertTrue(message.isPresent());
+        Assertions.assertEquals("The Stand", message.get().title);
     }
 }

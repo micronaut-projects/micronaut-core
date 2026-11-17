@@ -76,6 +76,22 @@ export class HelloControllerSpec {
     }
 
     @Test
+    async testRetrieveWithPOJOResponse(): Promise<void> {
+        // tag::pojoresponse[]
+        const response = await this.client.exchange(
+            HttpRequest.GET("/greet/John"), Message // <1>
+        );
+
+        const message = response!.getBody(Message); // <2>
+        // check the status
+        Assertions.assertEquals(HttpStatus.OK, response!.getStatus()); // <3>
+        // check the body
+        Assertions.assertTrue(message.isPresent());
+        Assertions.assertEquals("Hello John", message.get().text);
+        // end::pojoresponse[]
+    }
+
+    @Test
     async testPostRequestWithString(): Promise<void> {
         // tag::poststring[]
         const response = await this.client.exchange(
@@ -108,5 +124,6 @@ export class HelloControllerSpec {
         Assertions.assertEquals(HttpStatus.CREATED, response!.getStatus()); // <3>
         // check the body
         Assertions.assertTrue(message.isPresent());
+        Assertions.assertEquals("Hello John", message.get().text);
     }
 }

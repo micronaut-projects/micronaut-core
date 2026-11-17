@@ -14,8 +14,8 @@ export class HeadlineControllerSpec {
     @Test
     async testClientAnnotationStreaming(): Promise<void> {
         let headline: Headline | null = null;
-        for await (const next of this.headlineClient.streamHeadlines()) {
-            headline = next;
+        for await (const event of this.headlineClient.streamHeadlines()) {
+            headline = event.getData();
             break;
         }
 

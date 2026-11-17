@@ -18,12 +18,13 @@ export class BindHttpClientExceptionBodySpec {
     @Client("/")
     private client!: HttpClient;
 
+    //tag::test[]
     @Test
     async afterAnHttpClientExceptionTheResponseBodyCanBeBoundToAPOJO(): Promise<void> {
         try {
             await this.client.exchange(HttpRequest.GET("/books/1680502395"),
-                Argument.of(Book),
-                Argument.of(CustomError));
+                Argument.of(Book), // <1>
+                Argument.of(CustomError)); // <2>
             Assertions.fail("the response is an error");
         } catch (e) {
             if (!(e instanceof HttpClientResponseException)) {
@@ -32,8 +33,13 @@ export class BindHttpClientExceptionBodySpec {
             Assertions.assertEquals(HttpStatus.UNAUTHORIZED, e.getResponse().getStatus());
             const jsonError = e.getResponse().getBody(CustomError);
             Assertions.assertTrue(jsonError.isPresent());
+            Assertions.assertEquals(401, jsonError.get().status);
+            Assertions.assertEquals("Unauthorized", jsonError.get().error);
+            Assertions.assertEquals("No message available", jsonError.get().message);
+            Assertions.assertEquals("/books/1680502395", jsonError.get().path);
         }
     }
+    //end::test[]
 
     @Test
     async testExceptionBindingErrorResponse(): Promise<void> {
