@@ -3,12 +3,14 @@ TypeScript support is under development. This is what an application cannot do t
 == Language
 
 * A TypeScript class that extends a Java class passes only parameters of its constructor and literals to the constructor of the Java class.
-* A decorator cannot be put on an interface, an enum, a variable of a module or a type argument.
+* A decorator cannot be put on an interface, an enum, a variable of a module, a type argument or a constructor. A class has one constructor, so `@Inject`, `@Creator` and `@Executable` on one of several have no form.
+* An interface is no value: `context.getBean(Engine)` and `@Replaces(Engine)` need a class, which may be abstract. An interface with methods is a bean type where a bean is injected.
 
 == Data and exceptions
 
 * A field of a data class with a `#` name, and a private field that holds an object which is not data, is not copied to Java. The build warns about it.
 * A Java object reached through a static method, or through a method whose declared type does not name a data class, hands out the Java beans of data classes and not objects of the classes.
+* A bean that a Java method returns, as `context.getBean(Vehicle)` does, is the Java object of the bean and not its object on the event loop: its methods can be called, its fields cannot be read, and `instanceof` says no. A bean that is injected is the object of the loop.
 * A Java method that takes a member of an `enum` by a type variable, or as an `Object`, is given the string or the number.
 * A Java exception that passed through TypeScript shows no TypeScript frames.
 
@@ -22,6 +24,7 @@ TypeScript support is under development. This is what an application cannot do t
 
 * `vi.mock` and inline snapshots do not work.
 * A test file cannot configure the application it runs in.
+* A test cannot start or stop an application context: it runs on an event loop, which both wait for.
 
 == Tooling
 

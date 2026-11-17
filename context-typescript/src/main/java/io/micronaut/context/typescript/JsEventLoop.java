@@ -23,6 +23,7 @@ import io.micronaut.core.convert.ConversionService;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Engine;
 import org.graalvm.polyglot.HostAccess;
+import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.io.IOAccess;
 import org.graalvm.polyglot.proxy.ProxyArray;
@@ -285,6 +286,9 @@ public final class JsEventLoop implements AutoCloseable {
         global.putMember("clearInterval", (ProxyExecutable) this::clearTimer);
         global.putMember("setImmediate", (ProxyExecutable) this::setImmediate);
         target.eval("js", "globalThis.queueMicrotask = (callback) => { Promise.resolve().then(callback); };");
+        // Names the Java type of an annotation that TypeScript declares: the build writes the call into its module
+        target.eval("js", "globalThis." + JsModuleFileSystem.JAVA_TYPE_MEMBER + " = (annotation, type) => { if (typeof annotation === 'function') { "
+            + "Object.defineProperty(annotation, '" + JsModuleFileSystem.JAVA_TYPE_MEMBER + "', { get: () => Java.type(type), configurable: true }); } };");
         // What a class extends in place of a Java class, which JavaScript cannot extend: the build writes the call
         // into the module. A constructor with a prototype of its own, which creates an ordinary object and takes no
         // part in creating the Java object: that one exists before any JavaScript object does.
@@ -386,6 +390,9 @@ public final class JsEventLoop implements AutoCloseable {
                 value -> javaType(classes, value) != null,
                 value -> javaType(classes, value));
         }
+        // An annotation is its Java type where a Java method takes a class, as annotation metadata is asked for
+        // the value of one: metadata.stringValue(Named)
+        builder.targetTypeMapping(Value.class, Class.class, value -> annotationType(value) != null, JsEventLoop::annotationType);
         // An error of JavaScript is an exception where a Java method takes one, as the cause of another: the
         // exception of its class where the class has one, and otherwise the one a call that threw it ends with
         for (Class<?> thrown : List.of(Throwable.class, Exception.class, RuntimeException.class)) {
@@ -404,6 +411,20 @@ public final class JsEventLoop implements AutoCloseable {
         // and only until the loop goes on.
         builder.targetTypeMapping(Value.class, Object.class, JsConversions::isCopiedUntyped, JsConversions.ANY::convert);
         return builder.build();
+    }
+
+    // The Java type of an annotation, which is a function to JavaScript that knows it. Null for any other value, and
+    // for an annotation whose type the application does not have.
+    private static @Nullable Class<?> annotationType(Value value) {
+        if (value.isHostObject() || !value.canExecute() || !value.hasMember(JsModuleFileSystem.JAVA_TYPE_MEMBER)) {
+            return null;
+        }
+        try {
+            Value type = value.getMember(JsModuleFileSystem.JAVA_TYPE_MEMBER);
+            return type != null && type.isHostObject() && type.asHostObject() instanceof Class<?> known ? known : null;
+        } catch (PolyglotException e) {
+            return null;
+        }
     }
 
     // The Java type of a class of JavaScript, if it has one: that of the mapping an object of the class is known by
@@ -526,7 +547,6 @@ public final class JsEventLoop implements AutoCloseable {
     @Nullable JsWorkerExecutor worker() {
         return executor instanceof JsWorkerExecutor entered ? entered : null;
     }
-
 
     // Stops what runs in the contexts and closes them, from a thread that is not in them
     void cancel() {

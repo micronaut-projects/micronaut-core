@@ -659,7 +659,8 @@ export class QualifiedService {
         then:
         TypeScriptCompilationException e = thrown()
         e.message.contains("source.ts(13,")
-        e.message.contains("value")
+        // the argument is neither the members nor the value alone
+        e.message.contains("CylindersMembers")
 
         when: "a member has the wrong type"
         buildBeanDefinition("app", "QualifiedService", '''

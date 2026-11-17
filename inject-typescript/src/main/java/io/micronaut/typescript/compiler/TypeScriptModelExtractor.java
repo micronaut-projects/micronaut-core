@@ -211,12 +211,11 @@ final class TypeScriptModelExtractor {
                 if (inDecorator) {
                     int parent = file.parent(node);
                     boolean propertyName = file.is(parent, "PropertyAssignment") && file.child(parent, "name") == node;
-                    boolean accessedName = file.is(parent, "PropertyAccessExpression") && file.child(parent, "name") == node;
-                    if (!propertyName && !accessedName) {
+                    if (!propertyName) {
+                        // A name that is reached through another is resolved too: a constant of a class,
+                        // Paths.BOOKS, has its value as a variable has, and a type that a type declares,
+                        // Mapper.Mapping, is the annotation or the enum that is meant
                         lookup(file, node, true);
-                    } else if (accessedName) {
-                        // a constant of a class, Paths.BOOKS, has its value as a variable has
-                        valueHandles.add(file.handle(node));
                     }
                 }
             }
@@ -1435,6 +1434,13 @@ final class TypeScriptModelExtractor {
         }
 
         private Object value(int node) {
+            if (file.is(node, "CallExpression")) {
+                // another annotation with its members, as a member of Java takes one
+                Annotation nested = annotation(node);
+                if (nested != null) {
+                    return nested;
+                }
+            }
             switch (file.kindName(node)) {
                 case "StringLiteral", "NoSubstitutionTemplateLiteral" -> {
                     return String.valueOf(file.text(node));
@@ -1504,6 +1510,10 @@ final class TypeScriptModelExtractor {
         private @Nullable Resolved resolved(int node) {
             if (file.is(node, "QualifiedName")) {
                 return resolved(file.child(node, "right"));
+            }
+            if (file.is(node, "PropertyAccessExpression")) {
+                // a type that another declares, as Mapper.Mapping: the checker resolves it at its last name
+                return resolved(file.child(node, "name"));
             }
             Integer index = file.is(node, "Identifier") ? lookups.get(file.handle(node)) : null;
             return index == null ? null : resolved.get(index);

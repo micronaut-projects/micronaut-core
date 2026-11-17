@@ -24,7 +24,27 @@ export class ShopController {
 
 A member takes what the annotation takes in Java: a string, a number, a boolean, a class, a constant of an enum, another decorator, or an array of those. A constant that a Java type declares is its value, so `@Get({ produces: MediaType.TEXT_PLAIN })` says `text/plain`.
 
-A decorator does nothing when the application runs: the build has already read it from the source.
+A type that an annotation declares is reached through the annotation, as in Java: `@Mapper.Mapping({ to: "price", from: "#{product.price * 2}" })` on a method, `Mapper.ConflictStrategy.ERROR` as the value of a member.
+
+A decorator does nothing when the application runs: the build has already read it from the source. An annotation is still a value: it is its Java type where a Java method takes a class, so `definition.intValue(Size, "min")` asks annotation metadata for a member of `@Size`.
+
+== Factories
+
+A method of a class marked `@Factory` makes a bean, as in Java:
+
+[source,typescript]
+----
+@Factory
+export class EngineFactory {
+
+    @Singleton
+    v8Engine(crankShaft: CrankShaft): Engine {
+        return new V8Engine(crankShaft);
+    }
+}
+----
+
+Micronaut calls the method once and keeps the bean. A JavaScript object belongs to the event loop that created it, so each other loop calls the method again for its own object, with the same arguments, when it first needs the bean. A factory method therefore runs once for each loop, as the constructor of a bean does: it should make the object and do nothing that must happen only once. What the method returns is an object of a class the application exports, or data, which is copied. A field of a factory cannot make a bean.
 
 == Injected fields
 
@@ -79,6 +99,6 @@ export class V8Engine implements Engine {
 }
 ----
 <1> A stereotype without members.
-<2> Members, of which the optional one may be left out.
+<2> Members, of which the optional one may be left out. An annotation that requires no member but `value` also takes the value alone: `@Cylinders(8)`.
 
 Where a member needs a default value or an annotation of its own, the members are declared by a class and the class is handed to `annotation`.

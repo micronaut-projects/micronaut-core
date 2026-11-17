@@ -64,6 +64,11 @@ import java.util.regex.Pattern;
 @Experimental
 public final class JsModuleFileSystem implements FileSystem {
 
+    /**
+     * The member of an annotation, which is a function to JavaScript, that gives its Java type.
+     */
+    static final String JAVA_TYPE_MEMBER = "__micronautJavaType";
+
     private static final String JAVA_SCHEME = "java:";
     // what the build writes: the emitted modules by their path, and a line for every name imported from Java
     private static final String MODULES = "META-INF/micronaut/typescript/modules";
@@ -84,7 +89,8 @@ public final class JsModuleFileSystem implements FileSystem {
     private static final String HELPER_MODULE_SOURCE = """
         const decorator = () => undefined;
         const declared = (...args) => args.length >= 2 || typeof args[0] === "function" ? undefined : decorator;
-        export const annotation = () => declared;
+        // each declared annotation is a function of its own, which the module that declares it names by its Java type
+        export const annotation = () => (...args) => declared(...args);
         export const annotated = () => undefined;
         export const provided = () => {
             throw new Error("This method is provided by the framework, which has not implemented it: its class is not a bean the framework completes");
@@ -129,6 +135,12 @@ public final class JsModuleFileSystem implements FileSystem {
                         continue;
                     }
                     JavaModule module = fileSystem.javaModule(imported[1]);
+                    int nested = imported[2].indexOf('.');
+                    if (nested > 0) {
+                        // a type an annotation declares, as Mapper.Mapping: a member of what the annotation is exported as
+                        module.nested(imported[2].substring(0, nested), imported[2].substring(nested + 1), imported[0]);
+                        continue;
+                    }
                     switch (imported[0]) {
                         case "annotation" -> module.annotation(imported[2]);
                         case "factory" -> module.annotationFactory(imported[2]);
@@ -431,6 +443,8 @@ public final class JsModuleFileSystem implements FileSystem {
     public static final class JavaModule {
         private final String name;
         private final Map<String, String> exports = new LinkedHashMap<>();
+        // the types an exported annotation declares, by the name of the annotation and then by their own
+        private final Map<String, Map<String, String>> nested = new LinkedHashMap<>();
 
         private JavaModule(String name) {
             this.name = name;
@@ -468,6 +482,28 @@ public final class JsModuleFileSystem implements FileSystem {
             return export(simpleName, "Java.type(" + quote(name + "." + simpleName) + ")");
         }
 
+        /**
+         * Gives an exported annotation a type it declares, as {@code Mapper} declares {@code Mapper.Mapping}: an
+         * annotation, which is applied or called as one, or an enum or a class, whose constants are read. A Java
+         * class has its nested types by itself. An annotation is a function to JavaScript and has none unless it is
+         * given them.
+         *
+         * @param annotation The simple name of the annotation that declares the type
+         * @param simpleName The simple name of the type
+         * @param kind What the type is: {@code annotation}, {@code factory} for an annotation whose value is a
+         *     class, or anything else for a Java type
+         * @return This module
+         */
+        public synchronized JavaModule nested(String annotation, String simpleName, String kind) {
+            String type = quote(name + "." + annotation + "$" + simpleName);
+            String expression = switch (kind) {
+                case "annotation", "factory" -> "named(" + kind + ", " + type + ")";
+                default -> "Java.type(" + type + ")";
+            };
+            nested.computeIfAbsent(annotation, ignored -> new LinkedHashMap<>()).put(simpleName, expression);
+            return this;
+        }
+
         private synchronized JavaModule export(String exported, String expression) {
             exports.put(exported, expression);
             return this;
@@ -480,7 +516,26 @@ public final class JsModuleFileSystem implements FileSystem {
             source.append("const factory = () => decorator;\n");
             // Applied, it receives a class, or a target and a key; called, it receives a value or nothing
             source.append("const annotation = (...args) => args.length >= 2 || typeof args[0] === \"function\" ? undefined : decorator;\n");
-            exports.forEach((exported, expression) -> source.append("export const ").append(exported).append(" = ").append(expression).append(";\n"));
+            // An annotation is a function of its own that knows its Java type, which is what it is where a Java
+            // method takes a class. The type is looked up when it is asked for: an annotation the compiler reads
+            // need not be on the class path of the application.
+            source.append("const named = (kind, type) => Object.defineProperty((...args) => kind(...args), ").append(quote(JAVA_TYPE_MEMBER))
+                .append(", { get: () => Java.type(type) });\n");
+            exports.forEach((exported, expression) -> {
+                Map<String, String> declared = nested.get(exported);
+                source.append("export const ").append(exported).append(" = ");
+                if (!(expression.equals("annotation") || expression.equals("factory"))) {
+                    source.append(expression);
+                } else if (declared == null) {
+                    source.append("named(").append(expression).append(", ").append(quote(name + "." + exported)).append(')');
+                } else {
+                    // and it has the types it declares, as Mapper has Mapper.Mapping
+                    source.append("Object.assign(named(").append(expression).append(", ").append(quote(name + "." + exported)).append("), {");
+                    declared.forEach((simpleName, member) -> source.append(' ').append(simpleName).append(": ").append(member).append(','));
+                    source.append(" })");
+                }
+                source.append(";\n");
+            });
             return source.toString();
         }
     }

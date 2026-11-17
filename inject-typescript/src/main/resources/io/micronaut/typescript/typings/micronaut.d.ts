@@ -112,13 +112,18 @@ declare module "micronaut" {
 
     type RequiredAnnotationMembers<M> = { [K in keyof M]-?: {} extends Pick<M, K> ? never : K }[keyof M];
 
+    // The type of the member named value, where an annotation has one and requires no other member
+    type SoleAnnotationValue<M> = M extends { value?: infer V }
+        ? ([Exclude<RequiredAnnotationMembers<M>, "value">] extends [never] ? Exclude<V, undefined> : never) : never;
+
     /**
      * An annotation declared in TypeScript. It is applied by its name where no member is required, and called with
-     * its members otherwise, as an annotation of the Java API is.
+     * its members otherwise, as an annotation of the Java API is. Where it requires no member but `value`, it is
+     * also called with that value alone, as `@Cylinders(8)`.
      */
     export type DeclaredAnnotation<M> =
         ([RequiredAnnotationMembers<M>] extends [never] ? AnnotationDecorator & (() => AnnotationDecorator) : unknown)
-        & ((members: M) => AnnotationDecorator);
+        & ((members: M | SoleAnnotationValue<M>) => AnnotationDecorator);
 
     /**
      * Declares an annotation from a class: its properties are the members, an initializer is the default of an

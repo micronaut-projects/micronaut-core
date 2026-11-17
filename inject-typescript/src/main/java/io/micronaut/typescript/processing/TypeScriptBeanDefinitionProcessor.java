@@ -88,6 +88,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     // the function of the run time that gives what a class extends in place of a Java class
     private static final String JAVA_BASE_FUNCTION = "__micronautJavaBase";
     private static final String CAUGHT_FUNCTION = "__micronautCaught";
+    private static final String JAVA_TYPE_FUNCTION = "__micronautJavaType";
     private static final String SINGLETON = "jakarta.inject.Singleton";
     private static final String DEFAULT_SCOPE = "io.micronaut.context.annotation.DefaultScope";
     private static final String ADVICE = "Keep state that every request must see in a Java bean. The option " + LOOP_STATE_MESSAGES + "=false stops these messages";
@@ -298,6 +299,19 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     // A Java method that throws hands JavaScript the Java exception. Where that is the exception of an error class
     // of TypeScript, the code that catches it expects an error of the class: what a catch block caught goes
     // through a function of the run time, which the build writes at the start of the block.
+    // An annotation that TypeScript declares is a function at run time. Its module tells it the Java type the build
+    // wrote for it, which is what the annotation is where a Java method takes a class.
+    private static String namingAnnotations(String path, String source, TypeScriptProcessingEnvironment current) {
+        StringBuilder named = new StringBuilder();
+        for (Type type : current.types().values()) {
+            if (type.isAnnotation() && path.equals(current.modulePath(type.qualifiedName()))) {
+                named.append("typeof ").append(JAVA_TYPE_FUNCTION).append(" === \"function\" && ").append(JAVA_TYPE_FUNCTION).append('(')
+                    .append(type.name()).append(", \"").append(type.qualifiedName()).append("\");\n");
+            }
+        }
+        return named.isEmpty() ? source : source + (source.endsWith("\n") ? "" : "\n") + named;
+    }
+
     private String convertingCaught(String path, String source) {
         String converted = JavaScriptCatchBlocks.convert(source, CAUGHT_FUNCTION);
         if (converted == null) {
@@ -345,15 +359,25 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         if (javaScript.isEmpty()) {
             return;
         }
-        javaScript.forEach((path, source) -> writeResource(MODULES + path, convertingCaught(path, extendingJavaBases(path, source, current))));
+        javaScript.forEach((path, source) -> writeResource(MODULES + path, namingAnnotations(path, convertingCaught(path, extendingJavaBases(path, source, current)), current)));
         // beside each module, which line of the TypeScript every line of it was emitted for
         sourceLines.forEach((path, table) -> writeResource(MODULES + path + ".lines", table));
         Set<String> imports = new LinkedHashSet<>();
         for (Module module : modules) {
             for (JavaImport imported : module.javaImports()) {
-                String kind = importKind(imported.packageName() + "." + imported.name());
+                ClassElement type = javaVisitorContext.getClassElement(imported.packageName() + "." + imported.name()).orElse(null);
+                String kind = type == null ? null : importKind(type);
                 if (kind != null) {
                     imports.add(kind + " " + imported.packageName() + " " + imported.name());
+                }
+                if (type != null && kind != null && !kind.equals("type")) {
+                    // The types an annotation declares, as Mapper.Mapping. An annotation is a function at run time,
+                    // which has them only if it is given them; a Java class has its nested types by itself.
+                    for (ClassElement declared : type.getEnclosedElements(ElementQuery.of(ClassElement.class))) {
+                        if (declared.isPublic()) {
+                            imports.add(importKind(declared) + " " + imported.packageName() + " " + imported.name() + "." + declared.getSimpleName().substring(declared.getSimpleName().lastIndexOf('$') + 1));
+                        }
+                    }
                 }
             }
         }
@@ -362,11 +386,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
 
     // What a name imported from Java is at run time: an annotation that is applied as it is or called, one that is
     // always called because its value is a class, or a Java type
-    private @Nullable String importKind(String name) {
-        ClassElement type = javaVisitorContext.getClassElement(name).orElse(null);
-        if (type == null) {
-            return null;
-        }
+    private static String importKind(ClassElement type) {
         if (!type.isAssignable(java.lang.annotation.Annotation.class)) {
             return "type";
         }
