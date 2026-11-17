@@ -728,7 +728,7 @@ public final class JsEventLoop implements AutoCloseable {
             Value reject = arguments[1];
             stage.whenComplete((value, failure) -> execute(() -> {
                 if (failure == null) {
-                    resolve.executeVoid(JsConversions.dataToJs(this, value));
+                    settle(resolve, reject, value);
                 } else {
                     // The Java exception itself, as a call that fails without a stage in between throws it
                     reject.executeVoid(JsConversions.toJs(this, unwrap(failure)));
@@ -736,6 +736,20 @@ public final class JsEventLoop implements AutoCloseable {
             }));
             return null;
         });
+    }
+
+    // Settles a promise with what Java gave. What cannot be handed to this loop, such as an object of a class of
+    // TypeScript that another loop created, rejects the promise: left to throw, it would leave whoever awaits it
+    // waiting for ever.
+    void settle(Value resolve, Value reject, @Nullable Object value) {
+        Object given;
+        try {
+            given = JsConversions.dataToJs(this, value);
+        } catch (RuntimeException e) {
+            reject.executeVoid(JsConversions.toJs(this, e));
+            return;
+        }
+        resolve.executeVoid(given);
     }
 
     /**

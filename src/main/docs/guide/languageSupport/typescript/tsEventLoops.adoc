@@ -80,7 +80,7 @@ export class Carts {
 <1> Java is given an object of the Java type of `Cart`. Each call of it runs on the event loop the cart lives on: at once on that loop, and from a thread that is no event loop by carrying the call there.
 <2> Handed back, it is the cart it was. A call that is given such an object runs on the loop of the object.
 
-The object stays on its loop. Another event loop that calls it is refused, since a loop does not wait for another, unless the method returns a promise: that call is carried to the loop of the object, and the promise settles where it was asked for. So a class that implements a Java interface can be created in TypeScript and given to a Java API that takes the interface, and the API may call it from whatever thread it uses.
+The object stays on its loop. A call that another event loop makes is carried to the loop of the object, and the calling loop waits for what it returns, as it does for a function that another loop created: Java calls such an object on whichever loop it is on. Where the method returns a promise nobody waits, and the promise settles where it was asked for. So a class that implements a Java interface can be created in TypeScript and given to a Java API that takes the interface, and the API may call it from whatever thread it uses.
 
 A list of such objects that a method returns is a Java list of the objects that stand for them, and a Java list that is handed to a method is an array of the JavaScript objects. The same holds for a list of beans.
 

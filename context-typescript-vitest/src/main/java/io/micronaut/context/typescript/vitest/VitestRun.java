@@ -115,10 +115,16 @@ public final class VitestRun {
         if (type.isHostObject() && type.asHostObject() instanceof Class<?> javaType) {
             return context.getBean(javaType);
         }
-        for (JsBeanHolder holder : context.getBeansOfType(JsBeanHolder.class)) {
-            if (holder.micronautJsBean().type(loop).equals(type)) {
-                return holder.micronautJsBean().instance(loop);
-            }
+        // The class is its Java type where Java takes a class. Only the bean that is asked for is created: an
+        // application may have beans that cannot be created by themselves, such as an interceptor for each target.
+        Class<?> generated;
+        try {
+            generated = type.as(Class.class);
+        } catch (ClassCastException | IllegalStateException | org.graalvm.polyglot.PolyglotException e) {
+            generated = null;
+        }
+        if (generated != null && JsBeanHolder.class.isAssignableFrom(generated) && context.getBean(generated) instanceof JsBeanHolder holder) {
+            return holder.micronautJsBean().instance(loop);
         }
         throw new IllegalArgumentException("The application has no bean of the class " + (type.hasMember("name") ? type.getMember("name") : type));
     }

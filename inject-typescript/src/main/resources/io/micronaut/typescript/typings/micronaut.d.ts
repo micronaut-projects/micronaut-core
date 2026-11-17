@@ -45,6 +45,7 @@ declare module "micronaut" {
         isEmpty(): boolean;
         contains(value: any): boolean;
         add(value: T): boolean;
+        remove(value: any): boolean;
     }
 
     /** java.util.List: indexed and iterable like an array, with the methods of the Java list. */
@@ -65,7 +66,17 @@ declare module "micronaut" {
         get(key: K): V | null;
         put(key: K, value: V): V | null;
         containsKey(key: any): boolean;
+        containsValue(value: any): boolean;
+        remove(key: any): V | null;
         keySet(): JavaSet<K>;
+        values(): JavaCollection<V>;
+        entrySet(): JavaSet<JavaMapEntry<K, V>>;
+    }
+
+    /** java.util.Map.Entry */
+    export interface JavaMapEntry<K = any, V = any> {
+        getKey(): K;
+        getValue(): V;
     }
 
     /** java.util.Optional */

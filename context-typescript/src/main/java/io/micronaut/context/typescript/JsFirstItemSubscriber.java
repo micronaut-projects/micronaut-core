@@ -52,7 +52,7 @@ final class JsFirstItemSubscriber implements Subscriber<Object> {
             if (current != null) {
                 current.cancel();
             }
-            loop.execute(() -> resolve.executeVoid(JsConversions.dataToJs(loop, item)));
+            loop.execute(() -> loop.settle(resolve, reject, item));
         }
     }
 

@@ -267,7 +267,7 @@ export class Callbacks {
         context.close()
     }
 
-    void "an object is called on the loop it lives on, and no other loop is handed it"() {
+    void "an object is called on the loop it lives on, whichever loop calls it"() {
         given:
         ApplicationContext context = buildContext(SOURCE)
         context.registerSingleton(Untyped, new Untyped())
@@ -281,12 +281,8 @@ export class Callbacks {
         cart.describe() == "Sam: tea"
         (1..4).every { carts.count(cart) == 1 }
 
-        when: "another loop calls it"
-        loops.get(0).submit { cart.describe() }.get(5, TimeUnit.SECONDS)
-
-        then:
-        def e = thrown(Exception)
-        e.message.contains("belongs to the event loop that created it")
+        and: "another loop that calls it waits for the loop of the object, as it waits for a function of another loop"
+        loops.get(0).submit { cart.describe() }.get(5, TimeUnit.SECONDS) == "Sam: tea"
 
         cleanup:
         context.close()

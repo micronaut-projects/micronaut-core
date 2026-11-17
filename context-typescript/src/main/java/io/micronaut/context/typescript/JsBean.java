@@ -42,7 +42,10 @@ import java.util.function.Function;
  * bean was injected with, or ahead of that by {@link #warmUp()}.</li>
  * <li>A call made on an event loop runs at once, on the object of that loop. A call made on any other thread is
  * carried to a loop, the loops taking turns, and a call that returns a value makes that thread wait for it. An event
- * loop never waits for another.</li>
+ * loop does not wait for another to call a bean, which has an object on every loop.</li>
+ * <li>An object that TypeScript created and handed to Java is one object, on the loop that created it. A call that
+ * another event loop makes is carried there, and that loop waits for what it returns, as it waits for a function
+ * that another loop created: Java calls such an object on whichever loop it happens to be on.</li>
  * <li>A JavaScript object does not leave its loop. An argument that belongs to another loop is refused, whether or
  * not that loop happens to be idle, and a result is converted to Java on the loop before it is handed on.</li>
  * <li>A method marked to run on an executor, with {@link #executedOn(String, String...)}, is not carried to a loop
@@ -525,10 +528,10 @@ public final class JsBean {
     @SuppressWarnings("NullAway") // a converter may give null, which the neutral interface does not say
     public <T> T call(String method, PolyglotValueConverter<T> converter, Object... arguments) {
         JsEventLoop loop = group().current();
-        if (loop != null) {
+        if (loop != null && runsOn(loop)) {
             return converter.convert(invoke(loop, method, arguments));
         }
-        JsWorkers.Pool workers = workers(method, arguments);
+        JsWorkers.Pool workers = loop == null ? workers(method, arguments) : null;
         if (workers != null) {
             // the calling thread is the one that may block: it runs the method itself
             JsEventLoop worker = workers.enter();
@@ -561,7 +564,7 @@ public final class JsBean {
      */
     public <T> @Nullable T call(String method, Class<T> type, Object[] arguments) {
         JsEventLoop loop = group().current();
-        if (loop != null) {
+        if (loop != null && runsOn(loop)) {
             return convert(invoke(loop, method, arguments), type);
         }
         return call(method, converter(type), arguments);

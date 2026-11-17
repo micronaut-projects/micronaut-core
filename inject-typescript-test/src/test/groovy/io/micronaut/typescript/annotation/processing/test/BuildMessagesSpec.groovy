@@ -366,4 +366,28 @@ export class Counter {
             .collect { it.substring(it.indexOf('[') + 1, it.indexOf(']')) }
             .sort()
     }
+
+    void "an annotation written twice has to be repeatable"() {
+        when:
+        buildBeanDefinition("app", "Payments", '''
+import { Singleton } from "java:jakarta.inject";
+import { Requires } from "java:io.micronaut.context.annotation";
+import { annotation } from "micronaut";
+
+export const Audit = annotation<{ value: string }>();
+
+@Singleton
+@Requires({ property: "payments.enabled" })
+@Requires({ property: "payments.audited" })
+@Audit("security")
+@Audit("billing")
+export class Payments {
+}
+''')
+
+        then: "a repeatable annotation of Java may be, and one that is not repeatable is refused"
+        RuntimeException e = thrown()
+        e.message.contains("The annotation [app.Audit] is written more than once on the class of [app.Payments], and is not repeatable")
+        !e.message.contains("Requires")
+    }
 }

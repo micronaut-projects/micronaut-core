@@ -215,4 +215,59 @@ export const NeedsContext = annotation(Requires({ beans: ApplicationContext }));
         annotation.contains("import io.micronaut.context.ApplicationContext;")
         annotation.contains("beans = ApplicationContext.class")
     }
+
+    void "advice on a method of a factory runs around what the factory makes"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Around, InterceptorBean } from "java:io.micronaut.aop";
+import type { MethodInterceptor, MethodInvocationContext } from "java:io.micronaut.aop";
+import { Factory } from "java:io.micronaut.context.annotation";
+import { Singleton } from "java:jakarta.inject";
+import { annotation } from "micronaut";
+
+export const Timed = annotation(Around);
+
+@Singleton
+@InterceptorBean(Timed)
+export class TimedInterceptor implements MethodInterceptor.Required<any, any> {
+    intercept(context: MethodInvocationContext<any, any>): any {
+        return `timed(${context.proceed()})`;
+    }
+}
+
+export class Work {
+    doWork(): string {
+        return "done";
+    }
+}
+
+@Factory
+export class WorkFactory {
+    @Timed
+    @Singleton
+    work(): Work {
+        return new Work();
+    }
+}
+
+@Singleton
+export class Worker {
+    constructor(private readonly work: Work) {
+    }
+
+    run(): string {
+        return this.work.doWork() + (this.work instanceof Work ? " by a Work" : " by something else");
+    }
+}
+''')
+
+        expect: "for a call Java makes"
+        getBean(context, "app.Work").doWork() == "timed(done)"
+
+        and: "and for a call another TypeScript class makes"
+        getBean(context, "app.Worker").run() == "timed(done) by a Work"
+
+        cleanup:
+        context.close()
+    }
 }

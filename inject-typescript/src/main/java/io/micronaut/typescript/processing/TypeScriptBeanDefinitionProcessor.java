@@ -88,6 +88,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     // the function of the run time that gives what a class extends in place of a Java class
     private static final String JAVA_BASE_FUNCTION = "__micronautJavaBase";
     private static final String CAUGHT_FUNCTION = "__micronautCaught";
+    private static final String REPEATABLE = "java.lang.annotation.Repeatable";
     private static final String JAVA_TYPE_FUNCTION = "__micronautJavaType";
     private static final String SINGLETON = "jakarta.inject.Singleton";
     private static final String DEFAULT_SCOPE = "io.micronaut.context.annotation.DefaultScope";
@@ -213,6 +214,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             if (bean && !classElement.isData() && type.exportName() == null) {
                 visitorContext.fail("The class [" + classElement.getName() + "] is a bean, but its module does not export it, so it cannot be created. Declare it with export", classElement);
             }
+            checkRepeated(classElement, type, current, visitorContext);
             reportShapeOnly(classElement, type, current, visitorContext);
             reportUnbound(classElement, type, current, visitorContext);
             if (stateMessages) {
@@ -425,6 +427,44 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
                     + "to Micronaut it is not a [" + declared.name() + "]. Write extends to make it one", classElement);
             }
         }
+    }
+
+    // An annotation that is written twice on one declaration has to be repeatable, as Java requires. TypeScript
+    // accepts any decorator any number of times, and only the first would be read.
+    private static void checkRepeated(TypeScriptClassElement classElement, Type type, TypeScriptProcessingEnvironment current, TypeScriptVisitorContext visitorContext) {
+        checkRepeated(classElement, "the class", type.annotations(), current, visitorContext);
+        for (Method method : type.methods()) {
+            checkRepeated(classElement, "the method [" + method.name() + "]", method.annotations(), current, visitorContext);
+            for (Parameter parameter : method.parameters()) {
+                checkRepeated(classElement, "the parameter [" + parameter.name() + "] of [" + method.name() + "]", parameter.annotations(), current, visitorContext);
+            }
+        }
+        for (Field field : type.fields()) {
+            checkRepeated(classElement, "the field [" + field.name() + "]", field.annotations(), current, visitorContext);
+        }
+    }
+
+    private static void checkRepeated(TypeScriptClassElement classElement, String where, List<TypeScriptModel.Annotation> annotations, TypeScriptProcessingEnvironment current,
+                                      TypeScriptVisitorContext visitorContext) {
+        Set<String> seen = new HashSet<>();
+        for (TypeScriptModel.Annotation annotation : annotations) {
+            if (seen.add(annotation.name())) {
+                continue;
+            }
+            Type declared = current.types().get(annotation.name());
+            boolean repeatable = declared != null ? declared.annotations().stream().anyMatch(carried -> carried.name().equals(REPEATABLE))
+                : isRepeatable(current.java().getElements().getTypeElement(annotation.name()));
+            if (!repeatable) {
+                visitorContext.fail("The annotation [" + annotation.name() + "] is written more than once on " + where + " of [" + classElement.getName()
+                    + "], and is not repeatable: only one of them could be read", classElement);
+            }
+        }
+    }
+
+    // Whether a Java annotation type may be written more than once. One the compilation does not know is left to
+    // whoever reads it.
+    private static boolean isRepeatable(javax.lang.model.element.@Nullable TypeElement annotationType) {
+        return annotationType == null || annotationType.getAnnotation(java.lang.annotation.Repeatable.class) != null;
     }
 
     // A readonly field of a class the configuration is bound to has no setter, so nothing is bound to it, and it
