@@ -144,8 +144,12 @@ public final class JsEventLoop implements AutoCloseable {
     // What stands for a bean that a proxy stands in front of, as that of a refreshable bean: every use of it goes to
     // the object the bean has at that moment, so that it follows the bean when the bean is created again
     private static final String FOLLOWING = """
-        (current) => new Proxy({}, {
+        (current, advised) => new Proxy({}, {
             get(ignored, key) {
+                const call = typeof key === "string" ? advised(key) : null;
+                if (call !== null && call !== undefined) {
+                    return call;
+                }
                 const target = current();
                 const value = Reflect.get(target, key, target);
                 return typeof value === "function" ? value.bind(target) : value;
@@ -1065,16 +1069,18 @@ public final class JsEventLoop implements AutoCloseable {
      * what a class is handed for a bean that a proxy stands in front of. To be called on the loop's thread.
      *
      * @param current Gives the object that is meant at the moment, on the loop's thread
+     * @param advised Gives what calls a method through the proxy, for the name of a method the proxy advises,
+     *     and {@code null} for any other name
      * @return The object
      */
-    Value following(Supplier<Value> current) {
+    Value following(Supplier<Value> current, java.util.function.Function<String, @Nullable ProxyExecutable> advised) {
         requireEventLoop();
         Value factory = following;
         if (factory == null) {
             factory = context.eval("js", FOLLOWING);
             following = factory;
         }
-        return factory.execute((ProxyExecutable) ignored -> current.get());
+        return factory.execute((ProxyExecutable) ignored -> current.get(), (ProxyExecutable) name -> advised.apply(name[0].asString()));
     }
 
     /**

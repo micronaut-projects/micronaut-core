@@ -319,20 +319,24 @@ public final class JsBean {
         for (String name : advisedMethods) {
             Value method = host.getMember(name);
             if (method != null && method.canExecute() && loop.inherits(instance, name)) {
-                instance.putMember(name, (ProxyExecutable) given -> {
-                    Value result;
-                    try {
-                        result = method.execute((Object[]) given);
-                    } catch (org.graalvm.polyglot.PolyglotException e) {
-                        if (e.isHostException()) {
-                            throw JsExceptions.sneak(e.asHostException());
-                        }
-                        throw e;
-                    }
-                    return result.isHostObject() ? JsConversions.dataToJs(loop, result.asHostObject()) : result;
-                });
+                instance.putMember(name, advice(loop, method));
             }
         }
+    }
+
+    private static ProxyExecutable advice(JsEventLoop loop, Value method) {
+        return given -> {
+            Value result;
+            try {
+                result = method.execute((Object[]) given);
+            } catch (org.graalvm.polyglot.PolyglotException e) {
+                if (e.isHostException()) {
+                    throw JsExceptions.sneak(e.asHostException());
+                }
+                throw e;
+            }
+            return result.isHostObject() ? JsConversions.dataToJs(loop, result.asHostObject()) : result;
+        };
     }
 
     /**
@@ -1025,11 +1029,22 @@ public final class JsBean {
             // another Java object, with JavaScript objects of its own, and is replaced when it is refreshed. What
             // a class is handed follows it.
             Object standsFor = holder;
+            // a method the proxy advises is called through the proxy, which finds the bean behind it itself
+            Value host = advisedMethods.length == 0 ? null : loop.context().asValue(standsFor);
+            Map<String, ProxyExecutable> advised = new java.util.HashMap<>();
             instance = loop.following(() -> {
                 if (proxy.interceptedTarget() instanceof JsBeanHolder behind && behind != standsFor) {
                     return behind.micronautJsBean().instance(loop);
                 }
                 throw new IllegalStateException("The proxy of the TypeScript class [" + exportName + "] of [" + module + "] has no bean of the class behind it");
+            }, name -> {
+                if (host == null || !isAdvised(name)) {
+                    return null;
+                }
+                return advised.computeIfAbsent(name, ignored -> {
+                    Value method = host.getMember(name);
+                    return method != null && method.canExecute() ? advice(loop, method) : given -> null;
+                });
             });
             hold(loop, instance);
             loop.remember(instance, standsFor);
