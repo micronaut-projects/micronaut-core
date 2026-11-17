@@ -1,5 +1,5 @@
 import { Requires } from "java:io.micronaut.context.annotation";
-import { Engine } from "./Engine";
+import { Engine } from "../annotationmember/Engine";
 
 // tag::imports[]
 import { BeanProvider } from "java:io.micronaut.context";

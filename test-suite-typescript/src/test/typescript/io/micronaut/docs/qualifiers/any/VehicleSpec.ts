@@ -1,7 +1,7 @@
 import { Property } from "java:io.micronaut.context.annotation";
 import { MicronautTest } from "java:io.micronaut.test.extensions.junit5.annotation";
 import { Assertions, Test } from "java:org.junit.jupiter.api";
-import { Engine } from "./Engine";
+import { Engine } from "../annotationmember/Engine";
 import { Vehicle } from "./Vehicle";
 
 // tag::imports[]
