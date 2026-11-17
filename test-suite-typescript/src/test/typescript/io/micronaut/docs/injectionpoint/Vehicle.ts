@@ -8,7 +8,7 @@ import { Engine } from "./Engine";
 @Singleton
 export class Vehicle {
 
-    constructor(@Cylinders({ value: 6 }) private readonly engine: Engine) {
+    constructor(@Cylinders(6) private readonly engine: Engine) {
     }
 
     start(): string {

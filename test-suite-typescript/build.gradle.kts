@@ -123,7 +123,7 @@ sourceSets.all {
                 "--classpath", against.asPath,
                 "--output", classes.get().asFile.path,
                 "--work", work.get().asFile.path,
-                "--packages", "io.micronaut.,jakarta.,java.,org.junit.jupiter.api.,example.react.,example.notices.,com.fasterxml.jackson.annotation."
+                "--packages", "io.micronaut.,jakarta.,java.,javax.sql.,org.junit.jupiter.api.,example.react.,example.notices.,com.fasterxml.jackson.annotation."
             )
         })
         doFirst {

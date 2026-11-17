@@ -4,6 +4,9 @@ import { Inject } from "java:jakarta.inject";
 import { Map as JavaMap, Set as JavaSet } from "java:java.util";
 import { Assertions, Test } from "java:org.junit.jupiter.api";
 import { CodeValidator } from "./CodeValidator";
+import { Limit } from "./Limit";
+import { MaxLength } from "./MaxLength";
+import { MinLength } from "./MinLength";
 
 @MicronautTest
 export class RetainableSpec {
@@ -15,8 +18,8 @@ export class RetainableSpec {
         const definition = this.context.getBeanDefinition(CodeValidator);
 
         //tag::read[]
-        const min = definition.getAnnotation("io.micronaut.docs.inject.retainable.MinLength")!.getStereotypes()!.get(0);
-        const max = definition.getAnnotation("io.micronaut.docs.inject.retainable.MaxLength")!.getStereotypes()!.get(0);
+        const min = definition.getAnnotation(MinLength)!.getStereotypes()!.get(0);
+        const max = definition.getAnnotation(MaxLength)!.getStereotypes()!.get(0);
 
         Assertions.assertEquals("io.micronaut.docs.inject.retainable.Limit", min.getAnnotationName());
         Assertions.assertEquals(JavaMap.of("min", 3), min.getValues()); // @Limit(min = 3)
@@ -30,7 +33,7 @@ export class RetainableSpec {
 
         Assertions.assertEquals(
             JavaSet.of("io.micronaut.docs.inject.retainable.MinLength", "io.micronaut.docs.inject.retainable.MaxLength"),
-            JavaSet.copyOf(definition.getAnnotationNamesByStereotype("io.micronaut.docs.inject.retainable.Limit"))
+            JavaSet.copyOf(definition.getAnnotationNamesByStereotype(Limit))
         );
     }
 }

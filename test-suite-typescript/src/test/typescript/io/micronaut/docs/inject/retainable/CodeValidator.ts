@@ -5,8 +5,8 @@ import { MinLength } from "./MinLength";
 //end::imports[]
 
 //tag::class[]
-@MinLength({ value: 3 })
-@MaxLength({ value: 9 })
+@MinLength(3)
+@MaxLength(9)
 @Singleton
 export class CodeValidator {
 }

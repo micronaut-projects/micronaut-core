@@ -10,7 +10,7 @@ export class Vehicle {
     private readonly engine: Engine;
 
     // tag::constructor[]
-    constructor(@Cylinders({ value: 8 }) engine: Engine) {
+    constructor(@Cylinders(8) engine: Engine) {
         this.engine = engine;
     }
     // end::constructor[]
