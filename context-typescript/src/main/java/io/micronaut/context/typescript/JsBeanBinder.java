@@ -15,6 +15,7 @@
  */
 package io.micronaut.context.typescript;
 
+import io.micronaut.aop.Intercepted;
 import io.micronaut.context.BeanProvider;
 import io.micronaut.context.event.BeanCreatedEvent;
 import io.micronaut.context.event.BeanCreatedEventListener;
@@ -23,6 +24,7 @@ import io.micronaut.context.event.BeanInitializingEvent;
 import io.micronaut.context.exceptions.BeanInstantiationException;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.order.Ordered;
+import io.micronaut.inject.ExecutableMethod;
 import jakarta.inject.Singleton;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -65,6 +67,11 @@ final class JsBeanBinder implements BeanCreatedEventListener<JsBeanHolder>, Bean
         JsBeanHolder holder = event.getBean();
         JsBean bean = holder.micronautJsBean();
         bean.bind(runtime.get().group());
+        if (holder instanceof Intercepted) {
+            // Advice is in the Java type Micronaut wrote around the generated one, which TypeScript never calls:
+            // the JavaScript objects are told which methods to call through it
+            bean.advised(holder, event.getBeanDefinition().getExecutableMethods().stream().map(ExecutableMethod::getMethodName).distinct().toArray(String[]::new));
+        }
         // what Micronaut called as it created the bean runs now, and fails the bean if it fails: with the exception
         // a Java bean fails with whose method that runs after injection throws
         try {

@@ -102,6 +102,9 @@ public final class JsBean {
     private @Nullable Value[] instances = new Value[0];
     // the methods marked to run on an executor, each followed by the name of its executor
     private String[] executedOn = new String[0];
+    // the Java object that runs advice around methods of the class, and the names of those methods
+    private @Nullable Object advisedBy;
+    private String[] advisedMethods = new String[0];
     // for the object a method of a factory made: the factory, the method and what it was given
     private volatile @Nullable Producer producer;
     // The object each worker context has of the bean, read and written by the thread that is in the worker. The
@@ -277,6 +280,59 @@ public final class JsBean {
             }
         }
         return this;
+    }
+
+    /**
+     * Names the methods of the class that advice runs around. Micronaut puts advice into a Java type that extends
+     * the generated one, so a call made by Java is advised. A call made by TypeScript is a call of the JavaScript
+     * object, which no Java type stands in front of. The JavaScript object of each loop is therefore given these
+     * methods anew: each calls the method of the Java object, where the advice runs and then proceeds to what the
+     * class wrote. A call the class makes to itself is advised the same way, as it is in Java.
+     *
+     * @param javaObject The object of the type that carries the advice: the bean itself
+     * @param methods The names of the advised methods
+     * @return This bean
+     */
+    public JsBean advised(Object javaObject, String... methods) {
+        this.advisedBy = javaObject;
+        this.advisedMethods = methods.clone();
+        return this;
+    }
+
+    private boolean isAdvised(String method) {
+        for (String advised : advisedMethods) {
+            if (advised.equals(method)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // On a loop's thread: what a call of an advised method does where TypeScript makes it. The method of the Java
+    // object is called as the engine calls any, and what comes back is what TypeScript has for it.
+    private void advise(JsEventLoop loop, Value instance) {
+        Object advice = advisedBy;
+        if (advice == null || advisedMethods.length == 0) {
+            return;
+        }
+        Value host = loop.context().asValue(advice);
+        for (String name : advisedMethods) {
+            Value method = host.getMember(name);
+            if (method != null && method.canExecute() && loop.inherits(instance, name)) {
+                instance.putMember(name, (ProxyExecutable) given -> {
+                    Value result;
+                    try {
+                        result = method.execute((Object[]) given);
+                    } catch (org.graalvm.polyglot.PolyglotException e) {
+                        if (e.isHostException()) {
+                            throw JsExceptions.sneak(e.asHostException());
+                        }
+                        throw e;
+                    }
+                    return result.isHostObject() ? JsConversions.dataToJs(loop, result.asHostObject()) : result;
+                });
+            }
+        }
     }
 
     /**
@@ -1055,6 +1111,7 @@ public final class JsBean {
                     throw e;
                 }
             }
+            advise(loop, instance);
             Object implemented = implementation;
             if (implemented != null && providedMethods.length > 0) {
                 // what Java implements is called there, and the data it returns comes back as TypeScript declares it
@@ -1117,6 +1174,9 @@ public final class JsBean {
         } else if (method.startsWith(SETTER)) {
             instance.putMember(method.substring(SETTER.length()), given.length > 0 ? given[0] : null);
             result = Value.asValue(null);
+        } else if (advisedMethods.length > 0 && isAdvised(method)) {
+            // the advice has run and proceeds: to what the class wrote, and not to the call of Java it was given
+            result = loop.inherited(instance, method, given);
         } else {
             result = instance.invokeMember(method, given);
         }

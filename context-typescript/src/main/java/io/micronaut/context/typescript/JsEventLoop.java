@@ -162,6 +162,17 @@ public final class JsEventLoop implements AutoCloseable {
             },
         })
         """;
+    // The method an object has from its class, where the object was given another under the same name
+    private static final String INHERITANCE = """
+        ({
+            has(instance, name) {
+                return typeof Object.getPrototypeOf(instance)[name] === "function";
+            },
+            call(instance, name, ...args) {
+                return Object.getPrototypeOf(instance)[name].apply(instance, args);
+            },
+        })
+        """;
     // GraalJS gives a Java object a prototype of its own, which is where a member the object does not have is looked
     // up. There are two: one for a Java object that implements a functional interface, which JavaScript sees as a
     // function and which some publishers of Reactor are, and one for any other. A `then` there makes a stage awaitable whichever Java call returned it, and an async iterator makes a
@@ -257,6 +268,8 @@ public final class JsEventLoop implements AutoCloseable {
     private @Nullable Value javaTie;
     // makes the object that follows a bean behind a proxy, evaluated when first needed
     private @Nullable Value following;
+    // reaches the methods an object has from its class, evaluated when first needed
+    private @Nullable Value inheritance;
     // the mapping of each class an object was handed to Java as, by the constructor of the class
     private final Map<Value, Optional<JsClassMapping<?>>> classMappings = new HashMap<>();
     private final Map<Integer, ScheduledFuture<?>> timers = new HashMap<>();
@@ -1062,6 +1075,42 @@ public final class JsEventLoop implements AutoCloseable {
             following = factory;
         }
         return factory.execute((ProxyExecutable) ignored -> current.get());
+    }
+
+    /**
+     * @param instance An object of this loop. To be called on the loop's thread.
+     * @param name The name of a method
+     * @return Whether the object has the method from its class, and not as a property of its own
+     */
+    boolean inherits(Value instance, String name) {
+        return inheritance().getMember("has").execute(instance, name).asBoolean();
+    }
+
+    /**
+     * Calls the method an object has from its class, whatever the object itself holds under the name. To be called
+     * on the loop's thread.
+     *
+     * @param instance An object of this loop
+     * @param name The name of the method
+     * @param arguments The arguments
+     * @return What the method returned
+     */
+    Value inherited(Value instance, String name, Object[] arguments) {
+        Object[] given = new Object[arguments.length + 2];
+        given[0] = instance;
+        given[1] = name;
+        System.arraycopy(arguments, 0, given, 2, arguments.length);
+        return inheritance().getMember("call").execute(given);
+    }
+
+    private Value inheritance() {
+        requireEventLoop();
+        Value known = inheritance;
+        if (known == null) {
+            known = context.eval("js", INHERITANCE);
+            inheritance = known;
+        }
+        return known;
     }
 
     // The group tells its loops where it keeps which shared objects any of them has copied

@@ -121,6 +121,20 @@ export class Polite {
     welcome(name: string): string {
         return `Welcome ${name}`;
     }
+
+    twice(name: string): string {
+        return this.welcome(name) + " and again";
+    }
+}
+
+@Singleton
+export class Host {
+    constructor(private readonly greeter: Greeter, private readonly polite: Polite) {
+    }
+
+    meet(name: string): string {
+        return [this.greeter.greet(name), this.greeter.plain(name), this.polite.welcome(name)].join(" ");
+    }
 }
 ''')
         def greeter = getBean(context, "app.Greeter")
@@ -137,6 +151,12 @@ export class Polite {
 
         and: "an annotation on the class applies to its methods"
         getBean(context, "app.Polite").welcome("Fred") == "[Welcome Fred]"
+
+        and: "a call that another TypeScript class makes is advised as one that Java makes"
+        getBean(context, "app.Host").meet("Fred") == "[Hello Fred] Hi Fred [Welcome Fred]"
+
+        and: "and so is a call the class makes to itself, as in Java"
+        getBean(context, "app.Polite").twice("Fred") == "[[Welcome Fred] and again]"
 
         cleanup:
         context?.close()
