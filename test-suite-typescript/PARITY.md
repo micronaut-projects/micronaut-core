@@ -8,11 +8,11 @@ Keep it current: an entry changes in the commit that ports or settles it.
 
 | Package | Java | Groovy | Kotlin | Python | TypeScript | In the guide | Answer | Note |
 | --- | ---: | ---: | ---: | ---: | ---: | --- | --- | --- |
-| `io/micronaut/docs/annotation` | 5 | 5 | 5 | 5 | 0 | yes | candidate | Declarative client PetClient/PetOperations; TS writes it as a class with provided(), compare docs/clients.ts. |
-| `io/micronaut/docs/annotation/headers` | 3 | 3 | 3 | 3 | 0 | yes | candidate | Client-side @Header annotations on a declarative client. |
+| `io/micronaut/docs/annotation` | 5 | 5 | 5 | 5 | 5 | yes | covered | Declarative client and its controller. PetOperations is an abstract class where Java has an interface: an interface of TypeScript takes no decorator. |
+| `io/micronaut/docs/annotation/headers` | 3 | 3 | 3 | 3 | 3 | yes | covered | Headers of a declarative client, by annotation. |
 | `io/micronaut/docs/annotation/nested` | 0 | 0 | 0 | 3 | 0 | no | not-applicable | Python nested-types page example (nested Java annotation types); Python-specific. |
 | `io/micronaut/docs/annotation/requestattributes` | 5 | 5 | 5 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; client @RequestAttribute example, feature itself probably works. |
-| `io/micronaut/docs/annotation/retry` | 2 | 2 | 2 | 3 | 0 | yes | candidate | Declarative client with @Retryable and @Fallback. |
+| `io/micronaut/docs/annotation/retry` | 2 | 2 | 2 | 3 | 3 | yes | covered | Declarative client with @Retryable and its fallback. @Retryable is called, as @Retryable(): bare on a class it does not compile (BL125). |
 | `io/micronaut/docs/aop/advice` | 2 | 2 | 2 | 3 | 3 | no | covered | A test of the two factories, as Python has it. |
 | `io/micronaut/docs/aop/advice/method` | 1 | 1 | 1 | 1 | 1 | yes | covered | Advice on a method of a factory, which runs around the methods of what it makes. |
 | `io/micronaut/docs/aop/advice/type` | 1 | 1 | 1 | 1 | 1 | yes | covered | Advice on a factory, which applies to what it makes. |
@@ -29,13 +29,13 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/aop/validation` | 3 | 0 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Java-only validation test. |
 | `io/micronaut/docs/asyncio` | 0 | 0 | 0 | 16 | 0 | yes | not-applicable | Python asyncio page; TS counterpart is tsAsync, shown with example/ticker.ts. |
 | `io/micronaut/docs/asyncio/streaming` | 0 | 0 | 0 | 5 | 0 | yes | not-applicable | Python-native streaming adapters; TS uses async generators (tsAsync). |
-| `io/micronaut/docs/basics` | 6 | 6 | 6 | 6 | 0 | yes | candidate | Low-level HttpClient (retrieve, exchange, POST); avoid the blocking client on an event loop. |
+| `io/micronaut/docs/basics` | 6 | 6 | 6 | 6 | 6 | yes | covered | The low-level client: retrieve and exchange, bodies as a string, a map and data, POST. A call is awaited where Java blocks. A Java Map is made with Collections.singletonMap: a parameter of that type takes neither an object literal nor a Map (BL126). |
 | `io/micronaut/docs/callables` | 0 | 0 | 0 | 1 | 0 | no | not-applicable | Python callables as Java functional interfaces; Python-specific test. |
-| `io/micronaut/docs/client` | 2 | 2 | 1 | 1 | 0 | yes | candidate | ThirdPartyClientFilterSpec and multi-client tests; client filters untested in TS. |
-| `io/micronaut/docs/client/filter` | 6 | 5 | 5 | 5 | 0 | yes | candidate | Client filters (@ClientFilter, HttpClientFilter); filters untested in TS specs. |
-| `io/micronaut/docs/client/resolver` | 2 | 2 | 2 | 2 | 0 | yes | candidate | Custom HttpClientConfiguration and address resolver factory. |
-| `io/micronaut/docs/client/ssl` | 1 | 1 | 1 | 1 | 0 | yes | candidate | Client SSL configuration test. |
-| `io/micronaut/docs/client/upload` | 1 | 1 | 1 | 1 | 0 | yes | candidate | Multipart upload with the HTTP client. |
+| `io/micronaut/docs/client` | 2 | 2 | 1 | 1 | 1 | yes | partial | The client filter for a third-party API. The service is async and returns the response where Java returns a Flux, and the test injects the service. MultiClientSpec, which the guide does not show, is not written. |
+| `io/micronaut/docs/client/filter` | 6 | 5 | 5 | 5 | 4 | yes | partial | The filter matched by an annotation, declared with annotation(FilterMatcher). GoogleAuthFilter is not written: a client filter that awaits has its failure dropped, and the request goes on (BL126). |
+| `io/micronaut/docs/client/resolver` | 2 | 2 | 2 | 2 | 2 | yes | covered | The factory of the resolver group and the configuration that names it. Nothing calls either, as in Java. |
+| `io/micronaut/docs/client/ssl` | 1 | 1 | 1 | 1 | 1 | yes | covered | A hostname verifier, given as a function. The test reads the one item of retrieve with for await: a client that is created, and not injected, hands out the publisher (BL126). |
+| `io/micronaut/docs/client/upload` | 1 | 1 | 1 | 1 | 1 | yes | covered | Multipart uploads. The controller of the test takes a CompletedFileUpload, since a signature has no type for byte[]. |
 | `io/micronaut/docs/client/versioning` | 1 | 1 | 1 | 1 | 2 | yes | covered | Client-side API versioning with @Version. |
 | `io/micronaut/docs/config/builder` | 8 | 8 | 8 | 8 | 0 | yes | candidate | @ConfigurationBuilder has no form: a configuration class cannot hold a builder, which is no data (BL124). |
 | `io/micronaut/docs/config/converters` | 3 | 3 | 3 | 3 | 3 | yes | covered | A type converter from a map to a date. The test asks the context for the property, since it cannot start a context with a map as a value. |
@@ -69,14 +69,14 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/factories/primitive` | 3 | 3 | 3 | 3 | 3 | yes | covered | Beans from the fields of a factory, read from the object each loop has. |
 | `io/micronaut/docs/function/client/aws` | 10 | 0 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Java-only function client test. |
 | `io/micronaut/docs/hibernate` | 0 | 0 | 0 | 7 | 0 | no | candidate | Python-only JPA entities; not in guide; generated classes need runtime annotations, unverified for TS. |
-| `io/micronaut/docs/http/client/bind` | 1 | 1 | 1 | 1 | 0 | no | candidate | Controller shared by the client binder examples. |
-| `io/micronaut/docs/http/client/bind/annotation` | 4 | 4 | 4 | 4 | 0 | yes | candidate | AnnotatedClientArgumentRequestBinder with a custom annotation. |
-| `io/micronaut/docs/http/client/bind/method` | 4 | 4 | 4 | 4 | 0 | yes | candidate | AnnotatedClientRequestBinder on a client method. |
-| `io/micronaut/docs/http/client/bind/type` | 4 | 4 | 4 | 4 | 0 | yes | candidate | TypedClientArgumentRequestBinder. |
+| `io/micronaut/docs/http/client/bind` | 1 | 1 | 1 | 1 | 1 | no | covered | Controller shared by the client binder examples. |
+| `io/micronaut/docs/http/client/bind/annotation` | 4 | 4 | 4 | 4 | 4 | yes | covered | A binder for an annotation that TypeScript declares, which is the class the binder returns and, by typeof, the type argument of the interface. |
+| `io/micronaut/docs/http/client/bind/method` | 4 | 4 | 4 | 4 | 4 | yes | covered | A binder for an annotation of a client method. The annotation is declared by a class of its members, which carries @Bindable and @AliasFor. |
+| `io/micronaut/docs/http/client/bind/type` | 4 | 4 | 4 | 4 | 4 | yes | covered | TypedClientArgumentRequestBinder for a plain class. |
 | `io/micronaut/docs/http/client/loadbalance` | 2 | 2 | 2 | 2 | 0 | yes | candidate | Client-side load balancing with a discovery client. |
-| `io/micronaut/docs/http/client/proxy` | 3 | 1 | 1 | 1 | 0 | yes | candidate | ProxyHttpClient used in a server filter. |
-| `io/micronaut/docs/http/client/raw` | 2 | 1 | 1 | 1 | 0 | yes | candidate | RawHttpClient usage. |
-| `io/micronaut/docs/http/server/bind` | 1 | 1 | 1 | 1 | 1 | no | partial | Test shared by the server argument binder examples; it asks the typed binder only, the annotated one waits for an annotation declared in TypeScript that carries @Bindable (BL106). |
+| `io/micronaut/docs/http/client/proxy` | 3 | 1 | 1 | 1 | 2 | yes | covered | ProxyFilter as an async generator, since Publishers is internal and not declared. Its test ports part of the Groovy ProxyRequestSpec: Java has none. |
+| `io/micronaut/docs/http/client/raw` | 2 | 1 | 1 | 1 | 2 | yes | covered | RawRetry with async and await where Java composes stages. The test injects the ByteBufferFactory, since ByteArrayBufferFactory is internal. |
+| `io/micronaut/docs/http/server/bind` | 1 | 1 | 1 | 1 | 1 | no | partial | Test shared by the server argument binder examples; it asks the typed binder only. The annotated one can be written since an annotation of annotation types goes on the class of the members; it is not ported yet. |
 | `io/micronaut/docs/http/server/bind/annotation` | 3 | 3 | 3 | 3 | 0 | yes | candidate | AnnotatedRequestArgumentBinder with a custom annotation. |
 | `io/micronaut/docs/http/server/bind/type` | 3 | 3 | 3 | 3 | 3 | yes | covered | TypedRequestArgumentBinder. |
 | `io/micronaut/docs/http/server/cors` | 2 | 2 | 2 | 2 | 2 | yes | covered | @CrossOrigin on a controller. |
@@ -86,7 +86,7 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/http/server/response/textplain` | 3 | 3 | 3 | 3 | 3 | yes | covered | Plain-text responses for non-String return types. |
 | `io/micronaut/docs/http/server/secondary` | 2 | 2 | 2 | 2 | 0 | yes | candidate | Secondary Netty server built by a factory. |
 | `io/micronaut/docs/http/server/stream` | 2 | 2 | 2 | 2 | 0 | yes | candidate | Streaming bodies with InputStream and Publisher. |
-| `io/micronaut/docs/httpclientexceptionbody` | 5 | 5 | 5 | 5 | 0 | yes | candidate | Binding the error body of HttpClientResponseException. |
+| `io/micronaut/docs/httpclientexceptionbody` | 5 | 5 | 5 | 5 | 5 | yes | partial | The body of an error response bound to a data class. The controller replaces the book controller of the suite, outside the tag, since both serve /books. The test of a body that cannot be bound is not written: a class that is only serializable is decoded all the same (BL126). |
 | `io/micronaut/docs/i18n` | 2 | 2 | 2 | 2 | 0 | yes | candidate | MessageSource factory with resource bundles. |
 | `io/micronaut/docs/inject/aliasfor` | 5 | 5 | 5 | 0 | 5 | yes | covered | Python skipped, reason unrecorded. @AliasFor needs an annotation declared by a class; unverified. |
 | `io/micronaut/docs/inject/anninheritance` | 4 | 4 | 4 | 0 | 4 | yes | covered | Python skipped, reason unrecorded. @Inherited annotation declared with annotation(); unverified. |
@@ -175,8 +175,8 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/server/urisyntax` | 0 | 1 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Groovy-only malformed URI test. |
 | `io/micronaut/docs/session` | 3 | 3 | 3 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; micronaut-session example documented in that module. |
 | `io/micronaut/docs/sourceroots` | 0 | 0 | 0 | 3 | 0 | yes | not-applicable | Python source roots page; TS counterpart is tsModules with OtherSourceSetTest. |
-| `io/micronaut/docs/sse` | 5 | 5 | 5 | 5 | 0 | yes | candidate | SSE declarative client and controller. |
-| `io/micronaut/docs/streaming` | 6 | 6 | 9 | 6 | 0 | yes | candidate | Streaming declarative client; Kotlin Flow variants are Kotlin-only. |
+| `io/micronaut/docs/sse` | 5 | 5 | 5 | 5 | 5 | yes | covered | Server-sent events read by a declarative client as events, whose data reads as the object of the class. |
+| `io/micronaut/docs/streaming` | 6 | 6 | 9 | 6 | 6 | yes | covered | A stream of JSON read by a declarative client, as an async iterable and awaited. |
 | `io/micronaut/docs/taskexecutors` | 2 | 2 | 2 | 2 | 2 | yes | covered | @ExecuteOn(BLOCKING): the route runs in a worker context on a thread of the blocking executor. |
 | `io/micronaut/docs/tostring` | 0 | 0 | 0 | 2 | 0 | yes | not-applicable | Python __str__ of a generated class; Python-specific. |
 | `io/micronaut/docs/web/router/routematch` | 1 | 1 | 1 | 1 | 1 | yes | covered | RouteMatch lookup test against the router. |
@@ -215,22 +215,22 @@ References the `snippet::` macro resolves to a source, for each language.
 | `contextPropagation.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
 | `contextPropagation/reactorContextPropagation.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
 | `devMode/devModeWatch.adoc` | 8 | 8 | 8 | 8 | 6 | 0 |
-| `httpClient/clientAnnotation.adoc` | 4 | 4 | 4 | 4 | 4 | 0 |
-| `httpClient/clientAnnotation/clientAnnotationStreaming.adoc` | 8 | 8 | 8 | 8 | 8 | 0 |
-| `httpClient/clientAnnotation/clientFallback.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
-| `httpClient/clientAnnotation/clientHeaders.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
-| `httpClient/clientAnnotation/clientParameters.adoc` | 8 | 8 | 8 | 8 | 8 | 0 |
-| `httpClient/clientAnnotation/clientRetry.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
-| `httpClient/clientFilter.adoc` | 6 | 6 | 6 | 6 | 6 | 0 |
-| `httpClient/httpClientImplementations/nettyHttpClient.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
-| `httpClient/lowLevelHttpClient/bindErrors.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
-| `httpClient/lowLevelHttpClient/clientBasics.adoc` | 9 | 9 | 9 | 9 | 9 | 0 |
-| `httpClient/lowLevelHttpClient/clientConfiguration.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
-| `httpClient/lowLevelHttpClient/clientPostRequests.adoc` | 4 | 4 | 4 | 4 | 4 | 0 |
-| `httpClient/lowLevelHttpClient/clientStreaming.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
-| `httpClient/lowLevelHttpClient/clientUploads.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
-| `httpClient/proxyClient.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
-| `httpClient/rawClient.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpClient/clientAnnotation.adoc` | 4 | 4 | 4 | 4 | 4 | 4 |
+| `httpClient/clientAnnotation/clientAnnotationStreaming.adoc` | 8 | 8 | 8 | 8 | 8 | 8 |
+| `httpClient/clientAnnotation/clientFallback.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
+| `httpClient/clientAnnotation/clientHeaders.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
+| `httpClient/clientAnnotation/clientParameters.adoc` | 8 | 8 | 8 | 8 | 8 | 8 |
+| `httpClient/clientAnnotation/clientRetry.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
+| `httpClient/clientFilter.adoc` | 6 | 6 | 6 | 6 | 6 | 5 |
+| `httpClient/httpClientImplementations/nettyHttpClient.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
+| `httpClient/lowLevelHttpClient/bindErrors.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
+| `httpClient/lowLevelHttpClient/clientBasics.adoc` | 9 | 9 | 9 | 9 | 9 | 9 |
+| `httpClient/lowLevelHttpClient/clientConfiguration.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
+| `httpClient/lowLevelHttpClient/clientPostRequests.adoc` | 4 | 4 | 4 | 4 | 4 | 4 |
+| `httpClient/lowLevelHttpClient/clientStreaming.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
+| `httpClient/lowLevelHttpClient/clientUploads.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
+| `httpClient/proxyClient.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
+| `httpClient/rawClient.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `httpServer.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `httpServer/apiVersioning.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
 | `httpServer/asyncRequestBody.adoc` | 5 | 5 | 5 | 5 | 5 | 5 |
@@ -369,13 +369,13 @@ Every class the guide names, with the pages that name it.
 - `example.module_routes` (Python: yes, TypeScript: no): languageSupport/python/moduleScripts.adoc
 - `example.notices.Notice` (Python: -, TypeScript: -): languageSupport/typescript/tsJavaInterfaces.adoc
 - `example.ticker` (Python: -, TypeScript: yes): languageSupport/typescript/tsAsync.adoc
-- `io.micronaut.docs.annotation.PetClient` (Python: yes, TypeScript: no): httpClient/clientAnnotation.adoc
-- `io.micronaut.docs.annotation.PetController` (Python: yes, TypeScript: no): httpClient/clientAnnotation.adoc
-- `io.micronaut.docs.annotation.PetOperations` (Python: yes, TypeScript: no): httpClient/clientAnnotation.adoc
-- `io.micronaut.docs.annotation.Pet` (Python: yes, TypeScript: no): httpClient/clientAnnotation.adoc
-- `io.micronaut.docs.annotation.headers.PetClient` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientHeaders.adoc
-- `io.micronaut.docs.annotation.retry.PetClient` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientRetry.adoc
-- `io.micronaut.docs.annotation.retry.PetFallback` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientFallback.adoc
+- `io.micronaut.docs.annotation.PetClient` (Python: yes, TypeScript: yes): httpClient/clientAnnotation.adoc
+- `io.micronaut.docs.annotation.PetController` (Python: yes, TypeScript: yes): httpClient/clientAnnotation.adoc
+- `io.micronaut.docs.annotation.PetOperations` (Python: yes, TypeScript: yes): httpClient/clientAnnotation.adoc
+- `io.micronaut.docs.annotation.Pet` (Python: yes, TypeScript: yes): httpClient/clientAnnotation.adoc
+- `io.micronaut.docs.annotation.headers.PetClient` (Python: yes, TypeScript: yes): httpClient/clientAnnotation/clientHeaders.adoc
+- `io.micronaut.docs.annotation.retry.PetClient` (Python: yes, TypeScript: yes): httpClient/clientAnnotation/clientRetry.adoc
+- `io.micronaut.docs.annotation.retry.PetFallback` (Python: yes, TypeScript: yes): httpClient/clientAnnotation/clientFallback.adoc
 - `io.micronaut.docs.aop.advice.method.MyFactory` (Python: yes, TypeScript: yes): aop/aroundAdvice.adoc
 - `io.micronaut.docs.aop.advice.type.MyFactory` (Python: yes, TypeScript: yes): aop/aroundAdvice.adoc
 - `io.micronaut.docs.aop.around.AroundSpec` (Python: yes, TypeScript: yes): aop/aroundAdvice.adoc
@@ -407,19 +407,19 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.aop.retry.ProgrammaticBookService` (Python: yes, TypeScript: yes): aop/retry.adoc, aop/retry.adoc, aop/retry.adoc, aop/retry.adoc, aop/retry.adoc
 - `io.micronaut.docs.aop.scheduled.ScheduledExample` (Python: yes, TypeScript: yes): aop/scheduling.adoc, aop/scheduling.adoc, aop/scheduling.adoc, aop/scheduling.adoc, aop/scheduling.adoc
 - `io.micronaut.docs.aop.scheduled.TaskSchedulerInjectExample` (Python: yes, TypeScript: yes): aop/scheduling.adoc
-- `io.micronaut.docs.basics.BookControllerSpec` (Python: yes, TypeScript: no): httpClient/lowLevelHttpClient/clientPostRequests.adoc, httpClient/lowLevelHttpClient/clientPostRequests.adoc
-- `io.micronaut.docs.basics.HelloControllerSpec` (Python: yes, TypeScript: no): httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientPostRequests.adoc, httpClient/lowLevelHttpClient/clientPostRequests.adoc
-- `io.micronaut.docs.basics.HelloController` (Python: yes, TypeScript: no): httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientBasics.adoc
-- `io.micronaut.docs.basics.Message` (Python: yes, TypeScript: no): httpClient/lowLevelHttpClient/clientBasics.adoc
-- `io.micronaut.docs.client.ThirdPartyClientFilterSpec` (Python: yes, TypeScript: no): httpClient/clientFilter.adoc, httpClient/clientFilter.adoc
-- `io.micronaut.docs.client.filter.BasicAuthClientFilter` (Python: yes, TypeScript: no): httpClient/clientFilter.adoc
-- `io.micronaut.docs.client.filter.BasicAuthClient` (Python: yes, TypeScript: no): httpClient/clientFilter.adoc
-- `io.micronaut.docs.client.filter.BasicAuth` (Python: yes, TypeScript: no): httpClient/clientFilter.adoc
+- `io.micronaut.docs.basics.BookControllerSpec` (Python: yes, TypeScript: yes): httpClient/lowLevelHttpClient/clientPostRequests.adoc, httpClient/lowLevelHttpClient/clientPostRequests.adoc
+- `io.micronaut.docs.basics.HelloControllerSpec` (Python: yes, TypeScript: yes): httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientPostRequests.adoc, httpClient/lowLevelHttpClient/clientPostRequests.adoc
+- `io.micronaut.docs.basics.HelloController` (Python: yes, TypeScript: yes): httpClient/lowLevelHttpClient/clientBasics.adoc, httpClient/lowLevelHttpClient/clientBasics.adoc
+- `io.micronaut.docs.basics.Message` (Python: yes, TypeScript: yes): httpClient/lowLevelHttpClient/clientBasics.adoc
+- `io.micronaut.docs.client.ThirdPartyClientFilterSpec` (Python: yes, TypeScript: yes): httpClient/clientFilter.adoc, httpClient/clientFilter.adoc
+- `io.micronaut.docs.client.filter.BasicAuthClientFilter` (Python: yes, TypeScript: yes): httpClient/clientFilter.adoc
+- `io.micronaut.docs.client.filter.BasicAuthClient` (Python: yes, TypeScript: yes): httpClient/clientFilter.adoc
+- `io.micronaut.docs.client.filter.BasicAuth` (Python: yes, TypeScript: yes): httpClient/clientFilter.adoc
 - `io.micronaut.docs.client.filter.GoogleAuthFilter` (Python: yes, TypeScript: no): httpClient/clientFilter.adoc
-- `io.micronaut.docs.client.resolver.AddressResolverClientConfiguration` (Python: yes, TypeScript: no): httpClient/lowLevelHttpClient/clientConfiguration.adoc
-- `io.micronaut.docs.client.resolver.CustomAddressResolverGroupFactory` (Python: yes, TypeScript: no): httpClient/lowLevelHttpClient/clientConfiguration.adoc
-- `io.micronaut.docs.client.ssl.HostnameVerifierSpec` (Python: yes, TypeScript: no): httpClient/httpClientImplementations/nettyHttpClient.adoc
-- `io.micronaut.docs.client.upload.MultipartFileUploadSpec` (Python: yes, TypeScript: no): httpClient/lowLevelHttpClient/clientUploads.adoc, httpClient/lowLevelHttpClient/clientUploads.adoc
+- `io.micronaut.docs.client.resolver.AddressResolverClientConfiguration` (Python: yes, TypeScript: yes): httpClient/lowLevelHttpClient/clientConfiguration.adoc
+- `io.micronaut.docs.client.resolver.CustomAddressResolverGroupFactory` (Python: yes, TypeScript: yes): httpClient/lowLevelHttpClient/clientConfiguration.adoc
+- `io.micronaut.docs.client.ssl.HostnameVerifierSpec` (Python: yes, TypeScript: yes): httpClient/httpClientImplementations/nettyHttpClient.adoc
+- `io.micronaut.docs.client.upload.MultipartFileUploadSpec` (Python: yes, TypeScript: yes): httpClient/lowLevelHttpClient/clientUploads.adoc, httpClient/lowLevelHttpClient/clientUploads.adoc
 - `io.micronaut.docs.client.versioning.HelloClient` (Python: yes, TypeScript: yes): httpServer/apiVersioning.adoc
 - `io.micronaut.docs.config.builder.EngineConfig` (Python: yes, TypeScript: no): config/configurationProperties.adoc
 - `io.micronaut.docs.config.builder.EngineFactory` (Python: yes, TypeScript: no): config/configurationProperties.adoc
@@ -494,17 +494,17 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.factories.nullable.Engine` (Python: yes, TypeScript: yes): ioc/factories.adoc
 - `io.micronaut.docs.factories.primitive.CylinderFactory` (Python: yes, TypeScript: yes): ioc/factories.adoc
 - `io.micronaut.docs.factories.primitive.V8Engine` (Python: yes, TypeScript: yes): ioc/factories.adoc
-- `io.micronaut.docs.http.client.bind.annotation.MetadataClientArgumentBinder` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientParameters.adoc
-- `io.micronaut.docs.http.client.bind.annotation.MetadataClient` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientParameters.adoc
-- `io.micronaut.docs.http.client.bind.annotation.Metadata` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientParameters.adoc
-- `io.micronaut.docs.http.client.bind.method.NameAuthorizationBinder` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientParameters.adoc
-- `io.micronaut.docs.http.client.bind.method.NameAuthorization` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientParameters.adoc
-- `io.micronaut.docs.http.client.bind.method.NameAuthorizedClient` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientParameters.adoc
-- `io.micronaut.docs.http.client.bind.type.MetadataClientArgumentBinder` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientParameters.adoc
-- `io.micronaut.docs.http.client.bind.type.MetadataClient` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientParameters.adoc
+- `io.micronaut.docs.http.client.bind.annotation.MetadataClientArgumentBinder` (Python: yes, TypeScript: yes): httpClient/clientAnnotation/clientParameters.adoc
+- `io.micronaut.docs.http.client.bind.annotation.MetadataClient` (Python: yes, TypeScript: yes): httpClient/clientAnnotation/clientParameters.adoc
+- `io.micronaut.docs.http.client.bind.annotation.Metadata` (Python: yes, TypeScript: yes): httpClient/clientAnnotation/clientParameters.adoc
+- `io.micronaut.docs.http.client.bind.method.NameAuthorizationBinder` (Python: yes, TypeScript: yes): httpClient/clientAnnotation/clientParameters.adoc
+- `io.micronaut.docs.http.client.bind.method.NameAuthorization` (Python: yes, TypeScript: yes): httpClient/clientAnnotation/clientParameters.adoc
+- `io.micronaut.docs.http.client.bind.method.NameAuthorizedClient` (Python: yes, TypeScript: yes): httpClient/clientAnnotation/clientParameters.adoc
+- `io.micronaut.docs.http.client.bind.type.MetadataClientArgumentBinder` (Python: yes, TypeScript: yes): httpClient/clientAnnotation/clientParameters.adoc
+- `io.micronaut.docs.http.client.bind.type.MetadataClient` (Python: yes, TypeScript: yes): httpClient/clientAnnotation/clientParameters.adoc
 - `io.micronaut.docs.http.client.loadbalance.PrimaryStrategy` (Python: yes, TypeScript: no): cloud/clientSideLoadBalancing.adoc
-- `io.micronaut.docs.http.client.proxy.ProxyFilter` (Python: yes, TypeScript: no): httpClient/proxyClient.adoc
-- `io.micronaut.docs.http.client.raw.RawRetry` (Python: yes, TypeScript: no): httpClient/rawClient.adoc
+- `io.micronaut.docs.http.client.proxy.ProxyFilter` (Python: yes, TypeScript: yes): httpClient/proxyClient.adoc
+- `io.micronaut.docs.http.client.raw.RawRetry` (Python: yes, TypeScript: yes): httpClient/rawClient.adoc
 - `io.micronaut.docs.http.server.bind.annotation.ShoppingCartController` (Python: yes, TypeScript: no): httpServer/customArgumentBinding.adoc
 - `io.micronaut.docs.http.server.bind.annotation.ShoppingCartRequestArgumentBinder` (Python: yes, TypeScript: no): httpServer/customArgumentBinding.adoc
 - `io.micronaut.docs.http.server.bind.annotation.ShoppingCart` (Python: yes, TypeScript: no): httpServer/customArgumentBinding.adoc
@@ -521,8 +521,8 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.http.server.secondary.SecondaryNettyServer` (Python: yes, TypeScript: no): httpServer/serverConfiguration/secondaryServers.adoc
 - `io.micronaut.docs.http.server.secondary.SecondaryServerTest` (Python: yes, TypeScript: no): httpServer/serverConfiguration/secondaryServers.adoc
 - `io.micronaut.docs.http.server.stream.StreamController` (Python: yes, TypeScript: no): httpServer/binding.adoc, httpServer/serverIO.adoc
-- `io.micronaut.docs.httpclientexceptionbody.BindHttpClientExceptionBodySpec` (Python: yes, TypeScript: no): httpClient/lowLevelHttpClient/bindErrors.adoc
-- `io.micronaut.docs.httpclientexceptionbody.BooksController` (Python: yes, TypeScript: no): httpClient/lowLevelHttpClient/bindErrors.adoc
+- `io.micronaut.docs.httpclientexceptionbody.BindHttpClientExceptionBodySpec` (Python: yes, TypeScript: yes): httpClient/lowLevelHttpClient/bindErrors.adoc
+- `io.micronaut.docs.httpclientexceptionbody.BooksController` (Python: yes, TypeScript: yes): httpClient/lowLevelHttpClient/bindErrors.adoc
 - `io.micronaut.docs.i18n.I18nSpec` (Python: yes, TypeScript: no): i18n/bundle.adoc
 - `io.micronaut.docs.i18n.MessageSourceFactory` (Python: yes, TypeScript: no): i18n/bundle.adoc
 - `io.micronaut.docs.inject.aliasfor.ComposedZip` (Python: no, TypeScript: yes): ioc/annotationMetadata.adoc
@@ -697,14 +697,14 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.server.upload.UploadController` (Python: yes, TypeScript: yes): httpServer/uploads.adoc, httpServer/uploads.adoc
 - `io.micronaut.docs.server.upload.WholeBodyUploadController` (Python: yes, TypeScript: yes): httpServer/uploads.adoc
 - `io.micronaut.docs.server.uris.UriTemplateTest` (Python: yes, TypeScript: no): httpServer/routing.adoc
-- `io.micronaut.docs.sse.AsyncEventStreamSpec` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientAnnotationStreaming.adoc
-- `io.micronaut.docs.sse.HeadlineClient` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientAnnotationStreaming.adoc
-- `io.micronaut.docs.sse.HeadlineController` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientAnnotationStreaming.adoc
-- `io.micronaut.docs.streaming.AsyncHeadlineClientSpec` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientAnnotationStreaming.adoc, httpClient/clientAnnotation/clientAnnotationStreaming.adoc
-- `io.micronaut.docs.streaming.AsyncHeadlineClient` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientAnnotationStreaming.adoc
-- `io.micronaut.docs.streaming.HeadlineClient` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientAnnotationStreaming.adoc
-- `io.micronaut.docs.streaming.HeadlineControllerSpec` (Python: yes, TypeScript: no): httpClient/clientAnnotation/clientAnnotationStreaming.adoc, httpClient/lowLevelHttpClient/clientStreaming.adoc
-- `io.micronaut.docs.streaming.HeadlineController` (Python: yes, TypeScript: no): httpClient/lowLevelHttpClient/clientStreaming.adoc
+- `io.micronaut.docs.sse.AsyncEventStreamSpec` (Python: yes, TypeScript: yes): httpClient/clientAnnotation/clientAnnotationStreaming.adoc
+- `io.micronaut.docs.sse.HeadlineClient` (Python: yes, TypeScript: yes): httpClient/clientAnnotation/clientAnnotationStreaming.adoc
+- `io.micronaut.docs.sse.HeadlineController` (Python: yes, TypeScript: yes): httpClient/clientAnnotation/clientAnnotationStreaming.adoc
+- `io.micronaut.docs.streaming.AsyncHeadlineClientSpec` (Python: yes, TypeScript: yes): httpClient/clientAnnotation/clientAnnotationStreaming.adoc, httpClient/clientAnnotation/clientAnnotationStreaming.adoc
+- `io.micronaut.docs.streaming.AsyncHeadlineClient` (Python: yes, TypeScript: yes): httpClient/clientAnnotation/clientAnnotationStreaming.adoc
+- `io.micronaut.docs.streaming.HeadlineClient` (Python: yes, TypeScript: yes): httpClient/clientAnnotation/clientAnnotationStreaming.adoc
+- `io.micronaut.docs.streaming.HeadlineControllerSpec` (Python: yes, TypeScript: yes): httpClient/clientAnnotation/clientAnnotationStreaming.adoc, httpClient/lowLevelHttpClient/clientStreaming.adoc
+- `io.micronaut.docs.streaming.HeadlineController` (Python: yes, TypeScript: yes): httpClient/lowLevelHttpClient/clientStreaming.adoc
 - `io.micronaut.docs.taskexecutors.HelloWorldController` (Python: yes, TypeScript: yes): httpServer/serverConfiguration/threadPools/virtualThreads.adoc
 - `io.micronaut.docs.web.router.routematch.RouteMatchTest` (Python: yes, TypeScript: yes): httpServer/routing.adoc
 - `io.micronaut.docs.web.router.version.VersionedController` (Python: yes, TypeScript: yes): httpServer/apiVersioning.adoc
