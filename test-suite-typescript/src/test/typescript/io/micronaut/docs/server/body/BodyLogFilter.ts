@@ -3,6 +3,7 @@ import { Requires } from "java:io.micronaut.context.annotation";
 import { ServerHttpRequest } from "java:io.micronaut.http";
 import { RequestFilter, ServerFilter } from "java:io.micronaut.http.annotation";
 import { ByteBody } from "java:io.micronaut.http.body";
+import type { bytes } from "micronaut";
 // end::imports[]
 
 @Requires({ property: "spec.name", value: "BodyLogFilterSpec" })
@@ -22,7 +23,7 @@ export class BodyLogFilter {
         }
     }
 
-    private async log(body: AsyncIterable<number[]>): Promise<void> {
+    private async log(body: AsyncIterable<bytes>): Promise<void> {
         try {
             for await (const array of body) { // <8>
                 const hex = Array.from(array, (b) => (b & 0xff).toString(16).padStart(2, "0")).join("");

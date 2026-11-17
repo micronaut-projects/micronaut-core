@@ -18,4 +18,10 @@ export class ContentDispositionControllerSpec {
         const response = await this.client.exchange(HttpRequest.GET("/content-disposition/report"));
         Assertions.assertEquals("attachment; filename=\"report.csv\"; filename*=utf-8''report.csv", response!.header(HttpHeaders.CONTENT_DISPOSITION));
     }
+
+    @Test
+    async testInline(): Promise<void> {
+        const response = await this.client.exchange(HttpRequest.GET("/content-disposition/preview"));
+        Assertions.assertEquals("inline", response!.header(HttpHeaders.CONTENT_DISPOSITION));
+    }
 }

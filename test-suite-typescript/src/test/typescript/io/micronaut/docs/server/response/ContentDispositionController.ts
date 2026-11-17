@@ -12,4 +12,12 @@ export class ContentDispositionController {
         return "name,amount\nwidget,42";
     }
     //end::attachment[]
+
+    //tag::inline[]
+    @ContentDisposition({ type: ContentDisposition.Type.INLINE })
+    @Get({ value: "/preview", produces: MediaType.TEXT_PLAIN })
+    preview(): string {
+        return "This is displayed rather than downloaded";
+    }
+    //end::inline[]
 }

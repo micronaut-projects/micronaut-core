@@ -8,7 +8,6 @@ import { MicronautTest } from "java:io.micronaut.test.extensions.junit5.annotati
 import { Inject } from "java:jakarta.inject";
 import { String as JavaString } from "java:java.lang";
 import { Assertions, Test } from "java:org.junit.jupiter.api";
-import type { int } from "micronaut";
 
 @MicronautTest
 export class UploadControllerSpec {
@@ -19,7 +18,7 @@ export class UploadControllerSpec {
     @Test
     async testFileUpload(): Promise<void> {
         const body = MultipartBody.builder()
-            .addPart("file", "file.json", MediaType.APPLICATION_JSON_TYPE, bytes("{\"title\":\"Foo\"}"))
+            .addPart("file", "file.json", MediaType.APPLICATION_JSON_TYPE, new TextEncoder().encode("{\"title\":\"Foo\"}"))
             .build();
 
         const response = await this.client.exchange(
@@ -36,7 +35,7 @@ export class UploadControllerSpec {
     @Test
     async testFileUploadOutputStream(): Promise<void> {
         const body = MultipartBody.builder()
-            .addPart("file", "file.json", MediaType.APPLICATION_JSON_TYPE, bytes("{\"title\":\"Foo\"}"))
+            .addPart("file", "file.json", MediaType.APPLICATION_JSON_TYPE, new TextEncoder().encode("{\"title\":\"Foo\"}"))
             .build();
 
         const response = await this.client.exchange(
@@ -53,7 +52,7 @@ export class UploadControllerSpec {
     @Test
     async testCompletedFileUpload(): Promise<void> {
         const body = MultipartBody.builder()
-            .addPart("file", "file.json", MediaType.APPLICATION_JSON_TYPE, bytes("{\"title\":\"Foo\"}"))
+            .addPart("file", "file.json", MediaType.APPLICATION_JSON_TYPE, new TextEncoder().encode("{\"title\":\"Foo\"}"))
             .build();
 
         const response = await this.client.exchange(
@@ -70,7 +69,7 @@ export class UploadControllerSpec {
     @Test
     async testCompletedFileUploadWithFilenameButNoBytes(): Promise<void> {
         const body = MultipartBody.builder()
-            .addPart("file", "file.json", MediaType.APPLICATION_JSON_TYPE, bytes(""))
+            .addPart("file", "file.json", MediaType.APPLICATION_JSON_TYPE, new TextEncoder().encode(""))
             .build();
 
         const response = await this.client.exchange(
@@ -87,7 +86,7 @@ export class UploadControllerSpec {
     @Test
     async testCompletedFileUploadNoNameWithBytes(): Promise<void> {
         const body = MultipartBody.builder()
-            .addPart("file", "", MediaType.APPLICATION_JSON_TYPE, bytes("{\"title\":\"Foo\"}"))
+            .addPart("file", "", MediaType.APPLICATION_JSON_TYPE, new TextEncoder().encode("{\"title\":\"Foo\"}"))
             .build();
 
         const message = await this.errorMessage("/upload/completed", body);
@@ -98,7 +97,7 @@ export class UploadControllerSpec {
     @Test
     async testCompletedFileUploadWithNoFileNameAndNoBytes(): Promise<void> {
         const body = MultipartBody.builder()
-            .addPart("file", "", MediaType.APPLICATION_JSON_TYPE, bytes(""))
+            .addPart("file", "", MediaType.APPLICATION_JSON_TYPE, new TextEncoder().encode(""))
             .build();
 
         const message = await this.errorMessage("/upload/completed", body);
@@ -110,7 +109,7 @@ export class UploadControllerSpec {
     @Test
     async testCompletedFileUploadWithNoPart(): Promise<void> {
         const body = MultipartBody.builder()
-            .addPart("filex", "", MediaType.APPLICATION_JSON_TYPE, bytes(""))
+            .addPart("filex", "", MediaType.APPLICATION_JSON_TYPE, new TextEncoder().encode(""))
             .build();
 
         const message = await this.errorMessage("/upload/completed", body);
@@ -122,11 +121,29 @@ export class UploadControllerSpec {
     async testWholeBodyUpload(): Promise<void> {
         const body = MultipartBody.builder()
             .addPart("title", "bar")
-            .addPart("file", "file.json", MediaType.APPLICATION_JSON_TYPE, bytes("{\"title\":\"Foo\"}"))
+            .addPart("file", "file.json", MediaType.APPLICATION_JSON_TYPE, new TextEncoder().encode("{\"title\":\"Foo\"}"))
             .build();
 
         const response = await this.client.exchange(
             HttpRequest.POST("/upload/whole-body", body)
+                .contentType(MediaType.MULTIPART_FORM_DATA)
+                .accept(MediaType.TEXT_PLAIN_TYPE),
+            JavaString
+        );
+
+        Assertions.assertEquals(HttpStatus.OK.getCode(), response!.code());
+        Assertions.assertEquals("Uploaded", response!.getBody().get());
+    }
+
+    @Test
+    async testFileBytesUpload(): Promise<void> {
+        const body = MultipartBody.builder()
+            .addPart("file", "file.json", MediaType.TEXT_PLAIN_TYPE, new TextEncoder().encode("some data"))
+            .addPart("fileName", "bar")
+            .build();
+
+        const response = await this.client.exchange(
+            HttpRequest.POST("/upload/bytes", body)
                 .contentType(MediaType.MULTIPART_FORM_DATA)
                 .accept(MediaType.TEXT_PLAIN_TYPE),
             JavaString
@@ -153,8 +170,4 @@ export class UploadControllerSpec {
         }
         return Assertions.fail(`expected an error response from ${uri}`);
     }
-}
-
-function bytes(text: string): int[] {
-    return Array.from(text, character => character.charCodeAt(0));
 }

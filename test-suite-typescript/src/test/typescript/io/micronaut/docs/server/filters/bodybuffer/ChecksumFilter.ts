@@ -6,7 +6,7 @@ import { AsyncRequestBody } from "java:io.micronaut.http.body";
 import { PreMatching } from "java:io.micronaut.http.server.annotation";
 import { MessageDigest } from "java:java.security";
 import { HexFormat } from "java:java.util";
-import type { int } from "micronaut";
+import type { bytes } from "micronaut";
 // end::imports[]
 
 @Requires({ property: "spec.name", value: "ChecksumFilterSpec" })
@@ -17,16 +17,16 @@ export class ChecksumFilter {
     @PreMatching
     async verify(request: HttpRequest<any>): Promise<HttpResponse<any> | null> {
         const expected = request.getHeaders().get("X-Content-SHA256");
-        const bytes = await AsyncRequestBody.of(request) // <1>
+        const body = await AsyncRequestBody.of(request) // <1>
             .copy()
             .bytes(1024 * 1024); // <2>
-        return sha256(bytes) === expected
+        return sha256(body) === expected
             ? null // <3>
             : HttpResponse.badRequest("Checksum mismatch"); // <4>
     }
 }
 
-function sha256(bytes: int[]): string {
-    return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+function sha256(body: bytes): string {
+    return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(body));
 }
 // end::clazz[]
