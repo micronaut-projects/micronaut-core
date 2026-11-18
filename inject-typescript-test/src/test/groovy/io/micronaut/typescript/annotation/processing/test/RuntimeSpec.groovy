@@ -124,6 +124,59 @@ export class Welcome {
         eventLoops(context).loops().collect { loop -> loop.submit { greeter.next() }.get(5, TimeUnit.SECONDS) } == [1, 3]
     }
 
+    void "a bean marked to have one object keeps one state, whichever loop calls"() {
+        given:
+        ApplicationContext other = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { OneObject } from "java:io.micronaut.context.typescript";
+import type { int } from "micronaut";
+
+@Singleton
+@OneObject
+export class Counter {
+    private count = 0;
+
+    next(): int {
+        return ++this.count;
+    }
+}
+
+@Singleton
+export class User {
+    constructor(private readonly counter: Counter) {
+    }
+
+    next(): int {
+        return this.counter.next();
+    }
+}
+''')
+        def counter = getBean(other, "app.Counter")
+        def user = getBean(other, "app.User")
+        def loops = eventLoops(other).loops()
+
+        expect: "calls from this thread reach the one object"
+        (1..4).collect { counter.next() } == [1, 2, 3, 4]
+
+        and: "so do calls from each loop, directly and through a bean that holds it"
+        loops.collect { loop -> loop.submit { counter.next() }.get(5, TimeUnit.SECONDS) } == [5, 6]
+        loops.collect { loop -> loop.submit { user.next() }.get(5, TimeUnit.SECONDS) } == [7, 8]
+
+        and: "the build calls the run time for it"
+        buildStubSources("app", '''\
+import { Singleton } from "java:jakarta.inject";
+import { OneObject } from "java:io.micronaut.context.typescript";
+
+@Singleton
+@OneObject
+export class Counter {
+}
+''')["app.Counter"].contains(".oneObject()")
+
+        cleanup:
+        other?.close()
+    }
+
     void "a TypeScript bean is created with the TypeScript and Java beans its constructor takes"() {
         given:
         def greeter = getBean(context, "app.Greeter")

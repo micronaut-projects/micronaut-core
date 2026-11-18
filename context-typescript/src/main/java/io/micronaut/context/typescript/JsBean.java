@@ -533,6 +533,23 @@ public final class JsBean {
     }
 
     /**
+     * Says that the bean has one object, on the first event loop, as the class asks with {@link OneObject}: a call
+     * from another loop is carried there. To be called before the bean has its loops, as the generated type does.
+     *
+     * @return This bean
+     */
+    public JsBean oneObject() {
+        if (!objectOnly) {
+            single = true;
+            JsEventLoopGroup group = boundGroup;
+            if (group != null && home == null) {
+                home = group.first();
+            }
+        }
+        return this;
+    }
+
+    /**
      * Gives JavaScript the bean on a loop: the object the loop has of it. A bean that has one object, on another
      * loop, is given as its Java object instead, whose methods carry each call to that loop and wait for it.
      *

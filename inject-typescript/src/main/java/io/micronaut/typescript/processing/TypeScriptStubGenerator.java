@@ -118,6 +118,7 @@ final class TypeScriptStubGenerator {
     private static final String COMPLETABLE_FUTURE = "java.util.concurrent.CompletableFuture";
     private static final String PUBLISHER = "org.reactivestreams.Publisher";
     private static final String EVERY_LOOP = RUNTIME_PACKAGE + "EveryLoop";
+    private static final String ONE_OBJECT = RUNTIME_PACKAGE + "OneObject";
     private static final String PRE_DESTROY = "jakarta.annotation.PreDestroy";
     private static final ClassTypeDef JS_BLOCKING_CALLS = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBlockingCalls");
     private static final ClassTypeDef JS_BLOCKING_METHODS = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBlockingMethods");
@@ -420,6 +421,10 @@ final class TypeScriptStubGenerator {
                 }
                 // the JavaScript object of each loop is told of the Java object, which it reaches Java as
                 bean = TypeScriptExecutors.executedOn(bean.invoke("holder", JS_BEAN, aThis), JS_BEAN, declared, environment.types(), environment.java().getElements());
+                if (element.getNativeType().annotations().stream().anyMatch(annotation -> annotation.name().equals(ONE_OBJECT))) {
+                    // the class keeps what its calls leave in its fields, so it has one object, as a Java bean has
+                    bean = bean.invoke("oneObject", JS_BEAN);
+                }
                 if (javaBase != null) {
                     List<ExpressionDef> named = new ArrayList<>();
                     named.add(aThis);

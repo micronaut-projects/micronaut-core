@@ -281,6 +281,24 @@ export class Draft {
         warnings.find { it.contains("[count]") }.contains(TypeScriptBeanDefinitionProcessor.LOOP_STATE_MESSAGES + "=false")
     }
 
+    void "a field of a bean that has one object is not pointed out"() {
+        expect:
+        buildWarnings("app", '''
+import { Singleton } from "java:jakarta.inject";
+import { OneObject } from "java:io.micronaut.context.typescript";
+
+@Singleton
+@OneObject
+export class Counter {
+    private count = 0;
+
+    next(): number {
+        return ++this.count;
+    }
+}
+''').findAll { it.contains("event loop") } == []
+    }
+
     void "a field marked as local to the loop is not pointed out"() {
         expect:
         buildWarnings("app", '''

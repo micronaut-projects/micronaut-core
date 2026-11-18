@@ -82,6 +82,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     private static final String INTROSPECTED = "io.micronaut.core.annotation.Introspected";
     private static final String SERDEABLE = "io.micronaut.serde.annotation.Serdeable";
     private static final String LOOP_LOCAL = "io.micronaut.context.typescript.LoopLocal";
+    private static final String ONE_OBJECT = "io.micronaut.context.typescript.OneObject";
     // where the runtime looks for the modules and for what they import from Java, below META-INF
     private static final String MODULES = "micronaut/typescript/modules";
     private static final String JAVA_IMPORTS = "micronaut/typescript/java.imports";
@@ -490,13 +491,16 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     // class that lives as long as the application, and for every such static field
     private static void reportLoopState(TypeScriptClassElement classElement, Type type, TypeScriptVisitorContext visitorContext) {
         boolean singleton = classElement.hasStereotype(SINGLETON) || classElement.stringValue(DEFAULT_SCOPE).filter(SINGLETON::equals).isPresent();
+        // a bean that has one object, which a class asks for or has by extending a Java class, keeps one value
+        boolean oneObject = classElement.javaBase() != null || type.annotations().stream().anyMatch(annotation -> annotation.name().equals(ONE_OBJECT));
         for (Field field : type.fields()) {
-            if (!field.reassigned() || !field.isStatic() && !singleton || field.annotations().stream().anyMatch(annotation -> annotation.name().equals(LOOP_LOCAL))) {
+            if (!field.reassigned() || !field.isStatic() && (!singleton || oneObject) || field.annotations().stream().anyMatch(annotation -> annotation.name().equals(LOOP_LOCAL))) {
                 continue;
             }
             visitorContext.warn("The " + (field.isStatic() ? "static field [" : "field [") + field.name() + "] of [" + classElement.getName() + "] is assigned after "
                 + (field.isStatic() ? "the class is loaded, and every event loop loads the class for itself: " : "the bean is created, and every event loop has its own object of the bean: ")
-                + "what one loop assigns, the others do not see. Mark the field @LoopLocal if a value for each event loop is what is meant. " + ADVICE, classElement);
+                + "what one loop assigns, the others do not see. Mark the field @LoopLocal if a value for each event loop is what is meant"
+                + (field.isStatic() ? ". " : ", or the class @OneObject if the bean is to have one object, which other loops wait for. ") + ADVICE, classElement);
         }
     }
 
