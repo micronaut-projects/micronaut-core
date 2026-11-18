@@ -18,13 +18,13 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/aop/advice/type` | 1 | 1 | 1 | 1 | 1 | yes | covered | Advice on a factory, which applies to what it makes. |
 | `io/micronaut/docs/aop/around` | 4 | 4 | 6 | 4 | 4 | yes | covered | Around advice with an interceptor written in TypeScript, which runs whoever calls the method. |
 | `io/micronaut/docs/aop/around_reactive` | 5 | 0 | 5 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Java/Kotlin reactive interceptor test. |
-| `io/micronaut/docs/aop/binding` | 5 | 5 | 4 | 5 | 0 | yes | candidate | A repeatable annotation cannot be declared in TypeScript, and the interceptor records what it saw (BL125, BL111). |
+| `io/micronaut/docs/aop/binding` | 5 | 5 | 4 | 5 | 0 | yes | candidate | The repeatable annotation can be declared since 18 Nov 2026 (container typed (typeof Audit)[]). The interceptor records what it saw, and the test starts a context whose loops each have their copy of it: waits for D36 (D30). |
 | `io/micronaut/docs/aop/introduction` | 4 | 4 | 4 | 4 | 4 | yes | covered | Introduction advice: an abstract class whose methods the framework implements. |
 | `io/micronaut/docs/aop/introduction/generics` | 6 | 0 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Java-only regression test. |
 | `io/micronaut/docs/aop/lifecycle` | 5 | 5 | 5 | 5 | 0 | yes | candidate | Advice around a constructor registers the product in a bean that keeps it, and sets a flag on one object (BL111). |
 | `io/micronaut/docs/aop/lifecycle/pertarget` | 4 | 4 | 4 | 0 | 0 | yes | candidate | The interceptor counts its calls (BL111). |
 | `io/micronaut/docs/aop/lifecycle/pertarget/labelled` | 5 | 5 | 5 | 5 | 5 | yes | covered | An interceptor for each target that is given its label when it is created. |
-| `io/micronaut/docs/aop/retry` | 11 | 11 | 11 | 11 | 11 | yes | covered | Retries and circuit breakers, by annotation and by the programmatic API. Counters of attempts are local to a call where Java keeps them in fields, the reactive form of the programmatic API is not written (BL125), and two services are async so that a retry does not sleep on an event loop. |
+| `io/micronaut/docs/aop/retry` | 11 | 11 | 11 | 11 | 11 | yes | covered | Retries and circuit breakers, by annotation and by the programmatic API, its reactive form included since 18 Nov 2026. Counters of attempts are local to a call where Java keeps them in fields, and two services are async so that a retry does not sleep on the event loop. |
 | `io/micronaut/docs/aop/scheduled` | 3 | 2 | 2 | 2 | 2 | yes | partial | Scheduled methods and the injected task scheduler; no test, as in Java. |
 | `io/micronaut/docs/aop/validation` | 3 | 0 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Java-only validation test. |
 | `io/micronaut/docs/asyncio` | 0 | 0 | 0 | 16 | 0 | yes | not-applicable | Python asyncio page; TS counterpart is tsAsync, shown with example/ticker.ts. |
