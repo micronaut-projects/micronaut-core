@@ -541,7 +541,8 @@ public final class JsBean {
      */
     public Object on(JsEventLoop loop) {
         Object standsFor = holder;
-        if (single && loop != home && standsFor != null) {
+        if (standsFor != null && (single && loop != home || boundGroup != null && loop.group() != boundGroup)) {
+            // also a bean of another application context, as a test that starts one is given: its loops are others
             return standsFor;
         }
         return instance(loop);

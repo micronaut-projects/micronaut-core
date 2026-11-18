@@ -125,7 +125,7 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
     @Override
     public boolean isInterface() {
         // an interface that is data by its shape is a class to Java, which keeps the values
-        return type.kind() == TypeKind.INTERFACE && !isData();
+        return type.kind() == TypeKind.INTERFACE && !isData() || environment.isConfigurationInterface(type);
     }
 
     @Override
@@ -270,7 +270,8 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
     public List<PropertyElement> getBeanProperties(PropertyElementQuery query) {
         List<PropertyElement> all = properties;
         if (all == null) {
-            all = isData() && arrayDimensions == 0 ? declaredProperties() : List.of();
+            all = isData() && arrayDimensions == 0 ? declaredProperties()
+                : environment.isConfigurationInterface(type) ? getterProperties() : List.of();
             properties = all;
         }
         Set<String> includes = query.getIncludes();
@@ -285,6 +286,18 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
             }
         }
         return selected;
+    }
+
+    // The properties of an interface the configuration is bound to: its getters
+    private List<PropertyElement> getterProperties() {
+        List<PropertyElement> getters = new ArrayList<>();
+        for (Method method : type.methods()) {
+            if (TypeScriptGetterPropertyElement.isGetter(method)) {
+                getters.add(new TypeScriptGetterPropertyElement(environment,
+                    new TypeScriptMethodElement(environment, new TypeScriptMethodElement.Member(type, method, false), this, this)));
+            }
+        }
+        return getters;
     }
 
     // The properties of the class and of the data classes it extends, those of the first class of the chain first. A
@@ -314,7 +327,8 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
      */
     boolean holdsJavaScriptObject() {
         TypeReference superclass = type.superclass();
-        return type.isClass() && !isData() && arrayDimensions == 0 && (superclass == null || !environment.types().containsKey(superclass.name()));
+        return type.isClass() && !isData() && arrayDimensions == 0 && (superclass == null || !environment.types().containsKey(superclass.name()))
+            && !environment.isConfigurationInterface(type);
     }
 
     @Override
@@ -594,7 +608,8 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
             List<Object> enclosed = new ArrayList<>();
             Class<?> elementType = result.getElementType();
             // a constructor belongs to the class it creates: a superclass contributes none
-            if (elementType == ConstructorElement.class && (classNode.isClass() || environment.isData(classNode)) && classNode.equals(type)) {
+            if (elementType == ConstructorElement.class && (classNode.isClass() || environment.isData(classNode)) && classNode.equals(type)
+                && !environment.isConfigurationInterface(classNode)) {
                 Method constructor = TypeScriptModel.constructor(classNode, environment.types());
                 enclosed.add(new Member(classNode, constructor == null ? IMPLICIT_CONSTRUCTOR : constructor, true));
             }
@@ -662,7 +677,7 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
 
         @Override
         protected boolean isInterface(Type classNode) {
-            return classNode.kind() == TypeKind.INTERFACE;
+            return classNode.kind() == TypeKind.INTERFACE || environment.isConfigurationInterface(classNode);
         }
 
         @Override

@@ -27,7 +27,7 @@ TypeScript support is under development. This is what an application cannot do t
 
 * `vi.mock` and inline snapshots do not work.
 * A test file cannot configure the application it runs in.
-* A test cannot start or stop an application context: it runs on an event loop, which both wait for. It has the context it is given destroy a bean to see what runs before destruction: `context.destroyBean(Cache)`.
+* A test cannot close the application context it runs in: closing waits for the event loop the test is on. A context the test starts itself it can close. It has the context it is given destroy a bean to see what runs before destruction: `context.destroyBean(Cache)`.
 
 == Tooling
 

@@ -108,7 +108,8 @@ public final class JavaApiTypings {
     // The annotations that are written on the members of an annotation
     private static final Set<String> MEMBER_ANNOTATIONS = Set.of(
         "io/micronaut/context/annotation/NonBinding", "io/micronaut/context/annotation/AliasFor",
-        "io/micronaut/context/annotation/Aliases", "jakarta/enterprise/util/Nonbinding"
+        "io/micronaut/context/annotation/Aliases", "jakarta/enterprise/util/Nonbinding",
+        "io/micronaut/context/annotation/AnnotationExpressionContext"
     );
 
     private static final Set<String> RESERVED = Set.of(

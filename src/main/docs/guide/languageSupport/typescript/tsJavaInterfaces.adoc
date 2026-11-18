@@ -18,6 +18,17 @@ export class Upper implements Function.Required<string, string> { // <1>
 
 The same form is used for the interfaces of the framework, for example `MethodInterceptor.Required` for an interceptor.
 
+Where a Java interface declares several methods of one name, the class writes their signatures as overloads and one method that takes what each of them does. That method stands for all of them in Java:
+
+[source,typescript]
+----
+newImportDeclaration(connectionString: ConnectionString): DemoImport;
+newImportDeclaration(values: ConvertibleValues<any>): DemoImport;
+newImportDeclaration(given: ConnectionString | ConvertibleValues<any>): DemoImport {
+    return given instanceof ConnectionString ? new DemoImport(given.getPath()) : new DemoImport("defaults");
+}
+----
+
 == What the class has from the interface
 
 A method the class writes has the annotations of the Java method it implements. A controller can therefore take its routes from a Java interface that a declarative client shares, and write no `@Get` of its own.

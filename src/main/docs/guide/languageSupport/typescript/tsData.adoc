@@ -51,6 +51,27 @@ export class CrankShaft {
 
 A `readonly` field that is not a property of the constructor has no setter, so nothing is bound to it, and the build says so.
 
+A field marked `@ConfigurationBuilder` holds a builder that is data itself, a class marked `@Introspected`. Micronaut calls its `with` methods on the Java copy as it binds the configuration; each runs in JavaScript, and what it assigns is read back into the copy. The field starts as `new EngineImplBuilder()`, which Java creates too: a field that starts as an object of a data class created with nothing starts as one in Java.
+
+Java also binds the configuration to an interface of getters, which Micronaut implements. Its TypeScript form is an abstract class with `@ConfigurationProperties`, no fields and no constructor, whose getters the framework provides. The build writes it as a Java interface, and nothing of it runs in JavaScript:
+
+[source,typescript]
+----
+@ConfigurationProperties("my.engine")
+export abstract class EngineConfig {
+    @Bindable({ defaultValue: "Ford" })
+    @NotBlank
+    getManufacturer(): string {
+        return provided();
+    }
+
+    @Min(1)
+    getCylinders(): int {
+        return provided();
+    }
+}
+----
+
 Micronaut creates the object of such a class in Java, and so does an introspection that instantiates a data class. No JavaScript runs then. A field that starts as a literal, as `limit: int = 10` or `name: string = "unnamed"`, starts as that in Java too. What a field starts as by any other expression, as `tags: string[] = []` or the result of a call, only JavaScript knows: Java gives such a field nothing, and a property that is neither configured nor a literal reads as Java left it.
 
 A data class that implements a Java interface is one to Java, with the methods it writes for it: a configuration class that `implements Toggleable` is a `Toggleable`.

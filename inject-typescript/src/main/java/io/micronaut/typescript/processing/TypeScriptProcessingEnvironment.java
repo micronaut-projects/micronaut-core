@@ -97,6 +97,7 @@ final class TypeScriptProcessingEnvironment {
     );
 
     private static final String BYTES = "byte[]";
+    private static final String CONFIGURATION_PROPERTIES = "io.micronaut.context.annotation.ConfigurationProperties";
 
     private final JavaVisitorContext java;
     private final Map<String, Type> types = new LinkedHashMap<>();
@@ -324,6 +325,9 @@ final class TypeScriptProcessingEnvironment {
         if (!type.isClass()) {
             return shapes.contains(type.qualifiedName());
         }
+        if (isConfigurationInterface(type)) {
+            return false;
+        }
         Boolean known = data.get(type.qualifiedName());
         if (known == null) {
             // a class that extends itself is refused by the compiler, so the chain ends
@@ -334,6 +338,24 @@ final class TypeScriptProcessingEnvironment {
             data.put(type.qualifiedName(), known);
         }
         return known;
+    }
+
+    /**
+     * Whether a class is the TypeScript form of an interface the configuration is bound to: an abstract class marked
+     * with {@code @ConfigurationProperties} that has no fields, no superclass and no constructor that takes anything,
+     * and only methods the framework provides. Micronaut implements such a type when it is an interface, which is
+     * what the build writes for it, and the class is never created.
+     *
+     * @param type A type of the sources
+     * @return Whether it is written as an interface the configuration is bound to
+     */
+    boolean isConfigurationInterface(Type type) {
+        if (type.kind() != TypeKind.ABSTRACT_CLASS || type.superclass() != null || !type.fields().isEmpty() || type.methods().isEmpty()
+            || type.constructor() != null && !type.constructor().parameters().isEmpty()) {
+            return false;
+        }
+        return type.annotations().stream().anyMatch(annotation -> annotation.name().equals(CONFIGURATION_PROPERTIES))
+            && type.methods().stream().allMatch(method -> !method.isStatic() && method.isAbstract());
     }
 
     /**

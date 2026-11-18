@@ -197,6 +197,13 @@ final class TypeScriptModelExtractor {
             // a type named by the module that exports it, import("./books").Book
             case "ImportType" -> lookup(file, file.child(node, "qualifier"), false);
             case "ExpressionWithTypeArguments" -> lookup(file, file.child(node, "expression"), false);
+            // the class a field starts as an object of, which Java creates too where the class is data
+            case "NewExpression" -> {
+                int parent = file.parent(node);
+                if ((file.is(parent, "PropertyDeclaration") || file.is(parent, "Parameter")) && file.list(node, "arguments").isEmpty()) {
+                    lookup(file, file.child(node, "expression"), false);
+                }
+            }
             case "Decorator" -> decorator = true;
             case "EnumMember" -> {
                 // the value of a member is what JavaScript has in its place, which the checker has worked out
@@ -960,6 +967,10 @@ final class TypeScriptModelExtractor {
                             superArguments.put(name, passed);
                         }
                     }
+                } else if (!isInterface && file.is(member, "MethodDeclaration") && file.child(member, "body") == 0 && !has(member, "AbstractKeyword")) {
+                    // an overload signature: what callers see of the method that follows it, which is the one the
+                    // class writes, and which stands for every Java method of its name the class implements
+                    continue;
                 } else if (file.is(member, "MethodDeclaration") || file.is(member, "MethodSignature")) {
                     int methodName = file.child(member, "name");
                     String text = file.is(methodName, "Identifier") ? file.text(methodName) : null;
@@ -1031,6 +1042,14 @@ final class TypeScriptModelExtractor {
                 && String.valueOf(file.sourceText(initializer)).strip().startsWith("-");
             switch (negative ? "NumericLiteral" : file.kindName(initializer)) {
                 case "StringLiteral", "NoSubstitutionTemplateLiteral", "NumericLiteral", "TrueKeyword", "FalseKeyword" -> values.put(name, value(initializer));
+                case "NewExpression" -> {
+                    // an object of a class created with nothing, which Java can create too where the class is data
+                    int created = file.child(initializer, "expression");
+                    String type = file.list(initializer, "arguments").isEmpty() && file.is(created, "Identifier") ? typeName(created) : null;
+                    if (type != null) {
+                        values.put(name, new ClassValue(type));
+                    }
+                }
                 default -> {
                     // anything else is worked out when the object is created, which only JavaScript does
                 }

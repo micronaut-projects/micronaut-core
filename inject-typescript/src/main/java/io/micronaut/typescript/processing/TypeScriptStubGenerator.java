@@ -36,6 +36,7 @@ import io.micronaut.sourcegen.model.ParameterDef;
 import io.micronaut.sourcegen.model.StatementDef;
 import io.micronaut.sourcegen.model.TypeDef;
 import io.micronaut.typescript.compiler.TypeScriptModel.Annotation;
+import io.micronaut.typescript.compiler.TypeScriptModel.ClassValue;
 import io.micronaut.typescript.compiler.TypeScriptModel.Field;
 import io.micronaut.typescript.compiler.TypeScriptModel.Method;
 import io.micronaut.typescript.compiler.TypeScriptModel.SuperArgument;
@@ -170,7 +171,8 @@ final class TypeScriptStubGenerator {
             definitions.add(switch (type.kind()) {
                 // an interface that is data by its shape is written as a data class is
                 case INTERFACE -> environment.isData(type) ? dataType(element) : interfaceType(element);
-                default -> environment.isData(type) ? dataType(element) : classType(element);
+                // an abstract class the configuration is bound to, whose methods the framework provides
+                default -> environment.isData(type) ? dataType(element) : environment.isConfigurationInterface(type) ? interfaceType(element) : classType(element);
             });
             if (environment.isData(type)) {
                 definitions.add(mappingType(element));
@@ -718,7 +720,11 @@ final class TypeScriptStubGenerator {
             TypeDef fieldType = JavaSignatures.sourceSignatureType(property.type());
             // a subclass keeps the properties its constructor is given, and reads and writes all of them, so the field is open to it
             FieldDef.FieldDefBuilder kept = FieldDef.builder(name, fieldType).addModifiers(Modifier.PROTECTED);
-            ExpressionDef initial = TypeScriptExecutors.initialValue(property.owner().memberDefaults().get(field.name()), property.type().getName());
+            Object written = property.owner().memberDefaults().get(field.name());
+            ExpressionDef initial = written instanceof ClassValue created && created.name().equals(property.type().getName())
+                && property.type() instanceof TypeScriptClassElement declared && declared.isData() && !declared.isAbstract()
+                ? ClassTypeDef.of(created.name()).instantiate()
+                : TypeScriptExecutors.initialValue(written, property.type().getName());
             // what the class writes as a literal is what the field starts as in Java too, which creates such an
             // object where it binds the configuration or instantiates one through its introspection
             builder.addField(initial == null ? kept.build() : kept.initializer(initial).build());
@@ -1374,8 +1380,9 @@ final class TypeScriptStubGenerator {
      * a class that extends a Java class has its Java object from the moment it is created, by whoever creates it.
      */
     private boolean isHandedOver(ClassElement type) {
+        // an interface the configuration is bound to is implemented by the framework, and no JavaScript object of it exists
         return type instanceof TypeScriptClassElement declared && type.getArrayDimensions() == 0 && declared.getNativeType().isClass() && !declared.isData()
-            && !environment.isTest(declared.getNativeType());
+            && !environment.isTest(declared.getNativeType()) && !environment.isConfigurationInterface(declared.getNativeType());
     }
 
     /**

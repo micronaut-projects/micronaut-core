@@ -93,7 +93,8 @@ final class TypeScriptStubs {
             return;
         }
         decorators.put(stub, type.annotations());
-        if (type.isClass() || data.test(type)) {
+        // a class written as an interface, as one the configuration is bound to, has no constructor
+        if ((type.isClass() || data.test(type)) && stub.getKind() != javax.lang.model.element.ElementKind.INTERFACE) {
             Method constructor = TypeScriptModel.constructor(type, types);
             index(constructor(type), constructor == null ? List.of() : constructor.parameters(), constructor == null ? List.of() : constructor.annotations());
         }
