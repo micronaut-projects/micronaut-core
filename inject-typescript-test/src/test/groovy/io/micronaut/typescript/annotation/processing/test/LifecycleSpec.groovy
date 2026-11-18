@@ -140,4 +140,92 @@ export class BrokenLater {
         cleanup:
         context.close()
     }
+
+    void "a bean of one object is constructed as Micronaut creates it, in the order DependsOn asks for, and destroyed in the reverse order"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { DependsOn } from "java:io.micronaut.context.annotation";
+import { OneObject } from "java:io.micronaut.context.typescript";
+import { PreDestroy } from "java:jakarta.annotation";
+import { Singleton } from "java:jakarta.inject";
+import type { Recorder } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+@OneObject
+export class Publisher {
+    constructor(private readonly recorder: Recorder) {
+        recorder.record("publisher created");
+    }
+
+    @PreDestroy
+    close(): void {
+        this.recorder.record("publisher closed");
+    }
+}
+
+@Singleton
+@OneObject
+@DependsOn(Publisher)
+export class Consumer {
+    constructor(private readonly recorder: Recorder) {
+        recorder.record("consumer created");
+    }
+
+    @PreDestroy
+    stop(): void {
+        this.recorder.record("consumer stopped");
+    }
+}
+''')
+        Recorder recorder = new Recorder()
+        context.registerSingleton(Recorder, recorder)
+
+        when:
+        getBean(context, "app.Consumer")
+
+        then: "no method of the beans was called, and their constructors ran"
+        recorder.recorded().collect { it.replaceAll(/ on .*/, "") } == ["publisher created", "consumer created"]
+
+        when:
+        context.stop()
+
+        then:
+        recorder.recorded().collect { it.replaceAll(/ on .*/, "") } == ["publisher created", "consumer created", "consumer stopped", "publisher closed"]
+
+        cleanup:
+        if (context.isRunning()) {
+            context.close()
+        }
+    }
+
+    void "a decorator of a Java annotation may name a class whose module imports the decorated one"() {
+        given: "modules that import each other, which the JavaScript of the decorator would not load"
+        ApplicationContext context = buildContext([
+            "app/strategy.ts": '''\
+import { DefaultImplementation } from "java:io.micronaut.context.annotation";
+import { DefaultStrategy } from "./defaultStrategy";
+
+@DefaultImplementation(DefaultStrategy)
+export abstract class Strategy {
+    abstract name(): string;
+}
+''',
+            "app/defaultStrategy.ts": '''\
+import { Singleton } from "java:jakarta.inject";
+import { Strategy } from "./strategy";
+
+@Singleton
+export class DefaultStrategy extends Strategy {
+    name(): string {
+        return "default";
+    }
+}
+'''], [:], [:])
+
+        expect:
+        getBean(context, "app.Strategy").name() == "default"
+
+        cleanup:
+        context.close()
+    }
 }

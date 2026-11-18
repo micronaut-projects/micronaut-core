@@ -78,6 +78,12 @@ One case differs. A bean that is first asked for on an event loop, by the reques
 
 The sources are compiled with `experimentalDecorators`, the decorators TypeScript has had since before the standard. They are the only ones that can be put on a parameter.
 
+A decorator imported from a `java:` module applies a Java annotation, which the build reads from the source. It does nothing when its module loads, so it is left out of the JavaScript the build emits, and so are the imports that only it uses. A decorator may therefore name a class whose module imports the decorated one, as `@DefaultImplementation` names the class that extends the one it is on:
+
+snippet::io.micronaut.docs.qualifiers.replaces.defaultimpl.ResponseStrategy,io.micronaut.docs.qualifiers.replaces.defaultimpl.DefaultResponseStrategy[tags="clazz", indent=0, language="typescript"]
+
+A decorator of the application, or one of an annotation it declares itself, runs as TypeScript runs any decorator.
+
 == Where a decorator cannot be put
 
 TypeScript has no place for a decorator on an interface, an enum, a variable of a module, or a type argument. A bean is therefore a class, and a constraint that Java puts on a type argument, as in `List<@NotBlank String>`, cannot be written.

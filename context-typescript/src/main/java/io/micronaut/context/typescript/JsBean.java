@@ -742,7 +742,7 @@ public final class JsBean {
 
     /**
      * Finishes the creation of a bean that Micronaut called methods of while it created it: every event loop creates
-     * its object now, and with it makes those calls. A method that throws, or returns a promise that is rejected,
+     * its object now, and with it makes those calls. A bean of one object creates it now in any case. A method that throws, or returns a promise that is rejected,
      * fails the bean as it fails a Java bean. To be called once the bean has its loops, by whoever gave it them.
      *
      * <p>A thread that is no event loop waits for every loop. An event loop creates its own object and waits for
@@ -750,7 +750,10 @@ public final class JsBean {
      * another loop, is logged.</p>
      */
     public void created() {
-        if (creationCalls.isEmpty() || classOnly) {
+        // a bean of one object creates it now, as a Java bean is constructed: what its constructor does happens as
+        // Micronaut creates the bean, in the order it creates them. A bean of an object per loop leaves each loop to
+        // create its object as it is first called
+        if (classOnly || creationCalls.isEmpty() && !single) {
             return;
         }
         JsEventLoopGroup group = group();

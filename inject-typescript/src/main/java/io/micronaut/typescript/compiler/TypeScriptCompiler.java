@@ -206,10 +206,10 @@ public final class TypeScriptCompiler implements AutoCloseable {
         read.addAll(files.keySet());
         Snapshot first = new Snapshot(snapshotId, projectId);
         List<TscSourceFile> parsed = parse(first, read);
-        // the JavaScript is emitted from the sources as they were written
+        // the JavaScript is emitted from the sources as they were written, but for the decorators of Java annotations
         Map<String, String> sourceLines = new LinkedHashMap<>();
         Map<String, String> declarations = new LinkedHashMap<>();
-        Map<String, String> javaScript = emit(session, sources, sourceLines, declarations);
+        Map<String, String> javaScript = emit(emitted(first, all, parsed, files.keySet()).params(), sources, sourceLines, declarations);
         Snapshot copy = annotated(first, all, parsed);
         TypeScriptModelExtractor extractor = copy == null
             ? new TypeScriptModelExtractor(client, snapshotId, projectId, sourceRoot)
@@ -243,6 +243,31 @@ public final class TypeScriptCompiler implements AutoCloseable {
             parsed.add(new TscSourceFile(client.requestBinary("getSourceFile", params), syntax));
         }
         return parsed;
+    }
+
+    // The snapshot the JavaScript is emitted from: a copy of the sources without the decorators that apply a Java
+    // annotation, if any of them has one
+    private Snapshot emitted(Snapshot checked, Map<String, String> all, List<TscSourceFile> parsed, Set<String> files) {
+        Map<String, String> removed = JavaAnnotationDecorators.removed(parsed, files);
+        if (removed.isEmpty()) {
+            return checked;
+        }
+        Map<String, String> copy = new LinkedHashMap<>(all);
+        copy.putAll(removed);
+        Snapshot snapshot = open(copy);
+        return snapshot == null ? checked : snapshot;
+    }
+
+    private @Nullable Snapshot open(Map<String, String> files) {
+        Map<String, Object> request = new LinkedHashMap<>();
+        request.put("openProjects", List.of(project.resolve("tsconfig.json").toString()));
+        request.put("fileSystem", Map.of("kind", "layer", "files", files));
+        JsonNode snapshot = client.request("createSnapshot", request);
+        JsonNode opened = TscResponse.element(TscResponse.member(snapshot, "projects"), 0);
+        if (opened == null) {
+            return null;
+        }
+        return new Snapshot(TscResponse.member(snapshot, "snapshot").getLongValue(), TscResponse.member(opened, "id").getStringValue());
     }
 
     // The model is read from the syntax tree, where a type the author left to the compiler is not written. Such
@@ -284,15 +309,10 @@ public final class TypeScriptCompiler implements AutoCloseable {
         }
         Map<String, String> copy = new LinkedHashMap<>(all);
         copy.putAll(inferred);
-        Map<String, Object> request = new LinkedHashMap<>();
-        request.put("openProjects", List.of(project.resolve("tsconfig.json").toString()));
-        request.put("fileSystem", Map.of("kind", "layer", "files", copy));
-        JsonNode snapshot = client.request("createSnapshot", request);
-        JsonNode opened = TscResponse.element(TscResponse.member(snapshot, "projects"), 0);
-        if (opened == null) {
+        Snapshot second = open(copy);
+        if (second == null) {
             return null;
         }
-        Snapshot second = new Snapshot(TscResponse.member(snapshot, "snapshot").getLongValue(), TscResponse.member(opened, "id").getStringValue());
         Map<String, Object> params = second.params();
         params.put("files", List.copyOf(inferred.keySet()));
         for (JsonNode diagnostic : client.request("getSyntacticDiagnostics", params).values()) {
