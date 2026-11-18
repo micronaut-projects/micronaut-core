@@ -107,6 +107,24 @@ export class V8Engine implements Engine {
 
 Where a member needs a default value or an annotation of its own, the members are declared by a class and the class is handed to `annotation`.
 
+An annotation that may be written more than once is declared with `@Repeatable` on the class of its members, which names the container. The container declares its member as a list of the annotation, by the type of its constant:
+
+[source,typescript]
+----
+class AuditsMembers {
+    declare value: (typeof Audit)[];
+}
+export const Audits = annotation(AuditsMembers);
+
+@Repeatable(Audits)
+class AuditMembers {
+    declare value: string;
+}
+export const Audit = annotation(AuditMembers);
+----
+
+The container comes first, since `@Repeatable(Audits)` runs as the module loads; `typeof Audit` is a type, which may name what is declared later.
+
 == Declaring a Java interface as a value
 
 Some annotations take a Java interface as a class, which an interface of TypeScript is not: it exists only for the compiler. A validation group is one. `javaInterface` of the `micronaut` module declares a Java interface without methods that extends the interfaces it is given, and the constant is that interface where Java takes a class:

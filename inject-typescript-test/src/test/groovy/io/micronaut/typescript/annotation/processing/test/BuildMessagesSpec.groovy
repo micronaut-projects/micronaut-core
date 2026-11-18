@@ -390,4 +390,33 @@ export class Payments {
         e.message.contains("The annotation [app.Audit] is written more than once on the class of [app.Payments], and is not repeatable")
         !e.message.contains("Requires")
     }
+
+    void "an annotation that TypeScript declares is repeatable through a container it declares"() {
+        when:
+        def definition = buildBeanDefinition("app", "Payments", '''
+import { Singleton } from "java:jakarta.inject";
+import { Repeatable } from "java:java.lang.annotation";
+import { annotation } from "micronaut";
+
+class AuditsMembers {
+    declare value: (typeof Audit)[];
+}
+export const Audits = annotation(AuditsMembers);
+
+@Repeatable(Audits)
+class AuditMembers {
+    declare value: string;
+}
+export const Audit = annotation(AuditMembers);
+
+@Singleton
+@Audit("security")
+@Audit("billing")
+export class Payments {
+}
+''')
+
+        then: "both occurrences are read, as Java reads a repeated annotation"
+        definition.getAnnotationValuesByName("app.Audit")*.stringValue()*.orElse(null) == ["security", "billing"]
+    }
 }
