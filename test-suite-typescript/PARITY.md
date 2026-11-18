@@ -18,11 +18,11 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/aop/advice/type` | 1 | 1 | 1 | 1 | 1 | yes | covered | Advice on a factory, which applies to what it makes. |
 | `io/micronaut/docs/aop/around` | 4 | 4 | 6 | 4 | 4 | yes | covered | Around advice with an interceptor written in TypeScript, which runs whoever calls the method. |
 | `io/micronaut/docs/aop/around_reactive` | 5 | 0 | 5 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Java/Kotlin reactive interceptor test. |
-| `io/micronaut/docs/aop/binding` | 5 | 5 | 4 | 5 | 0 | yes | candidate | The repeatable annotation can be declared since 18 Nov 2026 (container typed (typeof Audit)[]). The interceptor records what it saw, and the test starts a context whose loops each have their copy of it: waits for D36 (D30). |
+| `io/micronaut/docs/aop/binding` | 5 | 5 | 4 | 5 | 5 | yes | covered | A repeatable annotation with its container, declared in TypeScript, and an interceptor that records what it saw, with @OneObject. The test starts its context, as in Java. |
 | `io/micronaut/docs/aop/introduction` | 4 | 4 | 4 | 4 | 4 | yes | covered | Introduction advice: an abstract class whose methods the framework implements. |
 | `io/micronaut/docs/aop/introduction/generics` | 6 | 0 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Java-only regression test. |
-| `io/micronaut/docs/aop/lifecycle` | 5 | 5 | 5 | 5 | 0 | yes | candidate | Advice around a constructor registers the product in a bean that keeps it, and sets a flag on one object (BL111). |
-| `io/micronaut/docs/aop/lifecycle/pertarget` | 4 | 4 | 4 | 0 | 0 | yes | candidate | The interceptor counts its calls (BL111). |
+| `io/micronaut/docs/aop/lifecycle` | 5 | 5 | 5 | 5 | 0 | yes | candidate | Advice around a constructor and the lifecycle methods: the bean has no event loops while Micronaut runs that advice, so a TypeScript interceptor cannot call it there (BL128). |
+| `io/micronaut/docs/aop/lifecycle/pertarget` | 4 | 4 | 4 | 0 | 4 | yes | covered | A @Prototype interceptor per target that counts its calls, with @OneObject: each target counts for itself, and a refresh starts again. |
 | `io/micronaut/docs/aop/lifecycle/pertarget/labelled` | 5 | 5 | 5 | 5 | 5 | yes | covered | An interceptor for each target that is given its label when it is created. |
 | `io/micronaut/docs/aop/retry` | 11 | 11 | 11 | 11 | 11 | yes | covered | Retries and circuit breakers, by annotation and by the programmatic API, its reactive form included since 18 Nov 2026. Counters of attempts are local to a call where Java keeps them in fields, and two services are async so that a retry does not sleep on the event loop. |
 | `io/micronaut/docs/aop/scheduled` | 3 | 2 | 2 | 2 | 2 | yes | partial | Scheduled methods and the injected task scheduler; no test, as in Java. |
@@ -52,9 +52,9 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/context/annotation/primary` | 5 | 5 | 5 | 5 | 5 | yes | covered | @Primary selection among beans; proven in BeanDefinitionSpec. |
 | `io/micronaut/docs/context/env` | 3 | 3 | 3 | 3 | 2 | yes | partial | Environments and properties, and disabling the deduction of environments in a context the test starts. The loading strategies are configured where an application is started, which TypeScript has no form for (BL117). |
 | `io/micronaut/docs/context/events` | 2 | 2 | 2 | 2 | 2 | yes | covered | The event and the bean that publishes it. The listeners count what they are given and are left out (BL111). |
-| `io/micronaut/docs/context/events/application` | 2 | 2 | 2 | 2 | 0 | yes | candidate | Left out: the listener counts the events it was given (BL111). |
-| `io/micronaut/docs/context/events/async` | 2 | 2 | 2 | 2 | 0 | yes | candidate | Left out: the listener counts the events it was given (BL111). |
-| `io/micronaut/docs/context/events/listener` | 2 | 2 | 2 | 1 | 0 | yes | candidate | Left out: the listener counts the events it was given (BL111). |
+| `io/micronaut/docs/context/events/application` | 2 | 2 | 2 | 2 | 2 | yes | covered | A listener that counts the events, with @OneObject. The event is an object of a plain class, created on the loop that publishes it and read on the loop of the listener. |
+| `io/micronaut/docs/context/events/async` | 2 | 2 | 2 | 2 | 2 | yes | covered | An asynchronous listener that counts, with @OneObject. |
+| `io/micronaut/docs/context/events/listener` | 2 | 2 | 2 | 1 | 2 | yes | covered | An ApplicationEventListener that counts, with @OneObject. |
 | `io/micronaut/docs/core/beans` | 0 | 0 | 4 | 0 | 0 | yes | not-applicable | Kotlin data classes and inline value classes; Kotlin-only. |
 | `io/micronaut/docs/data` | 0 | 0 | 0 | 8 | 0 | no | candidate | Python-only Micronaut Data JDBC repositories; not in guide; needs data dependencies; TS repositories unverified. |
 | `io/micronaut/docs/datavalidation/groups` | 4 | 4 | 4 | 4 | 4 | yes | covered | Validation groups: FinalValidation is declared with javaInterface(Default) (D35), which the build writes as a Java interface. |
@@ -63,7 +63,7 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/devmode/tck` | 3 | 3 | 3 | 0 | 0 | yes | unsupported | Python skipped: dev-tck harness compiles Java sources with javac; holds for TypeScript too. |
 | `io/micronaut/docs/devmode/watch` | 14 | 14 | 14 | 14 | 0 | yes | candidate | Watch API examples; needs micronaut-dev on the classpath; TS has no dev-mode suite yet. |
 | `io/micronaut/docs/events/factory` | 6 | 6 | 6 | 3 | 6 | yes | covered | A listener configures the factory before it is created: what it calls is made on the object of every loop. |
-| `io/micronaut/docs/expressions` | 8 | 4 | 4 | 5 | 4 | yes | partial | The evaluation context registered by a Java registrar in the main source set of the suite, as Java and Python have it, and an annotation with contexts on the annotation and its member. ExampleJob keeps state (D30). The annotation is declared before the class that carries it, since a decorator runs as its module loads. |
+| `io/micronaut/docs/expressions` | 8 | 4 | 4 | 5 | 6 | yes | covered | The evaluation context registered by a Java registrar in the main source set of the suite, an annotation with contexts on the annotation and its member, and the job that counts its runs, with @OneObject. The condition of the job calls isPaused() where Java reads the property paused (BL128). |
 | `io/micronaut/docs/factories` | 7 | 7 | 7 | 7 | 6 | yes | partial | The factory and its vehicle. What a factory makes has an object on every loop (D32). The mock of an engine replaces a bean named by an interface, which is no value (BL109). |
 | `io/micronaut/docs/factories/nullable` | 4 | 4 | 4 | 4 | 4 | yes | covered | A factory for each configuration, with a class where Java returns a lambda (BL120). |
 | `io/micronaut/docs/factories/primitive` | 3 | 3 | 3 | 3 | 3 | yes | covered | Beans from the fields of a factory, read from the object each loop has. |
@@ -81,7 +81,7 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/http/server/bind/type` | 3 | 3 | 3 | 3 | 3 | yes | covered | TypedRequestArgumentBinder. |
 | `io/micronaut/docs/http/server/cors` | 2 | 2 | 2 | 2 | 2 | yes | covered | @CrossOrigin on a controller. |
 | `io/micronaut/docs/http/server/executeon` | 1 | 1 | 1 | 1 | 2 | yes | covered | A route marked @ExecuteOn runs in a worker context of the executor; a test of its own says that it answers. |
-| `io/micronaut/docs/http/server/netty/websocket` | 7 | 7 | 5 | 7 | 6 | yes | partial | The two WebSocket servers are ported. The client keeps its session and the messages in fields, which each event loop has a copy of: left out with the other examples that keep state. |
+| `io/micronaut/docs/http/server/netty/websocket` | 7 | 7 | 5 | 7 | 7 | yes | covered | The two WebSocket servers and the client, which keeps its session and messages with @OneObject, a client for each connection. The test closes its clients one at a time: the chat server broadcasts synchronously as a client leaves. |
 | `io/micronaut/docs/http/server/reactive` | 2 | 2 | 2 | 2 | 3 | yes | covered | Reactive controller with blocking work; TS has Promise and async generators. |
 | `io/micronaut/docs/http/server/response/textplain` | 3 | 3 | 3 | 3 | 3 | yes | covered | Plain-text responses for non-String return types. |
 | `io/micronaut/docs/http/server/secondary` | 2 | 2 | 2 | 2 | 2 | yes | covered | A second Netty server made by a factory, and its test with a client of that server. |
@@ -154,11 +154,11 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/server/filters/bodybuffer` | 3 | 3 | 3 | 3 | 3 | yes | covered | Filter that buffers the request body and answers with a promise. |
 | `io/micronaut/docs/server/filters/filtermethods` | 3 | 3 | 3 | 3 | 3 | yes | covered | @ServerFilter with @RequestFilter/@ResponseFilter methods. |
 | `io/micronaut/docs/server/filters/filtermethods/continuations` | 2 | 2 | 2 | 2 | 2 | yes | covered | The filter waits for the response with a blocking continuation, in a worker context, as the Java filter does. |
-| `io/micronaut/docs/server/form` | 5 | 4 | 4 | 3 | 2 | yes | partial | FormController with every form of upload, bytes among them. PersonController keeps what it is sent in a field: left out (D30). |
+| `io/micronaut/docs/server/form` | 5 | 4 | 4 | 3 | 5 | yes | covered | FormController with every form of upload, and PersonController with @OneObject: a test sends requests on every loop that all reach one datastore. |
 | `io/micronaut/docs/server/formdata` | 4 | 4 | 4 | 4 | 4 | yes | covered | Form data and multipart, read as a whole, by part and part by part. |
 | `io/micronaut/docs/server/functional` | 35 | 34 | 36 | 33 | 33 | yes | partial | Functional routes: 15 of the 17 classes of the guide (Audited, Condition, Validated, Locator, Group and WebSocket since 17 Nov 2026). MainApplication shows a main method, which an application written in TypeScript has none of (BL117). A function stays on the event loop that registered it, whichever executor a filter names. |
 | `io/micronaut/docs/server/intro` | 5 | 5 | 5 | 5 | 4 | yes | partial | HelloController, HelloControllerSpec, HelloClient and HelloClientSpec are ported. Application has no TypeScript form: an application written in TypeScript has no main class. |
-| `io/micronaut/docs/server/json` | 3 | 3 | 3 | 3 | 0 | yes | candidate | PersonController keeps what it is sent in a field: left out until it is rewritten. |
+| `io/micronaut/docs/server/json` | 3 | 3 | 3 | 3 | 3 | yes | covered | PersonController with @OneObject, and its tests, one of which reads on another loop what a request saved. Error messages are read from the exception where Java reads the body. |
 | `io/micronaut/docs/server/pathvariables` | 3 | 3 | 3 | 3 | 0 | no | candidate | URI path variables; enum variables shown in example/shirts.ts. |
 | `io/micronaut/docs/server/reactive` | 2 | 0 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Java-only Reactor/RxJava controller test. |
 | `io/micronaut/docs/server/request` | 2 | 2 | 2 | 2 | 2 | yes | covered | HttpRequest/HttpResponse access in a controller. |
@@ -190,8 +190,8 @@ References the `snippet::` macro resolves to a source, for each language.
 
 | Page | Snippets | Java | Groovy | Kotlin | Python | TypeScript |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `aop/aroundAdvice.adoc` | 10 | 10 | 10 | 10 | 9 | 6 |
-| `aop/interceptorLifecycle.adoc` | 6 | 6 | 6 | 6 | 3 | 3 |
+| `aop/aroundAdvice.adoc` | 10 | 10 | 10 | 10 | 9 | 10 |
+| `aop/interceptorLifecycle.adoc` | 6 | 6 | 6 | 6 | 3 | 6 |
 | `aop/introductionAdvice.adoc` | 4 | 4 | 4 | 4 | 4 | 4 |
 | `aop/lifecycleAdvice.adoc` | 4 | 4 | 4 | 4 | 4 | 0 |
 | `aop/retry.adoc` | 16 | 16 | 16 | 16 | 16 | 16 |
@@ -208,7 +208,7 @@ References the `snippet::` macro resolves to a source, for each language.
 | `config/eachProperty.adoc` | 4 | 4 | 4 | 4 | 4 | 4 |
 | `config/environments.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `config/environments/disablingEnvironmentDetection.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
-| `config/evaluatedExpressions.adoc` | 3 | 3 | 2 | 2 | 3 | 2 |
+| `config/evaluatedExpressions.adoc` | 3 | 3 | 2 | 2 | 3 | 3 |
 | `config/immutableConfig.adoc` | 5 | 5 | 4 | 5 | 5 | 5 |
 | `config/propertySource.adoc` | 7 | 7 | 7 | 7 | 7 | 3 |
 | `config/valueAnnotation.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
@@ -242,15 +242,15 @@ References the `snippet::` macro resolves to a source, for each language.
 | `httpServer/datavalidation.adoc` | 5 | 5 | 5 | 5 | 5 | 5 |
 | `httpServer/datavalidation/validationGroups.adoc` | 5 | 5 | 5 | 5 | 5 | 5 |
 | `httpServer/errorHandling/exceptionHandler/customExceptionHandler.adoc` | 3 | 3 | 3 | 3 | 3 | 3 |
-| `httpServer/errorHandling/globalErrorHandling.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
-| `httpServer/errorHandling/localErrorHandling.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `httpServer/errorHandling/globalErrorHandling.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
+| `httpServer/errorHandling/localErrorHandling.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
 | `httpServer/filters/filterBodyBuffer.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
 | `httpServer/filters/filtermethods/continuations.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `httpServer/filters/filtermethods/filtermethodsexample.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
 | `httpServer/filters/httpServerFilter/httpServerFilterExample.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
 | `httpServer/filters/responseHeaderPopulator.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `httpServer/form/formBinding.adoc` | 7 | 7 | 7 | 7 | 0 | 7 |
-| `httpServer/formData.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `httpServer/formData.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
 | `httpServer/formUploads.adoc` | 6 | 6 | 6 | 6 | 6 | 6 |
 | `httpServer/functionalRoutes.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `httpServer/functionalRoutes/functionalRoutesAnnotations.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
@@ -268,9 +268,9 @@ References the `snippet::` macro resolves to a source, for each language.
 | `httpServer/functionalRoutes/functionalRoutesStaticResources.adoc` | 3 | 3 | 3 | 3 | 3 | 3 |
 | `httpServer/functionalRoutes/functionalRoutesStreaming.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `httpServer/functionalRoutes/functionalRoutesWebSocket.adoc` | 4 | 4 | 4 | 4 | 4 | 4 |
-| `httpServer/jsonBinding/bindingUsingCompletableFuture.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
-| `httpServer/jsonBinding/bindingUsingPOJOs.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
-| `httpServer/jsonBinding/bindingUsingReactiveFrameworks.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpServer/jsonBinding/bindingUsingCompletableFuture.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
+| `httpServer/jsonBinding/bindingUsingPOJOs.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
+| `httpServer/jsonBinding/bindingUsingReactiveFrameworks.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `httpServer/plainTextResponses.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `httpServer/producesAnnotation.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `httpServer/reactiveServer.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
@@ -289,7 +289,7 @@ References the `snippet::` macro resolves to a source, for each language.
 | `httpServer/statusAnnotation.adoc` | 3 | 3 | 3 | 3 | 3 | 3 |
 | `httpServer/transfers.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `httpServer/uploads.adoc` | 5 | 5 | 5 | 5 | 5 | 5 |
-| `httpServer/websocket/websocketClient.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `httpServer/websocket/websocketClient.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `httpServer/websocket/websocketServer.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
 | `i18n/bundle.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
 | `ioc/annotationMetadata.adoc` | 8 | 8 | 8 | 8 | 4 | 8 |
@@ -298,7 +298,7 @@ References the `snippet::` macro resolves to a source, for each language.
 | `ioc/beanMappers/beanMappersMerging/beanMappersMergingStrategy.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `ioc/beans.adoc` | 4 | 4 | 4 | 4 | 4 | 4 |
 | `ioc/conditionalBeans.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
-| `ioc/contextEvents.adoc` | 7 | 7 | 7 | 7 | 7 | 2 |
+| `ioc/contextEvents.adoc` | 7 | 7 | 7 | 7 | 7 | 7 |
 | `ioc/events.adoc` | 3 | 3 | 3 | 3 | 3 | 3 |
 | `ioc/factories.adoc` | 12 | 12 | 12 | 12 | 12 | 11 |
 | `ioc/injection/constructorInjection.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
@@ -382,10 +382,10 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.aop.around.NotNullExample` (Python: yes, TypeScript: yes): aop/aroundAdvice.adoc, appendix/architecture/aopArch.adoc
 - `io.micronaut.docs.aop.around.NotNullInterceptor` (Python: yes, TypeScript: yes): aop/aroundAdvice.adoc
 - `io.micronaut.docs.aop.around.NotNull` (Python: yes, TypeScript: yes): aop/aroundAdvice.adoc, appendix/architecture/aopArch.adoc
-- `io.micronaut.docs.aop.binding.AuditBindingSpec` (Python: yes, TypeScript: no): aop/aroundAdvice.adoc
-- `io.micronaut.docs.aop.binding.Audit` (Python: no, TypeScript: no): aop/aroundAdvice.adoc
-- `io.micronaut.docs.aop.binding.PaymentAuditInterceptor` (Python: yes, TypeScript: no): aop/aroundAdvice.adoc
-- `io.micronaut.docs.aop.binding.PaymentService` (Python: yes, TypeScript: no): aop/aroundAdvice.adoc
+- `io.micronaut.docs.aop.binding.AuditBindingSpec` (Python: yes, TypeScript: yes): aop/aroundAdvice.adoc
+- `io.micronaut.docs.aop.binding.Audit` (Python: no, TypeScript: yes): aop/aroundAdvice.adoc
+- `io.micronaut.docs.aop.binding.PaymentAuditInterceptor` (Python: yes, TypeScript: yes): aop/aroundAdvice.adoc
+- `io.micronaut.docs.aop.binding.PaymentService` (Python: yes, TypeScript: yes): aop/aroundAdvice.adoc
 - `io.micronaut.docs.aop.introduction.IntroductionSpec` (Python: yes, TypeScript: yes): aop/introductionAdvice.adoc
 - `io.micronaut.docs.aop.introduction.StubExample` (Python: yes, TypeScript: yes): aop/introductionAdvice.adoc
 - `io.micronaut.docs.aop.introduction.StubIntroduction` (Python: yes, TypeScript: yes): aop/introductionAdvice.adoc
@@ -393,9 +393,9 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.aop.lifecycle.ProductBean` (Python: yes, TypeScript: no): aop/lifecycleAdvice.adoc
 - `io.micronaut.docs.aop.lifecycle.ProductInterceptors` (Python: yes, TypeScript: no): aop/lifecycleAdvice.adoc, aop/lifecycleAdvice.adoc
 - `io.micronaut.docs.aop.lifecycle.Product` (Python: yes, TypeScript: no): aop/lifecycleAdvice.adoc
-- `io.micronaut.docs.aop.lifecycle.pertarget.AuditInterceptorSpec` (Python: no, TypeScript: no): aop/interceptorLifecycle.adoc
-- `io.micronaut.docs.aop.lifecycle.pertarget.AuditInterceptor` (Python: no, TypeScript: no): aop/interceptorLifecycle.adoc
-- `io.micronaut.docs.aop.lifecycle.pertarget.Audited` (Python: no, TypeScript: no): aop/interceptorLifecycle.adoc
+- `io.micronaut.docs.aop.lifecycle.pertarget.AuditInterceptorSpec` (Python: no, TypeScript: yes): aop/interceptorLifecycle.adoc
+- `io.micronaut.docs.aop.lifecycle.pertarget.AuditInterceptor` (Python: no, TypeScript: yes): aop/interceptorLifecycle.adoc
+- `io.micronaut.docs.aop.lifecycle.pertarget.Audited` (Python: no, TypeScript: yes): aop/interceptorLifecycle.adoc
 - `io.micronaut.docs.aop.lifecycle.pertarget.labelled.Channel` (Python: yes, TypeScript: yes): aop/interceptorLifecycle.adoc
 - `io.micronaut.docs.aop.lifecycle.pertarget.labelled.LabelInterceptorTest` (Python: yes, TypeScript: yes): aop/interceptorLifecycle.adoc
 - `io.micronaut.docs.aop.lifecycle.pertarget.labelled.LabelInterceptor` (Python: yes, TypeScript: yes): aop/interceptorLifecycle.adoc
@@ -458,11 +458,11 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.context.env.EnvironmentSpec` (Python: yes, TypeScript: yes): config/environments.adoc, config/propertySource.adoc
 - `io.micronaut.docs.context.events.SampleEventEmitterBean` (Python: yes, TypeScript: yes): ioc/contextEvents.adoc
 - `io.micronaut.docs.context.events.SampleEvent` (Python: yes, TypeScript: yes): ioc/contextEvents.adoc
-- `io.micronaut.docs.context.events.application.SampleEventListenerSpec` (Python: yes, TypeScript: no): ioc/contextEvents.adoc
-- `io.micronaut.docs.context.events.application.SampleEventListener` (Python: yes, TypeScript: no): ioc/contextEvents.adoc
-- `io.micronaut.docs.context.events.async.SampleEventListenerSpec` (Python: yes, TypeScript: no): ioc/contextEvents.adoc
-- `io.micronaut.docs.context.events.async.SampleEventListener` (Python: yes, TypeScript: no): ioc/contextEvents.adoc
-- `io.micronaut.docs.context.events.listener.SampleEventListener` (Python: yes, TypeScript: no): ioc/contextEvents.adoc
+- `io.micronaut.docs.context.events.application.SampleEventListenerSpec` (Python: yes, TypeScript: yes): ioc/contextEvents.adoc
+- `io.micronaut.docs.context.events.application.SampleEventListener` (Python: yes, TypeScript: yes): ioc/contextEvents.adoc
+- `io.micronaut.docs.context.events.async.SampleEventListenerSpec` (Python: yes, TypeScript: yes): ioc/contextEvents.adoc
+- `io.micronaut.docs.context.events.async.SampleEventListener` (Python: yes, TypeScript: yes): ioc/contextEvents.adoc
+- `io.micronaut.docs.context.events.listener.SampleEventListener` (Python: yes, TypeScript: yes): ioc/contextEvents.adoc
 - `io.micronaut.docs.datavalidation.groups.EmailControllerSpec` (Python: yes, TypeScript: yes): httpServer/datavalidation/validationGroups.adoc, httpServer/datavalidation/validationGroups.adoc
 - `io.micronaut.docs.datavalidation.groups.EmailController` (Python: yes, TypeScript: yes): httpServer/datavalidation/validationGroups.adoc
 - `io.micronaut.docs.datavalidation.groups.Email` (Python: yes, TypeScript: yes): httpServer/datavalidation/validationGroups.adoc
@@ -484,7 +484,7 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.events.factory.V8Engine` (Python: yes, TypeScript: yes): ioc/events.adoc
 - `io.micronaut.docs.expressions.AnnotationContextExample` (Python: yes, TypeScript: yes): config/evaluatedExpressions.adoc
 - `io.micronaut.docs.expressions.ContextConsumer` (Python: yes, TypeScript: yes): config/evaluatedExpressions.adoc
-- `io.micronaut.docs.expressions.ExampleJob` (Python: yes, TypeScript: no): config/evaluatedExpressions.adoc
+- `io.micronaut.docs.expressions.ExampleJob` (Python: yes, TypeScript: yes): config/evaluatedExpressions.adoc
 - `io.micronaut.docs.factories.CrankShaft` (Python: yes, TypeScript: yes): ioc/factories.adoc
 - `io.micronaut.docs.factories.EngineFactory` (Python: yes, TypeScript: yes): ioc/factories.adoc
 - `io.micronaut.docs.factories.V8Engine` (Python: yes, TypeScript: yes): ioc/factories.adoc
@@ -513,7 +513,7 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.http.server.bind.type.ShoppingCart` (Python: yes, TypeScript: yes): httpServer/customArgumentBinding.adoc
 - `io.micronaut.docs.http.server.cors.CorsController` (Python: yes, TypeScript: yes): httpServer/serverConfiguration/cors/annotationBasedCors.adoc
 - `io.micronaut.docs.http.server.executeon.PersonController` (Python: yes, TypeScript: yes): httpServer/reactiveServer.adoc
-- `io.micronaut.docs.http.server.netty.websocket.ChatClientWebSocket` (Python: yes, TypeScript: no): httpServer/websocket/websocketClient.adoc
+- `io.micronaut.docs.http.server.netty.websocket.ChatClientWebSocket` (Python: yes, TypeScript: yes): httpServer/websocket/websocketClient.adoc
 - `io.micronaut.docs.http.server.netty.websocket.ChatServerWebSocket` (Python: yes, TypeScript: yes): httpServer/websocket/websocketServer.adoc
 - `io.micronaut.docs.http.server.netty.websocket.ReactivePojoChatServerWebSocket` (Python: yes, TypeScript: yes): httpServer/websocket/websocketServer.adoc
 - `io.micronaut.docs.http.server.reactive.PersonController` (Python: yes, TypeScript: yes): httpServer/reactiveServer.adoc
@@ -654,7 +654,7 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.server.filters.filtermethods.TraceService` (Python: yes, TypeScript: yes): httpServer/filters/filtermethods/filtermethodsexample.adoc
 - `io.micronaut.docs.server.filters.filtermethods.continuations.TraceFilter` (Python: yes, TypeScript: yes): httpServer/filters/filtermethods/continuations.adoc
 - `io.micronaut.docs.server.form.FormController` (Python: no, TypeScript: yes): httpServer/form/formBinding.adoc, httpServer/form/formBinding.adoc, httpServer/form/formBinding.adoc, httpServer/form/formBinding.adoc, httpServer/form/formBinding.adoc, httpServer/form/formBinding.adoc, httpServer/form/formBinding.adoc
-- `io.micronaut.docs.server.form.PersonController` (Python: yes, TypeScript: no): httpServer/formData.adoc, httpServer/formData.adoc
+- `io.micronaut.docs.server.form.PersonController` (Python: yes, TypeScript: yes): httpServer/formData.adoc, httpServer/formData.adoc
 - `io.micronaut.docs.server.formdata.ProfileController` (Python: yes, TypeScript: yes): httpServer/formUploads.adoc, httpServer/formUploads.adoc, httpServer/formUploads.adoc, httpServer/formUploads.adoc
 - `io.micronaut.docs.server.formdata.SignupController` (Python: yes, TypeScript: yes): httpServer/formUploads.adoc
 - `io.micronaut.docs.server.formdata.TermsFilter` (Python: yes, TypeScript: yes): httpServer/formUploads.adoc
@@ -679,7 +679,7 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.server.intro.HelloClient` (Python: yes, TypeScript: yes): quickStart/creatingClient.adoc
 - `io.micronaut.docs.server.intro.HelloControllerSpec` (Python: yes, TypeScript: yes): httpServer/runningServer.adoc, quickStart/creatingClient.adoc
 - `io.micronaut.docs.server.intro.HelloController` (Python: yes, TypeScript: yes): appendix/architecture/httpServerArch.adoc, httpServer.adoc, languageSupport/typescript.adoc, quickStart/creatingServer.adoc
-- `io.micronaut.docs.server.json.PersonController` (Python: yes, TypeScript: no): httpServer/errorHandling/globalErrorHandling.adoc, httpServer/errorHandling/globalErrorHandling.adoc, httpServer/errorHandling/localErrorHandling.adoc, httpServer/errorHandling/localErrorHandling.adoc, httpServer/jsonBinding/bindingUsingCompletableFuture.adoc, httpServer/jsonBinding/bindingUsingPOJOs.adoc, httpServer/jsonBinding/bindingUsingReactiveFrameworks.adoc
+- `io.micronaut.docs.server.json.PersonController` (Python: yes, TypeScript: yes): httpServer/errorHandling/globalErrorHandling.adoc, httpServer/errorHandling/globalErrorHandling.adoc, httpServer/errorHandling/localErrorHandling.adoc, httpServer/errorHandling/localErrorHandling.adoc, httpServer/jsonBinding/bindingUsingCompletableFuture.adoc, httpServer/jsonBinding/bindingUsingPOJOs.adoc, httpServer/jsonBinding/bindingUsingReactiveFrameworks.adoc
 - `io.micronaut.docs.server.request.MessageController` (Python: yes, TypeScript: yes): httpServer/requestResponse.adoc, httpServer/requestResponse.adoc, httpServer/requestResponse.adoc
 - `io.micronaut.docs.server.response.ContentDispositionController` (Python: yes, TypeScript: yes): httpServer/contentDispositionAnnotation.adoc, httpServer/contentDispositionAnnotation.adoc
 - `io.micronaut.docs.server.response.ProducesController` (Python: yes, TypeScript: yes): httpServer/producesAnnotation.adoc
