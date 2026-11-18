@@ -97,7 +97,7 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/inject/qualifiers/named` | 5 | 5 | 5 | 5 | 5 | yes | covered | @Named qualifier; proven in BeanDefinitionSpec. |
 | `io/micronaut/docs/inject/retainable` | 5 | 5 | 5 | 5 | 5 | yes | covered | Annotation metadata examples (Limit, MaxLength, MinLength) declared with annotation(). |
 | `io/micronaut/docs/inject/scope` | 1 | 1 | 1 | 2 | 1 | yes | covered | A refreshable bean, which a class holds as an object that follows the bean. |
-| `io/micronaut/docs/inject/tracer` | 4 | 4 | 4 | 0 | 0 | yes | candidate | A tracer has to exist before the context starts, and keeps its timings (BL111). |
+| `io/micronaut/docs/inject/tracer` | 4 | 4 | 4 | 0 | 0 | yes | candidate | Micronaut calls a tracer on the threads that create beans, a parallel stream among them, while the loop that starts the context waits in Java: the calls wait for that loop, which never takes them. The provider is loaded by the service loader (BL123). |
 | `io/micronaut/docs/inject/typed` | 3 | 3 | 3 | 3 | 3 | yes | covered | @Bean(typed=...) limiting exposed types; proven in BeanDefinitionSpec. |
 | `io/micronaut/docs/injectionpoint` | 8 | 8 | 8 | 7 | 8 | yes | covered | Factory reading InjectionPoint annotation metadata. |
 | `io/micronaut/docs/ioc/beans` | 12 | 11 | 11 | 8 | 10 | yes | partial | Person, User, Shipment, Business, Catalog, Greeter and the introspection spec. Vehicle and Delivery are not written: a class has one constructor (BL122). Read through the property, since a static method hands out the Java bean (BL115). |
@@ -122,7 +122,7 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/javabases` | 0 | 0 | 0 | 5 | 0 | yes | not-applicable | Python page on extending Java classes; TS counterpart exists as docs/extending.ts. |
 | `io/micronaut/docs/javainterfaces` | 0 | 0 | 0 | 2 | 0 | yes | not-applicable | Python page on Java interfaces; TS counterpart exists as docs/interfaces.ts. |
 | `io/micronaut/docs/jsonpatch` | 2 | 0 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Java-only JSON Patch tests. |
-| `io/micronaut/docs/lifecycle` | 13 | 13 | 13 | 14 | 9 | yes | partial | PostConstruct and what runs before destruction, for which the test has the context destroy the beans (BL123). The shutdown order keeps state (BL111). |
+| `io/micronaut/docs/lifecycle` | 13 | 13 | 13 | 14 | 12 | yes | partial | PostConstruct and what runs before destruction, for which the test has the context destroy the beans (BL123). The shutdown order with @OneObject beans, which construct their object as Micronaut creates them, recorded in a Java list every loop shares. |
 | `io/micronaut/docs/netty` | 5 | 2 | 2 | 2 | 0 | yes | candidate | Netty channel pipeline customizers; TS class implements the Java interface. |
 | `io/micronaut/docs/placeholders` | 0 | 0 | 0 | 3 | 0 | yes | not-applicable | Python placeholder method bodies; TS counterpart is provided(), shown in docs/clients.ts. |
 | `io/micronaut/docs/pool` | 0 | 0 | 0 | 1 | 0 | no | not-applicable | Python context pool endpoint; TS has one context per event loop, no pool. |
@@ -131,7 +131,7 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/qualifiers/annotation` | 6 | 6 | 6 | 6 | 6 | yes | covered | Qualifier annotation; annotation(Qualifier) proven, analogue Featured in example/shop.ts. |
 | `io/micronaut/docs/qualifiers/annotationmember` | 6 | 6 | 6 | 6 | 6 | yes | covered | Qualifier with members and @NonBinding; proven in BeanDefinitionSpec. |
 | `io/micronaut/docs/qualifiers/any` | 2 | 2 | 2 | 2 | 2 | yes | covered | @Any injection with BeanProvider. |
-| `io/micronaut/docs/qualifiers/replaces/defaultimpl` | 4 | 4 | 4 | 3 | 0 | yes | candidate | DefaultImplementation names the class that extends the annotated one: an import cycle (BL122). |
+| `io/micronaut/docs/qualifiers/replaces/defaultimpl` | 4 | 4 | 4 | 3 | 4 | yes | covered | DefaultImplementation names the class that extends the annotated one; the build leaves the decorators of Java annotations out of the JavaScript, so the modules do not import each other. An abstract class where Java has an interface. |
 | `io/micronaut/docs/reactor` | 0 | 0 | 2 | 0 | 0 | yes | not-applicable | Kotlin coroutine Reactor context propagation; Kotlin-only. |
 | `io/micronaut/docs/reflection` | 0 | 0 | 0 | 2 | 0 | yes | not-applicable | Python generated-classes page (reflection data of a generated class); Python-specific. |
 | `io/micronaut/docs/replaces` | 8 | 8 | 8 | 7 | 8 | yes | covered | @Replaces for beans and factories; untested in TS specs. |
@@ -319,9 +319,9 @@ References the `snippet::` macro resolves to a source, for each language.
 | `ioc/introspection/staticAtCreator.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `ioc/introspection/typeHierarchyRecords.adoc` | 3 | 3 | 3 | 3 | 3 | 3 |
 | `ioc/iocDebugging/beanResolutionTracers.adoc` | 3 | 3 | 3 | 3 | 0 | 0 |
-| `ioc/lifecycle.adoc` | 7 | 7 | 7 | 7 | 7 | 5 |
+| `ioc/lifecycle.adoc` | 7 | 7 | 7 | 7 | 7 | 7 |
 | `ioc/qualifiers.adoc` | 24 | 24 | 24 | 24 | 24 | 24 |
-| `ioc/replaces.adoc` | 8 | 8 | 8 | 8 | 8 | 5 |
+| `ioc/replaces.adoc` | 8 | 8 | 8 | 8 | 8 | 8 |
 | `ioc/scopes/metaScopes.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `ioc/scopes/refreshable.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
 | `ioc/typed.adoc` | 3 | 3 | 3 | 3 | 3 | 3 |
@@ -339,7 +339,7 @@ References the `snippet::` macro resolves to a source, for each language.
 | `languageSupport/typescript.adoc` | 1 | 0 | 0 | 0 | 0 | 1 |
 | `languageSupport/typescript/tsAsync.adoc` | 1 | 0 | 0 | 0 | 0 | 1 |
 | `languageSupport/typescript/tsData.adoc` | 1 | 0 | 0 | 0 | 0 | 1 |
-| `languageSupport/typescript/tsDecorators.adoc` | 2 | 0 | 0 | 0 | 0 | 2 |
+| `languageSupport/typescript/tsDecorators.adoc` | 4 | 0 | 0 | 0 | 0 | 4 |
 | `languageSupport/typescript/tsEventLoops.adoc` | 1 | 0 | 0 | 0 | 0 | 1 |
 | `languageSupport/typescript/tsExceptions.adoc` | 2 | 0 | 0 | 0 | 0 | 2 |
 | `languageSupport/typescript/tsJavaInterfaces.adoc` | 3 | 1 | 0 | 0 | 0 | 2 |
@@ -598,8 +598,8 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.lifecycle.Cache` (Python: yes, TypeScript: yes): ioc/lifecycle.adoc
 - `io.micronaut.docs.lifecycle.ConnectionFactory` (Python: yes, TypeScript: yes): ioc/lifecycle.adoc
 - `io.micronaut.docs.lifecycle.Connection` (Python: yes, TypeScript: yes): ioc/lifecycle.adoc
-- `io.micronaut.docs.lifecycle.MessageConsumer` (Python: yes, TypeScript: no): ioc/lifecycle.adoc
-- `io.micronaut.docs.lifecycle.MessagePublisher` (Python: yes, TypeScript: no): ioc/lifecycle.adoc
+- `io.micronaut.docs.lifecycle.MessageConsumer` (Python: yes, TypeScript: yes): ioc/lifecycle.adoc
+- `io.micronaut.docs.lifecycle.MessagePublisher` (Python: yes, TypeScript: yes): ioc/lifecycle.adoc
 - `io.micronaut.docs.lifecycle.PreDestroyBean` (Python: yes, TypeScript: yes): ioc/lifecycle.adoc
 - `io.micronaut.docs.lifecycle.V8Engine` (Python: yes, TypeScript: yes): ioc/lifecycle.adoc
 - `io.micronaut.docs.netty.LogbookNettyClientCustomizer` (Python: yes, TypeScript: no): httpServer/serverConfiguration/nettyClientPipeline.adoc
@@ -614,9 +614,9 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.qualifiers.annotationmember.Vehicle` (Python: yes, TypeScript: yes): ioc/qualifiers.adoc
 - `io.micronaut.docs.qualifiers.any.VehicleSpec` (Python: yes, TypeScript: yes): ioc/qualifiers.adoc
 - `io.micronaut.docs.qualifiers.any.Vehicle` (Python: yes, TypeScript: yes): ioc/qualifiers.adoc, ioc/qualifiers.adoc
-- `io.micronaut.docs.qualifiers.replaces.defaultimpl.CustomResponseStrategy` (Python: yes, TypeScript: no): ioc/replaces.adoc
-- `io.micronaut.docs.qualifiers.replaces.defaultimpl.DefaultResponseStrategy` (Python: yes, TypeScript: no): ioc/replaces.adoc
-- `io.micronaut.docs.qualifiers.replaces.defaultimpl.ResponseStrategy` (Python: yes, TypeScript: no): ioc/replaces.adoc
+- `io.micronaut.docs.qualifiers.replaces.defaultimpl.CustomResponseStrategy` (Python: yes, TypeScript: yes): ioc/replaces.adoc
+- `io.micronaut.docs.qualifiers.replaces.defaultimpl.DefaultResponseStrategy` (Python: -, TypeScript: yes): ioc/replaces.adoc, languageSupport/typescript/tsDecorators.adoc
+- `io.micronaut.docs.qualifiers.replaces.defaultimpl.ResponseStrategy` (Python: -, TypeScript: yes): ioc/replaces.adoc, languageSupport/typescript/tsDecorators.adoc
 - `io.micronaut.docs.reactor.ReactorContextPropagationSpec` (Python: no, TypeScript: no): languageSupport/kotlin/kotlinContextPropagation.adoc, languageSupport/kotlin/kotlinContextPropagation.adoc, languageSupport/kotlin/kotlinContextPropagation.adoc
 - `io.micronaut.docs.replaces.BookFactory` (Python: yes, TypeScript: yes): ioc/replaces.adoc
 - `io.micronaut.docs.replaces.CustomBookFactory` (Python: yes, TypeScript: yes): ioc/replaces.adoc
