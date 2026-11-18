@@ -22,6 +22,8 @@ dependencies {
 
     implementation(projects.micronautRuntime)
     implementation(projects.micronautContextTypescript)
+    // the registrar of an expression context, which the compiler of the tests runs
+    compileOnly(projects.micronautCoreProcessor)
     implementation(projects.micronautHttpServerNetty)
     implementation("io.micronaut.serde:micronaut-serde-jackson:${libs.versions.micronaut.serde.get()}")
 
@@ -37,6 +39,8 @@ dependencies {
     }
     // the test beans written in Java: what a page is given as props, and where a page is rendered
     testAnnotationProcessor(projects.micronautInjectJava)
+    // the Java beans of the application, as the context of an evaluated expression
+    annotationProcessor(projects.micronautInjectJava)
     // server-side rendering of React, whose rendering contexts a test replaces with those of the event loops
     testImplementation("io.micronaut.views:micronaut-views-react:6.3.1") {
         exclude(group = "io.micronaut")
