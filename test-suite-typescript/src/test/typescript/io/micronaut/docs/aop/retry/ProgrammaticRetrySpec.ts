@@ -19,5 +19,11 @@ export class ProgrammaticRetrySpec {
         Assertions.assertEquals("The Stand", (await service.findBook("The Stand")).getTitle());
 
         Assertions.assertEquals("The Stand", service.findBookWithCircuitBreaker("The Stand").getTitle());
+
+        const books: string[] = [];
+        for await (const book of service.streamBooks()) {
+            books.push(book.getTitle());
+        }
+        Assertions.assertEquals("The Stand", books[0]);
     }
 }

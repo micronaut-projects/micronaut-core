@@ -54,6 +54,20 @@ export class ProgrammaticBookService {
     }
     // end::programmatic-async[]
 
+    // tag::programmatic-reactive[]
+    streamBooks(): AsyncIterable<Book> {
+        let attempts = 0;
+        return this.retryOperations.executePublisher(() => this.attemptStream(++attempts));
+    }
+
+    private async *attemptStream(attempt: number): AsyncIterable<Book> {
+        if (attempt < 3) {
+            throw new IllegalStateException("Temporary failure");
+        }
+        yield new Book("The Stand");
+    }
+    // end::programmatic-reactive[]
+
     // tag::programmatic-circuit[]
     findBookWithCircuitBreaker(title: string): Book {
         let attempts = 0;
