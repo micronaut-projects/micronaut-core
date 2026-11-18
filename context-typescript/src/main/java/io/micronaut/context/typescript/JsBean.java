@@ -28,6 +28,7 @@ import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
@@ -170,6 +171,8 @@ public final class JsBean {
         bound.objectOnly = true;
         bound.bind(group);
         bound.home = loop;
+        // what another loop is handed in place of the object, whose methods carry each call to its loop
+        bound.holder = javaObject;
         bound.hold(loop, object);
         loop.remember(object, javaObject);
         return bound;
@@ -500,6 +503,33 @@ public final class JsBean {
         return null;
     }
 
+    /**
+     * @param loop An event loop
+     * @return Whether the one object the bean has lives on another loop than this one
+     */
+    boolean elsewhere(JsEventLoop loop) {
+        return (objectOnly || single) && home != null && loop != home;
+    }
+
+    /**
+     * Reads a field of the one object of the bean, on its loop, for another loop that holds the bean's Java object.
+     * The loop that asks waits, as for a call it carries there.
+     *
+     * @param member The name of the field
+     * @return What the field holds, as it can leave its loop: a value, a Java object or a copy of data
+     */
+    @Nullable Object readElsewhere(String member) {
+        JsEventLoop owner = Objects.requireNonNull(home);
+        try {
+            return JsEventLoop.waitFor(owner.submit(() -> {
+                Value value = instance(owner).getMember(member);
+                return value == null || value.canExecute() ? null : JsFunctions.leaving(value);
+            }));
+        } catch (CompletionException e) {
+            throw rethrow(e);
+        }
+    }
+
     // Whether a call made on a loop runs there: not the call of an object that lives on another loop
     private boolean runsOn(@Nullable JsEventLoop loop) {
         return loop != null && (!(objectOnly || single) || loop == home);
@@ -558,7 +588,7 @@ public final class JsBean {
      */
     public Object on(JsEventLoop loop) {
         Object standsFor = holder;
-        if (standsFor != null && (single && loop != home || boundGroup != null && loop.group() != boundGroup)) {
+        if (standsFor != null && (elsewhere(loop) || boundGroup != null && loop.group() != boundGroup)) {
             // also a bean of another application context, as a test that starts one is given: its loops are others
             return standsFor;
         }
@@ -593,7 +623,7 @@ public final class JsBean {
         JsEventLoop assigned = assigned(arguments);
         try {
             // what the converter did not copy is a view of a JavaScript object, which the caller cannot be handed
-            return assigned.submit(() -> leaving(converter.convert(invoke(assigned, method, arguments)), method)).join();
+            return JsEventLoop.waitFor(assigned.submit(() -> leaving(converter.convert(invoke(assigned, method, arguments)), method)));
         } catch (CompletionException e) {
             throw rethrow(e);
         }

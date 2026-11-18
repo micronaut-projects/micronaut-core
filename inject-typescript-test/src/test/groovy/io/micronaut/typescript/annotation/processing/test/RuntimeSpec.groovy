@@ -177,6 +177,51 @@ export class Counter {
         other?.close()
     }
 
+    void "a bean with one object is given what another loop created, and reads it there"() {
+        given:
+        ApplicationContext other = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { OneObject } from "java:io.micronaut.context.typescript";
+
+export class Note {
+    message = "noted";
+
+    shout(): string {
+        return this.message.toUpperCase();
+    }
+}
+
+@Singleton
+@OneObject
+export class Inbox {
+    private readonly seen: string[] = [];
+
+    receive(note: Note): string {
+        this.seen.push(note.message + " " + note.shout());
+        return this.seen.join(", ");
+    }
+}
+
+@Singleton
+export class Sender {
+    constructor(private readonly inbox: Inbox) {
+    }
+
+    send(): string {
+        return this.inbox.receive(new Note());
+    }
+}
+''')
+        def sender = getBean(other, "app.Sender")
+        def loops = eventLoops(other).loops()
+
+        expect: "each loop creates a note and hands it to the one inbox, which reads the field and calls the method on the note's loop"
+        loops.collect { loop -> loop.submit { sender.send() }.get(5, TimeUnit.SECONDS) } == ["noted NOTED", "noted NOTED, noted NOTED"]
+
+        cleanup:
+        other?.close()
+    }
+
     void "a TypeScript bean is created with the TypeScript and Java beans its constructor takes"() {
         given:
         def greeter = getBean(context, "app.Greeter")

@@ -216,7 +216,7 @@ public final class JsEventLoop implements AutoCloseable {
     // publisher the subject of `for await`. Both are getters that answer undefined for any other Java object, so
     // that only stages and publishers are awaitable or iterable. Objects of JavaScript itself are not touched.
     private static final String JAVA_INTEROP = """
-        (samples, isAwaitable, toPromise, isPublisher, subscribe, isStandIn, standsFor) => {
+        (samples, isAwaitable, toPromise, isPublisher, subscribe, isStandIn, standsFor, readElsewhere) => {
             const iterate = (publisher) => () => {
                 const subscription = subscribe(publisher);
                 return {
@@ -265,7 +265,8 @@ public final class JsEventLoop implements AutoCloseable {
                         if (typeof key === 'string' && isStandIn(receiver)) {
                             const object = standsFor(receiver);
                             if (object === null || object === undefined) {
-                                return undefined;
+                                // the one object of the bean lives on another loop, which reads the field
+                                return readElsewhere(receiver, key);
                             }
                             const member = object[key];
                             return typeof member === 'function' ? member.bind(object) : member;
@@ -287,6 +288,10 @@ public final class JsEventLoop implements AutoCloseable {
     private static final HostAccess DEFAULT_HOST_ACCESS = hostAccess(List.of());
 
     private final ScheduledExecutorService executor;
+    // what other loops hand this one while it waits for one of them, which it runs as it waits
+    private final Object waiting = new Object();
+    private final java.util.ArrayDeque<Runnable> handedWhileWaiting = new java.util.ArrayDeque<>();
+    private int waits;
     private final JsModuleFileSystem modules;
     private final Context context;
     private final Engine engine;
@@ -370,7 +375,8 @@ public final class JsEventLoop implements AutoCloseable {
             (ProxyExecutable) arguments -> JsPublisherIterator.subscribe(this, publisherOf(arguments[0])),
             (ProxyExecutable) arguments -> arguments[0].isHostObject()
                 && (arguments[0].asHostObject() instanceof JsDataObject || arguments[0].asHostObject() instanceof JsBeanHolder),
-            (ProxyExecutable) arguments -> standsFor(arguments[0].asHostObject()));
+            (ProxyExecutable) arguments -> standsFor(arguments[0].asHostObject()),
+            (ProxyExecutable) arguments -> readElsewhere(arguments[0].asHostObject(), arguments[1].asString()));
         if (installed.asInt() == 0) {
             context.close();
             throw new IllegalStateException("GraalJS gives a Java object no prototype of its own: the option js.foreign-object-prototype must not be disabled");
@@ -738,7 +744,76 @@ public final class JsEventLoop implements AutoCloseable {
         // what another thread hands over runs with the propagated context of that thread, as the call would have
         // if it ran there: PropagatedContext.get() in a handler finds what a filter of the request added
         Runnable carried = CURRENT.get() == this ? task : PropagatedContext.wrapCurrent(task);
-        executor.execute(() -> guarded(carried));
+        dispatch(() -> guarded(carried));
+    }
+
+    // Hands a task to the loop's thread. Where another loop hands it over while this one waits for a call it
+    // carried to that loop, the waiting loop runs it as it waits: that loop may need it to answer.
+    private void dispatch(Runnable task) {
+        JsEventLoop from = CURRENT.get();
+        if (from != null && from != this) {
+            synchronized (waiting) {
+                if (waits > 0) {
+                    handedWhileWaiting.add(task);
+                    waiting.notifyAll();
+                    return;
+                }
+            }
+        }
+        executor.execute(task);
+    }
+
+    /**
+     * Waits for what a call carried to another loop gives. An event loop that waits runs, as it waits, what other
+     * loops hand it, so that two loops that need each other to answer do not wait for ever: an object of one loop
+     * is read on its loop by the call the other loop carried there. Any other thread just waits.
+     *
+     * @param future What the call gives
+     * @param <T> The type of the value
+     * @return The value
+     */
+    static <T> T waitFor(CompletableFuture<T> future) {
+        JsEventLoop current = CURRENT.get();
+        return current == null || future.isDone() ? future.join() : current.serving(future);
+    }
+
+    private <T> T serving(CompletableFuture<T> future) {
+        synchronized (waiting) {
+            waits++;
+        }
+        future.whenComplete((ignored, failure) -> {
+            synchronized (waiting) {
+                waiting.notifyAll();
+            }
+        });
+        try {
+            while (true) {
+                Runnable next;
+                synchronized (waiting) {
+                    while ((next = handedWhileWaiting.poll()) == null && !future.isDone()) {
+                        waiting.wait();
+                    }
+                }
+                if (next == null) {
+                    break;
+                }
+                next.run();
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            List<Runnable> left = new ArrayList<>();
+            synchronized (waiting) {
+                waits--;
+                if (waits == 0) {
+                    left.addAll(handedWhileWaiting);
+                    handedWhileWaiting.clear();
+                }
+            }
+            // what was handed over as the wait ended runs as any task does
+            left.forEach(executor::execute);
+        }
+        return future.join();
     }
 
     /**
@@ -749,7 +824,16 @@ public final class JsEventLoop implements AutoCloseable {
      * @return The value, completed on the loop's thread
      */
     public <T> CompletableFuture<T> submit(Supplier<T> task) {
-        return CompletableFuture.supplyAsync(CURRENT.get() == this ? task : PropagatedContext.wrapCurrent(task), executor);
+        Supplier<T> carried = CURRENT.get() == this ? task : PropagatedContext.wrapCurrent(task);
+        CompletableFuture<T> result = new CompletableFuture<>();
+        dispatch(() -> {
+            try {
+                result.complete(carried.get());
+            } catch (Throwable e) {
+                result.completeExceptionally(e);
+            }
+        });
+        return result;
     }
 
     /**
@@ -1242,6 +1326,15 @@ public final class JsEventLoop implements AutoCloseable {
             // an object of another loop, for example: it has no member this loop can read
             return null;
         }
+    }
+
+    // A field of the one object of a bean that lives on another loop, read there; undefined for anything else
+    private @Nullable Object readElsewhere(Object java, String member) {
+        if (java instanceof JsBeanHolder holder && holder.micronautJsBean().elsewhere(this)) {
+            Object read = holder.micronautJsBean().readElsewhere(member);
+            return read == null ? null : JsConversions.toJs(this, read);
+        }
+        return null;
     }
 
     // The group tells its loops where it keeps which shared objects any of them has copied

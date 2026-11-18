@@ -20,7 +20,28 @@ snippet::docs.books[tags="bean", indent=0, source="main", language="typescript"]
 <2> A plain object that crosses to Java is copied; see <<tsShapes, Interfaces and Type Aliases>>.
 <3> An `async` method is a `CompletionStage` to Java.
 
-A counter, a session, or anything else that a second request must see belongs in a Java bean, which every loop reaches. The build warns when a method of a singleton assigns a field, and when a function assigns a variable of its module. Mark a field with `@LoopLocal` from `java:io.micronaut.context.typescript` to say that a value for each loop is what is meant.
+The build warns when a method of a singleton assigns a field, and when a function assigns a variable of its module. Mark a field with `@LoopLocal` from `java:io.micronaut.context.typescript` to say that a value for each loop is what is meant.
+
+== One object
+
+A counter, a session, or anything else that a second call must see belongs to a bean with one object. Mark the class with `@OneObject` from `java:io.micronaut.context.typescript`:
+
+[source,typescript]
+----
+import { OneObject } from "java:io.micronaut.context.typescript";
+
+@Singleton
+@OneObject
+export class Visits {
+    private count = 0;
+
+    visit(): number {
+        return ++this.count;
+    }
+}
+----
+
+The bean then has one JavaScript object, on one event loop, as a Java bean has one object. A call from another loop is carried to that loop and the calling loop waits for the result, so every request reaches the same fields. A class on another loop that is given the bean is given its Java object, whose methods carry the call. That waiting is the cost: a bean that every request calls is better kept free of state, and given one object only where its state is the point. A loop that waits answers, as it waits, what the other loop asks of it, such as the field of an object the waiting loop created and handed over: two loops that need each other do not wait for ever. A bean whose class extends a Java class has one object without being marked.
 
 == Running on every loop
 

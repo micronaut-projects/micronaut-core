@@ -163,7 +163,7 @@ final class JsFunctions {
 
     // What a caller on another thread may be handed: Java's own values, and copies of data
     @SuppressWarnings("NullAway") // a converter may give null, which the neutral interface does not say
-    private static Object leaving(Value value) {
+    static Object leaving(Value value) {
         if (value.isNull()) {
             return null;
         }
@@ -249,7 +249,7 @@ final class JsFunctions {
                     loop.execute(() -> loop.toPublisher(call(given), JsFunctions::leaving).subscribe(subscriber));
                 case NOTHING, VALUE, ANY -> {
                     try {
-                        yield loop.submit(() -> answer(call(given))).join();
+                        yield JsEventLoop.waitFor(loop.submit(() -> answer(call(given))));
                     } catch (CompletionException e) {
                         throw JsBean.rethrow(e);
                     }
