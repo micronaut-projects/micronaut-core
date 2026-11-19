@@ -2401,6 +2401,11 @@ public class ConnectionManager {
             CustomizerAwareInitializer initializer;
             if (requestKey.isSecure()) {
                 if (httpVersion.isHttp3() || altSvcRoute != null) {
+                    // QUIC cannot be tunneled through an HTTP or SOCKS proxy. Fail instead of connecting
+                    // directly. An Alt-Svc route is only picked when no proxy applies.
+                    if (altSvcRoute == null && configuration.resolveProxy(true, requestKey.getHost(), requestKey.getPort()).type() != Proxy.Type.DIRECT) {
+                        throw decorate(new HttpClientException("HTTP/3 is not supported through a proxy, but a proxy is configured for " + requestKey.getHost() + ":" + requestKey.getPort()));
+                    }
                     Http3ChannelInitializer channelInitializer = altSvcRoute == null ?
                         new Http3ChannelInitializer(this, requestKey.getHost(), requestKey.getPort()) :
                         new Http3ChannelInitializer(this, requestKey.getHost(), requestKey.getPort(),
