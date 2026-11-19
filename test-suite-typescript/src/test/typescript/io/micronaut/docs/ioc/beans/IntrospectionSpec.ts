@@ -4,11 +4,13 @@ import { Integer, String as JavaString } from "java:java.lang";
 import { Clock } from "java:java.time";
 import { Assertions, Test } from "java:org.junit.jupiter.api";
 import { Business } from "./Business";
+import { Delivery } from "./Delivery";
 import { Greeter } from "./Greeter";
 import { Manufacturer } from "./Manufacturer";
 import { Person } from "./Person";
 import { Shipment } from "./Shipment";
 import { User } from "./User";
+import { Vehicle } from "./Vehicle";
 
 @MicronautTest
 export class IntrospectionSpec {
@@ -102,5 +104,30 @@ export class IntrospectionSpec {
         Assertions.assertEquals(introspection.getConstructor().getArguments().length, constructors.get(0).getArguments().length);
         Assertions.assertEquals("book", introspection.getRequiredProperty("item", JavaString).get(shipment));
         Assertions.assertEquals(1, introspection.getRequiredProperty("quantity", Integer.TYPE).get(shipment));
+    }
+
+    @Test
+    testVehicle(): void {
+        const introspection = BeanIntrospection.getIntrospection(Vehicle);
+        const vehicle = introspection.instantiate("Subaru", "WRX", 2);
+        Assertions.assertEquals("Subaru", vehicle.make);
+        Assertions.assertEquals("WRX", vehicle.model);
+        Assertions.assertEquals(2, vehicle.axles);
+
+        // only the constructor the introspection instantiates with is described
+        Assertions.assertEquals(1, introspection.getConstructors().size());
+        Assertions.assertEquals(3, introspection.getConstructor().getArguments().length);
+    }
+
+    @Test
+    testDeliveryExecutableConstructor(): void {
+        const introspection = BeanIntrospection.getIntrospection(Delivery);
+        const constructors = introspection.getConstructors();
+
+        Assertions.assertEquals(2, constructors.size());
+        const delivery = [...constructors].find(constructor => constructor.getArguments().length === 1)!.instantiate("Main Street");
+        Assertions.assertEquals("Main Street", introspection.getRequiredProperty("address", JavaString).get(delivery));
+        const unknown = [...constructors].find(constructor => constructor.getArguments().length === 0)!.instantiate();
+        Assertions.assertEquals("unknown", introspection.getRequiredProperty("address", JavaString).get(unknown));
     }
 }
