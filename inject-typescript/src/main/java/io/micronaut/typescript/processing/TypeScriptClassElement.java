@@ -612,6 +612,12 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
                 && !environment.isConfigurationInterface(classNode)) {
                 Method constructor = TypeScriptModel.constructor(classNode, environment.types());
                 enclosed.add(new Member(classNode, constructor == null ? IMPLICIT_CONSTRUCTOR : constructor, true));
+                if (classNode.constructor() != null) {
+                    // the constructor of the body comes first, as the one with every parameter: then those of its overloads
+                    for (Method other : classNode.otherConstructors()) {
+                        enclosed.add(new Member(classNode, other, true));
+                    }
+                }
             }
             // The Java type of a data class has a field for each property. Any other class keeps its fields in JavaScript,
             // where nothing of Java reaches them, but for the fields Micronaut injects: it sets a field of the Java type,

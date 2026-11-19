@@ -96,7 +96,13 @@ final class TypeScriptStubs {
         // a class written as an interface, as one the configuration is bound to, has no constructor
         if ((type.isClass() || data.test(type)) && stub.getKind() != javax.lang.model.element.ElementKind.INTERFACE) {
             Method constructor = TypeScriptModel.constructor(type, types);
-            index(constructor(type), constructor == null ? List.of() : constructor.parameters(), constructor == null ? List.of() : constructor.annotations());
+            List<Parameter> parameters = constructor == null ? List.of() : constructor.parameters();
+            index(constructor(type, parameters.size()), parameters, constructor == null ? List.of() : constructor.annotations());
+            if (type.constructor() != null) {
+                for (Method other : type.otherConstructors()) {
+                    index(constructor(type, other.parameters().size()), other.parameters(), other.annotations());
+                }
+            }
         }
         if (data.test(type)) {
             // the object is data: its Java type has the properties, and the methods Java can declare
@@ -190,6 +196,16 @@ final class TypeScriptStubs {
             throw new IllegalStateException("The Java type of the TypeScript type " + type.qualifiedName() + " is not part of the compilation");
         }
         return element;
+    }
+
+    // the public constructor with that number of parameters, or the first one: a test's takes the run time as well
+    ExecutableElement constructor(Type type, int parameters) {
+        for (ExecutableElement constructor : ElementFilter.constructorsIn(type(type).getEnclosedElements())) {
+            if (constructor.getModifiers().contains(Modifier.PUBLIC) && constructor.getParameters().size() == parameters) {
+                return constructor;
+            }
+        }
+        return constructor(type);
     }
 
     ExecutableElement constructor(Type type) {

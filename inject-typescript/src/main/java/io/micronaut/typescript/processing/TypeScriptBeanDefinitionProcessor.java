@@ -181,6 +181,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
                 return false;
             }
             checkJavaBases(current);
+            checkOtherConstructors(current);
             writeStubs(current);
             writeModules(current);
             return false;
@@ -241,6 +242,27 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
      */
     public Map<String, String> getStubSources() {
         return Collections.unmodifiableMap(stubSources);
+    }
+
+    // A data class is created by Java too, which gives a property the value its parameter starts as where a constructor of an
+    // overload signature leaves the parameter out: Java can only write that value where it is a literal
+    private void checkOtherConstructors(TypeScriptProcessingEnvironment current) {
+        for (TypeScriptClassElement element : current.classElements()) {
+            Type type = element.getNativeType();
+            Method constructor = type.constructor();
+            if (!element.isData() || constructor == null || type.otherConstructors().isEmpty()) {
+                continue;
+            }
+            int fewest = type.otherConstructors().get(0).parameters().size();
+            for (Parameter parameter : constructor.parameters().subList(fewest, constructor.parameters().size())) {
+                boolean property = type.fields().stream().anyMatch(field -> field.parameter() && field.name().equals(parameter.name()));
+                if (property && !parameter.type().nullable() && !type.memberDefaults().containsKey(parameter.name())) {
+                    current.visitorContext().fail("The class [" + element.getName() + "] has a constructor without [" + parameter.name()
+                        + "], which Java cannot write: the parameter starts as what an expression computes, and Java knows only a literal. Give it a literal "
+                        + "default, or make it optional", element);
+                }
+            }
+        }
     }
 
     // A class that extends a Java class: whether the Java type the build writes for it can extend that class

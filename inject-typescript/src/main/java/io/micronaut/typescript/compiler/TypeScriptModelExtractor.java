@@ -38,6 +38,7 @@ import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.SourceVersion;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -63,6 +64,7 @@ final class TypeScriptModelExtractor {
     private static final long SYMBOL_ENUM = 1L << 8 | 1L << 7;
     private static final String JAVA_MODULE = "\"java:";
     private static final String JAVA_SCHEME = "java:";
+    private static final String CREATOR = "io.micronaut.core.annotation.Creator";
     private static final String HELPER_MODULE = "\"micronaut\".";
     private static final String ANNOTATION_FUNCTION = "annotation";
     private static final String ANNOTATED_FUNCTION = "annotated";
@@ -944,6 +946,7 @@ final class TypeScriptModelExtractor {
             Method constructor = null;
             List<Method> methods = new ArrayList<>();
             List<Method> accessors = new ArrayList<>();
+            List<Integer> constructorSignatures = new ArrayList<>();
             for (int member : file.list(declaration, "members")) {
                 // A protected method is kept for the case that it overrides a method of a Java class, which Java
                 // then calls. Nothing else that is private or protected is of interest to Java, but for the
@@ -954,6 +957,11 @@ final class TypeScriptModelExtractor {
                     continue;
                 }
                 if (file.is(member, "Constructor")) {
+                    if (file.child(member, "body") == 0) {
+                        // an overload signature, which is another constructor to Java where it leaves out parameters of the body
+                        constructorSignatures.add(member);
+                        continue;
+                    }
                     constructor = method(member, "constructor", false);
                     mark(name + ".constructor", member);
                     documentCallable(name + ".constructor", member);
@@ -1002,13 +1010,49 @@ final class TypeScriptModelExtractor {
                     methods.add(accessor);
                 }
             }
+            List<Method> otherConstructors = new ArrayList<>();
+            if (constructor != null && !isInterface) {
+                constructor = withOtherConstructors(constructor, constructorSignatures, otherConstructors);
+            }
             // a class with a method the framework provides is not complete without the framework
             boolean isAbstractClass = has(declaration, "AbstractKeyword") || methods.stream().anyMatch(method -> method.isAbstract() && !method.isStatic());
             TypeKind kind = isInterface ? TypeKind.INTERFACE : isAbstractClass ? TypeKind.ABSTRACT_CLASS : TypeKind.CLASS;
             return new Type(packageName, name, kind, typeParameters(declaration), superclass, interfaces,
                 isInterface ? shapeAnnotations(name, annotations(declaration)) : annotations(declaration), constructor, methods, List.of(),
                 isInterface ? Map.of() : initialValues(declaration),
-                exportName(declaration, name), isInterface ? properties(declaration, name) : fields(declaration));
+                exportName(declaration, name), isInterface ? properties(declaration, name) : fields(declaration), List.copyOf(otherConstructors));
+        }
+
+        /**
+         * The other Java constructors of a class, from the overload signatures of its constructor. TypeScript allows
+         * one constructor body, and an overload signature that leaves out parameters at the end of it is the form
+         * TypeScript gives a second constructor: each such signature is one to Java, with the parameters of the body
+         * it keeps, and the body supplies what it leaves out. The constructor with every parameter is the one Micronaut
+         * creates an object with, which Java marks with {@code @Creator} where there are several.
+         *
+         * @param constructor The constructor of the body
+         * @param signatures Its overload signatures
+         * @param others Where the other constructors are added, one for each number of parameters
+         * @return The constructor of the body, with {@code @Creator} if there are others
+         */
+        private Method withOtherConstructors(Method constructor, List<Integer> signatures, List<Method> others) {
+            int all = constructor.parameters().size();
+            Set<Integer> counts = new HashSet<>();
+            for (int signature : signatures) {
+                int count = file.list(signature, "parameters").size();
+                if (count < all && counts.add(count)) {
+                    others.add(new Method(constructor.name(), false, false, List.of(), List.copyOf(constructor.parameters().subList(0, count)),
+                        constructor.returnType(), List.of()));
+                }
+            }
+            others.sort(Comparator.comparingInt(other -> other.parameters().size()));
+            if (others.isEmpty() || constructor.annotations().stream().anyMatch(annotation -> annotation.name().equals(CREATOR))) {
+                return constructor;
+            }
+            List<Annotation> annotations = new ArrayList<>(constructor.annotations());
+            annotations.add(new Annotation(CREATOR, Map.of()));
+            return new Method(constructor.name(), constructor.isStatic(), constructor.isAbstract(), constructor.typeParameters(), constructor.parameters(),
+                constructor.returnType(), List.copyOf(annotations), constructor.isProtected(), constructor.property());
         }
 
         /**

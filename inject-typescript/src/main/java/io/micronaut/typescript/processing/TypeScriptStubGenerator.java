@@ -358,6 +358,8 @@ final class TypeScriptStubGenerator {
                     return OBJECT_ARRAY.instantiate(named).returning();
                 }));
         }
+        // a constructor of an overload signature has the first parameters of the one of the body, and their fields
+        Set<String> blockingFields = new HashSet<>();
         for (ConstructorElement constructor : element.getEnclosedElements(ElementQuery.of(ConstructorElement.class))) {
             MethodDef.MethodDefBuilder definition = MethodDef.constructor().addModifiers(Modifier.PUBLIC);
             addParameters(definition, constructor);
@@ -374,7 +376,8 @@ final class TypeScriptStubGenerator {
                     viewedTypes.addAll(JavaObjectMethods.withSupertypes(constructorParameters[i].getType()));
                 }
             }
-            blocking.values().forEach(calls -> builder.addField(FieldDef.builder(calls.get(0).field(), calls.get(0).fieldType()).addModifiers(Modifier.PRIVATE).build()));
+            blocking.values().stream().filter(calls -> blockingFields.add(calls.get(0).field()))
+                .forEach(calls -> builder.addField(FieldDef.builder(calls.get(0).field(), calls.get(0).fieldType()).addModifiers(Modifier.PRIVATE).build()));
             builder.addMethod(definition.build((aThis, parameters) -> {
                 List<StatementDef> statements = new ArrayList<>();
                 if (testSuperConstructor != null) {
@@ -757,7 +760,10 @@ final class TypeScriptStubGenerator {
             MethodDef.MethodDefBuilder definition = MethodDef.constructor().addModifiers(Modifier.PUBLIC);
             addParameters(definition, constructor);
             ParameterElement[] constructorParameters = constructor.getParameters();
-            created = constructorParameters;
+            if (constructorParameters.length >= created.length) {
+                // the constructor of the body, which has every parameter: the one an object of JavaScript is copied with
+                created = constructorParameters;
+            }
             builder.addMethod(definition.build((aThis, parameters) -> {
                 List<StatementDef> statements = new ArrayList<>();
                 statements.add(superCall(aThis.superRef(), dataSuperclass));

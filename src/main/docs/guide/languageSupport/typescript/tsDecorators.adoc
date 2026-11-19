@@ -90,6 +90,25 @@ TypeScript has no place for a decorator on an interface, an enum, a variable of 
 
 A decorator on an abstract method is refused by the compiler too. <<tsProvided, Methods the Framework Implements>> shows the two ways around it.
 
+== Several constructors
+
+A TypeScript class has one constructor body, and no decorator goes on a constructor. A Java class with several constructors marks the one Micronaut uses with `@Inject` or `@Creator`, and TypeScript writes them in one of two ways.
+
+A bean takes its dependencies through its one constructor, which Micronaut uses, and offers another way to create it as a static method. `@Creator` on a static method makes that method the one Micronaut creates the bean with, as in Java:
+
+snippet::io.micronaut.docs.ioc.injection.ctor.Vehicle[indent=0, language="typescript"]
+
+<1> The constructor of the body is the one Micronaut injects.
+<2> Micronaut creates the engine with this static method.
+
+A data class declares its other constructors as overload signatures of its constructor, which leave out parameters at the end of those of the body. Java has a constructor for each, and the body supplies what it leaves out: a property gets the literal default its parameter declares. The constructor with every parameter is the one an introspection instantiates with, and the build marks it `@Creator` for Java:
+
+snippet::io.micronaut.docs.ioc.beans.Vehicle[tags="class", indent=0, language="typescript"]
+
+<1> The constructor with every parameter. Java also has `Vehicle(String, String)`, which leaves `axles` at 2.
+
+Java cannot work out a default that an expression computes, so the build refuses a data class whose shorter constructor leaves out such a parameter. A bean may have overload signatures too, but Micronaut creates it only with the constructor of the body. An annotation on one constructor of several has no form: `@Introspected({ constructors: true })` describes every constructor where Java puts `@Executable` on one.
+
 == Declaring an annotation
 
 An application declares an annotation of its own with `annotation` from the `micronaut` module. The arguments are the annotations of the new annotation, and a type argument declares its members:

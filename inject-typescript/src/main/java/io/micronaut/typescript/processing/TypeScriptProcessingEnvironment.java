@@ -608,7 +608,7 @@ final class TypeScriptProcessingEnvironment {
                     }
                 }
                 type = new Type(type.packageName(), type.name(), type.kind(), type.typeParameters(), type.superclass(), type.interfaces(),
-                    type.annotations(), type.constructor(), methods, type.enumConstants(), type.memberDefaults(), type.exportName(), fields);
+                    type.annotations(), type.constructor(), methods, type.enumConstants(), type.memberDefaults(), type.exportName(), fields, type.otherConstructors());
                 types.put(type.qualifiedName(), type);
             }
             Method constructor = type.constructor();
@@ -622,7 +622,7 @@ final class TypeScriptProcessingEnvironment {
                 type = new Type(type.packageName(), type.name(), type.kind(), type.typeParameters(), type.superclass(), type.interfaces(), type.annotations(),
                     new Method(constructor.name(), constructor.isStatic(), constructor.isAbstract(), constructor.typeParameters(), constructor.parameters(),
                         constructor.returnType(), annotations, constructor.isProtected(), constructor.property()),
-                    type.methods(), type.enumConstants(), type.memberDefaults(), type.exportName(), type.fields());
+                    type.methods(), type.enumConstants(), type.memberDefaults(), type.exportName(), type.fields(), type.otherConstructors());
                 types.put(type.qualifiedName(), type);
             }
             // A class the configuration is bound to is bound again in place when the configuration changes, which
@@ -634,7 +634,7 @@ final class TypeScriptProcessingEnvironment {
             List<Method> methods = new ArrayList<>(type.methods());
             methods.add(INJECTION_HOOK);
             types.put(type.qualifiedName(), new Type(type.packageName(), type.name(), type.kind(), type.typeParameters(), type.superclass(), type.interfaces(),
-                type.annotations(), type.constructor(), methods, type.enumConstants(), type.memberDefaults(), type.exportName(), type.fields()));
+                type.annotations(), type.constructor(), methods, type.enumConstants(), type.memberDefaults(), type.exportName(), type.fields(), type.otherConstructors()));
         }
     }
 

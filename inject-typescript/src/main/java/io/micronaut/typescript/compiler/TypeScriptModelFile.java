@@ -141,6 +141,7 @@ public final class TypeScriptModelFile {
         put(map, "defaults", values(type.memberDefaults()));
         put(map, "export", type.exportName());
         put(map, "fields", list(type.fields(), TypeScriptModelFile::field));
+        put(map, "otherConstructors", list(type.otherConstructors(), TypeScriptModelFile::method));
         return map;
     }
 
@@ -154,7 +155,8 @@ public final class TypeScriptModelFile {
             read(map.get("typeParameters"), TypeScriptModelFile::typeParameter), superclass == null ? null : reference(superclass),
             read(map.get("interfaces"), TypeScriptModelFile::reference), read(map.get("annotations"), value -> (Annotation) readValue(value)),
             constructor == null ? null : method(constructor), read(map.get("methods"), TypeScriptModelFile::method),
-            read(map.get("constants"), String.class::cast), defaults, (String) map.get("export"), read(map.get("fields"), TypeScriptModelFile::field));
+            read(map.get("constants"), String.class::cast), defaults, (String) map.get("export"), read(map.get("fields"), TypeScriptModelFile::field),
+            read(map.get("otherConstructors"), TypeScriptModelFile::method));
     }
 
     private static Map<String, Object> field(Field field) {

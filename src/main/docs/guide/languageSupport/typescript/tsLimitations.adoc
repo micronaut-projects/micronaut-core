@@ -3,7 +3,7 @@ TypeScript support is under development. This is what an application cannot do t
 == Language
 
 * A TypeScript class that extends a Java class passes only parameters of its constructor and literals to the constructor of the Java class.
-* A decorator cannot be put on an interface, an enum, a variable of a module, a type argument or a constructor. A class has one constructor, so `@Inject`, `@Creator` and `@Executable` on one of several have no form.
+* A decorator cannot be put on an interface, an enum, a variable of a module, a type argument or a constructor. A class has one constructor body: its overload signatures are the other Java constructors, and the one with every parameter is the one Micronaut uses (<<tsDecorators, Several constructors>>). An annotation on one constructor of several, such as `@Executable`, has no form, and a shorter constructor of a data class cannot leave out a parameter whose default is computed.
 * An interface is no value: `context.getBean(Engine)` and `@Replaces(Engine)` need a class, which may be abstract. An interface with methods is a bean type where a bean is injected.
 
 == Data and exceptions

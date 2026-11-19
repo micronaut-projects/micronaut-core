@@ -139,11 +139,40 @@ public final class TypeScriptModel {
      * @param exportName The name the module exports the type with, {@code default} for the default export, or null
      *     if the module keeps it to itself
      * @param fields The fields of a class, private ones included, and the properties its constructor declares
+     * @param otherConstructors The other constructors Java has, one for each overload signature of the constructor that
+     *     leaves out parameters at the end of those of its body. Each has the parameters of the body it keeps. The
+     *     constructor that has them all is {@code constructor}, the one Micronaut creates an object with.
      */
     public record Type(String packageName, String name, TypeKind kind, List<TypeParameter> typeParameters,
                        @Nullable TypeReference superclass, List<TypeReference> interfaces, List<Annotation> annotations,
                        @Nullable Method constructor, List<Method> methods, List<String> enumConstants,
-                       Map<String, Object> memberDefaults, @Nullable String exportName, List<Field> fields) {
+                       Map<String, Object> memberDefaults, @Nullable String exportName, List<Field> fields, List<Method> otherConstructors) {
+
+        /**
+         * A type with no constructor but the one its body declares.
+         *
+         * @param packageName The Java package
+         * @param name The name
+         * @param kind How it is declared
+         * @param typeParameters The type parameters
+         * @param superclass The class it extends
+         * @param interfaces The interfaces it implements, or extends if it is an interface
+         * @param annotations The decorators that are Java annotations
+         * @param constructor The constructor, if one is declared
+         * @param methods The methods that are not private
+         * @param enumConstants The names of the constants of the Java enum that stands for an enum
+         * @param memberDefaults The default values of the members of an annotation, of an enum or of a class
+         * @param exportName The name the module exports the type with
+         * @param fields The fields of a class
+         */
+        @SuppressWarnings("checkstyle:ParameterNumber")
+        public Type(String packageName, String name, TypeKind kind, List<TypeParameter> typeParameters,
+                    @Nullable TypeReference superclass, List<TypeReference> interfaces, List<Annotation> annotations,
+                    @Nullable Method constructor, List<Method> methods, List<String> enumConstants,
+                    Map<String, Object> memberDefaults, @Nullable String exportName, List<Field> fields) {
+            this(packageName, name, kind, typeParameters, superclass, interfaces, annotations, constructor, methods, enumConstants, memberDefaults,
+                exportName, fields, List.of());
+        }
 
         /**
          * @return Whether this is a class, abstract or not
