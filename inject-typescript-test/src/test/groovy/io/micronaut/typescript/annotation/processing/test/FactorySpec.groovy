@@ -270,4 +270,37 @@ export class Worker {
         cleanup:
         context.close()
     }
+
+    void "an annotation declared in TypeScript with a default scope gives the scope to the classes it is put on"() {
+        given: "the meta-annotation of the page on scopes, as its TypeScript tab declares it"
+        ApplicationContext context = buildContext('''\
+import { DefaultScope, Requires } from "java:io.micronaut.context.annotation";
+import { Singleton } from "java:jakarta.inject";
+import { annotation } from "micronaut";
+
+export class Car {
+}
+
+export const Driver = annotation(
+    Requires({ classes: Car }),
+    DefaultScope(Singleton) // <1>
+);
+
+@Driver
+export class Chauffeur {
+    name(): string {
+        return "James";
+    }
+}
+''')
+        def type = context.classLoader.loadClass("app.Chauffeur")
+
+        expect: "it is a bean, and one"
+        context.getBean(type).name() == "James"
+        context.getBean(type).is(context.getBean(type))
+        context.getBeanDefinition(type).isSingleton()
+
+        cleanup:
+        context.close()
+    }
 }

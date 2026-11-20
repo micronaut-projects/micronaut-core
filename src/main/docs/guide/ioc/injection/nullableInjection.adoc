@@ -12,6 +12,11 @@ One way to make injection optional is to annotate the injected type with `org.js
 In Kotlin, declaring the injected type as nullable (a type ending with `?`) will result in `null` being injected by the framework if the bean is unavailable:
 --
 
+[.lang-typescript]
+--
+In TypeScript, declaring the injected type as a union with `null` will result in `null` being injected by the framework if the bean is unavailable:
+--
+
 .Example of Injecting `null`
 snippet::io.micronaut.docs.ioc.injection.nullable.Vehicle[indent="0"]
 
@@ -28,6 +33,10 @@ snippet::io.micronaut.docs.ioc.injection.nullable.Vehicle[indent="0"]
 --
 <1> In Python you can use a union type with `None` such as in the example above `Engine | None`.
 --
+[.lang-typescript]
+--
+<1> Here the constructor parameter is declared with the type `Engine | null`
+--
 <2> Since there is no bean available `null` is injected and the code has to handle the possibility that the argument could be `null`.
 
 [.lang-java.lang-groovy]
@@ -39,3 +48,7 @@ Using `org.jspecify.annotations.Nullable` has the following considerations:
 * Finally, `@Nullable` cannot be used on primitive types like `int`, `long` etc. when using <<valueAnnotation, configuration injection>>. To handle primitives you need to specify `@Bindable(defaultValue="..")` and provide a default value.
 --
 
+[.lang-typescript]
+--
+TypeScript needs no annotation for this: a type `T | null` is a nullable `T` to Java, and a primitive type such as `int | null` is boxed (<<tsTypes, Type Mapping>>).
+--

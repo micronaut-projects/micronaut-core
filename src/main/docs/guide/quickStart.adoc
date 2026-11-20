@@ -11,3 +11,8 @@ It is recommended that you use a <<ideSetup,suitable IDE>> such as IntelliJ IDEA
 --
 It is recommended that you use an IDE with Python support, such as IntelliJ IDEA or Visual Studio Code.
 --
+
+[.lang-typescript]
+--
+TypeScript support is experimental. An editor with TypeScript support, such as Visual Studio Code or IntelliJ IDEA, can be used, but it is not yet given the declarations of the Java API that the build generates (<<tsLimitations, Limitations>>). TypeScript runs fastest on a GraalVM JDK of the release line of the GraalJS artifacts; see <<tsRuntime, Runtime Requirements>>.
+--

@@ -19,6 +19,11 @@ snippet::io.micronaut.docs.config.itfce.EngineConfig[tags="imports,class",indent
 <5> You can nest immutable configuration
 <6> Optional configuration is indicated by returning an `Optional` or specifying `@Nullable`
 
+[.lang-typescript]
+--
+TypeScript has no place for a decorator on an interface (<<tsLimitations, Limitations>>), so the configuration is an abstract class with `@ConfigurationProperties`, no fields and no constructor, whose getters call `provided()`. The build writes it as a Java interface, and nothing of it runs in JavaScript. A nested configuration is a class of its own with the whole prefix, and an optional value is returned as a `JavaOptional`. See <<tsData, Data Classes>>.
+--
+
 Micronaut framework provides a compile-time implementation whose getters delegate to the `getProperty(..)` method of the api:context.env.Environment[] interface. Because each getter reads the `Environment` on every call, an interface bean always reflects the current configuration, including after a <<refreshable, refresh>> — even when it was injected into a long-lived bean before the refresh happened.
 
 NOTE: Only getter methods are allowed (default methods are supported). Declaring any other abstract method causes a compilation error.
@@ -36,6 +41,11 @@ snippet::io.micronaut.docs.config.immutable.EngineConfig[tags="imports,class",in
 <5> You can nest immutable configuration
 <6> Optional configuration is indicated with `@Nullable`
 
+[.lang-typescript]
+--
+TypeScript has no place for an annotation on a constructor. The constructor of a class the configuration is bound to is given the configuration, as that of a record is, so no `@ConfigurationInject` is written: each property the constructor declares is a value of the configuration, and an optional value is declared with `| null`.
+--
+
 The ann:context.annotation.ConfigurationInject[] annotation tells the framework to prioritize binding values from configuration over injecting beans. Binding is skipped for a constructor parameter that meets any of these conditions:
 
 * The parameter is annotated with `@Value` (explicit binding)
@@ -50,7 +60,7 @@ WARNING: ann:runtime.context.scope.Refreshable[] does not update a reference tha
 
 == Record classes
 
-It is also possible to use a record class -- a https://docs.oracle.com/en/java/javase/17/language/records.html[Java record], a Kotlin data class or a frozen Python dataclass -- for immutable configuration with ann:context.annotation.ConfigurationProperties[]. The canonical (record) or primary (data class) constructor is treated as though it were annotated with ann:context.annotation.ConfigurationInject[], so no annotation is needed on the constructor:
+It is also possible to use a record class -- a https://docs.oracle.com/en/java/javase/17/language/records.html[Java record], a Kotlin data class, a frozen Python dataclass or a TypeScript class whose constructor declares its properties -- for immutable configuration with ann:context.annotation.ConfigurationProperties[]. The canonical (record) or primary (data class) constructor, or the constructor of a TypeScript class, is treated as though it were annotated with ann:context.annotation.ConfigurationInject[], so no annotation is needed on the constructor:
 
 snippet::io.micronaut.docs.config.immutable.ValueAddedTaxConfiguration[tags="imports,class",title="Record Example"]
 

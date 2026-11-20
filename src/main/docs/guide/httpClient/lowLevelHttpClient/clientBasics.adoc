@@ -17,6 +17,20 @@ The above example injects a client that targets the Twitter API.
 
 The above Kotlin example injects a client that targets the Twitter API using a configuration path. Note the required escaping (backslash) on `"\${path.to.config}"` which is necessary due to Kotlin string interpolation.
 
+[.lang-typescript]
+--
+In TypeScript the client is an injected field:
+
+[source,typescript]
+----
+@Inject
+@Client("https://api.twitter.com/1.1")
+private httpClient!: HttpClient;
+----
+
+A placeholder such as `"${myapp.api.twitter.url}"` needs no escaping in a string in quotes. A template literal would read it as an expression of TypeScript.
+--
+
 The api:http.client.annotation.Client[] annotation is also a custom scope that manages the creation of api:http.client.HttpClient[] instances and ensures they are stopped when the application shuts down.
 
 The value you pass to the api:http.client.annotation.Client[] annotation can be one of the following:
@@ -45,6 +59,11 @@ snippet::io.micronaut.docs.basics.HelloController[tags="imports, nonblocking", i
 
 <1> The `hello` method returns a reactor:Mono[] which may or may not emit an item. If an item is not emitted, a 404 is returned.
 <2> The `retrieve` method is called which returns a reactor:Flux[]. This has a `firstElement` method that returns the first emitted item or nothing
+
+[.lang-typescript]
+--
+In TypeScript the test and the controller await what `retrieve` returns, which is the body, and nothing calls `toBlocking()`. The controller method is `async`, so the request stays on the event loop. See <<tsAsync, Promises and Blocking Calls>>.
+--
 
 TIP: Using Reactor (or RxJava if you prefer) you can easily and efficiently compose multiple HTTP client calls without blocking (which limits the throughput and scalability of your application).
 

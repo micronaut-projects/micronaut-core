@@ -9,6 +9,11 @@ snippet::io.micronaut.docs.streaming.HeadlineClient[tags="imports, class, endcla
 <1> The `@Get` method processes responses of type `APPLICATION_JSON_STREAM`
 <2> The return type is `Publisher`
 
+[.lang-typescript]
+--
+In TypeScript the method returns an `AsyncIterable<T>`, which is a `Publisher` to Java. See <<tsAsync, Promises and Blocking Calls>>.
+--
+
 The following example shows how the previously defined `HeadlineClient` can be invoked from a test:
 
 snippet::io.micronaut.docs.streaming.HeadlineControllerSpec[tags="streamingClient", indent=0, title="Streaming HeadlineClient"]
@@ -16,6 +21,11 @@ snippet::io.micronaut.docs.streaming.HeadlineControllerSpec[tags="streamingClien
 <1> The client is retrieved from the api:context.ApplicationContext[]
 <2> The `next` method emits the first element emmited by the reactor:Flux[] into a reactor:Mono[].
 <3> The `block()` method retrieves the result in the test.
+
+[.lang-typescript]
+--
+In TypeScript the test reads the items with `for await`, which requests each one as it asks for the next, and stops after the first with `break`. Nothing blocks the event loop.
+--
 
 === Streaming Clients and Response Types
 
@@ -57,7 +67,7 @@ snippet::io.micronaut.docs.streaming.AsyncHeadlineClientSpec[tags="declarative",
 <2> `next()` reads the next headline from the connection
 <3> Closing discards the rest of the stream, and releases the connection
 
-The elements are read like the items of a streaming publisher: the events of a `text/event-stream` response (`BodyElements<Event<T>>`, or `BodyElements<T>` for their data), the elements of a JSON stream or a JSON array, or the pieces of any other body (`BodyElements<ByteBuffer<?>>`). Declare `CompletionStage<HttpResponse<BodyElements<T>>>` to read the status and the headers of an event stream or of the pieces of a body as well. A Kotlin `suspend` method that returns `BodyElements<T>` works the same way.
+The elements are read like the items of a streaming publisher: the events of a `text/event-stream` response (`BodyElements<Event<T>>`, or `BodyElements<T>` for their data), the elements of a JSON stream or a JSON array, or the pieces of any other body (`BodyElements<ByteBuffer<?>>`). Declare `CompletionStage<HttpResponse<BodyElements<T>>>` to read the status and the headers of an event stream or of the pieces of a body as well. A Kotlin `suspend` method that returns `BodyElements<T>` works the same way, and so does a TypeScript method that returns `Promise<BodyElements<T>>`.
 
 The same is available without a declarative client through the api:http.client.AsyncStreamingHttpClient[], which `toAsyncStreaming()` returns for a api:http.client.StreamingHttpClient[], and which can be injected with ann:http.client.annotation.Client[]:
 
@@ -113,6 +123,11 @@ snippet::io.micronaut.docs.sse.HeadlineClient[tags="class", indent=0, title="SSE
 
 The generic type of the `Flux` can be either an api:http.sse.Event[], in which case you will receive the full event object, or a POJO, in which case you will receive only the data contained within the event converted from JSON.
 
+[.lang-typescript]
+--
+In TypeScript the method returns an `AsyncIterable` of api:http.sse.Event[] or of the data, which is read with `for await`.
+--
+
 ==== Responses that are either a Single Body or an Event Stream
 
 Some protocols let the server decide, per request, whether to answer with a single body or with an event stream. For example, with the https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#streamable-http[MCP Streamable HTTP transport] the client sends `Accept: application/json, text/event-stream`, and the server answers either with one JSON message or with `text/event-stream`. The client also reads response headers such as `Mcp-Session-Id`.
@@ -136,6 +151,11 @@ Flux<String> messages = Flux.from(sseClient.exchangeEventStream(request, Argumen
 <3> Each emitted response carries the status and the headers
 <4> When the body holds no event, for example for a `202 Accepted` response, a single response without a body is emitted
 
+[.lang-typescript]
+--
+TypeScript does not declare the operators of Reactor (<<tsLimitations, Limitations>>): read the publisher `exchangeEventStream` returns with `for await`, or read the events asynchronously as the next section shows.
+--
+
 When the response has an error status, the publisher fails with an api:http.client.exceptions.HttpClientResponseException[] whose response carries the error body, decoded into the given error type, instead of completing empty.
 
 ==== Reading Events Asynchronously
@@ -149,5 +169,10 @@ snippet::io.micronaut.docs.sse.AsyncEventStreamSpec[tags="async", indent=0, titl
 <3> The body of the response is a api:http.body.BodyElements[] cursor over the events: the next event is read from the connection when it is asked for. A single body is one event, and a response without a body has no event
 <4> `forEach` reads the next event when the stage returned for the previous one completed. `next()` reads one event at a time. The Python example adapts these reads to an async generator and consumes it with `async for`
 <5> The status and the headers of the response are available while the events are read
+
+[.lang-typescript]
+--
+The TypeScript example hands `forEach` an `async` function and awaits the stage `forEach` returns, so the event loop is not blocked while the events are read.
+--
 
 The connection stays reserved until the events were read to the end or the api:http.body.BodyElements[] was closed, so close the events of a stream that you do not read to the end. The stages complete on an I/O thread: do not block in them. `eventStream` sets `Accept: text/event-stream` and completes with the events only.

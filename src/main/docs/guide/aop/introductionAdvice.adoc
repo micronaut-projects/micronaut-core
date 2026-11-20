@@ -30,6 +30,9 @@ snippet::io.micronaut.docs.aop.introduction.StubExample[tags="class", indent=0, 
 
 All abstract methods delegate to the `StubIntroduction` class to be implemented.
 
+[.lang-typescript]
+NOTE: TypeScript has no place for a decorator on an interface, so the advice goes on an abstract class. A method that carries a decorator has a body that calls `provided()`, since TypeScript refuses a decorator on an abstract method; a method without one may stay abstract. See <<tsProvided, Methods the Framework Implements>>.
+
 The following test demonstrates the behaviour or `StubIntroduction`:
 
 snippet::io.micronaut.docs.aop.introduction.IntroductionSpec[tags="test", indent=0, title="Testing Introduction Advice"]

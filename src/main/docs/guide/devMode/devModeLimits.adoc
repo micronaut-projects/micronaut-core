@@ -15,9 +15,15 @@
 |Kotlin
 |Supported. Kotlin 2.4 or later compiles inside the launcher; kapt projects and older Kotlin are compiled by Gradle, see below.
 |Not supported
+
+|TypeScript (experimental)
+|Not supported
+|Not supported
 |===
 
 Python sources are supported through the Pyronaut CLI, `pyronaut dev` and `pyronaut test -t`, together with the Java sources of the same project.
+
+Development mode does not compile TypeScript sources yet, and there is no build plugin for TypeScript applications; see <<tsLimitations, Limitations>>.
 
 Gradle and Maven run development mode on the JVM. The Pyronaut CLI also runs it in a native image, with the limits described in <<devModeLaunch, The Launcher and the Manifest>>.
 

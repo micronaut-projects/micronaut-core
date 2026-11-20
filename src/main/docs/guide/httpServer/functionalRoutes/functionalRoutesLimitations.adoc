@@ -4,6 +4,11 @@ Functional routes are experimental. Keep these limitations in mind:
 * Tools that discover routes from controller annotations, such as Micronaut OpenAPI, do not discover handler routes.
 * There is no Kotlin DSL or support for `suspend` handler functions. The streaming APIs do provide <<functionalRoutesStreaming, coroutine helpers>>.
 
+[.lang-typescript]
+--
+TypeScript registers routes with the same builder, from a class that implements `HttpRoutes.Required`. A handler is a function, and where the builder takes a function that returns a `CompletionStage`, as `handleAsync` and `errorAsync` do, it may be an `async` function. A handler stays on the event loop that created it; see <<tsEventLoops, Event Loops and State>>.
+--
+
 === Validation
 
 Handler bodies and path variables are not automatically validated. To validate them, call a bean method whose parameters carry constraints such as `@Valid` or `@NotBlank`. A constraint violation produces `400`, as it does for a controller.

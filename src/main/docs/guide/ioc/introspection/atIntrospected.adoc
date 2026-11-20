@@ -23,7 +23,7 @@ WARNING: The package should contain only classes that can be introspected.
 NOTE: Only classes located directly within the package are processed; subpackages are ignored.
 --
 
-[.lang-kotlin.lang-python]
+[.lang-kotlin.lang-python.lang-typescript]
 --
-NOTE: Package-level introspection requires a `package-info` declaration, which only Java and Groovy support. In Kotlin and Python, annotate each class with ann:core.annotation.Introspected[], or list the types with the `classes` member as shown in <<introspectedAnnotationOnAConfigurationClass, Use the @Introspected Annotation on a Configuration Class>>.
+NOTE: Package-level introspection requires a `package-info` declaration, which only Java and Groovy support. In Kotlin, Python and TypeScript, annotate each class with ann:core.annotation.Introspected[], or list the types with the `classes` member as shown in <<introspectedAnnotationOnAConfigurationClass, Use the @Introspected Annotation on a Configuration Class>>.
 --

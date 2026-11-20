@@ -731,26 +731,26 @@ Candidates were taken from: column 8 of `docs-pages.tsv`, every `[.lang-*]` role
 | Page | What is language-specific there | Need | Note |
 |---|---|---|---|
 | aop/adapterAdvice.adoc | 2 inline Java examples, no snippet | nothing | Java stands for all languages, as for Python |
-| aop/aroundAdvice.adoc | NOTE: a Python decorator cannot be repeated | sentence | Interceptor implements `MethodInterceptor.Required`; whether `annotation()` can declare a repeatable annotation is not shown (unsure) |
-| aop/interceptorLifecycle.adoc | 4 role blocks: Java/Groovy/Kotlin `lazyInterceptorsPerTarget` vs Python runtime proxy; 2 inline Java | sentence | Pick the role TypeScript belongs to. TS beans go through the compile-time pipeline, no `RuntimeProxy` found in the TS modules; `proxyTarget` untested (unsure) |
-| aop/introductionAdvice.adoc | "annotate your abstract classes or interfaces" | sentence | No decorator on an interface; class with `provided()` or abstract method (tsProvided) |
+| aop/aroundAdvice.adoc | NOTE: a Python decorator cannot be repeated | done: sentence | Written 20 Nov 2026 (DP3). Interceptor implements `MethodInterceptor.Required`; whether `annotation()` can declare a repeatable annotation is not shown (unsure) |
+| aop/interceptorLifecycle.adoc | 4 role blocks: Java/Groovy/Kotlin `lazyInterceptorsPerTarget` vs Python runtime proxy; 2 inline Java | done: sentence | Written 20 Nov 2026 (DP3). Pick the role TypeScript belongs to. TS beans go through the compile-time pipeline, no `RuntimeProxy` found in the TS modules; `proxyTarget` untested (unsure) |
+| aop/introductionAdvice.adoc | "annotate your abstract classes or interfaces" | done: sentence | Written 20 Nov 2026 (DP3). No decorator on an interface; class with `provided()` or abstract method (tsProvided) |
 | aop/lifecycleAdvice.adoc | 1 inline Java | nothing | |
 | aop/retry.adoc | `dependency::`, 1 inline Java | nothing | |
-| aop/scheduling.adoc | `dependency::` | sentence | A scheduled job runs on one event loop; `@EveryLoop` (tsEventLoops) |
+| aop/scheduling.adoc | `dependency::` | done: sentence | Written 20 Nov 2026 (DP3). A scheduled job runs on one event loop; `@EveryLoop` (tsEventLoops) |
 | aop/springAop.adoc | 1 inline Java | nothing | |
 | aop/validation.adoc | `dependency::` | nothing | |
 | appendix/architecture/aopArch.adoc | 2 inline Java | nothing | |
-| appendix/architecture/compilerArch.adoc | Compiler per language (APT, KAPT/KSP, Groovy AST) | sentence | Add the TypeScript compiler (`micronaut-inject-typescript`, drives `tsc`) |
+| appendix/architecture/compilerArch.adoc | Compiler per language (APT, KAPT/KSP, Groovy AST) | done: sentence | Written 20 Nov 2026 (DP3). Add the TypeScript compiler (`micronaut-inject-typescript`, drives `tsc`) |
 | appendix/architecture/httpServerArch.adoc | Inline Java `main` | nothing | |
 | appendix/architecture/introspectionArch.adoc | Kotlin data classes, Groovy properties; 2 inline Java | nothing | |
 | appendix/architecture/iocArch.adoc | 2 inline Java | nothing | |
 | appendix/breaks.adoc | Groovy and Kotlin upgrade notes | nothing | |
-| appendix/faq.adoc | "supports any JVM language with the Annotation Processor API" | sentence | Statement is out of date for Python too |
+| appendix/faq.adoc | "supports any JVM language with the Annotation Processor API" | done: sentence | Written 20 Nov 2026 (DP3). Statement is out of date for Python too |
 | appendix/problems.adoc | Groovy `@Singleton` import | nothing | |
 | appendix/usingsnapshots.adoc | Gradle and Maven repository fragments | nothing | |
-| cli.adoc | `mn create-app`, `--lang` values | limitation | No command-line tool for TypeScript (tsLimitations) |
+| cli.adoc | `mn create-app`, `--lang` values | done: limitation | Written 20 Nov 2026 (DP3). No command-line tool for TypeScript (tsLimitations) |
 | cli/commands.adoc | `--lang groovy`, generated `.java` files | nothing | Covered by the limitation on cli.adoc |
-| cli/createProject.adoc | `--lang` flag, Groovy and Kotlin subsections | limitation | No `--lang typescript`; say so beside the two subsections |
+| cli/createProject.adoc | `--lang` flag, Groovy and Kotlin subsections | done: limitation | Written 20 Nov 2026 (DP3). No `--lang typescript`; say so beside the two subsections |
 | cli/features.adoc | `mn create-app --features` | nothing | |
 | cli/reloading.adoc | Dev-mode commands | nothing | |
 | cli/reloading/automaticRestart.adoc | `./gradlew`, `mvnw` | nothing | |
@@ -759,12 +759,12 @@ Candidates were taken from: column 8 of `docs-pages.tsv`, every `[.lang-*]` role
 | cloud/serviceDiscovery/serviceDiscoveryRoute53.adoc | 2 inline Java | nothing | |
 | config.adoc | Groovy config, HOCON via Kotlin module | nothing | |
 | config/banner.adoc | `./gradlew run`, `Application.main` | nothing | Depends on the missing "building and running" subject (task 2) |
-| config/configurationProperties.adoc | 5 inline Java: setters, `@AccessorsStyle`, `@ReadableBytes` on a setter parameter; callouts about getters and setters | sentence | TS binds the fields of a class (tsData). Where a setter-parameter annotation goes in TS is not shown (unsure) |
+| config/configurationProperties.adoc | 5 inline Java: setters, `@AccessorsStyle`, `@ReadableBytes` on a setter parameter; callouts about getters and setters | done: sentence | Written 20 Nov 2026 (DP3). TS binds the fields of a class (tsData). Where a setter-parameter annotation goes in TS is not shown (unsure) |
 | config/environments/defaultEnvironment.adoc | Inline Java `main` | nothing | As config/banner |
 | config/evaluatedExpressions.adoc | 2 Groovy and 6 Java inline blocks | nothing | |
-| config/immutableConfig.adoc | `@ConfigurationProperties` on an interface; "Java record, Kotlin data class or frozen Python dataclass"; Kotlin default parameters | limitation | No decorator on an interface (tsDecorators). Whether a TS class binds through its constructor with `@ConfigurationInject` is untested (unsure) |
+| config/immutableConfig.adoc | `@ConfigurationProperties` on an interface; "Java record, Kotlin data class or frozen Python dataclass"; Kotlin default parameters | done: limitation | Written 20 Nov 2026 (DP3). No decorator on an interface (tsDecorators). Whether a TS class binds through its constructor with `@ConfigurationInject` is untested (unsure) |
 | config/propertySource.adoc | `.groovy` tip, `./gradlew run --args`, Java `main` | nothing | |
-| config/valueAnnotation.adoc | 4 Groovy and 3 Java inline fields | sentence | Field form `@Value("${x}") private x!: T`. A placeholder must not sit in a template literal; whether the build rejects one is not shown (unsure) |
+| config/valueAnnotation.adoc | 4 Groovy and 3 Java inline fields | done: sentence | Written 20 Nov 2026 (DP3). Field form `@Value("${x}") private x!: T`. A placeholder must not sit in a template literal; whether the build rejects one is not shown (unsure) |
 | configurations/dataAccess.adoc | Groovy build fragment | nothing | |
 | configurations/dataAccess/cassandraSupport.adoc | `mn create-app --features` | nothing | |
 | configurations/dataAccess/hibernateSupport.adoc | `mn create-app --features` | nothing | |
@@ -773,81 +773,81 @@ Candidates were taken from: column 8 of `docs-pages.tsv`, every `[.lang-*]` role
 | configurations/dataAccess/postgresSupport.adoc | Groovy fragment, CLI | nothing | |
 | configurations/dataAccess/redisSupport.adoc | Groovy fragment, CLI | nothing | |
 | configurations/dataAccess/sqlSupport.adoc | CLI | nothing | |
-| contextPropagation.adoc | 10 inline Java; Kotlin coroutine notes | sentence | Whether the propagated context follows an `await` on an event loop is not documented (unsure) |
+| contextPropagation.adoc | 10 inline Java; Kotlin coroutine notes | done: sentence | Written 20 Nov 2026 (DP3). Whether the propagated context follows an `await` on an event loop is not documented (unsure) |
 | contextPropagation/httpFilterContextPropagation.adoc | 2 Java includes | nothing | |
 | devMode.adoc | `mnDev`, `mn:dev`, `pyronaut dev` | nothing | Covered by devModeLimits |
 | devMode/devModeLaunch.adoc | Embedded compiler per language (Groovy, Kotlin, Python) | nothing | Covered by devModeLimits |
-| devMode/devModeLimits.adoc | "Builds and languages" table; Kotlin and Python paragraphs | limitation | No TypeScript compiler in `dev`, `dev-livereload`, `dev-test-report` (no file there names TypeScript) |
+| devMode/devModeLimits.adoc | "Builds and languages" table; Kotlin and Python paragraphs | done: limitation | Written 20 Nov 2026 (DP3). No TypeScript compiler in `dev`, `dev-livereload`, `dev-test-report` (no file there names TypeScript) |
 | devMode/devModeReload.adoc | "Python modules" section | nothing | |
 | devMode/devModeStart.adoc | Gradle, Maven, Pyronaut sections | nothing | |
 | devMode/devModeTest.adoc | pytest engine, GraalPy contexts | nothing | |
 | devMode/devModeWatch.adoc | 1 inline Java; TCK harness writes Java | nothing | |
-| httpClient/clientAnnotation.adoc | "declared on any interface or abstract class" | sentence | TS client is a class with `provided()` (tsProvided) |
-| httpClient/clientAnnotation/clientAnnotationStreaming.adoc | Callout: "The Python example adapts these reads to an async generator"; inline Java `Flux` | sentence | `for await` over a `Publisher`, `AsyncIterable` result (tsAsync) |
+| httpClient/clientAnnotation.adoc | "declared on any interface or abstract class" | done: sentence | Written 20 Nov 2026 (DP3). TS client is a class with `provided()` (tsProvided) |
+| httpClient/clientAnnotation/clientAnnotationStreaming.adoc | Callout: "The Python example adapts these reads to an async generator"; inline Java `Flux` | done: sentence | Written 20 Nov 2026 (DP3). `for await` over a `Publisher`, `AsyncIterable` result (tsAsync) |
 | httpClient/clientAnnotation/clientJackson.adoc | 1 inline Java | nothing | |
 | httpClient/clientAnnotation/clientParameters.adoc | 2 inline Java | nothing | |
 | httpClient/clientAnnotation/clientRetry.adoc | `dependency::` | nothing | |
 | httpClient/clientHttp2.adoc | 1 inline Java | nothing | |
 | httpClient/clientSample.adoc | Links to the Java, Groovy and Kotlin guides | nothing | |
-| httpClient/lowLevelHttpClient/clientBasics.adoc | Inline Java and Kotlin field injection of `HttpClient`; Kotlin `\$` escaping | code variant | TS field: `@Client("…") @Inject private client!: HttpClient`; no escaping in a plain string |
+| httpClient/lowLevelHttpClient/clientBasics.adoc | Inline Java and Kotlin field injection of `HttpClient`; Kotlin `\$` escaping | done: code variant | Written 20 Nov 2026 (DP3). TS field: `@Client("…") @Inject private client!: HttpClient`; no escaping in a plain string |
 | httpClient/lowLevelHttpClient/clientConfiguration.adoc | 4 inline Java | nothing | |
 | httpClient/proxyClient.adoc | 1 inline Java | nothing | |
 | httpServer/byteBody/byteBodyTrailers.adoc | 1 inline Java | nothing | |
 | httpServer/datavalidation.adoc | `dependency::` | nothing | |
 | httpServer/filters/filtermethods/filtermethodproceed.adoc | 1 Java include | nothing | |
 | httpServer/functionalRoutes/functionalRoutesFilters.adoc | NOTE: Python `and_()`, `or_()` | nothing | No keyword clash in TS |
-| httpServer/functionalRoutes/functionalRoutesLimitations.adoc | "no Kotlin DSL or `suspend` handlers" | sentence | No TS source uses `HttpRoutes`; whether functional routes work from TS is untested (unsure) |
-| httpServer/functionalRoutes/functionalRoutesStreaming.adoc | "Kotlin Coroutines" section with Kotlin code | sentence | Async-generator counterpart, same doubt as above (unsure) |
+| httpServer/functionalRoutes/functionalRoutesLimitations.adoc | "no Kotlin DSL or `suspend` handlers" | done: sentence | Written 20 Nov 2026 (DP3). No TS source uses `HttpRoutes`; whether functional routes work from TS is untested (unsure) |
+| httpServer/functionalRoutes/functionalRoutesStreaming.adoc | "Kotlin Coroutines" section with Kotlin code | done: sentence | Written 20 Nov 2026 (DP3). Async-generator counterpart, same doubt as above (unsure) |
 | httpServer/functionalRoutes/functionalRoutesWebSocket.adoc | `dependency::` | nothing | |
 | httpServer/http2Server.adoc | Groovy build fragment | nothing | |
 | httpServer/jsonBinding/serializationUsingJacksonDatabind.adoc | Kotlin data class warning and code | nothing | |
 | httpServer/jsonBinding/serializeUsingMicronautSerialization.adoc | `dependency::` | nothing | |
-| httpServer/reactiveServer.adoc | `@ExecuteOn`, Kotlin `suspend`, Reactor `subscribeOn` | sentence | TS runs on the event loop; a blocking Java call is a promise on a virtual thread (tsAsync). What `@ExecuteOn` does on a TS controller is untested (unsure) |
-| httpServer/routing.adoc | 3 role blocks around `DefaultRouteBuilder` (Java/Groovy/Kotlin vs Python); Groovy tip | sentence | TS needs its own block. A TS class extending `DefaultRouteBuilder` is untested (unsure) |
+| httpServer/reactiveServer.adoc | `@ExecuteOn`, Kotlin `suspend`, Reactor `subscribeOn` | done: sentence | Written 20 Nov 2026 (DP3). TS runs on the event loop; a blocking Java call is a promise on a virtual thread (tsAsync). What `@ExecuteOn` does on a TS controller is untested (unsure) |
+| httpServer/routing.adoc | 3 role blocks around `DefaultRouteBuilder` (Java/Groovy/Kotlin vs Python); Groovy tip | done: sentence | Written 20 Nov 2026 (DP3). TS needs its own block. A TS class extending `DefaultRouteBuilder` is untested (unsure) |
 | httpServer/serverConfiguration/accessLogger.adoc | Logback XML | nothing | |
 | httpServer/serverConfiguration/cors/annotationBasedCors.adoc | 1 inline Java | nothing | |
 | httpServer/serverEvents.adoc | 2 inline Java | nothing | |
-| httpServer/serverIO.adoc | Table of reactive return types (`Publisher`, `Flux`) | sentence | `AsyncIterable<T>` and async generators (tsTypes, tsAsync) |
+| httpServer/serverIO.adoc | Table of reactive return types (`Publisher`, `Flux`) | done: sentence | Written 20 Nov 2026 (DP3). `AsyncIterable<T>` and async generators (tsTypes, tsAsync) |
 | httpServer/trainingRun.adoc | 1 inline Java | nothing | |
 | httpServer/transfers.adoc | 2 inline Java | nothing | |
 | httpServer/uploads.adoc | 3 inline Java | nothing | Multipart is untested in TS |
 | httpServer/websocket.adoc | `dependency::` | nothing | |
-| httpServer/websocket/websocketClient.adoc | Abstract class with abstract `send` methods; `mn create-websocket-client` | sentence | Abstract methods as `provided()`; no TS source uses WebSocket (unsure) |
+| httpServer/websocket/websocketClient.adoc | Abstract class with abstract `send` methods; `mn create-websocket-client` | done: sentence | Written 20 Nov 2026 (DP3). Abstract methods as `provided()`; no TS source uses WebSocket (unsure) |
 | httpServer/websocket/websocketServer.adoc | `mn create-websocket-server` | nothing | |
-| introduction.adoc | "support for Java, Kotlin, Groovy and Python" | sentence | Add TypeScript, as experimental |
-| introduction/whatsNew.adoc | Language support summary; dev-mode commands | sentence | Announce the experimental support |
-| ioc.adoc | Role block (Java/Groovy/Kotlin): stand-alone IoC, Gradle plugin, `ApplicationContext.run` | limitation | Hidden on a TS tab; no build plugin for TS |
+| introduction.adoc | "support for Java, Kotlin, Groovy and Python" | done: sentence | Written 20 Nov 2026 (DP3). Add TypeScript, as experimental |
+| introduction/whatsNew.adoc | Language support summary; dev-mode commands | done: sentence | Written 20 Nov 2026 (DP3). Announce the experimental support |
+| ioc.adoc | Role block (Java/Groovy/Kotlin): stand-alone IoC, Gradle plugin, `ApplicationContext.run` | done: limitation | Written 20 Nov 2026 (DP3). Hidden on a TS tab; no build plugin for TS |
 | ioc/android.adoc | Groovy build fragments, 1 inline Java | nothing | |
-| ioc/annotationMetadata.adoc | KSP note on `index()`; mapper on the `annotationProcessor`/`kapt` classpath; 4 inline Java | sentence | Where a TS build puts annotation mappers, and that `@Inherited`/`@AliasFor` annotations are declared by a class handed to `annotation()` (tsDecorators); neither is tested (unsure) |
-| ioc/beanConfigurations.adoc | `package-info` examples; Java and Kotlin note | limitation | No package-level annotation in TS |
+| ioc/annotationMetadata.adoc | KSP note on `index()`; mapper on the `annotationProcessor`/`kapt` classpath; 4 inline Java | done: sentence | Written 20 Nov 2026 (DP3). Where a TS build puts annotation mappers, and that `@Inherited`/`@AliasFor` annotations are declared by a class handed to `annotation()` (tsDecorators); neither is tested (unsure) |
+| ioc/beanConfigurations.adoc | `package-info` examples; Java and Kotlin note | done: limitation | Written 20 Nov 2026 (DP3). No package-level annotation in TS |
 | ioc/beanImport.adoc | `dependency::`, 1 inline Java | nothing | |
 | ioc/classImport.adoc | `dependency::`, 2 inline Java | nothing | |
 | ioc/conditionalBeans.adoc | 3 inline Java `@Requires` forms | nothing | Member syntax is explained once in tsDecorators |
 | ioc/contextEvents.adoc | `dependency::` | nothing | |
 | ioc/how.adoc | "AST transformations (for Groovy) and annotation processors (for Java)" | sentence | |
-| ioc/injection/fieldInjection.adoc | 4 role blocks (Java/Groovy/Kotlin, Python, Kotlin `lateinit`) | sentence | `!` on the field; `private`/`readonly` need no reflection (tsDecorators) |
+| ioc/injection/fieldInjection.adoc | 4 role blocks (Java/Groovy/Kotlin, Python, Kotlin `lateinit`) | done: sentence | Written 20 Nov 2026 (DP3). `!` on the field; `private`/`readonly` need no reflection (tsDecorators) |
 | ioc/injection/methodInjection.adoc | 1 role block: reflection warning for private methods | nothing | Warning does not apply |
-| ioc/injection/nullableInjection.adoc | Per-language intro, callout and `@Nullable` considerations (6 role blocks) | sentence | `Engine \| null` |
-| ioc/introspection/accessKind.adoc | "not possible in Kotlin or Python" | sentence | TS data classes declare fields, which are the properties; `accessKind` untested (unsure) |
-| ioc/introspection/atCreator.adoc | Role blocks: several constructors vs Python single `__init__` | sentence | A TS class has one constructor; join the Python note |
-| ioc/introspection/atIntrospected.adoc | `package-info` block; Kotlin and Python note | sentence | Add `lang-typescript` to the note |
-| ioc/introspection/introspectedAccessorsStyle.adoc | Callout: "In Python, use normal dataclass attributes" | sentence | Written, 20 November 2026: the properties of a data class, which Java reads as public fields |
+| ioc/injection/nullableInjection.adoc | Per-language intro, callout and `@Nullable` considerations (6 role blocks) | done: sentence | Written 20 Nov 2026 (DP3). `Engine \| null` |
+| ioc/introspection/accessKind.adoc | "not possible in Kotlin or Python" | done: sentence | Written 20 Nov 2026 (DP3). TS data classes declare fields, which are the properties; `accessKind` untested (unsure) |
+| ioc/introspection/atCreator.adoc | Role blocks: several constructors vs Python single `__init__` | done: sentence | Written 20 Nov 2026 (DP3). A TS class has one constructor; join the Python note |
+| ioc/introspection/atIntrospected.adoc | `package-info` block; Kotlin and Python note | done: sentence | Written 20 Nov 2026 (DP3). Add `lang-typescript` to the note |
+| ioc/introspection/introspectedAccessorsStyle.adoc | Callout: "In Python, use normal dataclass attributes" | done: sentence | Written 20 Nov 2026 (DP3). Written, 20 November 2026: the properties of a data class, which Java reads as public fields |
 | ioc/introspection/introspectionBuilders.adoc | Groovy `@Builder` note | nothing | |
 | ioc/introspection/introspectionHierarchy.adoc | 2 inline Java | nothing | |
-| ioc/introspection/introspectionTypeArguments.adoc | NOTE: Python has no wildcard or array type; 2 inline Java | sentence | TS has no wildcard, and `T[]` is a `List` |
+| ioc/introspection/introspectionTypeArguments.adoc | NOTE: Python has no wildcard or array type; 2 inline Java | done: sentence | Written 20 Nov 2026 (DP3). TS has no wildcard, and `T[]` is a `List` |
 | ioc/introspection/kotlinAndBeanIntrospection.adoc | Kotlin-only page | nothing | TS counterpart is tsData |
-| ioc/introspection/makingABeanAvailableForIntrospection.adoc | Processor dependency per language (`kapt`, `compileOnly`) | sentence | TS needs no processor dependency of its own |
+| ioc/introspection/makingABeanAvailableForIntrospection.adoc | Processor dependency per language (`kapt`, `compileOnly`) | done: sentence | Written 20 Nov 2026 (DP3). TS needs no processor dependency of its own |
 | ioc/introspection/propertyMembers.adoc | 2 inline Java; Groovy accessors | nothing | |
 | ioc/iocDebugging.adoc | `./gradlew run`, `./mvnw mn:run` | nothing | |
-| ioc/lifecycle.adoc | 1 inline Java | sentence | `@PostConstruct` and `@PreDestroy` run once for each event loop (tsDecorators) |
+| ioc/lifecycle.adoc | 1 inline Java | done: sentence | Written 20 Nov 2026 (DP3). `@PostConstruct` and `@PreDestroy` run once for each event loop (tsDecorators) |
 | ioc/mixin.adoc | 4 inline Java | nothing | |
-| ioc/nullabilityAnnotations.adoc | Kotlin interoperability questions; 2 inline Java | sentence | TS says nullability with `T \| null` and `x?: T`, not with annotations |
+| ioc/nullabilityAnnotations.adoc | Kotlin interoperability questions; 2 inline Java | done: sentence | Written 20 Nov 2026 (DP3). TS says nullability with `T \| null` and `x?: T`, not with annotations |
 | ioc/nullabilityAnnotations/jspecify.adoc | 1 inline Java | nothing | |
 | ioc/reflection.adoc | 5 inline Java | nothing | |
-| ioc/scopes/builtInScopes/eagerInit.adoc | 3 inline Java `main` | sentence | `@Context`, eager initialization and `micronaut.typescript.warm-up` (tsDecorators, tsRuntime) |
-| ioc/scopes/metaScopes.adoc | `multi-language-sample` blocks for Java, Groovy, Kotlin, Python | code variant | The only hand-written language tabs in the guide; add `annotation(Requires(…), DefaultScope(Singleton))` |
-| ioc/types.adoc | Per-language table of injectable container types (Python table, JVM table) | section | A TS table: `T[]`, `Map`, `T \| null`, `Provider`; what injects is only partly tested (unsure) |
-| languageSupport.adoc | "The current list of supported languages is: Java, Groovy, Kotlin … and Python" | sentence | Chapter introduction; TS is listed in the toc but not here |
+| ioc/scopes/builtInScopes/eagerInit.adoc | 3 inline Java `main` | done: sentence | Written 20 Nov 2026 (DP3). `@Context`, eager initialization and `micronaut.typescript.warm-up` (tsDecorators, tsRuntime) |
+| ioc/scopes/metaScopes.adoc | `multi-language-sample` blocks for Java, Groovy, Kotlin, Python | done: code variant | Written 20 Nov 2026 (DP3). The only hand-written language tabs in the guide; add `annotation(Requires(…), DefaultScope(Singleton))` |
+| ioc/types.adoc | Per-language table of injectable container types (Python table, JVM table) | done: section | Written 20 Nov 2026 (DP3). A TS table: `T[]`, `Map`, `T \| null`, `Provider`; what injects is only partly tested (unsure) |
+| languageSupport.adoc | "The current list of supported languages is: Java, Groovy, Kotlin … and Python" | done: sentence | Written 20 Nov 2026 (DP3). Chapter introduction; TS is listed in the toc but not here |
 | logging/logback.adoc | `dependency::`, XML | nothing | |
 | logging/loggingMessages.adoc | 1 inline Java | nothing | |
 | management.adoc | `mn create-app --features` | nothing | |
@@ -858,14 +858,14 @@ Candidates were taken from: column 8 of `docs-pages.tsv`, every `[.lang-*]` role
 | management/providedEndpoints/healthEndpoint/healthMonitoringTask.adoc | `dependency::` | nothing | |
 | management/providedEndpoints/infoEndpoint.adoc | Groovy build fragment | nothing | |
 | management/providedEndpoints/metricsEndpoint.adoc | CLI feature | nothing | |
-| quickStart.adoc | Role blocks: IDE advice for JVM languages and for Python | sentence | Editor advice for TS, with the limitation that an editor has no Java declarations yet |
-| quickStart/creatingServer.adoc | `mn create-app`; "Groovy, Java, or Kotlin"; where the file goes per language; `./gradlew run` | section | How a TS project is laid out and run today (`src/main/typescript/<package dir>`), or the limitation until a tool exists |
-| quickStart/creatingClient.adoc | "create an interface annotated with `@Client`" | sentence | Class with `provided()` |
-| quickStart/deployingApp.adoc | `./gradlew assemble`, `./mvnw package`, Docker | limitation | No build plugin for TS applications |
-| quickStart/ideSetup.adoc | Main class in `src/main/java` | sentence | How a TS application is started is not documented anywhere (unsure) |
+| quickStart.adoc | Role blocks: IDE advice for JVM languages and for Python | done: sentence | Written 20 Nov 2026 (DP3). Editor advice for TS, with the limitation that an editor has no Java declarations yet |
+| quickStart/creatingServer.adoc | `mn create-app`; "Groovy, Java, or Kotlin"; where the file goes per language; `./gradlew run` | done: section | Written 20 Nov 2026 (DP3). How a TS project is laid out and run today (`src/main/typescript/<package dir>`), or the limitation until a tool exists |
+| quickStart/creatingClient.adoc | "create an interface annotated with `@Client`" | done: sentence | Written 20 Nov 2026 (DP3). Class with `provided()` |
+| quickStart/deployingApp.adoc | `./gradlew assemble`, `./mvnw package`, Docker | done: limitation | Written 20 Nov 2026 (DP3). No build plugin for TS applications |
+| quickStart/ideSetup.adoc | Main class in `src/main/java` | done: sentence | Written 20 Nov 2026 (DP3). How a TS application is started is not documented anywhere (unsure) |
 | quickStart/ideSetup/ideaSetup.adoc | Annotation processing in IntelliJ | nothing | |
 | quickStart/ideSetup/eclipseSetup.adoc | Buildship, M2Eclipse | nothing | |
-| quickStart/ideSetup/vsCodeSetup.adoc | Java extension pack, Micronaut tools | limitation | "An editor is not yet given the declarations of the Java API" (tsLimitations) |
+| quickStart/ideSetup/vsCodeSetup.adoc | Java extension pack, Micronaut tools | done: limitation | Written 20 Nov 2026 (DP3). "An editor is not yet given the declarations of the Java API" (tsLimitations) |
 | serverlessFunctions/awsLambda.adoc | `mn create-function-app` | nothing | |
 | serverlessFunctions/azureFunction.adoc | `mn create-function-app` | nothing | |
 | serverlessFunctions/gcpCloudRun.adoc | CLI, shell | nothing | |

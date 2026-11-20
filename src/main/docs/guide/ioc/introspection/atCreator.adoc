@@ -16,6 +16,8 @@ A TypeScript class has one constructor body. Its overload signatures are the oth
 snippet::io.micronaut.docs.ioc.beans.Vehicle[tags="class", language="typescript"]
 
 <1> The constructor with every parameter, which the introspection instantiates with. The shorter one leaves `axles` at the default the body declares.
+
+No decorator goes on a constructor (<<tsDecorators, Several constructors>>). To offer another way of building an object, annotate a static method as shown in <<staticAtCreator, Static Creator Methods>>.
 --
 
 [.lang-python]

@@ -5,6 +5,7 @@ TypeScript support is under development. This is what an application cannot do t
 * A TypeScript class that extends a Java class passes only parameters of its constructor and literals to the constructor of the Java class.
 * A decorator cannot be put on an interface, an enum, a variable of a module, a type argument or a constructor. A class has one constructor body: its overload signatures are the other Java constructors, and the one with every parameter is the one Micronaut uses (<<tsDecorators, Several constructors>>). An annotation on one constructor of several, such as `@Executable`, has no form, and a shorter constructor of a data class cannot leave out a parameter whose default is computed.
 * An interface is no value outside the decorators of Java annotations: `context.getBean(Engine)` needs a class, which may be abstract, where `@Replaces(Engine)` names the interface. An interface with methods is a bean type where a bean is injected.
+* TypeScript has no declaration of a package, so an annotation of a package, such as `@Configuration` or an `@Introspected` that lists the classes of a package, cannot be written.
 
 == Data and exceptions
 
@@ -34,4 +35,6 @@ TypeScript support is under development. This is what an application cannot do t
 == Tooling
 
 * There is no command-line tool and no build plugin for applications yet.
+* Development mode does not compile TypeScript sources yet: `mnDev`, `mn:dev` and their test modes do not reload a change to a TypeScript source.
+* An application has no main class or other entry point of its own yet. Its tests run it.
 * An editor is not yet given the declarations of the Java API.

@@ -7,7 +7,7 @@ import { ApplicationContext } from "java:io.micronaut.context";
 import { Singleton } from "java:jakarta.inject";
 ----
 
-The build generates declarations for the Java API of the classpath, so the compiler checks calls of Java methods and an editor completes them. An annotation is declared as a decorator, a class with its constructors, methods and fields, generics and nullability included.
+The build generates declarations for the Java API of the classpath, so the compiler checks calls of Java methods. An editor is not given them yet (<<tsLimitations, Limitations>>). An annotation is declared as a decorator, a class with its constructors, methods and fields, generics and nullability included.
 
 == Numbers
 

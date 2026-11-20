@@ -1,5 +1,14 @@
 Using the Micronaut CLI you can create a new Micronaut application in either Groovy, Java, or Kotlin (the default is Java).
 
+[.lang-typescript]
+--
+The CLI and Micronaut Launch do not create TypeScript projects. TypeScript support is experimental, and there is no command-line tool or build plugin for TypeScript applications yet (<<tsLimitations, Limitations>>).
+
+A TypeScript project keeps its sources in `src/main/typescript` and those of its tests in `src/test/typescript`. The directory of a source below that is the Java package of the types it declares (<<tsModules, Modules, Packages and npm>>). The build compiles the sources of a source set after its Java classes, with the TypeScript compiler module `micronaut-inject-typescript`, which drives `tsc`.
+
+An application written in TypeScript has no entry point of its own yet, so the `./gradlew run` and `./mvnw mn:run` steps below do not apply to it. Its tests run in the application, inside the JVM, and can call it over HTTP; see <<tsTesting, Testing>>.
+--
+
 The following command creates a new "Hello World" server application in Java with a Gradle build:
 
 NOTE: Applications generated via our CLI include Gradle or Maven wrappers, so it is not even necessary to have Gradle or Maven installed on your machine to begin running the applications. Simply use the `mvnw` or `gradlew` command, as explained further below.
@@ -49,6 +58,7 @@ snippet::io.micronaut.docs.server.intro.HelloController[tags="imports,class"]
 If you use Java, place the previous file in `src/main/java/hello/world`.
 If you use Groovy, place the previous file in `src/main/groovy/hello/world`.
 If you use Kotlin, place the previous file in `src/main/kotlin/hello/world`.
+If you use TypeScript, place the previous file in `src/main/typescript/hello/world`.
 
 If you start the application and send a `GET` request to the `/hello` URI, the text "Hello World" is returned:
 

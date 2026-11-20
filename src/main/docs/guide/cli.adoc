@@ -1,5 +1,8 @@
 The Micronaut CLI is the recommended way to create new Micronaut projects. The CLI includes commands for generating specific categories of projects, allowing you to choose between build tools, test frameworks, and even pick the language to use in your application. The CLI also provides commands for generating artifacts such as controllers, client interfaces, and serverless functions.
 
+[.lang-typescript]
+NOTE: The CLI and Micronaut Launch do not create TypeScript projects. TypeScript support is experimental, and there is no command-line tool or build plugin for TypeScript applications yet; see <<tsLimitations, Limitations>>.
+
 TIP: We have a website that can be used to generate projects instead of the CLI. Check out https://micronaut.io/launch/[Micronaut Launch] to get started!
 
 When <<buildCLI, Micronaut framework is installed on your computer>>, you can call the CLI with the `mn` command.
