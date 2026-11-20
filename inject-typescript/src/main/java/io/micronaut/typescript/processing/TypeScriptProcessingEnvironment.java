@@ -573,14 +573,23 @@ final class TypeScriptProcessingEnvironment {
     }
 
     /**
-     * @param method A method
-     * @return Whether it is marked to run after injection. One that returns a promise is waited for where a thread
-     *     can wait, as the method of a test is: to Java it returns nothing.
+     * @param declared A class
+     * @return Whether it is a factory, whose methods and fields make beans: marked so, or by an annotation that is, as
+     *     a test is
      */
+    boolean isFactory(@Nullable Type declared) {
+        return declared != null && hasStereotype(declared.annotations(), Set.of(FACTORY), new HashSet<>());
+    }
+
     private static boolean isBeanField(Field field) {
         return !field.isStatic() && !field.name().startsWith("#") && field.annotations().stream().anyMatch(annotation -> annotation.name().equals(BEAN));
     }
 
+    /**
+     * @param method A method
+     * @return Whether it is marked to run after injection. One that returns a promise is waited for where a thread
+     *     can wait, as the method of a test is: to Java it returns nothing.
+     */
     static boolean isAfterInjection(Method method) {
         return method.annotations().stream().anyMatch(annotation -> annotation.name().equals(POST_CONSTRUCT));
     }
@@ -593,11 +602,12 @@ final class TypeScriptProcessingEnvironment {
      */
     private void addInjectionHooks() {
         for (Type type : List.copyOf(types.values())) {
-            if (type.isClass() && type.annotations().stream().anyMatch(annotation -> annotation.name().equals(FACTORY))
-                && type.fields().stream().anyMatch(TypeScriptProcessingEnvironment::isBeanField)) {
-                // A field of a factory that is marked as a bean. Java would read the field of its own object, which
-                // never holds what the class assigned: the field is read from the JavaScript object as a method
-                // without parameters is called, and makes its bean as a method of the factory does.
+            if (type.isClass() && type.fields().stream().anyMatch(TypeScriptProcessingEnvironment::isBeanField)
+                && isFactory(type)) {
+                // A field of a factory that is marked as a bean, a test among the factories. Java would read the
+                // field of its own object, which never holds what the class assigned: the field is read from the
+                // JavaScript object as a method without parameters is called, and makes its bean as a method of
+                // the factory does.
                 List<Method> methods = new ArrayList<>(type.methods());
                 List<Field> fields = new ArrayList<>();
                 for (Field field : type.fields()) {

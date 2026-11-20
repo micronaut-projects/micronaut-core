@@ -1270,6 +1270,17 @@ public final class JsBean {
     private JsEventLoopGroup group() {
         JsEventLoopGroup group = boundGroup;
         if (group == null) {
+            // An object Java created outside an application context, as an introspection creates the builder of a
+            // class. A bean has its loops before anyone calls it. Created on an event loop, the object is one of
+            // that loop, as an object JavaScript creates is: other loops carry their calls to it.
+            JsEventLoop loop = initializing ? null : JsEventLoop.current();
+            JsEventLoopGroup current = loop == null ? null : loop.group();
+            if (loop != null && current != null && !classOnly) {
+                single = true;
+                home = loop;
+                bind(current);
+                return current;
+            }
             throw new IllegalStateException("The TypeScript class [" + exportName + "] of [" + module + "] has no event loops: an application context gives a bean its loops, "
                 + "and this object was created without one");
         }

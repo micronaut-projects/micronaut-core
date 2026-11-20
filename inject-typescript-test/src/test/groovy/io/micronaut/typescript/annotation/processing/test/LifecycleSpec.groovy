@@ -228,4 +228,73 @@ export class DefaultStrategy extends Strategy {
         cleanup:
         context.close()
     }
+
+    void "a decorator of a Java annotation names an interface as Java names a class, and a class before its declaration"() {
+        given:
+        ApplicationContext context = buildContext([
+            "app/engine.ts": '''\
+export interface Engine {
+    start(): string;
+}
+''',
+            "app/engines.ts": '''\
+import { Replaces, Requires } from "java:io.micronaut.context.annotation";
+import { Singleton } from "java:jakarta.inject";
+import { Engine } from "./engine";
+
+@Singleton
+export class V8Engine implements Engine {
+    start(): string {
+        return "V8";
+    }
+}
+
+@Singleton
+@Replaces(Engine)
+@Requires({ beans: Garage })
+export class ElectricEngine implements Engine {
+    start(): string {
+        return "Electric";
+    }
+}
+
+@Singleton
+export class Garage {
+    constructor(private readonly engines: Engine[]) {
+    }
+
+    starts(): string[] {
+        return this.engines.map(engine => engine.start());
+    }
+}
+'''], [:], [:])
+
+        expect: "the interface is the Java interface, and the class is the one declared after the decorator"
+        getBean(context, "app.Garage").starts() == ["Electric"]
+
+        cleanup:
+        context.close()
+    }
+
+    void "an interface is still no value outside the decorators of Java annotations"() {
+        when:
+        buildBeanDefinition("app", "Garage", '''\
+import { Singleton } from "java:jakarta.inject";
+
+export interface Engine {
+    start(): string;
+}
+
+@Singleton
+export class Garage {
+    engineType(): unknown {
+        return Engine;
+    }
+}
+''')
+
+        then:
+        RuntimeException e = thrown()
+        e.message.contains("TS2693")
+    }
 }

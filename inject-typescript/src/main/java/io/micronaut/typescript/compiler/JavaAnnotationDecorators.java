@@ -19,6 +19,7 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.typescript.compiler.api.TscSourceFile;
 import org.jspecify.annotations.Nullable;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -55,21 +56,13 @@ final class JavaAnnotationDecorators {
             if (!files.contains(file.fileName())) {
                 continue;
             }
-            Set<String> javaNames = javaNames(file);
-            if (javaNames.isEmpty()) {
-                continue;
-            }
             String text = file.text();
             char[] changed = null;
-            for (int node = 1; node < file.nodeCount(); node++) {
-                if (!file.is(node, "Decorator") || !javaNames.contains(rootName(file, file.child(node, "expression")))) {
-                    continue;
-                }
+            for (int[] decorator : decorators(file, javaNames(file))) {
                 if (changed == null) {
                     changed = text.toCharArray();
                 }
-                int start = text.indexOf('@', file.pos(node));
-                for (int i = start; i >= 0 && i < file.end(node); i++) {
+                for (int i = decorator[0]; i < decorator[1]; i++) {
                     if (changed[i] != '\n' && changed[i] != '\r') {
                         changed[i] = ' ';
                     }
@@ -80,6 +73,38 @@ final class JavaAnnotationDecorators {
             }
         }
         return removed;
+    }
+
+    /**
+     * @param file A source as the compiler parsed it
+     * @param offset A place in its text
+     * @return Whether a decorator that applies a Java annotation holds that place
+     */
+    static boolean holds(TscSourceFile file, int offset) {
+        for (int[] decorator : decorators(file, javaNames(file))) {
+            if (offset >= decorator[0] && offset < decorator[1]) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // where each decorator that applies a Java annotation starts and ends in the text, from its @
+    private static List<int[]> decorators(TscSourceFile file, Set<String> javaNames) {
+        List<int[]> decorators = new ArrayList<>();
+        if (javaNames.isEmpty()) {
+            return decorators;
+        }
+        String text = file.text();
+        for (int node = 1; node < file.nodeCount(); node++) {
+            if (file.is(node, "Decorator") && javaNames.contains(rootName(file, file.child(node, "expression")))) {
+                int start = text.indexOf('@', file.pos(node));
+                if (start >= 0) {
+                    decorators.add(new int[] {start, file.end(node)});
+                }
+            }
+        }
+        return decorators;
     }
 
     // the names that a file imports from java: modules, a namespace among them

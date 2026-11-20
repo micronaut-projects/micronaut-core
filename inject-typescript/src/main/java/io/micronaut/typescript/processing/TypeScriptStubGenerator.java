@@ -628,7 +628,7 @@ final class TypeScriptStubGenerator {
                     if (everyLoop || everyObject) {
                         return callOnEveryLoop(method, bean, parameters, everyLoop ? "Loop" : "Object");
                     }
-                    return call(method, bean, parameters, described, isStatic ? TypeScriptExecutors.isCreator(method) : TypeScriptExecutors.isFactory(declared));
+                    return call(method, bean, parameters, described, isStatic ? TypeScriptExecutors.isCreator(method) : environment.isFactory(declared));
                 };
                 if (testStatic) {
                     // on the loop the objects of the test are on, so that both see the static fields of the class

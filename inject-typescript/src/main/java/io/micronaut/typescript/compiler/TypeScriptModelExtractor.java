@@ -206,6 +206,9 @@ final class TypeScriptModelExtractor {
                     lookup(file, file.child(node, "expression"), false);
                 }
             }
+            // An interface named where a Java annotation takes a class, @Replaces(Engine), is no value to the
+            // checker, which resolves it where it is imported or declared
+            case "ImportSpecifier", "InterfaceDeclaration" -> lookup(file, file.child(node, "name"), false);
             case "Decorator" -> decorator = true;
             case "EnumMember" -> {
                 // the value of a member is what JavaScript has in its place, which the checker has worked out
@@ -1650,7 +1653,32 @@ final class TypeScriptModelExtractor {
                 return resolved(file.child(node, "name"));
             }
             Integer index = file.is(node, "Identifier") ? lookups.get(file.handle(node)) : null;
-            return index == null ? null : resolved.get(index);
+            Resolved found = index == null ? null : resolved.get(index);
+            return found != null || !file.is(node, "Identifier") ? found : typeWithoutValue(String.valueOf(file.text(node)));
+        }
+
+        // The interface a name refers to where it is no value, as in a decorator: the checker resolves it where the
+        // file imports or declares it
+        private @Nullable Resolved typeWithoutValue(String name) {
+            for (int statement : file.list(file.root(), "statements")) {
+                int declared = 0;
+                if (file.is(statement, "InterfaceDeclaration")) {
+                    declared = file.child(statement, "name");
+                } else if (file.is(statement, "ImportDeclaration")) {
+                    int clause = file.child(statement, "importClause");
+                    int bindings = clause == 0 ? 0 : file.child(clause, "namedBindings");
+                    for (int element : bindings == 0 || !file.is(bindings, "NamedImports") ? List.<Integer>of() : file.list(bindings, "elements")) {
+                        if (name.equals(file.text(file.child(element, "name")))) {
+                            declared = file.child(element, "name");
+                        }
+                    }
+                }
+                if (declared != 0 && name.equals(file.text(declared))) {
+                    Integer index = lookups.get(file.handle(declared));
+                    return index == null ? null : resolved.get(index);
+                }
+            }
+            return null;
         }
 
         /** The name of the Java type an identifier refers to, or null if it does not refer to a type. */

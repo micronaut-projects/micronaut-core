@@ -76,6 +76,9 @@ public final class TypeScriptCompiler implements AutoCloseable {
         }
         """;
     private static final int CATEGORY_ERROR = 1;
+    // The errors of a name that has no value where it is used: one that only refers to a type (TS2693), and a
+    // variable, a class or an enum used before its declaration (TS2448, TS2449, TS2450)
+    private static final Set<Integer> NO_VALUE_YET = Set.of(2693, 2448, 2449, 2450);
     // the declaration of an alias, as a source and as the declarations of one write it: type Name = and type Name<T> =
     private static final Pattern ALIAS = Pattern.compile("\\btype\\s+[\\w$]+\\s*[<=]");
 
@@ -169,15 +172,22 @@ public final class TypeScriptCompiler implements AutoCloseable {
         session.put("snapshot", snapshotId);
         session.put("project", projectId);
         List<String> errors = new ArrayList<>();
+        List<JsonNode> withoutValues = new ArrayList<>();
         for (String method : List.of("getSyntacticDiagnostics", "getSemanticDiagnostics")) {
             Map<String, Object> params = new LinkedHashMap<>(session);
             params.put("files", List.copyOf(files.keySet()));
             for (JsonNode diagnostic : client.request(method, params).values()) {
-                if (TscResponse.member(diagnostic, "category").getIntValue() == CATEGORY_ERROR) {
+                if (TscResponse.member(diagnostic, "category").getIntValue() != CATEGORY_ERROR) {
+                    continue;
+                }
+                if (NO_VALUE_YET.contains(TscResponse.member(diagnostic, "code").getIntValue())) {
+                    withoutValues.add(diagnostic);
+                } else {
                     errors.add(describe(diagnostic));
                 }
             }
         }
+        errors.addAll(withoutValues(new Snapshot(snapshotId, projectId), withoutValues));
         if (!errors.isEmpty()) {
             throw new TypeScriptCompilationException(errors);
         }
@@ -233,6 +243,47 @@ public final class TypeScriptCompiler implements AutoCloseable {
             libraryModules.add(kept != null ? kept : readModules.get(file));
         }
         return new Result(List.copyOf(modules.subList(before, modules.size())), List.copyOf(libraryModules), javaScript, sourceLines, declarations);
+    }
+
+    // An interface of the application names its Java interface where a decorator of a Java annotation takes a class,
+    // @Replaces(Engine), and a class may be named there before it is declared: the decorator is not in the
+    // JavaScript, so the name needs no value. Anywhere else such a name is an error.
+    private List<String> withoutValues(Snapshot snapshot, List<JsonNode> diagnostics) {
+        if (diagnostics.isEmpty()) {
+            return List.of();
+        }
+        List<String> names = new ArrayList<>();
+        for (JsonNode diagnostic : diagnostics) {
+            String name = TscResponse.member(diagnostic, "fileName").getStringValue();
+            if (!names.contains(name)) {
+                names.add(name);
+            }
+        }
+        Map<String, TscSourceFile> parsed = new HashMap<>();
+        for (TscSourceFile file : parse(snapshot, names)) {
+            parsed.put(file.fileName(), file);
+        }
+        List<String> errors = new ArrayList<>();
+        for (JsonNode diagnostic : diagnostics) {
+            TscSourceFile file = parsed.get(TscResponse.member(diagnostic, "fileName").getStringValue());
+            JsonNode start = TscResponse.member(diagnostic, "startPosition");
+            int offset = file == null ? -1 : offset(file.text(), TscResponse.member(start, "line").getIntValue(), TscResponse.member(start, "character").getIntValue());
+            if (file == null || offset < 0 || !JavaAnnotationDecorators.holds(file, offset)) {
+                errors.add(describe(diagnostic));
+            }
+        }
+        return errors;
+    }
+
+    private static int offset(String text, int line, int character) {
+        int offset = 0;
+        for (int i = 0; i < line; i++) {
+            offset = text.indexOf('\n', offset) + 1;
+            if (offset == 0) {
+                return -1;
+            }
+        }
+        return offset + character;
     }
 
     private List<TscSourceFile> parse(Snapshot snapshot, List<String> files) {
