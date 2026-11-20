@@ -64,7 +64,7 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/devmode/watch` | 14 | 14 | 14 | 14 | 0 | yes | candidate | Watch API examples; needs micronaut-dev on the classpath; TS has no dev-mode suite yet. |
 | `io/micronaut/docs/events/factory` | 6 | 6 | 6 | 3 | 6 | yes | covered | A listener configures the factory before it is created: what it calls is made on the object of every loop. |
 | `io/micronaut/docs/expressions` | 8 | 4 | 4 | 5 | 6 | yes | covered | The evaluation context registered by a Java registrar in the main source set of the suite, an annotation with contexts on the annotation and its member, and the job that counts its runs, with @OneObject. The condition of the job calls isPaused() where Java reads the property paused (BL128). |
-| `io/micronaut/docs/factories` | 7 | 7 | 7 | 7 | 6 | yes | partial | The factory and its vehicle. What a factory makes has an object on every loop (D32). The mock of an engine replaces a bean named by an interface, which is no value (BL109). |
+| `io/micronaut/docs/factories` | 7 | 7 | 7 | 7 | 7 | yes | covered | The factory, its vehicle and the mock. What a factory makes has an object on every loop (D32). The mock is a bean field of the test, an object of a class where Java writes a lambda, and @Replaces(Engine) names the interface, which a decorator of a Java annotation may do. |
 | `io/micronaut/docs/factories/nullable` | 4 | 4 | 4 | 4 | 4 | yes | covered | A factory for each configuration, with a class where Java returns a lambda (BL120). |
 | `io/micronaut/docs/factories/primitive` | 3 | 3 | 3 | 3 | 3 | yes | covered | Beans from the fields of a factory, read from the object each loop has. |
 | `io/micronaut/docs/function/client/aws` | 10 | 0 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Java-only function client test. |
@@ -101,7 +101,7 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/inject/typed` | 3 | 3 | 3 | 3 | 3 | yes | covered | @Bean(typed=...) limiting exposed types; proven in BeanDefinitionSpec. |
 | `io/micronaut/docs/injectionpoint` | 8 | 8 | 8 | 7 | 8 | yes | covered | Factory reading InjectionPoint annotation metadata. |
 | `io/micronaut/docs/ioc/beans` | 12 | 11 | 11 | 8 | 12 | yes | partial | Person, User, Shipment, Vehicle, Delivery, Business, Catalog, Greeter and the introspection spec. Several constructors are overload signatures of the constructor, the one with every parameter being @Creator (D37); Delivery describes every constructor where Java puts @Executable on one. Read through the property, since a static method hands out the Java bean (BL115). |
-| `io/micronaut/docs/ioc/builders` | 2 | 2 | 2 | 0 | 0 | yes | candidate | The builder class is created by Java and has no event loops (BL121). |
+| `io/micronaut/docs/ioc/builders` | 2 | 2 | 2 | 0 | 2 | yes | covered | The builder is a class of its own, named by the decorator before its declaration; the introspection creates it on the loop of the test, which holds it. The test compares the properties where Java compares with equals. |
 | `io/micronaut/docs/ioc/hierarchy` | 3 | 3 | 3 | 3 | 3 | yes | covered | @TypeHierarchyImport and TypeHierarchies lookup. |
 | `io/micronaut/docs/ioc/injection/ctor` | 1 | 1 | 1 | 2 | 2 | yes | covered | One constructor, which Micronaut injects, and a static method for the other way to create the vehicle, as the Python port has it (D37); @Creator on a static method of the engine. |
 | `io/micronaut/docs/ioc/injection/field` | 1 | 1 | 1 | 2 | 2 | yes | covered | Field injection; a test of its own. |
@@ -109,7 +109,7 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/ioc/injection/nullable` | 2 | 1 | 1 | 2 | 2 | yes | covered | Nullable injection; TS writes T \| null. |
 | `io/micronaut/docs/ioc/injection/optional` | 2 | 1 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Java/Groovy Optional and @Autowired(required=false) test. |
 | `io/micronaut/docs/ioc/injection/qualifiers` | 0 | 0 | 0 | 1 | 0 | no | candidate | Python-only helper bean (Green); port only if a ported example needs it. |
-| `io/micronaut/docs/ioc/introspection` | 9 | 9 | 9 | 2 | 3 | yes | partial | Book and User with Introspected.Property. The accessors style means nothing for a data class (BL121); the Transient tests need javax.persistence. |
+| `io/micronaut/docs/ioc/introspection` | 9 | 9 | 9 | 2 | 5 | yes | partial | Book and User with Introspected.Property, and Person with @AccessorsStyle: the properties of a data class are the public fields, so the style changes nothing, as in Python. The Transient tests need javax.persistence. |
 | `io/micronaut/docs/ioc/introspection/pck` | 1 | 1 | 0 | 0 | 0 | no | not-applicable | Classes introspected through package-info; TypeScript has no package-info. |
 | `io/micronaut/docs/ioc/introspection/pck/foobar` | 3 | 3 | 0 | 0 | 0 | yes | not-applicable | package-info @Introspected; TypeScript has no package-info. Python skipped it too. |
 | `io/micronaut/docs/ioc/mappers` | 14 | 11 | 11 | 11 | 12 | yes | partial | All mappers, with Mapper.Mapping, a merge strategy and a conflict strategy. The mappers are injected into the test (BL115). |
@@ -300,7 +300,7 @@ References the `snippet::` macro resolves to a source, for each language.
 | `ioc/conditionalBeans.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
 | `ioc/contextEvents.adoc` | 7 | 7 | 7 | 7 | 7 | 7 |
 | `ioc/events.adoc` | 3 | 3 | 3 | 3 | 3 | 3 |
-| `ioc/factories.adoc` | 12 | 12 | 12 | 12 | 12 | 11 |
+| `ioc/factories.adoc` | 12 | 12 | 12 | 12 | 12 | 12 |
 | `ioc/injection/constructorInjection.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `ioc/injection/fieldInjection.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `ioc/injection/methodInjection.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
@@ -309,10 +309,10 @@ References the `snippet::` macro resolves to a source, for each language.
 | `ioc/introspection/atCreator.adoc` | 2 | 1 | 1 | 1 | 0 | 2 |
 | `ioc/introspection/atIntrospected.adoc` | 3 | 3 | 3 | 2 | 2 | 2 |
 | `ioc/introspection/beanWrapperApi.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
-| `ioc/introspection/introspectedAccessorsStyle.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `ioc/introspection/introspectedAccessorsStyle.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
 | `ioc/introspection/introspectedAnnotationOnAConfigurationClass.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `ioc/introspection/introspectedProperty.adoc` | 3 | 3 | 3 | 3 | 0 | 3 |
-| `ioc/introspection/introspectionBuilders.adoc` | 2 | 2 | 2 | 2 | 0 | 0 |
+| `ioc/introspection/introspectionBuilders.adoc` | 2 | 2 | 2 | 2 | 0 | 2 |
 | `ioc/introspection/introspectionConstructors.adoc` | 3 | 3 | 3 | 3 | 1 | 3 |
 | `ioc/introspection/introspectionIncludeInjected.adoc` | 1 | 1 | 1 | 1 | 0 | 1 |
 | `ioc/introspection/introspectionTypeArguments.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
@@ -488,7 +488,7 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.factories.CrankShaft` (Python: yes, TypeScript: yes): ioc/factories.adoc
 - `io.micronaut.docs.factories.EngineFactory` (Python: yes, TypeScript: yes): ioc/factories.adoc
 - `io.micronaut.docs.factories.V8Engine` (Python: yes, TypeScript: yes): ioc/factories.adoc
-- `io.micronaut.docs.factories.VehicleMockSpec` (Python: yes, TypeScript: no): ioc/factories.adoc
+- `io.micronaut.docs.factories.VehicleMockSpec` (Python: yes, TypeScript: yes): ioc/factories.adoc
 - `io.micronaut.docs.factories.nullable.EngineConfiguration` (Python: yes, TypeScript: yes): ioc/factories.adoc
 - `io.micronaut.docs.factories.nullable.EngineFactory` (Python: yes, TypeScript: yes): ioc/factories.adoc
 - `io.micronaut.docs.factories.nullable.Engine` (Python: yes, TypeScript: yes): ioc/factories.adoc
@@ -568,8 +568,8 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.ioc.beans.Shipment` (Python: no, TypeScript: yes): ioc/introspection/introspectionConstructors.adoc
 - `io.micronaut.docs.ioc.beans.User` (Python: no, TypeScript: yes): ioc/introspection/accessKind.adoc
 - `io.micronaut.docs.ioc.beans.Vehicle` (Python: -, TypeScript: yes): ioc/introspection/atCreator.adoc, ioc/introspection/atCreator.adoc, languageSupport/typescript/tsDecorators.adoc
-- `io.micronaut.docs.ioc.builders.IntrospectionBuilderSpec` (Python: no, TypeScript: no): ioc/introspection/introspectionBuilders.adoc
-- `io.micronaut.docs.ioc.builders.Person` (Python: no, TypeScript: no): ioc/introspection/introspectionBuilders.adoc
+- `io.micronaut.docs.ioc.builders.IntrospectionBuilderSpec` (Python: no, TypeScript: yes): ioc/introspection/introspectionBuilders.adoc
+- `io.micronaut.docs.ioc.builders.Person` (Python: no, TypeScript: yes): ioc/introspection/introspectionBuilders.adoc
 - `io.micronaut.docs.ioc.hierarchy.Hierarchies` (Python: yes, TypeScript: yes): ioc/introspection/typeHierarchyRecords.adoc
 - `io.micronaut.docs.ioc.hierarchy.Payload` (Python: yes, TypeScript: yes): ioc/introspection/typeHierarchyRecords.adoc
 - `io.micronaut.docs.ioc.hierarchy.TypeHierarchyTest` (Python: yes, TypeScript: yes): ioc/introspection/typeHierarchyRecords.adoc
@@ -579,8 +579,8 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.ioc.injection.nullable.Vehicle` (Python: yes, TypeScript: yes): ioc/injection/nullableInjection.adoc
 - `io.micronaut.docs.ioc.introspection.Book` (Python: no, TypeScript: yes): ioc/introspection/introspectedProperty.adoc
 - `io.micronaut.docs.ioc.introspection.IntrospectedPropertyTest` (Python: no, TypeScript: yes): ioc/introspection/introspectedProperty.adoc
-- `io.micronaut.docs.ioc.introspection.PersonSpec` (Python: yes, TypeScript: no): ioc/introspection/introspectedAccessorsStyle.adoc
-- `io.micronaut.docs.ioc.introspection.Person` (Python: yes, TypeScript: no): ioc/introspection/introspectedAccessorsStyle.adoc
+- `io.micronaut.docs.ioc.introspection.PersonSpec` (Python: yes, TypeScript: yes): ioc/introspection/introspectedAccessorsStyle.adoc
+- `io.micronaut.docs.ioc.introspection.Person` (Python: yes, TypeScript: yes): ioc/introspection/introspectedAccessorsStyle.adoc
 - `io.micronaut.docs.ioc.introspection.User` (Python: no, TypeScript: yes): ioc/introspection/introspectedProperty.adoc
 - `io.micronaut.docs.ioc.introspection.pck.foobar.package-info` (Python: no, TypeScript: no): ioc/introspection/atIntrospected.adoc
 - `io.micronaut.docs.ioc.mappers.AdditionalMappers` (Python: yes, TypeScript: yes): ioc/beanMappers/beanMappersMerging/beanMappersMergingStrategy.adoc
@@ -831,7 +831,7 @@ Candidates were taken from: column 8 of `docs-pages.tsv`, every `[.lang-*]` role
 | ioc/introspection/accessKind.adoc | "not possible in Kotlin or Python" | sentence | TS data classes declare fields, which are the properties; `accessKind` untested (unsure) |
 | ioc/introspection/atCreator.adoc | Role blocks: several constructors vs Python single `__init__` | sentence | A TS class has one constructor; join the Python note |
 | ioc/introspection/atIntrospected.adoc | `package-info` block; Kotlin and Python note | sentence | Add `lang-typescript` to the note |
-| ioc/introspection/introspectedAccessorsStyle.adoc | Callout: "In Python, use normal dataclass attributes" | sentence | In TS an accessor is a method and not a property (tsTypes) |
+| ioc/introspection/introspectedAccessorsStyle.adoc | Callout: "In Python, use normal dataclass attributes" | sentence | Written, 20 November 2026: the properties of a data class, which Java reads as public fields |
 | ioc/introspection/introspectionBuilders.adoc | Groovy `@Builder` note | nothing | |
 | ioc/introspection/introspectionHierarchy.adoc | 2 inline Java | nothing | |
 | ioc/introspection/introspectionTypeArguments.adoc | NOTE: Python has no wildcard or array type; 2 inline Java | sentence | TS has no wildcard, and `T[]` is a `List` |
@@ -995,8 +995,8 @@ Totals: 35 blocks, 15 `include`, 20 `inline`. Of the 20 inline: 5 have a tested 
 | ioc.introspection.Book (1) | ioc/introspection/introspectedProperty | `@Introspected.Property` on `title()` and `title(String)`: needs two methods of one name | Inferred from overloads.adoc ("Python has no method overloading") | Probably yes: one method of a name in TS (unsure) |
 | ioc.introspection.IntrospectedPropertyTest (1) | ioc/introspection/introspectedProperty | Test of the class above | Inferred | As above |
 | ioc.introspection.User (1) | ioc/introspection/introspectedProperty | `@JsonGetter`/`@JsonSetter` on same-named methods | Inferred | As above |
-| ioc.builders.Person (1) | ioc/introspection/introspectionBuilders | Private constructor with a nested static `Builder` class | Not shown | Unknown: no TS test uses `@Introspected(builder = …)` (unsure) |
-| ioc.builders.IntrospectionBuilderSpec (1) | ioc/introspection/introspectionBuilders | Test of the class above | Not shown | As above |
+| ioc.builders.Person (1) | ioc/introspection/introspectionBuilders | Private constructor with a nested static `Builder` class | Not shown | Ported, 20 November 2026: the builder is a class of its own, created on the loop that asks for it |
+| ioc.builders.IntrospectionBuilderSpec (1) | ioc/introspection/introspectionBuilders | Test of the class above | Not shown | Ported, 20 November 2026 |
 | ioc.beans.Shipment (1) | ioc/introspection/introspectionConstructors | `constructors = true` describes several constructors; Python has one | Inferred from the atCreator note | Yes: one constructor |
 | ioc.beans.Delivery (1) | ioc/introspection/introspectionConstructors | `@Executable` on a second constructor | Inferred | Yes |
 | ioc.beans.Greeter (1) | ioc/introspection/introspectionIncludeInjected | Not shown | Not shown | Unknown: `includeInjected` is untested in TS (unsure) |

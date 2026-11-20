@@ -82,6 +82,8 @@ A decorator imported from a `java:` module applies a Java annotation, which the 
 
 snippet::io.micronaut.docs.qualifiers.replaces.defaultimpl.ResponseStrategy,io.micronaut.docs.qualifiers.replaces.defaultimpl.DefaultResponseStrategy[tags="clazz", indent=0, language="typescript"]
 
+For the same reason such a decorator names what has no value yet, or none at all. A class declared further down the file is the class, as the builder of an introspection is (<<introspectionBuilders, Introspection Builders>>). An interface of the application is its Java interface where the annotation takes a class, as `@Replaces(Engine)` does (<<factories, Bean Factories>>). Anywhere else an interface is still no value, and the compiler says so.
+
 A decorator of the application, or one of an annotation it declares itself, runs as TypeScript runs any decorator.
 
 == Where a decorator cannot be put
@@ -152,7 +154,7 @@ The container comes first, since `@Repeatable(Audits)` runs as the module loads;
 
 == Declaring a Java interface as a value
 
-Some annotations take a Java interface as a class, which an interface of TypeScript is not: it exists only for the compiler. A validation group is one. `javaInterface` of the `micronaut` module declares a Java interface without methods that extends the interfaces it is given, and the constant is that interface where Java takes a class:
+Some annotations take a Java interface that is a name and nothing more, as a validation group is, and code may need it as a value. `javaInterface` of the `micronaut` module declares a Java interface without methods that extends the interfaces it is given, and the constant is that interface where Java takes a class:
 
 snippet::io.micronaut.docs.datavalidation.groups.FinalValidation[tags="clazz", indent=0, language="typescript"]
 

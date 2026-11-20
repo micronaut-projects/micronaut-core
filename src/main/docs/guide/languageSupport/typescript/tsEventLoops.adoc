@@ -8,6 +8,8 @@ A call runs where the caller is. On the thread of an event loop it runs at once 
 
 A bean whose class extends a Java class is the exception to one object for each loop. There is one Java object, and what the class does to it, as registering a route on a `DefaultRouteBuilder`, has to be done once. So the bean has one JavaScript object, on one loop. A call from another loop is carried there and the calling loop waits, and a class on another loop that is given the bean is given its Java object, whose methods do that. See <<tsJavaInterfaces, Java Interfaces and Classes>>.
 
+An object of a TypeScript class that Java creates outside an application context, as an introspection creates the builder of a class, is no bean. Created on an event loop, it is an object of that loop, as an object JavaScript creates is: a call from another loop is carried there. Created on any other thread, it has no loop, and a call to it fails.
+
 A bean that a proxy stands in front of, as Micronaut gives a `@Refreshable` one, is handed to a class as an object that follows the bean: each use of it reaches the object the bean has at that moment, so a class that was given the bean once sees the new one after a refresh.
 
 == State is per loop
