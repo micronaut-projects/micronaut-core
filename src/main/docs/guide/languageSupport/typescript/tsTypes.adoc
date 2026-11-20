@@ -71,30 +71,8 @@ The build asks the compiler for the type as it would be written at the declarati
 
 To the compiler an `int` is a `number`, so the type it infers for `total = this.size()` is `number`, whatever `size()` is declared to return. The build therefore looks at where such a number comes from:
 
-[source,typescript]
-----
-@Singleton
-export class Counter {
-    constructor(private readonly library: Library) {
-    }
+snippet::docs.types.types[tags="inferred", indent=0, source="main", language="typescript"]
 
-    size(): int {
-        return 2;
-    }
-
-    total() { // <1>
-        return this.size();
-    }
-
-    most(limit = this.total()) { // <2>
-        return limit;
-    }
-
-    half() { // <3>
-        return this.size() / 2;
-    }
-}
-----
 <1> `int total()` in Java: the method returns what a method declared as `int` returns.
 <2> `int most(int limit)`: it holds by way of a method that leaves its type out too.
 <3> `double half()`: a number that is worked out is a number.
@@ -107,21 +85,8 @@ The compiler does not tell an `int` from any other number, so nothing stops a la
 
 A property that a class writes as an accessor is a method to Java, named as Java names a getter and a setter:
 
-[source,typescript]
-----
-@Singleton
-export class Shelf {
-    private prefix = "Shelf";
+snippet::docs.types.types[tags="accessors", indent=0, source="main", language="typescript"]
 
-    get name(): string { // <1>
-        return this.prefix;
-    }
-
-    set name(value: string) { // <2>
-        this.prefix = value;
-    }
-}
-----
 <1> `getName()` in Java. A getter of a `boolean` is `isName()`.
 <2> `setName(String)` in Java.
 
@@ -132,24 +97,8 @@ So a class can implement the getter of a Java interface with an accessor. On a c
 
 An `enum` is a Java enum with a constant for every member. A member is a string or a number in TypeScript, and the constant in Java:
 
-[source,typescript]
-----
-export enum Size {
-    SMALL = "small",
-    LARGE = "large"
-}
+snippet::docs.types.types[tags="enum", indent=0, source="main", language="typescript"]
 
-@Singleton
-export class Wardrobe {
-    fits(size: Size): boolean { // <1>
-        return size === Size.LARGE;
-    }
-
-    all(): Size[] { // <2>
-        return [Size.SMALL, Size.LARGE];
-    }
-}
-----
 <1> Java calls the method with `Size.LARGE`, and TypeScript is given `"large"`.
 <2> Java is given a list of the constants.
 
@@ -169,17 +118,7 @@ An object that has the members as the names of its properties, a `Record<Size, n
 
 Most TypeScript writes such a set of values as a union and not as an `enum`. A union of string literals that has a name is an enum to Java as well, from the moment a signature names it:
 
-[source,typescript]
-----
-export type Mode = "fast" | "slow" | "very-slow";
-
-@Singleton
-export class Runner {
-    next(mode: Mode): Mode {
-        return mode === "fast" ? "slow" : "very-slow";
-    }
-}
-----
+snippet::docs.types.types[tags="union", indent=0, source="main", language="typescript"]
 
 The Java enum `Mode` has the constants `FAST`, `SLOW` and `VERY_SLOW`, named after the values as Java names a constant. In TypeScript the values stay strings. Everything above holds for it: JSON and a URL say `very-slow`, and a value the union does not have is refused.
 
@@ -189,16 +128,6 @@ A union that is written in place, without a name, is a `String` to Java. So is o
 
 A comment that starts with `/**` is the documentation of the declaration that follows it, as a Javadoc comment is in Java. The build hands it to whatever describes the application, such as the tools that write an OpenAPI document or a JSON schema: the comment of a class describes the type, the comment of a method the operation, and a parameter is described by its `@param` tag or by a comment of its own. A property of a data class is described by the comment of its field, or of the constructor parameter that declares it.
 
-[source,typescript]
-----
-/**
- * Finds a book.
- *
- * @param id The number of the book
- * @returns The book, or nothing
- */
-@Get("/{id}")
-find(id: int): Book | null {
-----
+snippet::docs.types.types[tags="documented", indent=0, source="main", language="typescript"]
 
 The tag `@returns` is handed on as `@return`, the name Javadoc has for it. A type in braces and a hyphen after the name of a parameter, which TSDoc and JSDoc write, are left out of what is said about the parameter.

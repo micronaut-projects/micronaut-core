@@ -6,39 +6,14 @@ A class has to be exported for Micronaut to see it as a bean: the run time creat
 
 A source imports another by its path without an extension, as TypeScript writes it, and the tests of an application import its sources the same way:
 
-[source,typescript]
-----
-import { Greeter } from "./greeter";
-----
+snippet::docs.ModulesTest[tags="import", indent=0, source="test", language="typescript"]
 
 == Types of another source set
 
 A source set that imports from another one, as the tests do from the application, uses its types as its own. A data class of the application can be named in a signature of the tests, extended by a data class of the tests, and held by one. The same goes for an error, a class, an interface, an enum and an annotation the application declares:
 
-[source,typescript]
-----
-import { Serdeable } from "java:io.micronaut.serde.annotation";
-import { Singleton } from "java:jakarta.inject";
-import type { int } from "micronaut";
-import { Book, BookNotFound } from "./books"; // <1>
+snippet::docs.modules[tags="types", indent=0, source="test", language="typescript"]
 
-@Serdeable
-export class SignedBook extends Book { // <2>
-    constructor(title: string, pages: int, readonly signedBy: string) {
-        super(title, pages);
-    }
-}
-
-export class BookWithdrawn extends BookNotFound { // <3>
-}
-
-@Singleton
-export class Reviews {
-    longest(books: Book[]): Book { // <4>
-        return books.reduce((left, right) => left.pages >= right.pages ? left : right);
-    }
-}
-----
 <1> `books.ts` is a source of the application.
 <2> A data class of the tests that extends one of the application. Its Java bean extends the Java bean of `Book`.
 <3> An error of the tests that Java catches as a `BookNotFound` too.

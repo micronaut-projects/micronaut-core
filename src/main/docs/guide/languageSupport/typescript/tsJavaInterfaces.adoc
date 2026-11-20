@@ -2,32 +2,15 @@ A TypeScript class implements a Java interface with `implements`. The generated 
 
 TypeScript asks a class to write every method of an interface it implements, and has no default methods. For a Java interface with default methods the declarations therefore have a second type, `Required`, with only the methods a class has to write:
 
-[source,typescript]
-----
-import { Function } from "java:java.util.function";
-import { Singleton } from "java:jakarta.inject";
+snippet::docs.implementing.interfaces[tags="required", indent=0, source="main", language="typescript"]
 
-@Singleton
-export class Upper implements Function.Required<string, string> { // <1>
-    apply(value: string): string {
-        return value.toUpperCase();
-    }
-}
-----
 <1> `Function` declares `andThen` and `compose` as default methods. A class that implements `Function.Required` implements `Function`, and Java finds the default methods on it.
 
 The same form is used for the interfaces of the framework, for example `MethodInterceptor.Required` for an interceptor.
 
 Where a Java interface declares several methods of one name, the class writes their signatures as overloads and one method that takes what each of them does. That method stands for all of them in Java:
 
-[source,typescript]
-----
-newImportDeclaration(connectionString: ConnectionString): DemoImport;
-newImportDeclaration(values: ConvertibleValues<any>): DemoImport;
-newImportDeclaration(given: ConnectionString | ConvertibleValues<any>): DemoImport {
-    return given instanceof ConnectionString ? new DemoImport(given.getPath()) : new DemoImport("defaults");
-}
-----
+snippet::docs.implementing.interfaces[tags="overloads", indent=0, source="main", language="typescript"]
 
 == What the class has from the interface
 
@@ -35,12 +18,7 @@ A method the class writes has the annotations of the Java method it implements. 
 
 To Java the method has the signature of the Java method, whatever TypeScript calls the types: a parameter written as `number` is an `int` where the interface says `int`, and a result is converted to the type the interface returns. A class writes one method of a name. Where the interface has several methods of that name, Java reaches the one method through each of them, with the arguments it was given:
 
-[source,typescript]
-----
-put(key: string, count?: number): void { // implements put(String) and put(String, int)
-    this.keys.push(count === undefined ? key : `${key} x${count}`);
-}
-----
+snippet::docs.implementing.interfaces[tags="optional", indent=0, source="main", language="typescript"]
 
 Where Java has several methods of the name with as many parameters, the method overrides the one whose parameters are closest to what the class wrote, and implements every abstract one. A method of that name that Java wrote itself, with other parameters, stays the method Java wrote.
 

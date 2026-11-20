@@ -12,19 +12,8 @@ A type argument of what a class extends or implements names the type as well, an
 
 A signature can also write the type where it is used. It is a shape like any other, and since it has no name the build gives it one, from where it is written:
 
-[source,typescript]
-----
-@Singleton
-export class Library {
-    summary(): { total: int; newest: { title: string } | null } { // <1>
-        return { total: 2, newest: { title: "Go" } };
-    }
+snippet::docs.shapes.library[tags="inline", indent=0, source="main", language="typescript"]
 
-    search(filter: { text: string; limit?: int }): string[] { // <2>
-        return [];
-    }
-}
-----
 <1> What a method returns is named after the class and the method: `LibrarySummaryResult`. A type written inside another adds the property: `LibrarySummaryResultNewest`.
 <2> A parameter adds its own name: `LibrarySearchFilter`.
 
