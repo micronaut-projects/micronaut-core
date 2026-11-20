@@ -14,15 +14,7 @@ Java calls a method of the class on the bean. The bean is a copy and runs no Jav
 
 A method is an element of the class like any other, so an annotation on it is read: a method marked `@Executable` is a method of the introspection, which is how a page rendered by Micronaut Views calls a method of an object in its model.
 
-[source,typescript]
-----
-@ConfigurationProperties("shop")
-export class ShopConfiguration {
-    name: string = "unnamed";
-    limit: int = 10;
-    tags: string[] = [];
-}
-----
+snippet::docs.data.shop[tags="configuration", indent=0, language="typescript"]
 
 A class the configuration is bound to is a bean as well as data, and there is one object of it. An event loop therefore has one copy of that object, which every class on the loop is given. When the configuration changes and Micronaut binds the object again, the copies are brought up to date in place, so a class sees the configuration as it is, whether it took the object in its constructor or has it injected into a field. The same happens when Java calls a method of the class that assigns a property.
 
@@ -30,23 +22,7 @@ The same holds for a class that is bound once for each name, with `@EachProperty
 
 The constructor of a class the configuration is bound to is given the configuration, as that of a Java record is: each property it declares is a value of the configuration, and a parameter whose type is another configuration class is that bean. TypeScript has no place for an annotation on a constructor, so no `@ConfigurationInject` is written:
 
-[source,typescript]
-----
-@ConfigurationProperties("my.engine")
-export class EngineConfig {
-    constructor(
-            @Bindable({ defaultValue: "Ford" }) @NotBlank readonly manufacturer: string,
-            @Min(1) readonly cylinders: int,
-            readonly crankShaft: CrankShaft) { // <1>
-    }
-}
-
-@ConfigurationProperties("my.engine.crank-shaft")
-export class CrankShaft {
-    constructor(readonly rodLength: number | null) {
-    }
-}
-----
+snippet::docs.data.engine[tags="constructor", indent=0, language="typescript"]
 <1> A nested configuration is a class of its own with the whole prefix, taken through the constructor. A field of that type would be bound as one property.
 
 A `readonly` field that is not a property of the constructor has no setter, so nothing is bound to it, and the build says so.
@@ -55,22 +31,7 @@ A field marked `@ConfigurationBuilder` holds a builder that is data itself, a cl
 
 Java also binds the configuration to an interface of getters, which Micronaut implements. Its TypeScript form is an abstract class with `@ConfigurationProperties`, no fields and no constructor, whose getters the framework provides. The build writes it as a Java interface, and nothing of it runs in JavaScript:
 
-[source,typescript]
-----
-@ConfigurationProperties("my.engine")
-export abstract class EngineConfig {
-    @Bindable({ defaultValue: "Ford" })
-    @NotBlank
-    getManufacturer(): string {
-        return provided();
-    }
-
-    @Min(1)
-    getCylinders(): int {
-        return provided();
-    }
-}
-----
+snippet::docs.data.getters.engine[tags="getters", indent=0, language="typescript"]
 
 Micronaut creates the object of such a class in Java, and so does an introspection that instantiates a data class. No JavaScript runs then. A field that starts as a literal, as `limit: int = 10` or `name: string = "unnamed"`, starts as that in Java too. What a field starts as by any other expression, as `tags: string[] = []` or the result of a call, only JavaScript knows: Java gives such a field nothing, and a property that is neither configured nor a literal reads as Java left it.
 

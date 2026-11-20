@@ -30,14 +30,7 @@ A Java method counts as blocking when it is marked `@Blocking`, and as giving on
 
 A controller method that returns a promise keeps the request on the event loop:
 
-[source,typescript]
-----
-@Get("/later/{name}")
-async later(name: string): Promise<string> {
-    const greeting = await this.greetings.find(name);
-    return greeting.toUpperCase();
-}
-----
+snippet::docs.async.later[tags="later", indent=0, language="typescript"]
 
 NOTE: An event loop never waits for another loop. A method that a test calls and that returns a promise is the one case where a thread waits for a promise: the thread JUnit calls the test on.
 
@@ -45,28 +38,7 @@ NOTE: An event loop never waits for another loop. A method that a test calls and
 
 A blocking method of an injected Java object is awaited, as the table says, and needs nothing more. Other code holds the thread it runs on: a static Java method such as `Files.write`, a method of a Java object the code created itself, or a long computation in TypeScript. On an event loop that holds up every request of the loop. Mark such a method with `@ExecuteOn`, as in Java:
 
-[source,typescript]
-----
-import { HttpResponse, MediaType } from "java:io.micronaut.http";
-import { Controller, Post } from "java:io.micronaut.http.annotation";
-import { CompletedFileUpload } from "java:io.micronaut.http.multipart";
-import { TaskExecutors } from "java:io.micronaut.scheduling";
-import { ExecuteOn } from "java:io.micronaut.scheduling.annotation";
-import { File } from "java:java.io";
-import { Files, Paths } from "java:java.nio.file";
-
-@Controller("/upload")
-export class CompletedUploadController {
-
-    @Post({ value: "/completed", consumes: MediaType.MULTIPART_FORM_DATA, produces: MediaType.TEXT_PLAIN })
-    @ExecuteOn(TaskExecutors.BLOCKING) // <1>
-    uploadCompleted(file: CompletedFileUpload): HttpResponse<string> {
-        const tempFile = File.createTempFile(file.getFilename(), "temp");
-        Files.write(Paths.get(tempFile.getAbsolutePath()), file.getBytes()); // <2>
-        return HttpResponse.ok("Uploaded");
-    }
-}
-----
+snippet::docs.async.upload[tags="upload", indent=0, language="typescript"]
 <1> The server calls the route on a thread of the executor that is named, as it does for a Java controller.
 <2> The call blocks that thread, and no event loop.
 
@@ -80,31 +52,14 @@ Such a method runs in a _worker context_: a JavaScript context that has no threa
 
 A filter can therefore wait for the response as a Java filter does:
 
-[source,typescript]
-----
-@RequestFilter
-@ExecuteOn(TaskExecutors.BLOCKING)
-filterRequest(request: HttpRequest<any>, continuation: FilterContinuation<MutableHttpResponse<any>>): void {
-    const response = continuation.proceed(); // <1>
-    response.getHeaders().add("X-Trace-Enabled", "true");
-}
-----
+snippet::docs.async.filter[tags="filter", indent=0, language="typescript"]
 <1> The worker waits here until the route has answered. It serves nothing else meanwhile, so a filter written with `async` and `await`, which holds no worker, is the better choice for a filter every request passes.
 
 == An async generator where Java takes a publisher
 
 What an async generator returns is a `Publisher` where a Java method takes one, as it is where a method of a class returns it. Java subscribes to it from any thread, and the generator runs on its event loop, one item at a time as Java asks for them:
 
-[source,typescript]
-----
-async function* ticks(): AsyncGenerator<string> {
-    for (let i = 1; i <= 3; i++) {
-        yield "tick " + i;
-    }
-}
-
-routes.GET("/ticks").webSocket(ws => ws.onOpen((session, request) => session.sendAllAsync(ticks())));
-----
+snippet::docs.async.ticks[tags="ticks", indent=0, language="typescript"]
 
 == The propagated context
 

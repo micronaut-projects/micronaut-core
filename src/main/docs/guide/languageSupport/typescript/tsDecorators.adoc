@@ -1,22 +1,6 @@
 Java annotations are applied to TypeScript classes, methods, properties and parameters as decorators. They are imported from the Java package that declares them:
 
-[source,typescript]
-----
-import { Controller, Get, QueryValue } from "java:io.micronaut.http.annotation";
-import { Property, Requires } from "java:io.micronaut.context.annotation";
-
-@Controller("/shop") // <1>
-@Requires({ property: "shop.enabled", value: "true" }) // <2>
-export class ShopController {
-    constructor(@Property({ name: "shop.limit" }) private readonly limit: int) { // <3>
-    }
-
-    @Get("/items")
-    items(@QueryValue("page") page: int | null): string[] { // <4>
-        return [];
-    }
-}
-----
+snippet::docs.decorators.shop[tags="controller", indent=0, language="typescript"]
 <1> A single argument is the `value` member.
 <2> Several members are written as an object.
 <3> A decorator on a constructor parameter. A parameter with `private`, `protected`, `public` or `readonly` is also a property of the class.
@@ -32,17 +16,7 @@ A decorator does nothing when the application runs: the build has already read i
 
 A method of a class marked `@Factory` makes a bean, as in Java:
 
-[source,typescript]
-----
-@Factory
-export class EngineFactory {
-
-    @Singleton
-    v8Engine(crankShaft: CrankShaft): Engine {
-        return new V8Engine(crankShaft);
-    }
-}
-----
+snippet::io.micronaut.docs.factories.EngineFactory[tags="class", indent=0, language="typescript"]
 
 Micronaut calls the method once and keeps the bean. A JavaScript object belongs to the event loop that created it, so each other loop calls the method again for its own object, with the same arguments, when it first needs the bean. A factory method therefore runs once for each loop, as the constructor of a bean does: it should make the object and do nothing that must happen only once. What the method returns is an object of a class the application exports, or data, which is copied. An object literal is not an object of a class and cannot be a bean.
 
@@ -115,20 +89,7 @@ Java cannot work out a default that an expression computes, so the build refuses
 
 An application declares an annotation of its own with `annotation` from the `micronaut` module. The arguments are the annotations of the new annotation, and a type argument declares its members:
 
-[source,typescript]
-----
-import { Qualifier } from "java:jakarta.inject";
-import { annotation } from "micronaut";
-import type { int } from "micronaut";
-
-const Fast = annotation(Qualifier); // <1>
-const Cylinders = annotation<{ value: int; description?: string }>(Qualifier); // <2>
-
-@Singleton
-@Cylinders({ value: 8, description: "a V8" })
-export class V8Engine implements Engine {
-}
-----
+snippet::docs.decorators.cylinders[tags="annotation", indent=0, language="typescript"]
 <1> A stereotype without members.
 <2> Members, of which the optional one may be left out. An annotation that requires no member but `value` also takes the value alone: `@Cylinders(8)`.
 
@@ -136,21 +97,9 @@ Where a member needs a default value or an annotation of its own, the members ar
 
 An annotation that may be written more than once is declared with `@Repeatable` on the class of its members, which names the container. The container declares its member as a list of the annotation, by the type of its constant:
 
-[source,typescript]
-----
-class AuditsMembers {
-    declare value: (typeof Audit)[];
-}
-export const Audits = annotation(AuditsMembers);
+snippet::docs.decorators.audits[tags="repeatable", indent=0, language="typescript"]
 
-@Repeatable(Audits)
-class AuditMembers {
-    declare value: string;
-}
-export const Audit = annotation(AuditMembers);
-----
-
-The container comes first, since `@Repeatable(Audits)` runs as the module loads; `typeof Audit` is a type, which may name what is declared later.
+The container comes first. The decorator is left out of the JavaScript, but the compiler still refuses a constant that is used before it is assigned (TS2454), and `@Repeatable(Audits)` uses `Audits`. `typeof Audit` is a type, which may name what is declared later.
 
 == Declaring a Java interface as a value
 
