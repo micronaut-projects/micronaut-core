@@ -337,15 +337,18 @@ References the `snippet::` macro resolves to a source, for each language.
 | `languageSupport/python/moduleScripts/testing.adoc` | 1 | 0 | 0 | 0 | 1 | 0 |
 | `languageSupport/python/sourceRoots.adoc` | 1 | 0 | 0 | 0 | 1 | 0 |
 | `languageSupport/typescript.adoc` | 1 | 0 | 0 | 0 | 0 | 1 |
-| `languageSupport/typescript/tsAsync.adoc` | 1 | 0 | 0 | 0 | 0 | 1 |
-| `languageSupport/typescript/tsData.adoc` | 1 | 0 | 0 | 0 | 0 | 1 |
-| `languageSupport/typescript/tsDecorators.adoc` | 6 | 0 | 0 | 0 | 0 | 6 |
-| `languageSupport/typescript/tsEventLoops.adoc` | 1 | 0 | 0 | 0 | 0 | 1 |
+| `languageSupport/typescript/tsAsync.adoc` | 5 | 0 | 0 | 0 | 0 | 5 |
+| `languageSupport/typescript/tsData.adoc` | 4 | 0 | 0 | 0 | 0 | 4 |
+| `languageSupport/typescript/tsDecorators.adoc` | 10 | 0 | 0 | 0 | 0 | 10 |
+| `languageSupport/typescript/tsEventLoops.adoc` | 5 | 0 | 0 | 0 | 0 | 5 |
 | `languageSupport/typescript/tsExceptions.adoc` | 2 | 0 | 0 | 0 | 0 | 2 |
-| `languageSupport/typescript/tsJavaInterfaces.adoc` | 3 | 1 | 0 | 0 | 0 | 2 |
+| `languageSupport/typescript/tsJavaImports.adoc` | 5 | 0 | 0 | 0 | 0 | 5 |
+| `languageSupport/typescript/tsJavaInterfaces.adoc` | 6 | 1 | 0 | 0 | 0 | 5 |
+| `languageSupport/typescript/tsModules.adoc` | 2 | 0 | 0 | 0 | 0 | 2 |
 | `languageSupport/typescript/tsProvided.adoc` | 2 | 0 | 0 | 0 | 0 | 2 |
-| `languageSupport/typescript/tsShapes.adoc` | 2 | 0 | 0 | 0 | 0 | 2 |
+| `languageSupport/typescript/tsShapes.adoc` | 3 | 0 | 0 | 0 | 0 | 3 |
 | `languageSupport/typescript/tsTesting.adoc` | 2 | 0 | 0 | 0 | 0 | 2 |
+| `languageSupport/typescript/tsTypes.adoc` | 5 | 0 | 0 | 0 | 0 | 5 |
 | `management/buildingEndpoints/endpointAnnotation.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `management/buildingEndpoints/endpointMethod.adoc` | 5 | 5 | 5 | 5 | 5 | 5 |
 | `management/buildingEndpoints/endpointSensitivity.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
@@ -358,12 +361,36 @@ References the `snippet::` macro resolves to a source, for each language.
 
 Every class the guide names, with the pages that name it.
 
+- `docs.ModulesTest` (Python: -, TypeScript: yes): languageSupport/typescript/tsModules.adoc
 - `docs.annotated` (Python: -, TypeScript: yes): languageSupport/typescript/tsShapes.adoc
+- `docs.async.filter` (Python: -, TypeScript: yes): languageSupport/typescript/tsAsync.adoc
+- `docs.async.later` (Python: -, TypeScript: yes): languageSupport/typescript/tsAsync.adoc
+- `docs.async.ticks` (Python: -, TypeScript: yes): languageSupport/typescript/tsAsync.adoc
+- `docs.async.upload` (Python: -, TypeScript: yes): languageSupport/typescript/tsAsync.adoc
 - `docs.books` (Python: -, TypeScript: yes): languageSupport/typescript/tsData.adoc, languageSupport/typescript/tsEventLoops.adoc, languageSupport/typescript/tsExceptions.adoc, languageSupport/typescript/tsExceptions.adoc, languageSupport/typescript/tsShapes.adoc, languageSupport/typescript/tsTesting.adoc
 - `docs.clients` (Python: -, TypeScript: yes): languageSupport/typescript/tsProvided.adoc, languageSupport/typescript/tsProvided.adoc
+- `docs.data.engine` (Python: -, TypeScript: yes): languageSupport/typescript/tsData.adoc
+- `docs.data.getters.engine` (Python: -, TypeScript: yes): languageSupport/typescript/tsData.adoc
+- `docs.data.shop` (Python: -, TypeScript: yes): languageSupport/typescript/tsData.adoc
+- `docs.decorators.audits` (Python: -, TypeScript: yes): languageSupport/typescript/tsDecorators.adoc
+- `docs.decorators.cylinders` (Python: -, TypeScript: yes): languageSupport/typescript/tsDecorators.adoc
+- `docs.decorators.shop` (Python: -, TypeScript: yes): languageSupport/typescript/tsDecorators.adoc
+- `docs.eventloops.carts` (Python: -, TypeScript: yes): languageSupport/typescript/tsEventLoops.adoc
+- `docs.eventloops.prices` (Python: -, TypeScript: yes): languageSupport/typescript/tsEventLoops.adoc
+- `docs.eventloops.routes` (Python: -, TypeScript: yes): languageSupport/typescript/tsEventLoops.adoc
+- `docs.eventloops.visits` (Python: -, TypeScript: yes): languageSupport/typescript/tsEventLoops.adoc
 - `docs.extending` (Python: -, TypeScript: yes): languageSupport/typescript/tsJavaInterfaces.adoc
 - `docs.fields` (Python: -, TypeScript: yes): languageSupport/typescript/tsDecorators.adoc
+- `docs.implementing.interfaces` (Python: -, TypeScript: yes): languageSupport/typescript/tsJavaInterfaces.adoc, languageSupport/typescript/tsJavaInterfaces.adoc, languageSupport/typescript/tsJavaInterfaces.adoc
 - `docs.interfaces` (Python: -, TypeScript: yes): languageSupport/typescript/tsJavaInterfaces.adoc
+- `docs.javaimports.bytes` (Python: -, TypeScript: yes): languageSupport/typescript/tsJavaImports.adoc
+- `docs.javaimports.classes` (Python: -, TypeScript: yes): languageSupport/typescript/tsJavaImports.adoc
+- `docs.javaimports.exceptions` (Python: -, TypeScript: yes): languageSupport/typescript/tsJavaImports.adoc
+- `docs.javaimports.imports` (Python: -, TypeScript: yes): languageSupport/typescript/tsJavaImports.adoc
+- `docs.javaimports.page` (Python: -, TypeScript: yes): languageSupport/typescript/tsJavaImports.adoc
+- `docs.modules` (Python: -, TypeScript: yes): languageSupport/typescript/tsModules.adoc
+- `docs.shapes.library` (Python: -, TypeScript: yes): languageSupport/typescript/tsShapes.adoc
+- `docs.types.types` (Python: -, TypeScript: yes): languageSupport/typescript/tsTypes.adoc, languageSupport/typescript/tsTypes.adoc, languageSupport/typescript/tsTypes.adoc, languageSupport/typescript/tsTypes.adoc, languageSupport/typescript/tsTypes.adoc
 - `example.GreeterTest` (Python: -, TypeScript: yes): languageSupport/typescript/tsTesting.adoc
 - `example.ModuleSpec` (Python: yes, TypeScript: no): languageSupport/python/moduleScripts/testing.adoc
 - `example.module_routes` (Python: yes, TypeScript: no): languageSupport/python/moduleScripts.adoc
@@ -486,7 +513,7 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.expressions.ContextConsumer` (Python: yes, TypeScript: yes): config/evaluatedExpressions.adoc
 - `io.micronaut.docs.expressions.ExampleJob` (Python: yes, TypeScript: yes): config/evaluatedExpressions.adoc
 - `io.micronaut.docs.factories.CrankShaft` (Python: yes, TypeScript: yes): ioc/factories.adoc
-- `io.micronaut.docs.factories.EngineFactory` (Python: yes, TypeScript: yes): ioc/factories.adoc
+- `io.micronaut.docs.factories.EngineFactory` (Python: -, TypeScript: yes): ioc/factories.adoc, languageSupport/typescript/tsDecorators.adoc
 - `io.micronaut.docs.factories.V8Engine` (Python: yes, TypeScript: yes): ioc/factories.adoc
 - `io.micronaut.docs.factories.VehicleMockSpec` (Python: yes, TypeScript: yes): ioc/factories.adoc
 - `io.micronaut.docs.factories.nullable.EngineConfiguration` (Python: yes, TypeScript: yes): ioc/factories.adoc
@@ -928,6 +955,8 @@ Not decided, on purpose: inline `[source,java]` blocks were treated as "Java sta
 Totals for the 30 Python pages: 16 `yes`, 5 `partly`, 9 `none`. Of the 9: 3 Python only (keywords, typeChecking, staticCompilation), 3 not applicable (typeOrdering, moduleScripts, asyncioNetworking), 3 that apply and are missing (nestedTypes, aopProxies, graalTools).
 
 ## `[source,typescript]` blocks of the TypeScript chapter
+
+**DP4, first half, done 20 Nov 2026:** of the chapter's 32 inline blocks, 31 now come by `snippet::` from sources of test-suite-typescript that tests run (docs/async, docs/data, docs/decorators, docs/eventloops, docs/javaimports, docs/implementing, docs/modules, docs/shapes, docs/types). The one left inline is the import from a library jar of tsModules, which the suite has no jar for; LibraryJarSpec tests it. The table below is the state of 16 November.
 
 "Kind" is `include` (the block already pulls a tagged region of a suite source with `include::`) or `inline` (typed into the page). For `include` blocks the last column names the source; they can become `snippet::` once the macro is pointed at the module file (for example `snippet::docs.books[tags="bean",source="main"]`; whether the macro accepts a lower-case module name was not run). `tsRuntime.adoc` and `tsLimitations.adoc` have no TypeScript block.
 
