@@ -370,6 +370,35 @@ export class Branches {
         context?.close()
     }
 
+    void "the constructor of a configuration class declares its properties unless it is given only @Parameter values"() {
+        when:
+        def byName = buildBeanDefinition("app", "Pool", '''\
+import { EachProperty, Parameter } from "java:io.micronaut.context.annotation";
+
+@EachProperty("pools")
+export class Pool {
+    url: string | null = null;
+
+    constructor(@Parameter readonly name: string) {
+    }
+}
+''')
+        def byProperties = buildBeanDefinition("app", "Limits", '''\
+import { ConfigurationProperties } from "java:io.micronaut.context.annotation";
+import type { int } from "micronaut";
+
+@ConfigurationProperties("limits")
+export class Limits {
+    constructor(readonly max: int, readonly min: int) {
+    }
+}
+''')
+
+        then: "a constructor of @Parameter values injects them, so a refresh binds the object again in place, as in Java"
+        !byName.constructor.annotationMetadata.hasAnnotation("io.micronaut.context.annotation.ConfigurationInject")
+        byProperties.constructor.annotationMetadata.hasAnnotation("io.micronaut.context.annotation.ConfigurationInject")
+    }
+
     // the Java bean the TypeScript beans are given, which has to be there before the application starts
     private final Recorder recorder = new Recorder()
 

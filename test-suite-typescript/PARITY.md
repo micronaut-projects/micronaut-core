@@ -61,7 +61,7 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/datavalidation/params` | 2 | 2 | 2 | 2 | 2 | yes | covered | Validation of the parameters of a controller method. |
 | `io/micronaut/docs/datavalidation/pogo` | 3 | 3 | 3 | 3 | 3 | yes | covered | Validation of a body that is a class. |
 | `io/micronaut/docs/devmode/tck` | 3 | 3 | 3 | 0 | 0 | yes | unsupported | Python skipped: dev-tck harness compiles Java sources with javac; holds for TypeScript too. |
-| `io/micronaut/docs/devmode/watch` | 14 | 14 | 14 | 14 | 0 | yes | candidate | Watch API examples; needs micronaut-dev on the classpath; TS has no dev-mode suite yet. |
+| `io/micronaut/docs/devmode/watch` | 14 | 14 | 14 | 14 | 14 | yes | covered | The watch API in TypeScript: the route table, the registries, the lookup and the cache are @OneObject, and Codec and Serializer are abstract classes, since an interface is no value for definitions(Codec). A field and a method cannot share a name, so the accessors are getCodecs() and the like, and collections are those of JavaScript. The test shares one context and changes the configuration through ConfigurationRefresher, since notifyConfigurationChange is internal; a function for RuntimeBeanDefinition.builder finds two overloads (BL100), so it is given a class. |
 | `io/micronaut/docs/events/factory` | 6 | 6 | 6 | 3 | 6 | yes | covered | A listener configures the factory before it is created: what it calls is made on the object of every loop. |
 | `io/micronaut/docs/expressions` | 8 | 4 | 4 | 5 | 6 | yes | covered | The evaluation context registered by a Java registrar in the main source set of the suite, an annotation with contexts on the annotation and its member, and the job that counts its runs, with @OneObject. The condition of the job calls isPaused() where Java reads the property paused (BL128). |
 | `io/micronaut/docs/factories` | 7 | 7 | 7 | 7 | 7 | yes | covered | The factory, its vehicle and the mock. What a factory makes has an object on every loop (D32). The mock is a bean field of the test, an object of a class where Java writes a lambda, and @Replaces(Engine) names the interface, which a decorator of a Java annotation may do. |
@@ -73,7 +73,7 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/http/client/bind/annotation` | 4 | 4 | 4 | 4 | 4 | yes | covered | A binder for an annotation that TypeScript declares, which is the class the binder returns and, by typeof, the type argument of the interface. |
 | `io/micronaut/docs/http/client/bind/method` | 4 | 4 | 4 | 4 | 4 | yes | covered | A binder for an annotation of a client method. The annotation is declared by a class of its members, which carries @Bindable and @AliasFor. |
 | `io/micronaut/docs/http/client/bind/type` | 4 | 4 | 4 | 4 | 4 | yes | covered | TypedClientArgumentRequestBinder for a plain class. |
-| `io/micronaut/docs/http/client/loadbalance` | 2 | 2 | 2 | 2 | 0 | yes | candidate | Client-side load balancing with a discovery client. |
+| `io/micronaut/docs/http/client/loadbalance` | 2 | 2 | 2 | 2 | 2 | yes | covered | A load-balancer strategy written in TypeScript, a named prototype that implements LoadBalancerStrategy.Required. The test reads the one instance select gives with for await, where Java blocks on the publisher. |
 | `io/micronaut/docs/http/client/proxy` | 3 | 1 | 1 | 1 | 2 | yes | covered | ProxyFilter as an async generator, since Publishers is internal and not declared. Its test ports part of the Groovy ProxyRequestSpec: Java has none. |
 | `io/micronaut/docs/http/client/raw` | 2 | 1 | 1 | 1 | 2 | yes | covered | RawRetry with async and await where Java composes stages. The test injects the ByteBufferFactory, since ByteArrayBufferFactory is internal. |
 | `io/micronaut/docs/http/server/bind` | 1 | 1 | 1 | 1 | 1 | no | covered | Test shared by the server argument binder examples; it asks the typed binder and the annotated one. |
@@ -87,7 +87,7 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/http/server/secondary` | 2 | 2 | 2 | 2 | 2 | yes | covered | A second Netty server made by a factory, and its test with a client of that server. |
 | `io/micronaut/docs/http/server/stream` | 2 | 2 | 2 | 2 | 2 | yes | covered | A body written from an InputStream and one read as an InputStream in a worker context. Java has no test: the TypeScript one asks both routes. |
 | `io/micronaut/docs/httpclientexceptionbody` | 5 | 5 | 5 | 5 | 5 | yes | partial | The body of an error response bound to a data class. The controller replaces the book controller of the suite, outside the tag, since both serve /books. The test of a body that cannot be bound is not written: a class that is only serializable is decoded all the same (BL126). |
-| `io/micronaut/docs/i18n` | 2 | 2 | 2 | 2 | 0 | yes | candidate | MessageSource factory with resource bundles. |
+| `io/micronaut/docs/i18n` | 2 | 2 | 2 | 2 | 2 | yes | covered | A factory of a ResourceBundleMessageSource, with the bundles of the Java suite. The test asks the injected MessageSource as Java does. |
 | `io/micronaut/docs/inject/aliasfor` | 5 | 5 | 5 | 0 | 5 | yes | covered | Python skipped, reason unrecorded. @AliasFor needs an annotation declared by a class; unverified. |
 | `io/micronaut/docs/inject/anninheritance` | 4 | 4 | 4 | 0 | 4 | yes | covered | Python skipped, reason unrecorded. @Inherited annotation declared with annotation(); unverified. |
 | `io/micronaut/docs/inject/generated` | 4 | 0 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Java-only test of generated definitions. |
@@ -126,8 +126,8 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/netty` | 5 | 2 | 2 | 2 | 0 | yes | candidate | Netty channel pipeline customizers; TS class implements the Java interface. |
 | `io/micronaut/docs/placeholders` | 0 | 0 | 0 | 3 | 0 | yes | not-applicable | Python placeholder method bodies; TS counterpart is provided(), shown in docs/clients.ts. |
 | `io/micronaut/docs/pool` | 0 | 0 | 0 | 1 | 0 | no | not-applicable | Python context pool endpoint; TS has one context per event loop, no pool. |
-| `io/micronaut/docs/propagation` | 7 | 3 | 2 | 2 | 0 | yes | candidate | PropagatedContext with MDC and filters; thread-bound context across loop hops unverified. |
-| `io/micronaut/docs/propagation/reactor` | 2 | 2 | 2 | 2 | 0 | yes | candidate | Reactor context propagation in a controller. |
+| `io/micronaut/docs/propagation` | 7 | 3 | 2 | 2 | 2 | yes | partial | MdcService and its test, the class the guide shows. It calls propagateCall where Java calls propagate, since a function given to propagate goes to the overload that takes a Runnable (BL100), and names its type argument, which the compiler does not infer from Callable<V> or a function. The MDC filters and their tests are not in the guide and are not ported. |
+| `io/micronaut/docs/propagation/reactor` | 2 | 2 | 2 | 2 | 0 | yes | unsupported | Reactor's operators are not declared to TypeScript: a Mono that Java returns is a JavaSinglePublisher there, with no contextWrite. A controller written in TypeScript returns a promise or an async generator and carries a context with PropagatedContext. |
 | `io/micronaut/docs/qualifiers/annotation` | 6 | 6 | 6 | 6 | 6 | yes | covered | Qualifier annotation; annotation(Qualifier) proven, analogue Featured in example/shop.ts. |
 | `io/micronaut/docs/qualifiers/annotationmember` | 6 | 6 | 6 | 6 | 6 | yes | covered | Qualifier with members and @NonBinding; proven in BeanDefinitionSpec. |
 | `io/micronaut/docs/qualifiers/any` | 2 | 2 | 2 | 2 | 2 | yes | covered | @Any injection with BeanProvider. |
@@ -139,7 +139,7 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/replaces/qualifiers/annotations/beans` | 6 | 0 | 0 | 0 | 6 | no | covered | Python skipped: no guide snippet; Java-only @Replaces qualifier regression test. |
 | `io/micronaut/docs/replaces/qualifiers/named/beans` | 6 | 0 | 0 | 0 | 6 | no | covered | Python skipped: no guide snippet; Java-only @Replaces named regression test. |
 | `io/micronaut/docs/requires` | 4 | 4 | 4 | 3 | 4 | yes | covered | JdbcBookService and the annotation RequiresJdbc. |
-| `io/micronaut/docs/resources` | 2 | 2 | 2 | 2 | 0 | yes | candidate | Custom ResourceLoader. |
+| `io/micronaut/docs/resources` | 2 | 2 | 2 | 2 | 2 | yes | covered | A bean that reads a classpath resource through the injected ResourceResolver, its result a JavaOptional. The test injects it in a context it does not start, with the test environment. |
 | `io/micronaut/docs/respondingnotfound` | 2 | 2 | 1 | 2 | 2 | yes | covered | Returning null or empty for a 404. |
 | `io/micronaut/docs/server/asyncbody` | 5 | 5 | 5 | 5 | 6 | yes | covered | A body read asynchronously, a body decoded into a class and a filter that reads a copy of the body; Person is a file of its own. |
 | `io/micronaut/docs/server/binding` | 11 | 11 | 11 | 11 | 11 | yes | covered | Request binding: headers, cookies, query values, the request bean and the bookmark command. MovieTicketBean puts the annotations on constructor parameter properties. |
@@ -148,7 +148,7 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/server/consumes` | 2 | 2 | 2 | 2 | 2 | yes | covered | @Consumes on controller methods. |
 | `io/micronaut/docs/server/defaults` | 0 | 0 | 2 | 0 | 0 | no | not-applicable | Kotlin default parameter values in routes; Kotlin-only package, not in guide. TS defaults untested. |
 | `io/micronaut/docs/server/defaults_intercepted` | 0 | 0 | 2 | 0 | 0 | no | not-applicable | Kotlin default parameters on an intercepted controller; Kotlin-only package. |
-| `io/micronaut/docs/server/endpoint` | 6 | 6 | 6 | 6 | 0 | yes | candidate | Management @Endpoint with @Read/@Write/@Delete; needs micronaut-management dependency. |
+| `io/micronaut/docs/server/endpoint` | 6 | 6 | 6 | 6 | 6 | yes | covered | Management endpoints with @Read, @Write, @Delete and @Sensitive, each @OneObject since it keeps state. The tests share a context per class where Java starts a server per test: MessageEndpointSpec resets the endpoint before each, and the disabled and not-sensitive cases are classes of their own. A field and a method cannot share a name, so the date is a private field and MessageEndpoint reads with read() where Java has message(). |
 | `io/micronaut/docs/server/exception` | 4 | 4 | 4 | 4 | 4 | yes | covered | Custom ExceptionHandler for an exception written in TypeScript. |
 | `io/micronaut/docs/server/filters` | 5 | 5 | 5 | 5 | 5 | yes | covered | HttpServerFilter, the trace filter and the response header populator. The populator returns a JavaList: an array is not accepted where Java returns a Collection (BL101). |
 | `io/micronaut/docs/server/filters/bodybuffer` | 3 | 3 | 3 | 3 | 3 | yes | covered | Filter that buffers the request body and answers with a promise. |
@@ -201,7 +201,7 @@ References the `snippet::` macro resolves to a source, for each language.
 | `appendix/architecture/introspectionArch.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `appendix/architecture/iocArch.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
 | `appendix/breaks.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
-| `cloud/clientSideLoadBalancing.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `cloud/clientSideLoadBalancing.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `config/configurationProperties.adoc` | 9 | 9 | 9 | 9 | 9 | 9 |
 | `config/customTypeConverter.adoc` | 3 | 3 | 3 | 3 | 3 | 3 |
 | `config/eachBean.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
@@ -212,9 +212,9 @@ References the `snippet::` macro resolves to a source, for each language.
 | `config/immutableConfig.adoc` | 5 | 5 | 4 | 5 | 5 | 5 |
 | `config/propertySource.adoc` | 7 | 7 | 7 | 7 | 7 | 3 |
 | `config/valueAnnotation.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
-| `contextPropagation.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `contextPropagation.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `contextPropagation/reactorContextPropagation.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
-| `devMode/devModeWatch.adoc` | 8 | 8 | 8 | 8 | 6 | 0 |
+| `devMode/devModeWatch.adoc` | 8 | 8 | 8 | 8 | 6 | 6 |
 | `httpClient/clientAnnotation.adoc` | 4 | 4 | 4 | 4 | 4 | 4 |
 | `httpClient/clientAnnotation/clientAnnotationStreaming.adoc` | 8 | 8 | 8 | 8 | 8 | 8 |
 | `httpClient/clientAnnotation/clientFallback.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
@@ -291,7 +291,7 @@ References the `snippet::` macro resolves to a source, for each language.
 | `httpServer/uploads.adoc` | 5 | 5 | 5 | 5 | 5 | 5 |
 | `httpServer/websocket/websocketClient.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `httpServer/websocket/websocketServer.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
-| `i18n/bundle.adoc` | 2 | 2 | 2 | 2 | 2 | 0 |
+| `i18n/bundle.adoc` | 2 | 2 | 2 | 2 | 2 | 2 |
 | `ioc/annotationMetadata.adoc` | 8 | 8 | 8 | 8 | 4 | 8 |
 | `ioc/beanMappers.adoc` | 8 | 8 | 8 | 8 | 8 | 8 |
 | `ioc/beanMappers/beanMappersMerging.adoc` | 3 | 3 | 3 | 3 | 3 | 3 |
@@ -346,13 +346,13 @@ References the `snippet::` macro resolves to a source, for each language.
 | `languageSupport/typescript/tsProvided.adoc` | 2 | 0 | 0 | 0 | 0 | 2 |
 | `languageSupport/typescript/tsShapes.adoc` | 2 | 0 | 0 | 0 | 0 | 2 |
 | `languageSupport/typescript/tsTesting.adoc` | 2 | 0 | 0 | 0 | 0 | 2 |
-| `management/buildingEndpoints/endpointAnnotation.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
-| `management/buildingEndpoints/endpointMethod.adoc` | 5 | 5 | 5 | 5 | 5 | 0 |
-| `management/buildingEndpoints/endpointSensitivity.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `management/buildingEndpoints/endpointAnnotation.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
+| `management/buildingEndpoints/endpointMethod.adoc` | 5 | 5 | 5 | 5 | 5 | 5 |
+| `management/buildingEndpoints/endpointSensitivity.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `quickStart/creatingClient.adoc` | 3 | 3 | 3 | 3 | 3 | 3 |
 | `quickStart/creatingServer.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 | `quickStart/ideSetup.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
-| `resources.adoc` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `resources.adoc` | 1 | 1 | 1 | 1 | 1 | 1 |
 
 ## Snippet classes and their TypeScript source
 
@@ -473,12 +473,12 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.datavalidation.pogo.EmailController` (Python: yes, TypeScript: yes): httpServer/datavalidation.adoc
 - `io.micronaut.docs.datavalidation.pogo.Email` (Python: yes, TypeScript: yes): httpServer/datavalidation.adoc
 - `io.micronaut.docs.devmode.tck.GreetingRegistryReloadTest` (Python: no, TypeScript: no): devMode/devModeWatch.adoc, devMode/devModeWatch.adoc
-- `io.micronaut.docs.devmode.watch.CodecRegistry` (Python: yes, TypeScript: no): devMode/devModeWatch.adoc
-- `io.micronaut.docs.devmode.watch.ConnectionPoolFactory` (Python: yes, TypeScript: no): devMode/devModeWatch.adoc
-- `io.micronaut.docs.devmode.watch.RouteTable` (Python: yes, TypeScript: no): devMode/devModeWatch.adoc
-- `io.micronaut.docs.devmode.watch.SerializerLookup` (Python: yes, TypeScript: no): devMode/devModeWatch.adoc
-- `io.micronaut.docs.devmode.watch.SerializerRegistry` (Python: yes, TypeScript: no): devMode/devModeWatch.adoc
-- `io.micronaut.docs.devmode.watch.TypeDescriptionCache` (Python: yes, TypeScript: no): devMode/devModeWatch.adoc
+- `io.micronaut.docs.devmode.watch.CodecRegistry` (Python: yes, TypeScript: yes): devMode/devModeWatch.adoc
+- `io.micronaut.docs.devmode.watch.ConnectionPoolFactory` (Python: yes, TypeScript: yes): devMode/devModeWatch.adoc
+- `io.micronaut.docs.devmode.watch.RouteTable` (Python: yes, TypeScript: yes): devMode/devModeWatch.adoc
+- `io.micronaut.docs.devmode.watch.SerializerLookup` (Python: yes, TypeScript: yes): devMode/devModeWatch.adoc
+- `io.micronaut.docs.devmode.watch.SerializerRegistry` (Python: yes, TypeScript: yes): devMode/devModeWatch.adoc
+- `io.micronaut.docs.devmode.watch.TypeDescriptionCache` (Python: yes, TypeScript: yes): devMode/devModeWatch.adoc
 - `io.micronaut.docs.events.factory.EngineFactory` (Python: yes, TypeScript: yes): ioc/events.adoc
 - `io.micronaut.docs.events.factory.EngineInitializer` (Python: yes, TypeScript: yes): ioc/events.adoc
 - `io.micronaut.docs.events.factory.V8Engine` (Python: yes, TypeScript: yes): ioc/events.adoc
@@ -502,7 +502,7 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.http.client.bind.method.NameAuthorizedClient` (Python: yes, TypeScript: yes): httpClient/clientAnnotation/clientParameters.adoc
 - `io.micronaut.docs.http.client.bind.type.MetadataClientArgumentBinder` (Python: yes, TypeScript: yes): httpClient/clientAnnotation/clientParameters.adoc
 - `io.micronaut.docs.http.client.bind.type.MetadataClient` (Python: yes, TypeScript: yes): httpClient/clientAnnotation/clientParameters.adoc
-- `io.micronaut.docs.http.client.loadbalance.PrimaryStrategy` (Python: yes, TypeScript: no): cloud/clientSideLoadBalancing.adoc
+- `io.micronaut.docs.http.client.loadbalance.PrimaryStrategy` (Python: yes, TypeScript: yes): cloud/clientSideLoadBalancing.adoc
 - `io.micronaut.docs.http.client.proxy.ProxyFilter` (Python: yes, TypeScript: yes): httpClient/proxyClient.adoc
 - `io.micronaut.docs.http.client.raw.RawRetry` (Python: yes, TypeScript: yes): httpClient/rawClient.adoc
 - `io.micronaut.docs.http.server.bind.annotation.ShoppingCartController` (Python: yes, TypeScript: yes): httpServer/customArgumentBinding.adoc
@@ -523,8 +523,8 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.http.server.stream.StreamController` (Python: yes, TypeScript: yes): httpServer/binding.adoc, httpServer/serverIO.adoc
 - `io.micronaut.docs.httpclientexceptionbody.BindHttpClientExceptionBodySpec` (Python: yes, TypeScript: yes): httpClient/lowLevelHttpClient/bindErrors.adoc
 - `io.micronaut.docs.httpclientexceptionbody.BooksController` (Python: yes, TypeScript: yes): httpClient/lowLevelHttpClient/bindErrors.adoc
-- `io.micronaut.docs.i18n.I18nSpec` (Python: yes, TypeScript: no): i18n/bundle.adoc
-- `io.micronaut.docs.i18n.MessageSourceFactory` (Python: yes, TypeScript: no): i18n/bundle.adoc
+- `io.micronaut.docs.i18n.I18nSpec` (Python: yes, TypeScript: yes): i18n/bundle.adoc
+- `io.micronaut.docs.i18n.MessageSourceFactory` (Python: yes, TypeScript: yes): i18n/bundle.adoc
 - `io.micronaut.docs.inject.aliasfor.ComposedZip` (Python: no, TypeScript: yes): ioc/annotationMetadata.adoc
 - `io.micronaut.docs.inject.anninheritance.BaseSqlRepository` (Python: no, TypeScript: yes): ioc/annotationMetadata.adoc
 - `io.micronaut.docs.inject.anninheritance.BookRepository` (Python: no, TypeScript: yes): ioc/annotationMetadata.adoc
@@ -604,7 +604,7 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.lifecycle.V8Engine` (Python: yes, TypeScript: yes): ioc/lifecycle.adoc
 - `io.micronaut.docs.netty.LogbookNettyClientCustomizer` (Python: yes, TypeScript: no): httpServer/serverConfiguration/nettyClientPipeline.adoc
 - `io.micronaut.docs.netty.LogbookNettyServerCustomizer` (Python: yes, TypeScript: no): httpServer/serverConfiguration/nettyServerPipeline.adoc
-- `io.micronaut.docs.propagation.MdcService` (Python: yes, TypeScript: no): contextPropagation.adoc
+- `io.micronaut.docs.propagation.MdcService` (Python: yes, TypeScript: yes): contextPropagation.adoc
 - `io.micronaut.docs.propagation.reactor.HelloController` (Python: yes, TypeScript: no): contextPropagation/reactorContextPropagation.adoc
 - `io.micronaut.docs.qualifiers.annotation.V8` (Python: yes, TypeScript: yes): ioc/qualifiers.adoc
 - `io.micronaut.docs.qualifiers.annotation.Vehicle` (Python: yes, TypeScript: yes): ioc/qualifiers.adoc
@@ -624,7 +624,7 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.replaces.TextBookFactory` (Python: yes, TypeScript: yes): ioc/replaces.adoc
 - `io.micronaut.docs.requires.JdbcBookService` (Python: yes, TypeScript: yes): ioc/conditionalBeans.adoc, ioc/replaces.adoc
 - `io.micronaut.docs.requires.RequiresJdbc` (Python: yes, TypeScript: yes): ioc/conditionalBeans.adoc
-- `io.micronaut.docs.resources.MyResourceLoader` (Python: yes, TypeScript: no): resources.adoc
+- `io.micronaut.docs.resources.MyResourceLoader` (Python: yes, TypeScript: yes): resources.adoc
 - `io.micronaut.docs.respondingnotfound.BooksController` (Python: yes, TypeScript: yes): httpServer/serverIO.adoc
 - `io.micronaut.docs.server.asyncbody.MessageController` (Python: yes, TypeScript: yes): httpServer/asyncRequestBody.adoc
 - `io.micronaut.docs.server.asyncbody.PeopleController` (Python: yes, TypeScript: yes): httpServer/asyncRequestBody.adoc, httpServer/asyncRequestBody.adoc, httpServer/asyncRequestBody.adoc
@@ -639,9 +639,9 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.server.body.MessageController` (Python: yes, TypeScript: yes): httpServer/reactiveServer/bodyAnnotation.adoc, httpServer/reactiveServer/bodyAnnotation.adoc
 - `io.micronaut.docs.server.callbacks.ReportRoutes` (Python: yes, TypeScript: yes): httpServer/serverEvents.adoc
 - `io.micronaut.docs.server.consumes.ConsumesController` (Python: yes, TypeScript: yes): httpServer/consumesAnnotation.adoc
-- `io.micronaut.docs.server.endpoint.AlertsEndpoint` (Python: yes, TypeScript: no): management/buildingEndpoints/endpointSensitivity.adoc
-- `io.micronaut.docs.server.endpoint.CurrentDateEndpoint` (Python: yes, TypeScript: no): management/buildingEndpoints/endpointAnnotation.adoc, management/buildingEndpoints/endpointMethod.adoc, management/buildingEndpoints/endpointMethod.adoc, management/buildingEndpoints/endpointMethod.adoc
-- `io.micronaut.docs.server.endpoint.MessageEndpoint` (Python: yes, TypeScript: no): management/buildingEndpoints/endpointMethod.adoc, management/buildingEndpoints/endpointMethod.adoc
+- `io.micronaut.docs.server.endpoint.AlertsEndpoint` (Python: yes, TypeScript: yes): management/buildingEndpoints/endpointSensitivity.adoc
+- `io.micronaut.docs.server.endpoint.CurrentDateEndpoint` (Python: yes, TypeScript: yes): management/buildingEndpoints/endpointAnnotation.adoc, management/buildingEndpoints/endpointMethod.adoc, management/buildingEndpoints/endpointMethod.adoc, management/buildingEndpoints/endpointMethod.adoc
+- `io.micronaut.docs.server.endpoint.MessageEndpoint` (Python: yes, TypeScript: yes): management/buildingEndpoints/endpointMethod.adoc, management/buildingEndpoints/endpointMethod.adoc
 - `io.micronaut.docs.server.exception.BookController` (Python: yes, TypeScript: yes): httpServer/errorHandling/exceptionHandler/customExceptionHandler.adoc
 - `io.micronaut.docs.server.exception.OutOfStockExceptionHandler` (Python: yes, TypeScript: yes): httpServer/errorHandling/exceptionHandler/customExceptionHandler.adoc
 - `io.micronaut.docs.server.exception.OutOfStockException` (Python: yes, TypeScript: yes): httpServer/errorHandling/exceptionHandler/customExceptionHandler.adoc

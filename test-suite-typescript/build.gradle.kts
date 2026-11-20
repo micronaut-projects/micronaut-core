@@ -28,6 +28,8 @@ dependencies {
     implementation("io.micronaut.serde:micronaut-serde-jackson:${libs.versions.micronaut.serde.get()}")
 
     testImplementation(projects.micronautHttpClient)
+    // the endpoints of the management chapter
+    testImplementation(projects.micronautManagement)
     testImplementation(platform(libs.test.boms.micronaut.validation))
     testImplementation(libs.micronaut.validation) {
         exclude(group = "io.micronaut")
@@ -127,7 +129,7 @@ sourceSets.all {
                 "--classpath", against.asPath,
                 "--output", classes.get().asFile.path,
                 "--work", work.get().asFile.path,
-                "--packages", "io.micronaut.,io.netty.resolver.,jakarta.,java.,javax.net.ssl.,javax.sql.,org.junit.jupiter.api.,example.react.,example.notices.,com.fasterxml.jackson.annotation."
+                "--packages", "io.micronaut.,io.netty.resolver.,jakarta.,java.,javax.net.ssl.,javax.sql.,org.junit.jupiter.api.,example.react.,example.notices.,com.fasterxml.jackson.annotation.,org.slf4j."
             )
         })
         doFirst {

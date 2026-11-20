@@ -98,13 +98,34 @@ final class JavaAnnotationDecorators {
         String text = file.text();
         for (int node = 1; node < file.nodeCount(); node++) {
             if (file.is(node, "Decorator") && javaNames.contains(rootName(file, file.child(node, "expression")))) {
-                int start = text.indexOf('@', file.pos(node));
-                if (start >= 0) {
+                int start = tokenStart(text, file.pos(node), file.end(node));
+                if (start < file.end(node) && text.charAt(start) == '@') {
                     decorators.add(new int[] {start, file.end(node)});
                 }
             }
         }
         return decorators;
+    }
+
+    // where the first token after the comments and white space from pos starts: the position of a node includes what
+    // precedes it, a documentation comment that may hold an @ of its own, {@link X}
+    private static int tokenStart(String text, int pos, int end) {
+        int i = pos;
+        while (i < end) {
+            char c = text.charAt(i);
+            if (Character.isWhitespace(c)) {
+                i++;
+            } else if (text.startsWith("//", i)) {
+                int eol = text.indexOf('\n', i);
+                i = eol < 0 ? end : eol + 1;
+            } else if (text.startsWith("/*", i)) {
+                int close = text.indexOf("*/", i + 2);
+                i = close < 0 ? end : close + 2;
+            } else {
+                return i;
+            }
+        }
+        return end;
     }
 
     // the names that a file imports from java: modules, a namespace among them

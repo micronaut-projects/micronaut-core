@@ -131,6 +131,9 @@ When Micronaut runs in thread-local mode the element transparently updates the `
 
 snippet::io.micronaut.docs.propagation.MdcService[tags="createUser", indent=0, title="MDC propagation example"]
 
+[.lang-typescript]
+NOTE: A function given to `propagate` in TypeScript is taken as a `Runnable`, whose result is dropped. Call `propagateCall` and name the type of the result, as in `propagateCall<string>(() => ...)`.
+
 IMPORTANT: Since Micronaut Framework 4 the runtime no longer “captures whatever happens to be in scope.” You are responsible for obtaining the current context with `PropagatedContext.getOrEmpty()`, adding elements, and propagating the resulting instance explicitly.
 
 === Using the `propagate(…)` helpers

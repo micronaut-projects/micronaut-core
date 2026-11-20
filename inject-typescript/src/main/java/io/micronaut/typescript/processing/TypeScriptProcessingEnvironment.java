@@ -75,6 +75,7 @@ final class TypeScriptProcessingEnvironment {
     private static final Set<String> PARAMETER_INJECTION_STEREOTYPES = Set.of("jakarta.inject.Inject", "jakarta.inject.Qualifier",
         "io.micronaut.context.annotation.Value", "io.micronaut.context.annotation.Property", "io.micronaut.context.annotation.Parameter");
     private static final String CONFIGURATION_INJECT = "io.micronaut.context.annotation.ConfigurationInject";
+    private static final String PARAMETER = "io.micronaut.context.annotation.Parameter";
     private static final String FACTORY = "io.micronaut.context.annotation.Factory";
     private static final String BEAN = "io.micronaut.context.annotation.Bean";
     // injected last by a class that has injected fields: see addInjectionHooks
@@ -623,10 +624,13 @@ final class TypeScriptProcessingEnvironment {
             }
             Method constructor = type.constructor();
             if (isConfiguration(type) && constructor != null && !constructor.parameters().isEmpty()
+                && !constructor.parameters().stream().allMatch(parameter -> parameter.annotations().stream().anyMatch(annotation -> annotation.name().equals(PARAMETER)))
                 && constructor.annotations().stream().noneMatch(annotation -> annotation.name().equals(CONFIGURATION_INJECT))) {
                 // The constructor of a class the configuration is bound to declares properties, as that of a
                 // record does: it is given the configuration, and not beans. TypeScript has no place to say so on
                 // a constructor, where Java writes @ConfigurationInject.
+                // It is left unmarked where every parameter is an @Parameter value of the entry, such as its name:
+                // as in Java, the object is then created once and its properties are bound again in place.
                 List<Annotation> annotations = new ArrayList<>(constructor.annotations());
                 annotations.add(new Annotation(CONFIGURATION_INJECT, Map.of()));
                 type = new Type(type.packageName(), type.name(), type.kind(), type.typeParameters(), type.superclass(), type.interfaces(), type.annotations(),

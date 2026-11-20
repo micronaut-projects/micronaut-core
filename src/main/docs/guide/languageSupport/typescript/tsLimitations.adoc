@@ -14,6 +14,7 @@ TypeScript support is under development. This is what an application cannot do t
 * `@AccessorsStyle`, `accessKind` and `includeInjected` of `@Introspected` change nothing for a data class: its properties are its public fields.
 * A Java method that takes a member of an `enum` by a type variable, or as an `Object`, is given the string or the number.
 * A Java exception that passed through TypeScript shows no TypeScript frames.
+* The operators of Reactor are not declared: a `Mono` or `Flux` that a Java method returns is a publisher, read with `for await`, so the Reactor context of <<reactorContextPropagation, Reactor context propagation>> is not written from TypeScript.
 
 == Run time
 

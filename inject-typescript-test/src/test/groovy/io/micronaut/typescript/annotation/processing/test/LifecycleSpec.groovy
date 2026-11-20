@@ -276,6 +276,32 @@ export class Garage {
         context.close()
     }
 
+    void "a documentation comment with an @ of its own above a decorator of a Java annotation stays a comment"() {
+        given:
+        ApplicationContext context = buildContext([
+            "app/writer.ts": '''\
+import { Singleton } from "java:jakarta.inject";
+
+/**
+ * Writes what a {@link Writer} is given, as {@code text}.
+ * // a comment line inside it, @Singleton
+ */
+// a line comment with an @ too
+@Singleton
+export class Writer {
+    write(text: string): string {
+        return "wrote " + text;
+    }
+}
+'''], [:], [:])
+
+        expect: "the decorator is left out, and the comment above it with it intact"
+        getBean(context, "app.Writer").write("it") == "wrote it"
+
+        cleanup:
+        context.close()
+    }
+
     void "an interface is still no value outside the decorators of Java annotations"() {
         when:
         buildBeanDefinition("app", "Garage", '''\
