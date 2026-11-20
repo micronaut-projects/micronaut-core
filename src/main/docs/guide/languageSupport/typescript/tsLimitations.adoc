@@ -22,6 +22,7 @@ TypeScript support is under development. This is what an application cannot do t
 * The state of a bean is per event loop unless the class is marked `@OneObject`, whose calls from other loops wait for its loop. See <<tsEventLoops, Event Loops and State>>.
 * The propagated context of a call is gone after the first `await` of the method or function that was called.
 * A bean that extends a Java class has one object, on one event loop: a call from another loop waits for it.
+* A tracer of bean resolution and its provider are written in Java (<<beanResolutionTracers, Custom Bean Resolution Tracers>>).
 
 == Tests
 
