@@ -1388,7 +1388,8 @@ public final class JsBean {
             return result;
         }
         Value guest = Value.asValue(result);
-        if (guest.isHostObject() || isScalar(guest)) {
+        if (guest.isHostObject() || isScalar(guest) || JsFunctions.isCarried(guest)) {
+            // a function made the Java object of a functional interface carries its calls to its loop
             return result;
         }
         throw new IllegalStateException("A JavaScript object does not leave its event loop: [" + exportName + "." + method

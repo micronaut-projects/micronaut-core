@@ -133,6 +133,17 @@ final class JsFunctions {
             function -> bound(function, type, returns), HostAccess.TargetMappingPrecedence.LOW);
     }
 
+    /**
+     * Whether a value is the function a Java object of a functional interface calls, which any thread may call: it
+     * carries the call to the loop of the function.
+     *
+     * @param value A value
+     * @return Whether it is such a function
+     */
+    static boolean isCarried(Value value) {
+        return value.isProxyObject() && value.asProxyObject() instanceof Carried;
+    }
+
     private static boolean isFunction(@Nullable Value value) {
         return value != null && value.canExecute() && !value.isHostObject() && !value.isProxyObject();
     }

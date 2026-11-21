@@ -90,6 +90,7 @@ public final class JavaApiTypings {
     public static final String REQUIRED = "Required";
 
     private static final String NULLABLE = "Nullable;";
+    private static final String DEPRECATED = "Ljava/lang/Deprecated;";
     private static final String INTERNAL = "Lio/micronaut/core/annotation/Internal;";
     private static final String TARGET = "Ljava/lang/annotation/Target;";
     // import { A, type B, C as D } from "java:java.util", of a package of the JDK
@@ -591,18 +592,19 @@ public final class JavaApiTypings {
     // One overload: what distinguishes it, where it was declared and what it returns.
     private record Member(String declaringType, String name, boolean isStatic, String typeParameters, String parameters, String returns,
                           @Nullable String returnClass, @Nullable String documentation, boolean blocking, boolean isAbstract, String overrideKey,
-                          boolean isProtected, @Nullable String requiredReturn) {
+                          boolean isProtected, @Nullable String alsoReturned) {
         // What a method marked as giving one result returns is awaited, whatever kind of publisher it declares
         Member single() {
             return new Member(declaringType, name, isStatic, typeParameters, parameters, SINGLE_PUBLISHER_OF + returns.substring(PUBLISHER_OF.length()),
-                returnClass, documentation, blocking, isAbstract, overrideKey, isProtected, requiredReturn);
+                returnClass, documentation, blocking, isAbstract, overrideKey, isProtected, alsoReturned);
         }
 
         // What a class that implements the method may return: an array where Java returns a list or a collection, a Set
         // or a Map of JavaScript where it returns one, which the generated type copies (BL127), and what implements the
-        // Required type of an interface where Java returns the interface, whose default methods Java calls (BL114)
+        // Required type of an interface where Java returns the interface, whose default methods Java calls (BL114), and a
+        // function where Java returns a functional interface, which the run time makes the interface of (BL127)
         Member implementable() {
-            String own = requiredReturn != null ? requiredReturn : returnClass == null || !returns.endsWith(">") ? null : switch (returnClass) {
+            String own = alsoReturned != null ? alsoReturned : returnClass == null || !returns.endsWith(">") ? null : switch (returnClass) {
                 case "java.util.List", "java.util.Collection" -> returns.startsWith("JavaList<") || returns.startsWith("JavaCollection<")
                     ? elementArray(returns.substring(returns.indexOf('<') + 1, returns.length() - 1)) : null;
                 case "java.util.Set" -> returns.startsWith("JavaSet<") ? "Set<" + returns.substring(returns.indexOf('<') + 1) : null;
@@ -610,7 +612,7 @@ public final class JavaApiTypings {
                 default -> null;
             };
             return own == null ? this : new Member(declaringType, name, isStatic, typeParameters, parameters, returns + " | " + own, returnClass, documentation,
-                blocking, isAbstract, overrideKey, isProtected, requiredReturn);
+                blocking, isAbstract, overrideKey, isProtected, alsoReturned);
         }
 
         private static String elementArray(String element) {
@@ -618,11 +620,11 @@ public final class JavaApiTypings {
         }
 
         Member notBlocking() {
-            return new Member(declaringType, name, isStatic, typeParameters, parameters, returns, returnClass, documentation, false, isAbstract, overrideKey, isProtected, requiredReturn);
+            return new Member(declaringType, name, isStatic, typeParameters, parameters, returns, returnClass, documentation, false, isAbstract, overrideKey, isProtected, alsoReturned);
         }
 
         Member asPublic() {
-            return new Member(declaringType, name, isStatic, typeParameters, parameters, returns, returnClass, documentation, blocking, isAbstract, overrideKey, false, requiredReturn);
+            return new Member(declaringType, name, isStatic, typeParameters, parameters, returns, returnClass, documentation, blocking, isAbstract, overrideKey, false, alsoReturned);
         }
 
         String key() {
@@ -1120,8 +1122,8 @@ public final class JavaApiTypings {
 
         /**
          * Whether an interface has the type a TypeScript class implements in place of it: the interface, or one it
-         * extends, gives a method a body, or a method without one returns a collection or an interface that has the
-         * type, either of which what implements the method may return in place of what Java declares.
+         * extends, gives a method a body, or a method without one returns a collection, an interface that has the type
+         * or a functional interface, any of which what implements the method may return in place of what Java declares.
          */
         private boolean hasRequired(String name) {
             Boolean known = required.get(name);
@@ -1141,7 +1143,7 @@ public final class JavaApiTypings {
                     if (method.flags().has(AccessFlag.ABSTRACT) && !method.flags().has(AccessFlag.STATIC)
                         && signature(method).result() instanceof Signature.ClassTypeSig result) {
                         String returned = binaryName(result);
-                        has = COLLECTION_RETURNS.contains(returned) || hasRequiredType(returned);
+                        has = COLLECTION_RETURNS.contains(returned) || hasRequiredType(returned) || kind(result) == ParameterKind.FUNCTIONAL || kind(result) == ParameterKind.FUNCTION;
                     }
                 }
                 for (Iterator<Signature.ClassTypeSig> supertypes = supertypes(model).iterator(); !has && supertypes.hasNext();) {
@@ -1155,6 +1157,22 @@ public final class JavaApiTypings {
         // Whether a type is a Java interface of its own declaration, not a value of TypeScript, with a Required type
         private boolean hasRequiredType(String name) {
             return !SIMPLE_TYPES.containsKey(name) && !HELPER_TYPES.containsKey(name) && hasRequired(name);
+        }
+
+        // What a class that implements a method may return beside what Java declares: what implements the Required type
+        // of the interface it returns, and a function where that interface is functional, which an abstract method only
+        // is given, since a class writes no other
+        private @Nullable String alsoReturned(MethodModel method, Signature result, String returns, Scope scope) {
+            String required = requiredReturn(result, scope);
+            boolean functional = kind(result) == ParameterKind.FUNCTIONAL || kind(result) == ParameterKind.FUNCTION;
+            if (!functional || !method.flags().has(AccessFlag.ABSTRACT) || method.flags().has(AccessFlag.STATIC) || returns.equals(ANY)) {
+                return required;
+            }
+            String function = functionType((Signature.ClassTypeSig) result, scope);
+            if (function == null) {
+                return required;
+            }
+            return (required == null ? "" : required + " | ") + "(" + function + ")";
         }
 
         // The Required type of the interface a method returns or takes, which what implements it may stand in for
@@ -1206,7 +1224,7 @@ public final class JavaApiTypings {
                 Member member = new Member(name, methodName, isStatic, typeParameters(signature.typeParameters(), methodScope),
                     parameters, returns, returnClass, documentation(name, methodName), !isStatic && (blockingType || isBlocking(method)),
                     method.flags().has(AccessFlag.ABSTRACT), overrideKey(method), method.flags().has(AccessFlag.PROTECTED),
-                    requiredReturn(signature.result(), methodScope));
+                    alsoReturned(method, signature.result(), returns, methodScope));
                 result.add(!isStatic && returns.startsWith(PUBLISHER_OF) && isMarked(method, SINGLE_RESULT) ? single(member) : member);
             }
             return result;
@@ -1299,7 +1317,8 @@ public final class JavaApiTypings {
             }
             ClassModel model = classes.get(name);
             MethodModel method = model == null ? null : singleAbstractMethod(model);
-            if (model == null || method == null || functionDepth > 0) {
+            if (model == null || method == null || functionDepth > 0 || hasAnnotation(model, DEPRECATED)) {
+                // a deprecated interface is offered no function: the run time would name it, which a build warns of
                 return null;
             }
             MethodSignature signature = signature(method);

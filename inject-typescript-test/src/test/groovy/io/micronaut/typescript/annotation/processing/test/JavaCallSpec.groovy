@@ -664,4 +664,32 @@ export class Reader {
         cleanup:
         context?.close()
     }
+
+    void "a method that implements a Java method returning a functional interface returns a function (BL127)"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Parsing } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+export class Lengths implements Parsing.Required {
+    parser(): (text: string) => number {
+        return (text) => text.length;
+    }
+
+    check(minimum: number): (value: string) => boolean {
+        return (value) => value.length >= minimum;
+    }
+}
+''')
+        def lengths = getBean(context, "app.Lengths")
+
+        expect: "Java is given the functional interfaces, which call the functions"
+        lengths.parser().apply("three") == 5
+        lengths.check(3).accepts("abc")
+        !lengths.check(4).accepts("abc")
+
+        cleanup:
+        context?.close()
+    }
 }
