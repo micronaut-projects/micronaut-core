@@ -107,6 +107,24 @@ final class TypeScriptTestFiles {
         return classes;
     }
 
+    /**
+     * @param modules The sources of the compilation
+     * @return The absolute path of the module of each test file, as the run time imports it
+     */
+    static List<String> testModules(List<Module> modules) {
+        List<String> paths = new ArrayList<>();
+        for (Module module : modules) {
+            String fileName = module.fileName().replace('\\', '/');
+            String file = fileName.substring(fileName.lastIndexOf('/') + 1);
+            if (isTestFile(file)) {
+                String directory = module.packageName().replace('.', '/');
+                String base = file.substring(0, file.lastIndexOf('.'));
+                paths.add("/" + (directory.isEmpty() ? base : directory + "/" + base) + ".js");
+            }
+        }
+        return paths;
+    }
+
     private static ClassDef testClass(String name, String source, String module) {
         FieldDef context = FieldDef.builder("context", APPLICATION_CONTEXT).addModifiers(Modifier.PRIVATE, Modifier.FINAL).build();
         return ClassDef.builder(name)

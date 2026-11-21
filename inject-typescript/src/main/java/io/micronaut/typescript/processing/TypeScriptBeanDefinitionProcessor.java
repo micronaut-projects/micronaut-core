@@ -86,6 +86,8 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     // where the runtime looks for the modules and for what they import from Java, below META-INF
     private static final String MODULES = "micronaut/typescript/modules";
     private static final String JAVA_IMPORTS = "micronaut/typescript/java.imports";
+    // the modules of the test files, which the condition of the run time looks for
+    private static final String TEST_FILES = "micronaut/typescript/test.files";
     // the function of the run time that gives what a class extends in place of a Java class
     private static final String JAVA_BASE_FUNCTION = "__micronautJavaBase";
     private static final String CAUGHT_FUNCTION = "__micronautCaught";
@@ -398,6 +400,11 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         Set<String> typeNames = new HashSet<>();
         definitions.forEach(definition -> typeNames.add(definition.getName()));
         definitions.addAll(TypeScriptTestFiles.generate(modules, typeNames, javaVisitorContext));
+        List<String> testModules = TypeScriptTestFiles.testModules(modules);
+        if (!testModules.isEmpty()) {
+            // the run time starts for test files where the application has no bean written in TypeScript
+            writeResource(TEST_FILES, String.join("\n", testModules) + "\n");
+        }
         // and the list of the functional interfaces a function may be handed to, which stands for no type
         ObjectDef functions = functionTypes.isEmpty() && stubs.viewedTypes().isEmpty() || modules.isEmpty() ? null
             : TypeScriptFunctionTypes.generate(functionTypes, stubs.viewedTypes());

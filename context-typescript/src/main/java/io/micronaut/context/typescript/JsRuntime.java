@@ -37,12 +37,12 @@ import java.util.concurrent.ExecutorService;
 /**
  * The JavaScript of an application: one engine, and a context on each event loop that {@link JsEventLoopExecutors}
  * supplies, with the modules the build wrote to the class path. It starts with an application that has a bean written in
- * TypeScript, and an application without one never starts it. Starting waits for every event loop to create its
+ * TypeScript, or test files written in TypeScript, and an application without either never starts it. Starting waits for every event loop to create its
  * context, which an event loop cannot do: the first request would otherwise create the bean it is routed to, and the
  * runtime with it, on the loop that serves it.
  */
 @Context
-@Requires(beans = JsBeanHolder.class)
+@Requires(condition = JsRuntimeCondition.class)
 @Experimental
 public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListener<JsBeanHolder> {
 

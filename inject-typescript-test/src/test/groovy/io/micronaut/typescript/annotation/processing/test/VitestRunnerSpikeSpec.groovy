@@ -223,7 +223,7 @@ describe("the vitest module", () => {
     }
 
     void "a snapshot is kept as a file beside the TypeScript source of its test file, and checked against it (BL31)"() {
-        given: "four test files that match one snapshot, each run as snapshots are updated in one way, and a bean for the run time"
+        given: "four test files that match one snapshot, each run as snapshots are updated in one way, and nothing else: the run time starts for test files alone (BL44)"
         String test = '''\
 import { expect, it } from "vitest";
 
@@ -232,7 +232,7 @@ it("matches", () => {
 });
 '''
         ApplicationContext context = buildContext(
-            ["app/greeter.ts": GREETER, "app/none.test.ts": test, "app/new.test.ts": test, "app/changed.test.ts": test, "app/all.test.ts": test],
+            ["app/none.test.ts": test, "app/new.test.ts": test, "app/changed.test.ts": test, "app/all.test.ts": test],
             [:],
             [:])
         Path sources = Files.createTempDirectory("vitest-sources")
