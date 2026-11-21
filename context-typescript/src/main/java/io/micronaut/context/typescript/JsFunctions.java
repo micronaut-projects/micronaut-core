@@ -271,7 +271,7 @@ final class JsFunctions {
         private @Nullable Object here(Object[] given) {
             Value result = call(given);
             return switch (returns) {
-                case NOTHING -> null;
+                case NOTHING -> watched(result);
                 case LATER -> loop.toCompletableFuture(result, JsFunctions::staying);
                 case PUBLISHER -> loop.toPublisher(result, JsFunctions::staying);
                 case ANY -> isLater(result) && !result.isHostObject() ? loop.toCompletableFuture(result, JsFunctions::staying) : staying(result);
@@ -281,7 +281,20 @@ final class JsFunctions {
 
         // The answer for a caller that waits on another thread
         private @Nullable Object answer(Value result) {
-            return returns == Returns.NOTHING ? null : leaving(notLater(result));
+            return returns == Returns.NOTHING ? watched(result) : leaving(notLater(result));
+        }
+
+        // A promise the function returned where Java takes nothing, as an async handler of events returns one: what
+        // it fails with reaches the handler of uncaught errors of the loop, as what a timer throws does (BL118)
+        private @Nullable Object watched(Value result) {
+            if (!result.isHostObject() && isLater(result)) {
+                loop.toCompletableFuture(result, JsFunctions::staying).whenComplete((ignored, error) -> {
+                    if (error != null) {
+                        loop.uncaught(error);
+                    }
+                });
+            }
+            return null;
         }
 
         private Value notLater(Value result) {

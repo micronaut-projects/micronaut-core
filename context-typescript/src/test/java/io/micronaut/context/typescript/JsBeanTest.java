@@ -331,9 +331,13 @@ class JsBeanTest {
         assertEquals("3 books, the repository", pages.get(5, TimeUnit.SECONDS));
         assertTrue(repository.blockingThread.isVirtual());
 
-        // an argument is copied out before the call leaves the loop, or refused
+        // an argument is copied out before the call leaves the loop: a plain object where the method takes a map
         Value object = loop.submit(() -> bean.instance(loop).invokeMember("object")).get();
-        ExecutionException refused = assertThrows(ExecutionException.class, () -> loop.submit(() -> bean.callAsync("titleOf", STRING, object)).thenCompose(Function.identity()).get());
+        assertEquals("a JavaScript object", loop.submit(() -> bean.callAsync("titleOf", STRING, object)).thenCompose(Function.identity()).get(5, TimeUnit.SECONDS));
+
+        // or refused, where it cannot be: a function
+        Value function = loop.submit(() -> loop.context().eval("js", "(() => 'a function')")).get();
+        ExecutionException refused = assertThrows(ExecutionException.class, () -> loop.submit(() -> bean.callAsync("titleOf", STRING, function)).thenCompose(Function.identity()).get());
         assertInstanceOf(IllegalArgumentException.class, refused.getCause());
         assertTrue(refused.getCause().getMessage().contains("A blocking method is given Java objects"), refused.getCause().getMessage());
     }

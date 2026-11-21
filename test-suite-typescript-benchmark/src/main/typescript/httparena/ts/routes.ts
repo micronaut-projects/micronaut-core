@@ -5,7 +5,7 @@ import { Requires } from "java:io.micronaut.context.annotation";
 import { MediaType } from "java:io.micronaut.http";
 import { Body, Controller, Get, PathVariable, Post, QueryValue } from "java:io.micronaut.http.annotation";
 import { Serdeable } from "java:io.micronaut.serde.annotation";
-import type { bytes, int, JavaList, long } from "micronaut";
+import type { bytes, int, long } from "micronaut";
 import { Dataset, ItemsResponse as JavaItemsResponse, PricedItem as JavaPricedItem } from "java:httparena";
 import { ArrayList } from "java:java.util";
 
@@ -116,8 +116,7 @@ export class TsBenchmarkController {
             items.add(new JavaPricedItem(item.id(), item.name(), item.category(), item.price(), item.quantity(), item.active(),
                 item.tags(), item.rating(), item.price() * item.quantity() * multiplier));
         }
-        // an ArrayList of Java is not the JavaList the declarations name (BL101)
-        return new JavaItemsResponse(items as unknown as JavaList<JavaPricedItem>, n);
+        return new JavaItemsResponse(items, n);
     }
 }
 

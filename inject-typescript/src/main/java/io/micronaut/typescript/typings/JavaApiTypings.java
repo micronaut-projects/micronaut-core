@@ -137,6 +137,9 @@ public final class JavaApiTypings {
         Map.entry("reactor.core.publisher.Flux", new HelperType("JavaPublisher", 1))
     );
 
+    /** The collections of the JDK whose helper type a class that implements one extends. */
+    private static final Set<String> COLLECTIONS = Set.of("java.lang.Iterable", "java.util.Collection", "java.util.List", "java.util.Set", "java.util.Map");
+
     private static final String FUNCTIONAL_INTERFACE = "Ljava/lang/FunctionalInterface;";
     private static final String FUNCTION = "java.util.function.Function";
     private static final Set<String> MAPS = Set.of(
@@ -979,8 +982,9 @@ public final class JavaApiTypings {
                 }
                 if (referenced != null && !isAnnotation(referenced) && !supertypeName.equals(name)) {
                     heritage.add(classType(supertype, scope));
-                } else if (supertypeName.equals("org.reactivestreams.Publisher")) {
-                    // a type that is a publisher is iterated as one
+                } else if (supertypeName.equals("org.reactivestreams.Publisher") || COLLECTIONS.contains(supertypeName)) {
+                    // a type that is a publisher is iterated as one, and a collection of the JDK is the helper type of
+                    // its kind: an ArrayList is a JavaList, indexed and iterated as an array, where a method takes one
                     heritage.add(type(supertype, scope));
                 }
             }
@@ -1339,6 +1343,13 @@ public final class JavaApiTypings {
                         parameterType = parameterType + " | (" + function + ")";
                     }
                 }
+                if (!rest && arguments.get(i) instanceof Signature.ClassTypeSig collection) {
+                    // where Java takes a collection, TypeScript hands over its own, which the run time copies (BL101)
+                    String own = ownCollection(collection, scope);
+                    if (own != null) {
+                        parameterType = parameterType + " | " + own;
+                    }
+                }
                 if (THROWN.contains(parameterType) && functionDepth == 0) {
                     // an error of JavaScript is an exception where Java takes one
                     parameterType = parameterType + " | " + helper("ThrownError");
@@ -1475,6 +1486,22 @@ public final class JavaApiTypings {
                 imports.put(qualified, local);
             }
             return local + rest;
+        }
+
+        // The collection of JavaScript that a parameter of a collection of Java also takes, or null for another type
+        private @Nullable String ownCollection(Signature.ClassTypeSig collection, Scope scope) {
+            List<Signature.TypeArg> arguments = collection.typeArgs();
+            String first = arguments.isEmpty() ? ANY : typeArgument(arguments.get(0), scope);
+            return switch (binaryName(collection)) {
+                case "java.util.List", "java.util.Collection" -> "readonly " + arrayOf(first);
+                case "java.util.Set" -> "ReadonlySet<" + first + ">";
+                case "java.util.Map" -> {
+                    String values = arguments.size() > 1 ? typeArgument(arguments.get(1), scope) : ANY;
+                    // an object of string keys is a map too
+                    yield "ReadonlyMap<" + first + ", " + values + ">" + (first.equals("string") ? " | { readonly [key: string]: " + values + " }" : "");
+                }
+                default -> null;
+            };
         }
 
         private String helper(String name) {

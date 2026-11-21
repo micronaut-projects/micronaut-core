@@ -648,6 +648,11 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
             if (elementType == MethodElement.class || elementType == MemberElement.class) {
                 boolean isInterface = classNode.kind() == TypeKind.INTERFACE;
                 for (Method method : classNode.methods()) {
+                    // a method of Object is Object's: an interface needs none, and none may declare a final one (BL131)
+                    if (isInterface ? TypeScriptProcessingEnvironment.isObjectMethod(method.name(), method.parameters().size())
+                        : TypeScriptProcessingEnvironment.clashesWithObject(method)) {
+                        continue;
+                    }
                     if (method.isProtected() && !overridesJavaMethod(classNode, method)) {
                         // what a class keeps to itself and its subclasses is nothing Java calls
                         continue;

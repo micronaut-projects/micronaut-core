@@ -408,4 +408,74 @@ export class Garage {
         cleanup:
         context.close()
     }
+
+    void "what an async function fails with after its first await is reported where Java takes nothing from it (BL118)"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Callbacks } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+export class Handlers {
+    onTheLoop(): void {
+        // Runnable.run returns nothing, and is called on this loop
+        Callbacks.now(async () => {
+            await null;
+            throw new Error("late first");
+        });
+    }
+
+    elsewhere(): void {
+        // Runnable.run returns nothing, and is called by another thread
+        Callbacks.elsewhere(async () => {
+            await null;
+            throw new Error("late elsewhere");
+        });
+    }
+}
+''')
+        List<Throwable> reported = new java.util.concurrent.CopyOnWriteArrayList<>()
+        eventLoops(context).loops().each { loop -> loop.onUncaughtError { reported << it } }
+        def handlers = getBean(context, "app.Handlers")
+
+        when:
+        handlers.onTheLoop()
+        handlers.elsewhere()
+
+        then: "each failure reaches the handler of uncaught errors of the loop"
+        new spock.util.concurrent.PollingConditions(timeout: 5).eventually {
+            assert reported*.message.findAll { it?.contains("late") }.sort() == ["Error: late elsewhere", "Error: late first"]
+        }
+
+        cleanup:
+        context?.close()
+    }
+
+    void "an array, a Set and a Map of JavaScript are what a Java method takes as a collection (BL101)"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Collected } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+export class Collections {
+    all(): string[] {
+        return [
+            Collected.list(["a", "b"]),
+            Collected.collection(["c", "d"]),
+            Collected.iterable(["e", "f"]),
+            Collected.set(new Set(["h", "g"])),
+            Collected.map(new Map([["y", 2], ["x", 1]])),
+            Collected.map({ z: 3, w: 4 })
+        ];
+    }
+}
+''')
+
+        expect: "they type-check where the declarations name the collection, and Java is given them as copies"
+        getBean(context, "app.Collections").all() == ["a,b ArrayList", "c,d", "e,f", "g,h", "{x=1, y=2}", "{w=4, z=3}"]
+
+        cleanup:
+        context?.close()
+    }
 }

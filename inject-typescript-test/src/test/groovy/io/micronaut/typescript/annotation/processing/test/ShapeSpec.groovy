@@ -444,4 +444,53 @@ export class CustomerController {
         client?.close()
         context?.close()
     }
+
+    void "an interface that declares methods of Object, getClass among them, is a Java interface without them (BL131)"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+
+interface Reflected {
+    getClass(): unknown;
+    hashCode(): number;
+    toString(): string;
+    name(): string;
+}
+
+export class Named implements Reflected {
+    getClass(): unknown {
+        return "Named";
+    }
+
+    hashCode(): number {
+        return 7;
+    }
+
+    toString(): string {
+        return "named";
+    }
+
+    name(): string {
+        return "a name";
+    }
+}
+
+@Singleton
+export class Namer {
+    describe(named: Reflected): string {
+        return `${named.name()} ${named.toString()} ${named.hashCode()}`;
+    }
+
+    describeNew(): string {
+        return this.describe(new Named());
+    }
+}
+''')
+
+        expect: "the build compiles, and the methods are called as TypeScript declares them"
+        getBean(context, "app.Namer").describeNew() == "a name named 7"
+
+        cleanup:
+        context?.close()
+    }
 }

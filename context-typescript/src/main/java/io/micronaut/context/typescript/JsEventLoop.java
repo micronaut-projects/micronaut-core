@@ -517,6 +517,17 @@ public final class JsEventLoop implements AutoCloseable {
                 Class<?> known = javaType(classes, value);
                 return known != null ? known : annotationType(value);
             });
+        // A collection of JavaScript is copied where a Java method takes a collection, with what it holds converted as
+        // where it takes an Object: an array, or what can be iterated, as a list or a set, and a Map or a plain object
+        // as a map. The
+        // engine would hand over a view, good on this thread only, which a Set and a Map are not even that (BL101).
+        for (Class<?> listed : List.of(List.class, Collection.class, Iterable.class)) {
+            builder.targetTypeMapping(Value.class, (Class<Object>) listed, JsEventLoop::isIterated, value -> JsConversions.listOf(JsConversions.ANY).convert(value));
+        }
+        builder.targetTypeMapping(Value.class, Set.class, JsEventLoop::isIterated, value -> JsConversions.setOf(JsConversions.ANY).convert(value));
+        builder.targetTypeMapping(Value.class, Map.class,
+            value -> !value.isHostObject() && !value.isProxyObject() && (value.hasHashEntries() || isObject(value) && JsConversions.isCopiedUntyped(value)),
+            value -> JsConversions.mapOf(JsConversions.ANY, JsConversions.ANY).convert(value));
         // A Uint8Array or an array of numbers is copied where a Java method takes bytes. The engine does so itself
         // for numbers a byte holds, and refuses the others: 200 is a byte of a Uint8Array, and -56 to Java.
         builder.targetTypeMapping(Value.class, byte[].class, value -> !value.isHostObject() && value.hasArrayElements(), JsEventLoop::toBytes);
@@ -536,6 +547,11 @@ public final class JsEventLoop implements AutoCloseable {
             });
         }
         return builder.build();
+    }
+
+    // An array of JavaScript, or what it can iterate that is no string and no object of Java
+    private static boolean isIterated(Value value) {
+        return !value.isHostObject() && !value.isProxyObject() && !value.isString() && (value.hasArrayElements() || value.hasIterator());
     }
 
     // What a value of JavaScript becomes where Java declares no more than Object
@@ -1097,6 +1113,15 @@ public final class JsEventLoop implements AutoCloseable {
      */
     public void onUncaughtError(Consumer<Throwable> handler) {
         this.uncaughtErrorHandler = handler;
+    }
+
+    /**
+     * Reports a failure that nothing awaits, to the handler of uncaught errors.
+     *
+     * @param error The failure
+     */
+    void uncaught(Throwable error) {
+        uncaughtErrorHandler.accept(error instanceof CompletionException && error.getCause() != null ? error.getCause() : error);
     }
 
     /**

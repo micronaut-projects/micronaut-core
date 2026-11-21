@@ -86,6 +86,11 @@ final class TypeScriptProcessingEnvironment {
     // the methods every Java object has that a method of TypeScript cannot stand in for, those the build writes for
     // data, and those of an exception
     private static final Set<String> OBJECT_METHODS = Set.of("getClass", "notify", "notifyAll", "wait", "finalize", "hashCode");
+    // the methods of Object by their name and the number of their parameters
+    private static final Set<String> OBJECT_SIGNATURES = Set.of("getClass/0", "notify/0", "notifyAll/0", "wait/0", "wait/1", "wait/2",
+        "finalize/0", "clone/0", "hashCode/0", "toString/0", "equals/1");
+    // those of them that are final
+    private static final Set<String> FINAL_OBJECT_SIGNATURES = Set.of("getClass/0", "notify/0", "notifyAll/0", "wait/0", "wait/1", "wait/2");
     private static final Set<String> GENERATED_METHODS = Set.of("fromPolyglotValue", "asPolyglotValue", "readPolyglotValue");
     private static final Set<String> THROWABLE_METHODS = Set.of("getMessage", "getLocalizedMessage", "getCause", "initCause", "toString", "printStackTrace",
         "fillInStackTrace", "getStackTrace", "setStackTrace", "addSuppressed", "getSuppressed", "getName", "micronautThrown", "micronautMessage");
@@ -698,6 +703,50 @@ final class TypeScriptProcessingEnvironment {
             current = superclass == null ? null : types.get(superclass.name());
         }
         return true;
+    }
+
+    /**
+     * Whether a method of a name and a number of parameters is one that {@code Object} declares.
+     *
+     * @param name The name of a method
+     * @param parameters How many parameters it has
+     * @return Whether it is a method of {@code Object}, which a Java interface neither needs nor, where it is final,
+     *     may declare
+     */
+    static boolean isObjectMethod(String name, int parameters) {
+        return OBJECT_SIGNATURES.contains(name + "/" + parameters);
+    }
+
+    /**
+     * Whether a method of a name and a number of parameters is one that {@code Object} declares final.
+     *
+     * @param name The name of a method
+     * @param parameters How many parameters it has
+     * @return Whether no Java type may declare it
+     */
+    static boolean isFinalObjectMethod(String name, int parameters) {
+        return FINAL_OBJECT_SIGNATURES.contains(name + "/" + parameters);
+    }
+
+    /**
+     * Whether a method of a class cannot be a method of its Java type, because Object has one of its name: a final one,
+     * or one that the method would override with another return type, as {@code hashCode(): number} would.
+     *
+     * @param method A method of a class
+     * @return Whether the Java type leaves it out
+     */
+    static boolean clashesWithObject(Method method) {
+        int parameters = method.parameters().size();
+        if (isFinalObjectMethod(method.name(), parameters)) {
+            return true;
+        }
+        String returned = method.returnType().name();
+        return switch (method.name() + "/" + parameters) {
+            case "hashCode/0" -> !returned.equals("int");
+            case "toString/0" -> !returned.equals(String.class.getName());
+            case "equals/1" -> !returned.equals("boolean") || method.returnType().nullable();
+            default -> false;
+        };
     }
 
     /**
