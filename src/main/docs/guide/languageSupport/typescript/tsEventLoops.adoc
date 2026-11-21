@@ -38,7 +38,7 @@ A scheduled job, an event listener and a call from another thread run on one loo
 
 snippet::docs.eventloops.prices[tags="prices", indent=0, language="typescript"]
 
-Such a method returns `void` or `Promise<void>`, since each loop would give its own answer. A call from another TypeScript object runs it on every loop too: the loop it is made on runs it at once, and the others do so without the caller waiting for them. A static method marked so runs on every loop when Java calls it; called from TypeScript, it runs on the loop of the call.
+Such a method returns `void` or `Promise<void>`, since each loop would give its own answer. A call from another TypeScript object runs it on every loop too: the loop it is made on runs it at once, and the others do so without the caller waiting for them. So does a static method marked so, where its module exports the class.
 
 == Static methods
 

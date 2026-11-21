@@ -23,6 +23,10 @@ export class Tickets {
         return ++Tickets.issued;
     }
 
+    static count(): int {
+        return Tickets.issued;
+    }
+
     static label(prefix: string, number: int): string {
         return `${prefix}-${number}`;
     }
@@ -43,6 +47,10 @@ export class Tickets {
 
     take(): int {
         return Tickets.issue();
+    }
+
+    resetAll(): void {
+        Tickets.reset();
     }
 }
 '''
@@ -69,6 +77,15 @@ export class Tickets {
 
         then:
         loops.collect { loop -> loop.submit { tickets.issue() }.get(5, TimeUnit.SECONDS) } == [1, 1]
+
+        when: "TypeScript calls it on one loop (BL21)"
+        loops.collect { loop -> loop.submit { tickets.issue() }.get(5, TimeUnit.SECONDS) }
+        loops.get(0).submit { bean.resetAll() }.get(5, TimeUnit.SECONDS)
+
+        then: "every loop runs it, the one of the call at once"
+        new spock.util.concurrent.PollingConditions(timeout: 5).eventually {
+            assert loops.collect { loop -> loop.submit { tickets.count() }.get(5, TimeUnit.SECONDS) } == [0, 0]
+        }
 
         when:
         tickets.refuse()

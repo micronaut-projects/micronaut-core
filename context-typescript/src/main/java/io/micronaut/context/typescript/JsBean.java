@@ -1026,12 +1026,11 @@ public final class JsBean {
     // The member a method marked @EveryLoop is kept as, where the class has it: the method itself sends a call from
     // JavaScript to every loop through the Java object, and the loops call what it is kept as (BL21)
     private String everyLoopMember(JsEventLoop loop, String method) {
-        if (classOnly) {
-            return method;
-        }
-        Value prototype = loop.exported(module, exportName).getMember("prototype");
+        // a static method is kept on the class, a method of the object on the prototype
+        Value type = loop.exported(module, exportName);
+        Value holder = classOnly ? type : type.getMember("prototype");
         String kept = JsEventLoop.EVERY_LOOP_PREFIX + method;
-        return prototype != null && prototype.hasMember(kept) ? kept : method;
+        return holder != null && holder.hasMember(kept) ? kept : method;
     }
 
     private void onEveryLoop(String method, Object[] arguments, boolean existing) {

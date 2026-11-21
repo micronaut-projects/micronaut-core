@@ -352,24 +352,31 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
 
     // A method marked @EveryLoop runs on every loop when Java calls it. So that a call from TypeScript does too, the
     // module hands the run time the prototype of the class and the names of such methods, which it sends to the Java
-    // object of the bean (BL21). A static method is called on its own loop only.
+    // object of the bean (BL21). A static method goes through what calls the static methods of the class, which the
+    // module and the export name of the class tell the run time of; a class its module does not export has none.
     private static String everyLoopMethods(String path, String source, TypeScriptProcessingEnvironment current) {
         StringBuilder marked = new StringBuilder();
         for (Type type : current.types().values()) {
             if (!type.isClass() || !path.equals(current.modulePath(type.qualifiedName()))) {
                 continue;
             }
-            List<String> names = type.methods().stream()
-                .filter(method -> !method.isStatic() && method.annotations().stream().anyMatch(annotation -> annotation.name().equals(EVERY_LOOP)))
-                .map(method -> "\"" + method.name() + "\"")
-                .distinct()
-                .toList();
-            if (!names.isEmpty()) {
+            String names = everyLoopNames(type, false);
+            String staticNames = type.exportName() == null ? "" : everyLoopNames(type, true);
+            if (!names.isEmpty() || !staticNames.isEmpty()) {
                 marked.append("typeof ").append(EVERY_LOOP_FUNCTION).append(" === \"function\" && ").append(EVERY_LOOP_FUNCTION).append('(')
-                    .append(type.name()).append(".prototype, [").append(String.join(", ", names)).append("]);\n");
+                    .append(type.name()).append(".prototype, [").append(names).append("], ").append(type.name()).append(", [").append(staticNames)
+                    .append("], \"").append(path).append("\", \"").append(type.exportName() == null ? "" : type.exportName()).append("\");\n");
             }
         }
         return marked.isEmpty() ? source : source + (source.endsWith("\n") ? "" : "\n") + marked;
+    }
+
+    private static String everyLoopNames(Type type, boolean statics) {
+        return type.methods().stream()
+            .filter(method -> method.isStatic() == statics && method.annotations().stream().anyMatch(annotation -> annotation.name().equals(EVERY_LOOP)))
+            .map(method -> "\"" + method.name() + "\"")
+            .distinct()
+            .collect(java.util.stream.Collectors.joining(", "));
     }
 
     private String convertingCaught(String path, String source) {

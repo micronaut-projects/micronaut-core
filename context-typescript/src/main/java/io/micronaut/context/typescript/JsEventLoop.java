@@ -106,21 +106,28 @@ public final class JsEventLoop implements AutoCloseable {
     private static final String EVERY_LOOP_FUNCTION = "__micronautEveryLoop";
     static final String EVERY_LOOP_PREFIX = "__micronautEveryLoop$";
     private static final String EVERY_LOOP = """
-        (javaOf) => (prototype, names) => {
-            for (const name of names) {
-                const original = prototype[name];
+        (javaOf, everyStatic) => (prototype, names, type, staticNames, module, exportName) => {
+            const keep = (target, name, replace) => {
+                const original = target[name];
                 const kept = "__micronautEveryLoop$" + name;
-                if (typeof original !== "function" || Object.hasOwn(prototype, kept)) {
-                    continue;
+                if (typeof original !== "function" || Object.hasOwn(target, kept)) {
+                    return;
                 }
-                Object.defineProperty(prototype, kept, { value: original, configurable: true });
-                Object.defineProperty(prototype, name, {
-                    configurable: true,
-                    writable: true,
-                    value: function (...args) {
-                        const java = javaOf(this);
-                        return java === null || java === undefined ? original.apply(this, args) : java[name](...args);
-                    }
+                Object.defineProperty(target, kept, { value: original, configurable: true });
+                Object.defineProperty(target, name, { configurable: true, writable: true, value: replace(original, kept) });
+            };
+            for (const name of names) {
+                // through the Java object of the bean, whose method calls every loop
+                keep(prototype, name, (original) => function (...args) {
+                    const java = javaOf(this);
+                    return java === null || java === undefined ? original.apply(this, args) : java[name](...args);
+                });
+            }
+            for (const name of staticNames || []) {
+                // through what calls the static methods of the class, which calls every loop
+                keep(type, name, (original, kept) => function (...args) {
+                    const handled = everyStatic(module, exportName, kept, original.constructor.name === "AsyncFunction", args);
+                    return handled === false ? original.apply(this, args) : handled;
                 });
             }
         }
@@ -464,6 +471,23 @@ public final class JsEventLoop implements AutoCloseable {
         global.putMember(EVERY_LOOP_FUNCTION, target.eval("js", EVERY_LOOP).execute((ProxyExecutable) arguments -> {
             Object java = target.equals(context) && isObject(arguments[0]) ? javaObjectOf(arguments[0]) : null;
             return java instanceof JsBeanHolder ? java : null;
+        }, (ProxyExecutable) arguments -> {
+            JsEventLoopGroup loops = target.equals(context) ? group() : null;
+            if (loops == null) {
+                return false;
+            }
+            JsBean statics = JsRuntime.statics(arguments[0].asString(), arguments[1].asString());
+            Object[] given = new Object[(int) arguments[4].getArraySize()];
+            for (int i = 0; i < given.length; i++) {
+                Value argument = arguments[4].getArrayElement(i);
+                given[i] = argument.isNull() ? null : argument.isHostObject() ? argument.asHostObject()
+                    : argument.isString() || argument.isNumber() || argument.isBoolean() ? argument.as(Object.class) : argument;
+            }
+            if (arguments[3].asBoolean()) {
+                return statics.callOnEveryLoopAsync(arguments[2].asString(), given);
+            }
+            statics.callOnEveryLoop(arguments[2].asString(), given);
+            return null;
         }));
         long created = System.nanoTime();
         target.eval("js", JsWebApis.SOURCE).executeVoid(
