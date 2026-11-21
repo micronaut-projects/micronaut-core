@@ -94,6 +94,7 @@ final class TypeScriptModelExtractor {
     // the methods that change an array, a Map or a Set, and what such a collection is declared as or created by
     private static final Set<String> MUTATORS = Set.of("push", "pop", "shift", "unshift", "splice", "sort", "reverse", "fill", "copyWithin",
         "set", "add", "delete", "clear");
+    private static final java.util.regex.Pattern LOOP_LOCAL_TAG = java.util.regex.Pattern.compile("@LoopLocal\\b");
     private static final Set<String> COLLECTIONS = Set.of("Array", "Map", "Set", "WeakMap", "WeakSet");
     private static final java.util.regex.Pattern COLLECTION_TYPE = java.util.regex.Pattern.compile("(Array|ReadonlyArray|Map|Set|WeakMap|WeakSet)\\s*<.*", java.util.regex.Pattern.DOTALL);
     private static final Set<String> COMPARISONS = Set.of("EqualsEqualsToken", "EqualsEqualsEqualsToken", "ExclamationEqualsToken",
@@ -625,6 +626,16 @@ final class TypeScriptModelExtractor {
                     documentation.putIfAbsent(key, text);
                 }
             }
+        }
+
+        // Whether the documentation comment of a declaration carries the tag @LoopLocal
+        private boolean isLoopLocal(int node) {
+            for (int child : file.children(node)) {
+                if (file.is(child, "JSDoc") && LOOP_LOCAL_TAG.matcher(file.sourceText(child)).find()) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         // and that of a method or a constructor, with the comments its parameters have of their own
@@ -1239,7 +1250,9 @@ final class TypeScriptModelExtractor {
         private List<String> reassignedVariables() {
             Map<String, Integer> declared = new LinkedHashMap<>();
             for (int statement : file.list(file.root(), "statements")) {
-                if (file.is(statement, "VariableStatement")) {
+                if (file.is(statement, "VariableStatement") && !isLoopLocal(statement)) {
+                    // a variable whose documentation is tagged @LoopLocal is meant to have a value for each loop, as a
+                    // field marked so is: a variable takes no decorator
                     for (int declaration : file.list(file.child(statement, "declarationList"), "declarations")) {
                         String name = file.is(file.child(declaration, "name"), "Identifier") ? file.text(file.child(declaration, "name")) : null;
                         if (name != null && !annotationDeclarations.containsKey(name)) {

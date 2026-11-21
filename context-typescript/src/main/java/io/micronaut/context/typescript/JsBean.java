@@ -1020,7 +1020,18 @@ public final class JsBean {
     // On a loop's thread: the call, or nothing where only the loops that have an object are meant and this has none
     private @Nullable Value invoke(JsEventLoop loop, String method, Object[] arguments, boolean existing) {
         // a worker is not given an object to be told something every object is told
-        return (existing || loop.worker() != null) && held(loop) == null ? null : invoke(loop, method, arguments);
+        return (existing || loop.worker() != null) && held(loop) == null ? null : invoke(loop, everyLoopMember(loop, method), arguments);
+    }
+
+    // The member a method marked @EveryLoop is kept as, where the class has it: the method itself sends a call from
+    // JavaScript to every loop through the Java object, and the loops call what it is kept as (BL21)
+    private String everyLoopMember(JsEventLoop loop, String method) {
+        if (classOnly) {
+            return method;
+        }
+        Value prototype = loop.exported(module, exportName).getMember("prototype");
+        String kept = JsEventLoop.EVERY_LOOP_PREFIX + method;
+        return prototype != null && prototype.hasMember(kept) ? kept : method;
     }
 
     private void onEveryLoop(String method, Object[] arguments, boolean existing) {

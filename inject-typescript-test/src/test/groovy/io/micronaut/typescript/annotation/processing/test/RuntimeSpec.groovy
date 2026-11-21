@@ -625,4 +625,60 @@ export class Visitor {
         cleanup:
         context?.close()
     }
+
+    void "a method marked to run on every loop does so when TypeScript calls it too (BL21)"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { EveryLoop, LoopLocal } from "java:io.micronaut.context.typescript";
+
+@Singleton
+export class Settings {
+    @LoopLocal
+    private mode = "off";
+
+    @EveryLoop
+    configure(mode: string): void {
+        this.mode = mode;
+    }
+
+    current(): string {
+        return this.mode;
+    }
+}
+
+@Singleton
+export class Admin {
+    constructor(private readonly settings: Settings) {
+    }
+
+    switchOn(): void {
+        this.settings.configure("on");
+    }
+
+    plain(): string {
+        const own = new Settings();
+        own.configure("alone");
+        return own.current();
+    }
+}
+''')
+        def admin = getBean(context, "app.Admin")
+        def settings = getBean(context, "app.Settings")
+        def loops = eventLoops(context).loops()
+
+        when: "TypeScript on the first loop calls the method"
+        loops[0].submit { admin.switchOn() }.get(5, TimeUnit.SECONDS)
+
+        then: "the object of every loop has run it"
+        new PollingConditions(timeout: 5).eventually {
+            assert loops.collect { loop -> loop.submit { settings.current() }.get(5, TimeUnit.SECONDS) } == ["on", "on"]
+        }
+
+        and: "an object that is no bean runs the method itself"
+        loops[1].submit { admin.plain() }.get(5, TimeUnit.SECONDS) == "alone"
+
+        cleanup:
+        context?.close()
+    }
 }

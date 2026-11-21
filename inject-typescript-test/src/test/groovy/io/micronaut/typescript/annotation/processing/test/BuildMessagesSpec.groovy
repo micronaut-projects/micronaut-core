@@ -336,6 +336,8 @@ let hits = 0;
 let started = 0;
 let label = "none";
 const limits = new Map<string, number>();
+/** The requests this loop has served: each loop counts its own. @LoopLocal */
+let served = 0;
 started = 1;
 
 function rename(label: string): string {
@@ -355,6 +357,7 @@ export class Counter {
             return started;
         };
         local();
+        served++;
         return ++hits;
     }
 
@@ -366,6 +369,8 @@ export class Counter {
 
         then: "what a module assigns as it loads, and what a function declares again, are left alone; a collection a function changes is pointed out (BL7)"
         warnings.findAll { it.contains("of the module") }.collect { it.substring(it.indexOf('[') + 1, it.indexOf(']')) } == ["hits", "limits"]
+        warnings.find { it.contains("[hits]") }.contains("Tag its documentation comment @LoopLocal")
+        !warnings.any { it.contains("[served]") }
         warnings.find { it.contains("[hits]") }.contains("every event loop has its own copy of the module")
     }
 

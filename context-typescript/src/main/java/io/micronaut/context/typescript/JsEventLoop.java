@@ -101,6 +101,30 @@ public final class JsEventLoop implements AutoCloseable {
     private static final String CAUGHT_FUNCTION = "__micronautCaught";
     // what an await of a publisher of one result goes through, which the build writes into the module
     private static final String SINGLE_FUNCTION = "__micronautSingle";
+    // what the build calls with the prototype of a class and the methods it marks @EveryLoop, and the prefix of the
+    // member each such method is kept as, which the run time calls on every loop
+    private static final String EVERY_LOOP_FUNCTION = "__micronautEveryLoop";
+    static final String EVERY_LOOP_PREFIX = "__micronautEveryLoop$";
+    private static final String EVERY_LOOP = """
+        (javaOf) => (prototype, names) => {
+            for (const name of names) {
+                const original = prototype[name];
+                const kept = "__micronautEveryLoop$" + name;
+                if (typeof original !== "function" || Object.hasOwn(prototype, kept)) {
+                    continue;
+                }
+                Object.defineProperty(prototype, kept, { value: original, configurable: true });
+                Object.defineProperty(prototype, name, {
+                    configurable: true,
+                    writable: true,
+                    value: function (...args) {
+                        const java = javaOf(this);
+                        return java === null || java === undefined ? original.apply(this, args) : java[name](...args);
+                    }
+                });
+            }
+        }
+        """;
     private static final String PROTOTYPE = "prototype";
 
     // The Java object that stands for a JavaScript object is kept beside the object and not in it: the object is
@@ -435,6 +459,12 @@ public final class JsEventLoop implements AutoCloseable {
             }
             return awaited;
         });
+        // What the build writes into a module whose class marks methods @EveryLoop: a call of one from JavaScript goes
+        // to the Java object of the bean, which calls the method on every loop, as a call from Java does (BL21)
+        global.putMember(EVERY_LOOP_FUNCTION, target.eval("js", EVERY_LOOP).execute((ProxyExecutable) arguments -> {
+            Object java = target.equals(context) && isObject(arguments[0]) ? javaObjectOf(arguments[0]) : null;
+            return java instanceof JsBeanHolder ? java : null;
+        }));
         long created = System.nanoTime();
         target.eval("js", JsWebApis.SOURCE).executeVoid(
             (ProxyExecutable) arguments -> (System.nanoTime() - created) / 1_000_000d,

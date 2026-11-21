@@ -91,6 +91,9 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     private static final String CAUGHT_FUNCTION = "__micronautCaught";
     private static final String REPEATABLE = "java.lang.annotation.Repeatable";
     private static final String JAVA_TYPE_FUNCTION = "__micronautJavaType";
+    // what a module calls with the prototype of a class whose methods are marked @EveryLoop, and the annotation
+    private static final String EVERY_LOOP_FUNCTION = "__micronautEveryLoop";
+    private static final String EVERY_LOOP = "io.micronaut.context.typescript.EveryLoop";
     // a constant the emitted JavaScript declares with the helper that declares a Java interface
     // an import of names from a java: specifier in emitted JavaScript, and any mention of such a specifier
     private static final java.util.regex.Pattern EMITTED_JAVA_IMPORT = java.util.regex.Pattern.compile("\\bimport\\s*\\{([^}]*)}\\s*from\\s*[\"']java:([^\"']+)[\"']");
@@ -232,7 +235,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             for (Module module : modules) {
                 for (String variable : module.reassignedVariables()) {
                     visitorContext.warn("The variable [" + variable + "] of the module [" + module.fileName() + "] is assigned by a function, and every event loop has its own copy of the module: "
-                        + "what one loop assigns, the others do not see. " + ADVICE, null);
+                        + "what one loop assigns, the others do not see. Tag its documentation comment @LoopLocal if a value for each event loop is what is meant. " + ADVICE, null);
                 }
             }
         }
@@ -347,6 +350,28 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         return named.isEmpty() ? source : source + (source.endsWith("\n") ? "" : "\n") + named;
     }
 
+    // A method marked @EveryLoop runs on every loop when Java calls it. So that a call from TypeScript does too, the
+    // module hands the run time the prototype of the class and the names of such methods, which it sends to the Java
+    // object of the bean (BL21). A static method is called on its own loop only.
+    private static String everyLoopMethods(String path, String source, TypeScriptProcessingEnvironment current) {
+        StringBuilder marked = new StringBuilder();
+        for (Type type : current.types().values()) {
+            if (!type.isClass() || !path.equals(current.modulePath(type.qualifiedName()))) {
+                continue;
+            }
+            List<String> names = type.methods().stream()
+                .filter(method -> !method.isStatic() && method.annotations().stream().anyMatch(annotation -> annotation.name().equals(EVERY_LOOP)))
+                .map(method -> "\"" + method.name() + "\"")
+                .distinct()
+                .toList();
+            if (!names.isEmpty()) {
+                marked.append("typeof ").append(EVERY_LOOP_FUNCTION).append(" === \"function\" && ").append(EVERY_LOOP_FUNCTION).append('(')
+                    .append(type.name()).append(".prototype, [").append(String.join(", ", names)).append("]);\n");
+            }
+        }
+        return marked.isEmpty() ? source : source + (source.endsWith("\n") ? "" : "\n") + marked;
+    }
+
     private String convertingCaught(String path, String source) {
         String converted = JavaScriptCatchBlocks.convert(source, CAUGHT_FUNCTION);
         if (converted == null) {
@@ -398,7 +423,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         }
         Set<String> emittedImports = new HashSet<>();
         javaScript.forEach((path, source) -> {
-            String written = namingAnnotations(path, convertingCaught(path, extendingJavaBases(path, source, current)), current);
+            String written = everyLoopMethods(path, namingAnnotations(path, convertingCaught(path, extendingJavaBases(path, source, current)), current), current);
             emittedImports.addAll(emittedJavaImports(written));
             writeResource(MODULES + path, written);
         });

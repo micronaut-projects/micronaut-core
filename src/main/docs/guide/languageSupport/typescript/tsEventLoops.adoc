@@ -22,7 +22,7 @@ snippet::docs.books[tags="bean", indent=0, source="main", language="typescript"]
 <2> A plain object that crosses to Java is copied; see <<tsShapes, Interfaces and Type Aliases>>.
 <3> An `async` method is a `CompletionStage` to Java.
 
-The build warns when a method of a singleton assigns a field, and when a function assigns a variable of its module. Changing an array, a `Map` or a `Set` that a field or a variable holds counts too: `push`, `set`, `add`, `delete` and the other methods that change one, an element assigned, `items[i] = item`. A field holds such a collection if its type or the value it starts as says so; a method of the same name on any other object is not taken for a change. Mark a field with `@LoopLocal` from `java:io.micronaut.context.typescript` to say that a value for each loop is what is meant.
+The build warns when a method of a singleton assigns a field, and when a function assigns a variable of its module. Changing an array, a `Map` or a `Set` that a field or a variable holds counts too: `push`, `set`, `add`, `delete` and the other methods that change one, an element assigned, `items[i] = item`. A field holds such a collection if its type or the value it starts as says so; a method of the same name on any other object is not taken for a change. Mark a field with `@LoopLocal` from `java:io.micronaut.context.typescript` to say that a value for each loop is what is meant. A variable of a module takes no decorator: tag its documentation comment `@LoopLocal` instead, as in `/** Each loop counts its own. @LoopLocal */`.
 
 == One object
 
@@ -38,7 +38,7 @@ A scheduled job, an event listener and a call from another thread run on one loo
 
 snippet::docs.eventloops.prices[tags="prices", indent=0, language="typescript"]
 
-Such a method returns `void` or `Promise<void>`, since each loop would give its own answer. It acts on calls from Java only: a call from another TypeScript object is a JavaScript call on the loop it is made on.
+Such a method returns `void` or `Promise<void>`, since each loop would give its own answer. A call from another TypeScript object runs it on every loop too: the loop it is made on runs it at once, and the others do so without the caller waiting for them. A static method marked so runs on every loop when Java calls it; called from TypeScript, it runs on the loop of the call.
 
 == Static methods
 
