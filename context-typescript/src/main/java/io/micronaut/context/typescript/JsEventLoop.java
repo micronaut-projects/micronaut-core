@@ -74,6 +74,8 @@ import java.util.function.Supplier;
 @Experimental
 public final class JsEventLoop implements AutoCloseable {
 
+    // the prefix of the member an @EveryLoop method is kept as, which the run time calls on every loop
+    static final String EVERY_LOOP_PREFIX = "__micronautEveryLoop$";
     private static final Object[] NO_ARGUMENTS = new Object[0];
     private static final ThreadLocal<@Nullable JsEventLoop> CURRENT = new ThreadLocal<>();
     // A blocking call of Java gets a virtual thread of its own
@@ -116,7 +118,6 @@ public final class JsEventLoop implements AutoCloseable {
     // what the build calls with the prototype of a class and the methods it marks @EveryLoop, and the prefix of the
     // member each such method is kept as, which the run time calls on every loop
     private static final String EVERY_LOOP_FUNCTION = "__micronautEveryLoop";
-    static final String EVERY_LOOP_PREFIX = "__micronautEveryLoop$";
     private static final String EVERY_LOOP = """
         (javaOf, everyStatic) => (prototype, names, type, staticNames, module, exportName) => {
             const keep = (target, name, replace) => {
