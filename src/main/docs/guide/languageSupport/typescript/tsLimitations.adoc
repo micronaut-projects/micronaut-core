@@ -14,7 +14,6 @@ TypeScript support is under development. This is what an application cannot do t
 * A bean that a static Java method returns, or a method of a Java object the class was not injected with, is the Java object of the bean and not its object on the event loop: its methods can be called, its fields are read from the object of the loop and cannot be assigned to, and `instanceof` says no. `BeanIntrospection.getIntrospection(Person).instantiate("John")` is such a call. A bean that is injected is the object of the loop, and so is one that an injected Java object hands out by its class, as `context.getBean(Vehicle)` does.
 * `@AccessorsStyle`, `accessKind` and `includeInjected` of `@Introspected` change nothing for a data class: its properties are its public fields.
 * A Java method that takes a member of an `enum` by a type variable, or as an `Object`, is given the string or the number.
-* A Java exception that leaves an `async` method shows no TypeScript frames. One thrown through a method that is not `async` does.
 * The operators of Reactor are not declared: a `Mono` or `Flux` that a Java method returns is a publisher, read with `for await`, so the Reactor context of <<reactorContextPropagation, Reactor context propagation>> is not written from TypeScript.
 
 == Run time

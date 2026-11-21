@@ -47,6 +47,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -914,6 +915,14 @@ final class TypeScriptProcessingEnvironment {
     // of the classes are written, it is named, which is all that the type argument of a supertype asks of it.
     private ClassElement annotationType(String name) {
         return java.getClassElement(name).orElseGet(() -> ClassElement.of(name));
+    }
+
+    /**
+     * @param name The qualified name of a Java type
+     * @return The type, where the class path has it
+     */
+    Optional<ClassElement> findJavaType(String name) {
+        return java.getClassElement(name);
     }
 
     private ClassElement javaType(String name) {

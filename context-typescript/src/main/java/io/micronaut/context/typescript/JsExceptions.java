@@ -190,12 +190,17 @@ final class JsExceptions implements Consumer<PolyglotException> {
         if (reason == null || reason.isNull()) {
             return new JsRejectionException("undefined");
         }
-        if (reason.isHostObject() && reason.asHostObject() instanceof Throwable failure) {
+        if (reason.isHostObject() && reason.asHostObject() instanceof Throwable failure && !reason.isException()) {
             return failure;
         }
         if (reason.isException()) {
+            // thrown again, the handler of the engine is handed it with the frames it was thrown through: a Java
+            // exception is given those of the TypeScript source (BL18)
             try {
                 throw reason.throwException();
+            } catch (PolyglotException thrown) {
+                // an engine without this handler, which hands the Java exception over wrapped
+                return thrown.isHostException() ? thrown.asHostException() : thrown;
             } catch (Throwable thrown) {
                 // a checked exception of Java included, which is thrown as itself
                 return thrown;

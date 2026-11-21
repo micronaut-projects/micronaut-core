@@ -195,6 +195,7 @@ public final class TypeScriptModelFile {
         map.put("returns", reference(method.returnType()));
         put(map, "annotations", list(method.annotations(), TypeScriptModelFile::value));
         put(map, "property", method.property());
+        put(map, "thrown", method.thrown().isEmpty() ? null : method.thrown());
         return map;
     }
 
@@ -205,7 +206,7 @@ public final class TypeScriptModelFile {
                 Map<?, ?> read = (Map<?, ?>) parameter;
                 return new Parameter(text(read, "name"), reference(read.get("type")), read(read.get("annotations"), value -> (Annotation) readValue(value)));
             }), reference(map.get("returns")), read(map.get("annotations"), value -> (Annotation) readValue(value)), flag(map, "protected"),
-            (String) map.get("property"));
+            (String) map.get("property"), map.get("thrown") instanceof List<?> thrown ? thrown.stream().map(String::valueOf).toList() : List.of());
     }
 
     private static Map<String, Object> typeParameter(TypeParameter parameter) {

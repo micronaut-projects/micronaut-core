@@ -243,10 +243,31 @@ public final class TypeScriptModel {
      * @param property The name of the property it reads or writes, where TypeScript writes it as an accessor:
      *     {@code get title()} is the method {@code getTitle} to Java, and reads the property {@code title}. Null
      *     for a method.
+     * @param thrown The Java exceptions its documentation comment says it throws, with {@code @throws}, by their
+     *     qualified names: what the method of its Java type declares
      */
     public record Method(String name, boolean isStatic, boolean isAbstract, List<TypeParameter> typeParameters,
                          List<Parameter> parameters, TypeReference returnType, List<Annotation> annotations, boolean isProtected,
-                         @Nullable String property) {
+                         @Nullable String property, List<String> thrown) {
+
+        /**
+         * A method that declares no exception.
+         *
+         * @param name The name, {@code constructor} for a constructor
+         * @param isStatic Whether it is static
+         * @param isAbstract Whether it has no body
+         * @param typeParameters The type parameters
+         * @param parameters The parameters
+         * @param returnType The return type
+         * @param annotations The decorators that are Java annotations
+         * @param isProtected Whether it is declared {@code protected}
+         * @param property The name of the property of an accessor, or null
+         */
+        public Method(String name, boolean isStatic, boolean isAbstract, List<TypeParameter> typeParameters,
+                      List<Parameter> parameters, TypeReference returnType, List<Annotation> annotations, boolean isProtected,
+                      @Nullable String property) {
+            this(name, isStatic, isAbstract, typeParameters, parameters, returnType, annotations, isProtected, property, List.of());
+        }
 
         /**
          * A method that is no accessor.
@@ -279,6 +300,14 @@ public final class TypeScriptModel {
         public Method(String name, boolean isStatic, boolean isAbstract, List<TypeParameter> typeParameters,
                       List<Parameter> parameters, TypeReference returnType, List<Annotation> annotations) {
             this(name, isStatic, isAbstract, typeParameters, parameters, returnType, annotations, false);
+        }
+
+        /**
+         * @param thrown The Java exceptions it declares, by their qualified names
+         * @return The method, declaring them
+         */
+        public Method withThrown(List<String> thrown) {
+            return new Method(name, isStatic, isAbstract, typeParameters, parameters, returnType, annotations, isProtected, property, List.copyOf(thrown));
         }
     }
 

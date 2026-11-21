@@ -281,11 +281,78 @@ export class Reader implements Loader {
         later.cause.class == IOException
         later.cause.message == "no book later"
 
+        and: "after an await too, it is given the frames of the TypeScript it passed through (BL18)"
+        later.cause.stackTrace.findAll { it.className == "<js>" }.collect { "${it.methodName} ${it.fileName}:${it.lineNumber}".toString() } ==
+            ["later app/source.ts:15"]
+
         and: "TypeScript that catches it catches what it always did"
         reader.caught("caught") == "true caught"
 
         and: "the method of the Java type declares what the method it implements declares"
         buildStubSources("app", source)["app.Reader"].contains("public String load(String name) throws IOException")
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a method declares the checked exceptions its documentation comment says it throws (BL82)"() {
+        given:
+        String source = '''\
+import { Singleton } from "java:jakarta.inject";
+import type { IOException, IOException as ReadFailure } from "java:java.io";
+import type { Failing } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+export class Missing extends Error {
+}
+
+@Singleton
+export class Store {
+    constructor(private readonly failing: Failing) {
+    }
+
+    /**
+     * Reads a book.
+     *
+     * @param name The name
+     * @throws {IOException} where the book cannot be read
+     * @throws {Missing} where there is no such book, which is no Java exception
+     * @throws {IllegalStateException} which is not checked, and not imported
+     */
+    read(name: string): string {
+        return this.failing.failChecked(`no ${name}`);
+    }
+
+    /**
+     * @throws ReadFailure as TSDoc writes it, by the name the file gives it
+     * @throws {java.sql.SQLException} by its qualified name
+     * @throws java.util.concurrent.TimeoutException
+     */
+    find(name: string): string {
+        return name;
+    }
+
+    /** Throws nothing a caller must catch. */
+    plain(): string {
+        return "plain";
+    }
+}
+'''
+        ApplicationContext context = buildContext(source)
+        context.registerSingleton(Failing, new Failing())
+        def store = getBean(context, "app.Store")
+        String stub = buildStubSources("app", source)["app.Store"]
+
+        expect: "the method of the Java type declares them, so a Java caller can catch them by their types"
+        stub.contains("public String read(String name) throws IOException")
+        stub.contains("public String find(String name) throws IOException, SQLException, TimeoutException")
+        stub.contains("public String plain() {")
+
+        when: "the exception is thrown"
+        store.read("book")
+
+        then: "it is the one the method declares"
+        IOException thrown = thrown()
+        thrown.message == "no book"
 
         cleanup:
         context?.close()

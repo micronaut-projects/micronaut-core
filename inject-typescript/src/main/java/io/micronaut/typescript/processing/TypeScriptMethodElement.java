@@ -232,6 +232,22 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
         return getReturnType();
     }
 
+    /**
+     * The checked Java exceptions the documentation comment of the method says it throws, with {@code @throws}:
+     * what the method of the Java type declares, so that a Java caller can catch them. A name of no Java exception
+     * on the class path, such as an error class of TypeScript, and an unchecked exception declare nothing.
+     */
+    @Override
+    public ClassElement[] getThrownTypes() {
+        List<ClassElement> thrown = new ArrayList<>();
+        for (String name : member.method().thrown()) {
+            environment.findJavaType(name)
+                .filter(type -> type.isAssignable(Throwable.class) && !type.isAssignable(RuntimeException.class) && !type.isAssignable(Error.class))
+                .ifPresent(thrown::add);
+        }
+        return thrown.toArray(ClassElement[]::new);
+    }
+
     @Override
     public Optional<String> getDocumentation(boolean parseContent) {
         return documented(environment.documentation(member.owner().qualifiedName(), member.constructor() ? "constructor" : member.method().name()), parseContent);

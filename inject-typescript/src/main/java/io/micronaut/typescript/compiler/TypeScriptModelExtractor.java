@@ -94,6 +94,8 @@ final class TypeScriptModelExtractor {
     // the methods that change an array, a Map or a Set, and what such a collection is declared as or created by
     private static final Set<String> MUTATORS = Set.of("push", "pop", "shift", "unshift", "splice", "sort", "reverse", "fill", "copyWithin",
         "set", "add", "delete", "clear");
+    // a tag of a documentation comment that names what a method throws, in braces as JSDoc writes it or bare as TSDoc does
+    private static final java.util.regex.Pattern THROWS_TAG = java.util.regex.Pattern.compile("(?m)^@throws\\s+(?:\\{\\s*([A-Za-z_$][\\w$.]*)\\s*\\}|([A-Za-z_$][\\w$.]*))");
     private static final java.util.regex.Pattern LOOP_LOCAL_TAG = java.util.regex.Pattern.compile("@LoopLocal\\b");
     private static final Set<String> COLLECTIONS = Set.of("Array", "Map", "Set", "WeakMap", "WeakSet");
     private static final java.util.regex.Pattern COLLECTION_TYPE = java.util.regex.Pattern.compile("(Array|ReadonlyArray|Map|Set|WeakMap|WeakSet)\\s*<.*", java.util.regex.Pattern.DOTALL);
@@ -454,6 +456,8 @@ final class TypeScriptModelExtractor {
         private final Map<String, Integer> lines = new LinkedHashMap<>();
         private final Map<String, List<SuperArgument>> superArguments = new LinkedHashMap<>();
         private final Map<String, String> documentation = new LinkedHashMap<>();
+        // the qualified names of the types the file imports from Java, by the name it gives them, once asked for
+        private @Nullable Map<String, String> javaNames;
 
         FileReader(TscSourceFile file) {
             this.file = file;
@@ -577,7 +581,8 @@ final class TypeScriptModelExtractor {
         }
 
         private static Method asProtected(Method method) {
-            return new Method(method.name(), method.isStatic(), method.isAbstract(), method.typeParameters(), method.parameters(), method.returnType(), method.annotations(), true);
+            return new Method(method.name(), method.isStatic(), method.isAbstract(), method.typeParameters(), method.parameters(), method.returnType(),
+                method.annotations(), true, method.property(), method.thrown());
         }
 
         // What a constructor passes to super(), as far as it can be told without running the constructor
@@ -1408,7 +1413,56 @@ final class TypeScriptModelExtractor {
             // a method whose body only says that the framework provides it is abstract to Java, like one TypeScript
             // was told to accept a decorator on
             boolean isAbstract = inInterface || has(member, "AbstractKeyword") || isProvided(member);
-            return new Method(name, has(member, "StaticKeyword"), isAbstract, typeParameters(member), parameters, returnType, annotations(member));
+            return new Method(name, has(member, "StaticKeyword"), isAbstract, typeParameters(member), parameters, returnType, annotations(member))
+                .withThrown(thrown(member));
+        }
+
+        // The Java exceptions the documentation comment of a method says it throws: @throws {IOException}, or as
+        // TSDoc writes it, @throws IOException. A simple name is a type the file imports from Java, a type only
+        // included; any other name is taken as qualified where it has a dot, and is no Java exception otherwise.
+        private List<String> thrown(int member) {
+            List<String> thrown = new ArrayList<>();
+            for (int child : file.children(member)) {
+                if (!file.is(child, "JSDoc")) {
+                    continue;
+                }
+                java.util.regex.Matcher tag = THROWS_TAG.matcher(TypeScriptDocumentation.clean(file.sourceText(child)));
+                while (tag.find()) {
+                    String name = tag.group(1) != null ? tag.group(1) : tag.group(2);
+                    String imported = javaNames().get(name);
+                    String qualified = imported != null ? imported : name.contains(".") ? name : null;
+                    if (qualified != null && !thrown.contains(qualified)) {
+                        thrown.add(qualified);
+                    }
+                }
+            }
+            return thrown;
+        }
+
+        // The qualified name of every type the file imports from Java, by the name the file gives it, with those
+        // imported as a type only, which is how a type named in a comment alone is imported
+        private Map<String, String> javaNames() {
+            Map<String, String> names = javaNames;
+            if (names == null) {
+                names = new HashMap<>();
+                for (int statement : file.list(file.root(), "statements")) {
+                    String specifier = file.is(statement, "ImportDeclaration") ? file.text(file.child(statement, "moduleSpecifier")) : null;
+                    int clause = file.child(statement, "importClause");
+                    if (specifier == null || !specifier.startsWith(JAVA_SCHEME) || clause == 0) {
+                        continue;
+                    }
+                    for (int element : file.list(file.child(clause, "namedBindings"), "elements")) {
+                        int imported = file.child(element, "propertyName");
+                        String importedName = file.text(imported != 0 ? imported : file.child(element, "name"));
+                        String localName = file.text(file.child(element, "name"));
+                        if (importedName != null && localName != null) {
+                            names.put(localName, specifier.substring(JAVA_SCHEME.length()) + "." + importedName);
+                        }
+                    }
+                }
+                javaNames = names;
+            }
+            return names;
         }
 
         // Whether the body of a method is one call of the helper that says the framework provides the method

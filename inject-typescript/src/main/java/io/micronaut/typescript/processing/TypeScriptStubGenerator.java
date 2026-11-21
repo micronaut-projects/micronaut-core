@@ -1853,6 +1853,9 @@ final class TypeScriptStubGenerator {
             addThrown(definition, implemented.method());
         } else {
             JavaSignatures.addMethodTypeVariables(method, definition);
+            // what its documentation comment says it throws (BL82); one that implements a Java method may declare
+            // no more than that method, which it declares already
+            addThrown(definition, method);
         }
         addParameters(definition, method);
         return definition;

@@ -12,7 +12,21 @@ snippet::docs.books[tags="controller", indent=0, source="main", language="typesc
 <2> The method throws what the library throws.
 <3> An error handler for the TypeScript error, by its class.
 
-In the other direction, a Java exception that TypeScript does not catch reaches the Java caller as the exception it is, not wrapped. That holds for a checked exception too. TypeScript has no checked exceptions, so a method lets out whatever the Java method it calls throws, as a method of Kotlin does, and an error handler for `IOException` is given the `IOException`. A method that implements a method of a Java interface declares the checked exceptions that one declares.
+In the other direction, a Java exception that TypeScript does not catch reaches the Java caller as the exception it is, not wrapped. That holds for a checked exception too. TypeScript has no checked exceptions, so a method lets out whatever the Java method it calls throws, as a method of Kotlin does, and an error handler for `IOException` is given the `IOException`. A method that implements a method of a Java interface declares the checked exceptions that one declares. Any other method declares those its documentation comment names with `@throws`, as Kotlin does with `@Throws`, so that a Java caller can catch them:
+
+[source,typescript]
+----
+import type { IOException } from "java:java.io";
+
+/**
+ * @throws {IOException} where the file cannot be read
+ */
+load(name: string): string {
+    return this.files.read(name);
+}
+----
+
+The name is a type the file imports from Java, which may be imported as a type only, or a qualified name such as `java.sql.SQLException`. A name of no checked Java exception, such as an error class of TypeScript, declares nothing.
 
 A Java method can also throw the exception of an error class into TypeScript: one it was handed, one it caught from another TypeScript bean, or one it created. A `catch` block then catches an error of the class, so `e instanceof BookNotFound` holds and the properties are there. It is the error that was thrown, if it was thrown on the same event loop, and otherwise a new error made by the constructor of the class. Any other Java exception is caught as the Java exception, which is an `Error` as well: after `e instanceof IllegalStateException`, `e.message`, `e.name`, which is the name of its class, and `e.stack` are there beside `getMessage()` and the other methods of the Java class.
 
@@ -20,6 +34,6 @@ A Java method can also throw the exception of an error class into TypeScript: on
 
 * The class has to be exported. An error of a class that a module keeps to itself arrives in Java as a plain `JsError`, and the build warns about it.
 * A TypeScript class cannot extend a Java exception.
-* A Java method that calls a bean written in TypeScript can be thrown a checked exception that the method of the bean does not declare. Catch it as `Exception`, or call the bean through a Java interface that declares it.
+* A Java method that calls a bean written in TypeScript can be thrown a checked exception that the method of the bean does not declare. Name it with `@throws` in the documentation comment of the method, catch it as `Exception`, or call the bean through a Java interface that declares it.
 * The build adds one call at the start of every `catch` block of the JavaScript it writes, which is how the block is handed an error of the class. A handler passed to `promise.catch()`, or to `then` for the rejection, goes through the same call at run time, so it is handed the error of the class as well.
-* A Java exception that passed through TypeScript is given the TypeScript frames it crossed, among its Java frames, each naming the file and line of the source, so a failed assertion of JUnit in a test written in TypeScript names its line. One that leaves an `async` method, through a rejected promise, keeps its Java stack trace without them.
+* A Java exception that passed through TypeScript is given the TypeScript frames it crossed, among its Java frames, each naming the file and line of the source, so a failed assertion of JUnit in a test written in TypeScript names its line.
