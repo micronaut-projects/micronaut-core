@@ -478,4 +478,48 @@ export class Collections {
         cleanup:
         context?.close()
     }
+
+    void "an await of a publisher of one result, of a Java object no class is injected with, gives the result (BL116)"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Lookups } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+export class Finder {
+    async found(): Promise<string> {
+        const lookups = Lookups.create("found ");
+        const one = await lookups.find("one");
+        const both = `${one}, ${await lookups.find("two")}`;
+        return `${both}, ${(await lookups.find((await lookups.find("nested")) ?? ""))}`;
+    }
+
+    async failed(): Promise<string> {
+        try {
+            await Lookups.create("").fail("thing");
+            return "not failed";
+        } catch (e) {
+            return "failed";
+        }
+    }
+
+    async several(): Promise<string> {
+        const items: string[] = [];
+        for await (const item of Lookups.create("").all()) {
+            items.push(item);
+        }
+        return items.join(",");
+    }
+}
+''')
+        def finder = getBean(context, "app.Finder")
+
+        expect: "each await is of the result, nested ones too, and a publisher of several is iterated as before"
+        finder.found().toCompletableFuture().get(5, TimeUnit.SECONDS) == "found one, found two, found found nested"
+        finder.failed().toCompletableFuture().get(5, TimeUnit.SECONDS) == "failed"
+        finder.several().toCompletableFuture().get(5, TimeUnit.SECONDS) == "a,b"
+
+        cleanup:
+        context?.close()
+    }
 }

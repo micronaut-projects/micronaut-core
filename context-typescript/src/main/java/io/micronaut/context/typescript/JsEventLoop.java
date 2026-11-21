@@ -99,6 +99,8 @@ public final class JsEventLoop implements AutoCloseable {
     private static final String ADOPT_FUNCTION = "__micronautAdopt";
     // The name of the function the build writes at the start of every catch block: what was caught goes through it
     private static final String CAUGHT_FUNCTION = "__micronautCaught";
+    // what an await of a publisher of one result goes through, which the build writes into the module
+    private static final String SINGLE_FUNCTION = "__micronautSingle";
     private static final String PROTOTYPE = "prototype";
 
     // The Java object that stands for a JavaScript object is kept beside the object and not in it: the object is
@@ -421,6 +423,17 @@ public final class JsEventLoop implements AutoCloseable {
                 return JsConversions.toJs(this, error);
             }
             return caught;
+        });
+        // What an await of a publisher of one result awaits: the build writes the call where the declarations say
+        // the value is one, as what HttpClient.retrieve returns. A Java publisher is a promise of its first item;
+        // anything else, such as the promise of an object a class is injected with, is what it was.
+        global.putMember(SINGLE_FUNCTION, (ProxyExecutable) arguments -> {
+            Value awaited = arguments[0];
+            Object host = awaited.isHostObject() ? awaited.asHostObject() : null;
+            if (target.equals(context) && host != null && !(host instanceof CompletionStage<?>) && Publishers.isConvertibleToPublisher(host)) {
+                return toPromise(publisherOf(awaited));
+            }
+            return awaited;
         });
         long created = System.nanoTime();
         target.eval("js", JsWebApis.SOURCE).executeVoid(

@@ -109,7 +109,7 @@ final class JavaAnnotationDecorators {
 
     // where the first token after the comments and white space from pos starts: the position of a node includes what
     // precedes it, a documentation comment that may hold an @ of its own, {@link X}
-    private static int tokenStart(String text, int pos, int end) {
+    static int tokenStart(String text, int pos, int end) {
         int i = pos;
         while (i < end) {
             char c = text.charAt(i);

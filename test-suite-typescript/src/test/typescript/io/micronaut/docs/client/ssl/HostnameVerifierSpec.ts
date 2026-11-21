@@ -23,12 +23,8 @@ export class HostnameVerifierSpec {
         const url = this.server.getURL();
         const accepting = client(url, (host, session) => host === "localhost");
         try {
-            // a client that is created, and not injected, hands out the publisher: its one item is read
-            let body: string | null = null;
-            for await (const item of accepting.retrieve("/verified")) {
-                body = item;
-            }
-            Assertions.assertEquals("ok", body);
+            // a client that is created, and not injected, hands out the publisher of one result, which is awaited
+            Assertions.assertEquals("ok", await accepting.retrieve("/verified"));
         } finally {
             accepting.close();
         }
@@ -36,8 +32,7 @@ export class HostnameVerifierSpec {
         try {
             let refused = false;
             try {
-                for await (const item of refusing.retrieve("/verified")) {
-                }
+                await refusing.retrieve("/verified");
             } catch (e) {
                 refused = true;
             }

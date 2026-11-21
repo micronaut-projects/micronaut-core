@@ -297,14 +297,16 @@ public final class TypeScriptCompiler implements AutoCloseable {
     }
 
     // The snapshot the JavaScript is emitted from: a copy of the sources without the decorators that apply a Java
-    // annotation, if any of them has one
+    // annotation, and with each await of a publisher of one result marked, if a source has either
     private Snapshot emitted(Snapshot checked, Map<String, String> all, List<TscSourceFile> parsed, Set<String> files) {
         Map<String, String> removed = JavaAnnotationDecorators.removed(parsed, files);
-        if (removed.isEmpty()) {
+        Map<String, String> marked = SinglePublisherAwaits.marked(client, checked.params(), parsed, files, removed);
+        if (removed.isEmpty() && marked.isEmpty()) {
             return checked;
         }
         Map<String, String> copy = new LinkedHashMap<>(all);
         copy.putAll(removed);
+        copy.putAll(marked);
         Snapshot snapshot = open(copy);
         return snapshot == null ? checked : snapshot;
     }
