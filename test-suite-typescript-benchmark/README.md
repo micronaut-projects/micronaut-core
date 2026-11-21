@@ -81,3 +81,19 @@ On one loop, the JSON route in TypeScript spent 75% of the loop's time convertin
 that serde writes, one call into the JavaScript context for each field, and 22% serializing. `JSON.stringify` gave
 about 15,500 requests a second, with 90% of the time in GraalJS's own `stringify`; building the Java records from
 TypeScript gave about 25,000, 57% of Java.
+
+With D39, where JavaScript makes the Java copy of the response (same machine and settings, 21 November 2026):
+
+| Profile | Loops | Java | TypeScript | TypeScript / Java |
+| --- | ---: | ---: | ---: | ---: |
+| baseline | 1 | 101,890 | 100,932 | 99% |
+| baseline | 4 | 100,326 | 99,233 | 99% |
+| json | 1 | 43,683 | 17,549 | 40% |
+| json | 4 | 90,476 | 68,529 | 76% |
+
+The 82,934 of Java on one loop in the first round was not seen again: 101,890 here, where the two are level.
+
+Two variants were measured and left out: copying the nested data in JavaScript too, adding each element to a Java
+list (39% and 72%), and handing the lists to Java as whole arrays (29% and 64%). A call from JavaScript into Java
+with a value of JavaScript checks every target type mapping the run time registers with the engine, and that cost
+more than the one call back into JavaScript that the converter of a nested object makes.

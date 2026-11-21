@@ -256,6 +256,129 @@ export class Crate extends Parcel {
         sources["app.Library"].contains('this.micronautJsBean.call("titles", Library.micronautConverter2, new Object[]{JsBean.copied(books)})')
     }
 
+    void "JavaScript makes the Java copy of a data class whose constructor is given every property (D39), as Java would"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Singleton } from "java:jakarta.inject";
+import type { int, long } from "micronaut";
+
+@Introspected
+export class Rating {
+    constructor(readonly score: long, readonly count: int) {
+    }
+}
+
+@Introspected
+export class Item {
+    constructor(readonly id: long, readonly name: string | null, readonly ratio: number, readonly active: boolean,
+                readonly tags: string[] | null, readonly rating: Rating | null, readonly ratings: Rating[]) {
+    }
+}
+
+@Introspected
+export class Special extends Item {
+    constructor(readonly note: string) {
+        super(1, "special", 0.5, true, [], null, []);
+    }
+}
+
+@Singleton
+export class Items {
+    item(): Item {
+        return new Item(7, "seven", 0.25, true, ["a", "b"], new Rating(9, 2), [new Rating(1, 1), new Rating(2, 3)]);
+    }
+
+    sparse(): Item {
+        const item = new Item(1, "x", 1, true, null, null, []);
+        Object.assign(item, { id: undefined, name: undefined, ratio: undefined, active: undefined });
+        return item;
+    }
+
+    special(): Item {
+        return new Special("noted");
+    }
+
+    wrongType(): Item {
+        const item = new Item(1, "x", 1, true, [], null, []);
+        Object.assign(item, { name: 42 });
+        return item;
+    }
+
+    wrongElement(): Item {
+        const item = new Item(1, "x", 1, true, [], null, []);
+        Object.assign(item, { tags: ["a", 3] });
+        return item;
+    }
+}
+''')
+        def items = getBean(context, "app.Items")
+        Class<?> itemType = items.class.classLoader.loadClass("app.Item")
+        JsEventLoop loop = eventLoops(context).loops()[0]
+        Closure onLoop = { Closure call -> loop.submit { call() }.get(5, TimeUnit.SECONDS) }
+
+        expect: "the classes JavaScript copies have the function, the class that extends one is copied by Java"
+        itemType.getDeclaredFields()*.name.contains("micronautDataCopy")
+        items.class.classLoader.loadClass("app.Rating").getDeclaredFields()*.name.contains("micronautDataCopy")
+        !items.class.classLoader.loadClass("app.Special").getDeclaredFields()*.name.contains("micronautDataCopy")
+
+        when: "an object of the class is copied on its loop"
+        def item = onLoop { items.item() }
+
+        then: "every property is the Java value of the declared type, data and lists of data among them"
+        itemType.isInstance(item)
+        item.id == 7L
+        item.name == "seven"
+        item.ratio == 0.25d
+        item.active
+        item.tags == ["a", "b"]
+        item.tags instanceof ArrayList
+        item.rating.score == 9L
+        item.rating.count == 2
+        item.ratings*.score == [1L, 2L]
+
+        when: "properties that are undefined"
+        def sparse = onLoop { items.sparse() }
+
+        then: "are what Java reads for nothing"
+        sparse.id == 0L
+        sparse.name == null
+        sparse.ratio == 0d
+        !sparse.active
+        sparse.tags == null
+        sparse.rating == null
+
+        when: "an object of a class that extends it"
+        def special = onLoop { items.special() }
+
+        then: "is copied as that class"
+        special.class.simpleName == "Special"
+        special.note == "noted"
+        special.name == "special"
+
+        when: "a property holds a value of another type"
+        onLoop { items.wrongType() }
+
+        then: "the copy fails as it does without the function"
+        thrown(Exception)
+
+        when: "an array of strings holds something else"
+        onLoop { items.wrongElement() }
+
+        then:
+        thrown(Exception)
+
+        when: "the thread is no event loop"
+        def elsewhere = items.item()
+
+        then: "the copy is the same"
+        elsewhere.name == "seven"
+        elsewhere.ratings*.count == [1, 3]
+
+        cleanup:
+        context?.close()
+    }
+
     void "an object that is data is copied as it passes between Java and JavaScript"() {
         given:
         ApplicationContext context = buildContext(BOOKS)

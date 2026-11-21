@@ -805,6 +805,9 @@ final class TypeScriptStubGenerator {
         String modulePath = environment.modulePath(element.getName());
         // a class the module keeps to itself fails the build once the elements are checked
         String exportName = type.exportName() != null ? type.exportName() : element.getSimpleName();
+        // JavaScript makes the copy of an object whose properties the constructor is all given (D39)
+        var jsCopy = copiedByJs(element)
+            ? TypeScriptDataCopies.add(builder, thisType, modulePath, exportName, constructorParameters, declared -> converter(declared, 0)) : null;
         builder.addMethod(MethodDef.builder(FROM_POLYGLOT_VALUE).addModifiers(Modifier.PUBLIC, Modifier.STATIC).addParameter("value", VALUE).returns(thisType)
             .buildStatic(parameters -> {
                 ExpressionDef value = parameters.get(0);
@@ -812,7 +815,11 @@ final class TypeScriptStubGenerator {
                 for (ParameterElement parameter : constructorParameters) {
                     arguments.add(read(value, parameter.getName(), parameter.getType(), converters));
                 }
-                List<StatementDef> body = new ArrayList<>(received(value, thisType, subclasses));
+                List<StatementDef> body = new ArrayList<>();
+                if (jsCopy != null) {
+                    body.add(jsCopy.apply(value));
+                }
+                body.addAll(received(value, thisType, subclasses));
                 body.add(
                     thisType.instantiate(arguments).newLocal("copy", copy -> {
                         List<StatementDef> statements = new ArrayList<>();
@@ -1011,6 +1018,27 @@ final class TypeScriptStubGenerator {
         }
         statements.add(TypeScriptLaterSubclasses.asked(value, thisType));
         return statements;
+    }
+
+    // Whether JavaScript makes the Java copy of an object of the type (D39): a class that can be created, with no
+    // type variable, no error and no class the configuration is bound to, whose properties its widest constructor is
+    // all given, of types the function reads
+    private boolean copiedByJs(ClassElement declared) {
+        if (!(declared instanceof TypeScriptClassElement element) || declared.getArrayDimensions() != 0 || !element.isData() || element.isAbstract()
+            || !element.getDeclaredGenericPlaceholders().isEmpty()) {
+            return false;
+        }
+        Type type = element.getNativeType();
+        ParameterElement[] widest = new ParameterElement[0];
+        for (ConstructorElement constructor : element.getEnclosedElements(ElementQuery.of(ConstructorElement.class))) {
+            widest = constructor.getParameters().length >= widest.length ? constructor.getParameters() : widest;
+        }
+        Set<String> given = new HashSet<>();
+        for (ParameterElement parameter : widest) {
+            given.add(parameter.getName());
+        }
+        return type.isClass() && !environment.isException(type) && type.methods().stream().noneMatch(TypeScriptProcessingEnvironment::isInjectionHook)
+            && TypeScriptDataCopies.supports(widest) && dataProperties(environment, element).stream().allMatch(property -> given.contains(property.field().name()));
     }
 
     // The data classes that extend a class and can be created, the most derived first

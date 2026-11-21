@@ -315,6 +315,8 @@ public final class JsEventLoop implements AutoCloseable {
     private final Map<String, Value> exported = new HashMap<>();
     // the one copy the loop has of each shared object, of a class the configuration is bound to, by the Java object
     private final Map<Object, Value> sharedData = new IdentityHashMap<>();
+    // the functions that make the Java copy of an object of a data class in JavaScript, by the type's JsDataCopy
+    private final IdentityHashMap<JsDataCopy, Value> dataCopies = new IdentityHashMap<>();
     private volatile @Nullable Set<Object> sharedByGroup;
     private volatile @Nullable JsEventLoopGroup group;
     // the class Micronaut is creating an object of, where that class extends a Java class
@@ -884,6 +886,32 @@ public final class JsEventLoop implements AutoCloseable {
             }
             return type;
         });
+    }
+
+    /**
+     * The function of a data class that makes its Java copy, on this loop. To be called on the loop's thread.
+     *
+     * @param copy How a data class is copied to Java by JavaScript
+     * @return Its function on this loop, evaluated once
+     */
+    Value dataCopy(JsDataCopy copy) {
+        requireEventLoop();
+        Value function = dataCopies.get(copy);
+        if (function == null) {
+            function = copy.evaluate(this);
+            dataCopies.put(copy, function);
+        }
+        return function;
+    }
+
+    /**
+     * Evaluates a function of JavaScript on this loop. To be called on the loop's thread.
+     *
+     * @param source A function of JavaScript
+     * @return It evaluated on this loop
+     */
+    Value eval(String source) {
+        return context.eval("js", source);
     }
 
     /**
