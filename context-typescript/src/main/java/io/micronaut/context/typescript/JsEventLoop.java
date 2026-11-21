@@ -439,7 +439,8 @@ public final class JsEventLoop implements AutoCloseable {
         target.eval("js", JsWebApis.SOURCE).executeVoid(
             (ProxyExecutable) arguments -> (System.nanoTime() - created) / 1_000_000d,
             (ProxyExecutable) arguments -> arguments[0].asString().getBytes(StandardCharsets.UTF_8),
-            (ProxyExecutable) arguments -> new String(arguments[0].isHostObject() && arguments[0].asHostObject() instanceof byte[] given ? given : toBytes(arguments[0]), StandardCharsets.UTF_8));
+            (ProxyExecutable) arguments -> new String(arguments[0].isHostObject() && arguments[0].asHostObject() instanceof byte[] given ? given : toBytes(arguments[0]), StandardCharsets.UTF_8),
+            (ProxyExecutable) arguments -> arguments[0].isHostObject() || arguments[0].isProxyObject());
     }
 
     /**

@@ -15,8 +15,10 @@ An event loop defines these web APIs:
 * `AbortController` and `AbortSignal`
 * `performance.now()` and `performance.timeOrigin`
 * `TextEncoder` and `TextDecoder`, for UTF-8
+* `btoa` and `atob`, for Base64 of a string whose characters are bytes
+* `structuredClone`, without `transfer`; a function, a symbol or an object of Java cannot be cloned
 
-Assume that a web API that is not in this list is absent. `btoa`, for example, is.
+Assume that a web API that is not in this list is absent. `fetch` and `URL`, for example, are.
 
 == Configuration
 

@@ -125,6 +125,78 @@ class JsWebApisTest {
                         unknown
                     });
                 }
+
+                base64() {
+                    const refused = (run) => {
+                        try {
+                            run();
+                            return "accepted";
+                        } catch (e) {
+                            return e.name;
+                        }
+                    };
+                    const bytes = String.fromCharCode(0, 127, 128, 255);
+                    return JSON.stringify({
+                        encoded: [btoa(""), btoa("f"), btoa("fo"), btoa("foo"), btoa("foob"), btoa(bytes)],
+                        decoded: [atob("Zm9vYg=="), atob("Zm9vYg"), atob(" Zm9v\\nYmFy "), atob(btoa(bytes)) === bytes],
+                        wide: refused(() => btoa("\\u20ac")),
+                        stray: refused(() => atob("Zm9v!")),
+                        short: refused(() => atob("Zm9vY")),
+                        padded: refused(() => atob("Zm9=v"))
+                    });
+                }
+
+                cloned(java) {
+                    const refused = (run) => {
+                        try {
+                            run();
+                            return "accepted";
+                        } catch (e) {
+                            return e.name + " " + (e instanceof DOMException);
+                        }
+                    };
+                    class Point {
+                        constructor(x) {
+                            this.x = x;
+                        }
+                    }
+                    const shared = { name: "shared" };
+                    const original = {
+                        when: new Date(86400000),
+                        pattern: /a+b/gi,
+                        bytes: new Uint8Array([1, 2, 3]).subarray(1),
+                        map: new Map([["key", shared]]),
+                        set: new Set([shared, 7n]),
+                        boxed: Object("text"),
+                        error: new RangeError("too far", { cause: shared }),
+                        point: new Point(3),
+                        sparse: [1, , 3],
+                        nothing: undefined,
+                        shared
+                    };
+                    original.self = original;
+                    const copy = structuredClone(original);
+                    copy.bytes[0] = 9;
+                    return JSON.stringify({
+                        fresh: copy !== original && copy.shared !== shared,
+                        cycle: copy.self === copy,
+                        sharedStaysShared: copy.map.get("key") === copy.shared && copy.set.has(copy.shared),
+                        when: copy.when instanceof Date && copy.when.getTime() === 86400000,
+                        pattern: copy.pattern instanceof RegExp && copy.pattern.source + " " + copy.pattern.flags,
+                        bytes: Array.from(copy.bytes) + " " + original.bytes[0] + " " + copy.bytes.buffer.byteLength,
+                        bigint: copy.set.has(7n),
+                        boxed: typeof copy.boxed + " " + copy.boxed.valueOf(),
+                        error: copy.error instanceof RangeError && copy.error.message + " " + (copy.error.cause === copy.shared),
+                        point: Object.getPrototypeOf(copy.point) === Object.prototype && copy.point.x,
+                        sparse: copy.sparse.length + " " + (1 in copy.sparse),
+                        nothing: Object.hasOwn(copy, "nothing"),
+                        primitive: structuredClone("plain"),
+                        fn: refused(() => structuredClone({ run() {} })),
+                        symbol: refused(() => structuredClone(Symbol("s"))),
+                        java: refused(() => structuredClone({ java })),
+                        transfer: refused(() => structuredClone(new ArrayBuffer(1), { transfer: [new ArrayBuffer(1)] }))
+                    });
+                }
             }
             """);
         group = JsEventLoopGroup.create(engine, netty, modules, JsEventLoop.hostAccess(List.of()), null);
@@ -178,6 +250,23 @@ class JsWebApisTest {
     void textIsEncodedAndDecodedAsUtf8() {
         assertEquals("{\"array\":true,\"bytes\":[103,114,195,188,195,159,101,32,226,130,172],\"decoded\":\"grüße €\","
             + "\"view\":\"gr\",\"buffer\":\"gr\",\"empty\":\"\",\"encoding\":\"utf-8 utf-8\",\"unknown\":true}", bean.call("text", STRING));
+    }
+
+    @Test
+    void base64IsEncodedAndDecodedAsABrowserDoes() {
+        assertEquals("{\"encoded\":[\"\",\"Zg==\",\"Zm8=\",\"Zm9v\",\"Zm9vYg==\",\"AH+A/w==\"],"
+            + "\"decoded\":[\"foob\",\"foob\",\"foobar\",true],\"wide\":\"InvalidCharacterError\","
+            + "\"stray\":\"InvalidCharacterError\",\"short\":\"InvalidCharacterError\",\"padded\":\"InvalidCharacterError\"}",
+            bean.call("base64", STRING));
+    }
+
+    @Test
+    void aStructuredCloneCopiesAsABrowserDoes() {
+        assertEquals("{\"fresh\":true,\"cycle\":true,\"sharedStaysShared\":true,\"when\":true,\"pattern\":\"a+b gi\","
+            + "\"bytes\":\"9,3 2 3\",\"bigint\":true,\"boxed\":\"object text\",\"error\":\"too far true\",\"point\":3,"
+            + "\"sparse\":\"3 false\",\"nothing\":true,\"primitive\":\"plain\",\"fn\":\"DataCloneError true\","
+            + "\"symbol\":\"DataCloneError true\",\"java\":\"DataCloneError true\",\"transfer\":\"DataCloneError true\"}",
+            bean.call("cloned", STRING, new StringBuilder("java")));
     }
 
     @Test

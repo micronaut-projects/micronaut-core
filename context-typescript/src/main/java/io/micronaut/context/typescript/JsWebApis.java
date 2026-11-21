@@ -33,10 +33,11 @@ final class JsWebApis {
 
     /**
      * A function that defines the APIs on the global object. It takes what returns the milliseconds since the
-     * context was created, with fractions, what gives the bytes of a text in UTF-8, and what reads such bytes.
+     * context was created, with fractions, what gives the bytes of a text in UTF-8, what reads such bytes, and what tells
+     * whether a value is an object of the host, which has no structured clone.
      */
     static final String SOURCE = """
-        (function (elapsed, encode, decode) {
+        (function (elapsed, encode, decode, foreign) {
             if (typeof globalThis.DOMException === "undefined") {
                 globalThis.DOMException = class DOMException extends Error {
                     constructor(message = "", name = "Error") {
@@ -206,6 +207,146 @@ final class JsWebApis {
                             : ArrayBuffer.isView(input) ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength) : input;
                         return decode(bytes);
                     }
+                };
+            }
+
+            // Base64 of a string whose characters are bytes, as a browser has it: a character above 255, or text
+            // that is no Base64, is an InvalidCharacterError
+            const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            const invalid = (message) => new DOMException(message, "InvalidCharacterError");
+            if (typeof globalThis.btoa === "undefined") {
+                globalThis.btoa = (data) => {
+                    const text = String(data);
+                    let out = "";
+                    for (let i = 0; i < text.length; i += 3) {
+                        const codes = [text.charCodeAt(i), text.charCodeAt(i + 1), text.charCodeAt(i + 2)];
+                        for (const code of codes) {
+                            if (code > 255) {
+                                throw invalid("btoa takes characters of one byte each");
+                            }
+                        }
+                        const triple = (codes[0] << 16) | ((codes[1] || 0) << 8) | (codes[2] || 0);
+                        out += BASE64[(triple >> 18) & 63] + BASE64[(triple >> 12) & 63]
+                            + (i + 1 < text.length ? BASE64[(triple >> 6) & 63] : "=") + (i + 2 < text.length ? BASE64[triple & 63] : "=");
+                    }
+                    return out;
+                };
+            }
+            if (typeof globalThis.atob === "undefined") {
+                globalThis.atob = (data) => {
+                    let text = String(data).replace(/[\\t\\n\\f\\r ]/g, "");
+                    if (text.length % 4 === 0) {
+                        text = text.replace(/==?$/, "");
+                    }
+                    if (text.length % 4 === 1 || /[^A-Za-z0-9+/]/.test(text)) {
+                        throw invalid("atob takes Base64");
+                    }
+                    let out = "";
+                    let bits = 0;
+                    let count = 0;
+                    for (const character of text) {
+                        bits = (bits << 6) | BASE64.indexOf(character);
+                        count += 6;
+                        if (count >= 8) {
+                            count -= 8;
+                            out += String.fromCharCode((bits >> count) & 255);
+                        }
+                    }
+                    return out;
+                };
+            }
+
+            // a copy as the structured clone of a browser makes it: cycles and shared objects stay so, an instance of a
+            // class becomes a plain object, and a function, a symbol or an object of the host is a DataCloneError
+            if (typeof globalThis.structuredClone === "undefined") {
+                const ERRORS = { Error, EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError };
+                const uncloneable = (what) => new DOMException(what + " could not be cloned", "DataCloneError");
+                const clone = (value, seen) => {
+                    const type = typeof value;
+                    if (type === "function" || type === "symbol") {
+                        throw uncloneable("A " + type);
+                    }
+                    if (value === null || type !== "object") {
+                        return value;
+                    }
+                    if (seen.has(value)) {
+                        return seen.get(value);
+                    }
+                    if (foreign(value)) {
+                        throw uncloneable("An object of Java");
+                    }
+                    const tag = Object.prototype.toString.call(value);
+                    let copy;
+                    let members = false;
+                    switch (tag) {
+                        case "[object Boolean]":
+                        case "[object Number]":
+                        case "[object String]":
+                        case "[object BigInt]":
+                            copy = Object(value.valueOf());
+                            break;
+                        case "[object Date]":
+                            copy = new Date(value.getTime());
+                            break;
+                        case "[object RegExp]":
+                            copy = new RegExp(value.source, value.flags);
+                            break;
+                        case "[object ArrayBuffer]":
+                            copy = value.slice(0);
+                            break;
+                        case "[object Map]":
+                            copy = new Map();
+                            seen.set(value, copy);
+                            for (const [key, entry] of value) {
+                                copy.set(clone(key, seen), clone(entry, seen));
+                            }
+                            return copy;
+                        case "[object Set]":
+                            copy = new Set();
+                            seen.set(value, copy);
+                            for (const entry of value) {
+                                copy.add(clone(entry, seen));
+                            }
+                            return copy;
+                        case "[object Error]": {
+                            const Type = Object.hasOwn(ERRORS, value.name) ? ERRORS[value.name] : Error;
+                            copy = new Type(String(value.message));
+                            seen.set(value, copy);
+                            if (Object.hasOwn(value, "cause")) {
+                                copy.cause = clone(value.cause, seen);
+                            }
+                            return copy;
+                        }
+                        case "[object Array]":
+                            copy = new Array(value.length);
+                            members = true;
+                            break;
+                        case "[object Object]":
+                            copy = {};
+                            members = true;
+                            break;
+                        default:
+                            if (ArrayBuffer.isView(value)) {
+                                const buffer = clone(value.buffer, seen);
+                                copy = value instanceof DataView ? new DataView(buffer, value.byteOffset, value.byteLength)
+                                    : new value.constructor(buffer, value.byteOffset, value.length);
+                                break;
+                            }
+                            throw uncloneable(tag);
+                    }
+                    seen.set(value, copy);
+                    if (members) {
+                        for (const key of Object.keys(value)) {
+                            copy[key] = clone(value[key], seen);
+                        }
+                    }
+                    return copy;
+                };
+                globalThis.structuredClone = (value, options) => {
+                    if (options !== undefined && options !== null && options.transfer !== undefined && [...options.transfer].length > 0) {
+                        throw uncloneable("A transfer");
+                    }
+                    return clone(value, new Map());
                 };
             }
 
