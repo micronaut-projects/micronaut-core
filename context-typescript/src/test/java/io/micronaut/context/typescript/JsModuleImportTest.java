@@ -72,6 +72,8 @@ class JsModuleImportTest {
                 export function brackets(name) { return join("[", name, "]"); }
                 """)
             .module("/node_modules/joiner/index.mjs", "export function join(...parts) { return parts.join(''); }")
+            // a module of the application with the name of a package, which an import of the package does not mean
+            .module("/joiner.js", "export function join() { return 'the application'; }")
             .packageImport("@marks/brackets/square", "/node_modules/@marks/brackets/dist/square.js")
             .packageImport("joiner", "/node_modules/joiner/index.mjs")
             .module("/app/parts/index.js", "export const width = 80;")
@@ -99,7 +101,8 @@ class JsModuleImportTest {
 
     @Test
     void aModuleIsImportedByTheNameOfItsPackage() {
-        // the label is made by a package that an application module imports, which imports another package
+        // the label is made by a package that an application module imports, which imports another package, and
+        // not by the module of the application that has the name of that package
         assertEquals("[shelf] 80x30", new JsBean(group, "/app/shelf.js", "Shelf").call("describe", STRING));
     }
 

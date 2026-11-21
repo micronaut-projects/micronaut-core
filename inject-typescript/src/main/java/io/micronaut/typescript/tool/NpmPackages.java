@@ -26,6 +26,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -43,8 +44,10 @@ import java.util.stream.Stream;
  * none, from its {@code module} or {@code main}. Only modules in the ECMAScript format are taken: a package in the
  * CommonJS format is reported and left out, since the run time has no {@code require}.</p>
  *
- * <p>A first version, for packages installed flat: a package nested below another, which is how two versions of
- * one package are installed, is not looked for.</p>
+ * <p>A package installed below another, which is how npm installs a version of a package that differs from the one
+ * at the top, is reported and left out: the loader of the run time is told the name of a package, and not which
+ * module imports it, so a name stands for one module for all of them. A pattern of the {@code exports} of a package stands for every file it
+ * matches, and an export that is {@code null} hides what it matches.</p>
  */
 @Experimental
 public final class NpmPackages {
@@ -57,12 +60,13 @@ public final class NpmPackages {
 
     private static final String MODULES = "META-INF/micronaut/typescript/modules";
     private static final String ROOT = "/node_modules/";
+    private static final String NODE_MODULES = "node_modules";
     // The conditions of an export that select a module to import, in the order they are tried
     private static final List<String> CONDITIONS = List.of("import", "module", "default");
 
     private final Map<String, Path> files = new LinkedHashMap<>();
     private final Map<String, String> imports = new LinkedHashMap<>();
-    private final List<String> leftOut = new java.util.ArrayList<>();
+    private final List<String> leftOut = new ArrayList<>();
 
     private NpmPackages() {
     }
@@ -86,20 +90,15 @@ public final class NpmPackages {
                     continue;
                 }
                 Path directory = nodeModules.resolve(name);
-                Path manifest = directory.resolve("package.json");
-                if (!Files.isRegularFile(manifest)) {
+                JsonNode description = manifest(directory);
+                if (description == null) {
                     read.leftOut.add(name + ": not installed in " + nodeModules);
                     continue;
                 }
-                JsonNode description = JsonMapper.createDefault().readValue(Files.readAllBytes(manifest), Argument.of(JsonNode.class));
-                if (description == null) {
-                    continue;
-                }
-                read.add(name, directory, description);
-                JsonNode dependencies = description.get("dependencies");
-                if (dependencies != null && dependencies.isObject()) {
-                    dependencies.entries().forEach(dependency -> pending.add(dependency.getKey()));
-                }
+                String base = ROOT + name + "/";
+                read.add(name, directory, description, base);
+                read.nested(name, directory, nodeModules);
+                pending.addAll(dependencies(description));
             }
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to read the packages of " + nodeModules, e);
@@ -164,19 +163,99 @@ public final class NpmPackages {
         packages.leftOut().forEach(reason -> System.err.println("Left out " + reason));
     }
 
-    private void add(String name, Path directory, JsonNode description) throws IOException {
+    // The packages installed in the node_modules directory of a package, each a version that package needs and that
+    // differs from the one at the top. The run time cannot give it to that package alone, so it is named, with the
+    // one the package is given instead.
+    private void nested(String name, Path directory, Path nodeModules) throws IOException {
+        Path below = directory.resolve(NODE_MODULES);
+        if (!Files.isDirectory(below)) {
+            return;
+        }
+        for (String nested : installed(below)) {
+            JsonNode description = manifest(below.resolve(nested));
+            if (description == null || nested.startsWith("@types/")) {
+                continue;
+            }
+            String version = text(description.get("version"));
+            JsonNode top = manifest(nodeModules.resolve(nested));
+            String given = top == null ? "none, since none is installed at the top"
+                : "the one installed at the top" + (text(top.get("version")) == null ? "" : ", " + text(top.get("version")));
+            leftOut.add(nested + (version == null ? "" : " " + version) + ", installed below " + name
+                + ": a package is imported by its name alone, so " + name + " is given " + given);
+        }
+    }
+
+    // The names of the packages of a node_modules directory, those of a scope included
+    private static List<String> installed(Path nodeModules) throws IOException {
+        List<String> names = new ArrayList<>();
+        try (Stream<Path> entries = Files.list(nodeModules)) {
+            for (Path entry : entries.sorted().toList()) {
+                String name = entry.getFileName().toString();
+                if (name.startsWith(".") || !Files.isDirectory(entry)) {
+                    continue;
+                }
+                if (name.startsWith("@")) {
+                    try (Stream<Path> scoped = Files.list(entry)) {
+                        scoped.filter(Files::isDirectory).sorted().forEach(inner -> names.add(name + "/" + inner.getFileName()));
+                    }
+                } else {
+                    names.add(name);
+                }
+            }
+        }
+        return names;
+    }
+
+    private static @Nullable JsonNode manifest(Path directory) throws IOException {
+        Path manifest = directory.resolve("package.json");
+        if (!Files.isRegularFile(manifest)) {
+            return null;
+        }
+        return JsonMapper.createDefault().readValue(Files.readAllBytes(manifest), Argument.of(JsonNode.class));
+    }
+
+    private static List<String> dependencies(JsonNode description) {
+        List<String> names = new ArrayList<>();
+        JsonNode dependencies = description.get("dependencies");
+        if (dependencies != null && dependencies.isObject()) {
+            dependencies.entries().forEach(dependency -> names.add(dependency.getKey()));
+        }
+        return names;
+    }
+
+    private void add(String name, Path directory, JsonNode description, String base) throws IOException {
         boolean module = "module".equals(text(description.get("type")));
+        List<String> moduleFiles = new ArrayList<>();
+        try (Stream<Path> walk = Files.walk(directory)) {
+            for (Path file : walk.filter(Files::isRegularFile).sorted().toList()) {
+                Path relative = directory.relativize(file);
+                if (!relative.startsWith(NODE_MODULES) && isModule(file, module)) {
+                    moduleFiles.add(relative.toString().replace('\\', '/'));
+                }
+            }
+        }
         Map<String, String> entries = new LinkedHashMap<>();
         JsonNode exports = description.get("exports");
         if (exports != null && exports.isObject() && exports.entries().iterator().hasNext() && exports.entries().iterator().next().getKey().startsWith(".")) {
+            List<Map.Entry<String, JsonNode>> patterns = new ArrayList<>();
+            List<String> hidden = new ArrayList<>();
             for (Map.Entry<String, JsonNode> export : exports.entries()) {
-                // a pattern stands for files that are named in full by whoever imports them
-                if (!export.getKey().contains("*")) {
+                if (export.getValue().isNull()) {
+                    hidden.add(export.getKey());
+                } else if (export.getKey().contains("*")) {
+                    patterns.add(export);
+                } else {
                     String target = target(export.getValue());
-                    if (target != null) {
+                    if (target != null && !isHidden(export.getKey(), hidden)) {
                         entries.put(export.getKey().equals(".") ? name : name + export.getKey().substring(1), target);
                     }
                 }
+            }
+            // A pattern stands for every file it matches, and a name named in full, or by a pattern that says more
+            // before its *, comes first, as Node.js matches them
+            patterns.sort((left, right) -> Integer.compare(right.getKey().indexOf('*'), left.getKey().indexOf('*')));
+            for (Map.Entry<String, JsonNode> pattern : patterns) {
+                expand(name, pattern.getKey(), target(pattern.getValue()), moduleFiles, hidden, entries);
             }
         } else {
             String target = exports != null ? target(exports) : null;
@@ -191,8 +270,8 @@ public final class NpmPackages {
         int taken = 0;
         for (Map.Entry<String, String> entry : entries.entrySet()) {
             Path file = directory.resolve(entry.getValue()).normalize();
-            if (Files.isRegularFile(file) && isModule(file, module)) {
-                imports.put(entry.getKey(), ROOT + name + "/" + directory.relativize(file).toString().replace('\\', '/'));
+            if (file.startsWith(directory) && Files.isRegularFile(file) && isModule(file, module)) {
+                imports.put(entry.getKey(), base + directory.relativize(file).toString().replace('\\', '/'));
                 taken++;
             }
         }
@@ -200,14 +279,44 @@ public final class NpmPackages {
             leftOut.add(name + ": no entry in the ECMAScript module format");
             return;
         }
-        try (Stream<Path> walk = Files.walk(directory)) {
-            for (Path file : walk.filter(Files::isRegularFile).toList()) {
-                Path relative = directory.relativize(file);
-                if (!relative.startsWith("node_modules") && isModule(file, module)) {
-                    files.put(ROOT + name + "/" + relative.toString().replace('\\', '/'), file);
+        for (String file : moduleFiles) {
+            files.put(base + file, directory.resolve(file));
+        }
+    }
+
+    // The names an export pattern such as "./utils/*": "./dist/utils/*.js" stands for: one for each module of the
+    // package its target matches, with what the * matched in place of the * of the name
+    private static void expand(String name, String key, @Nullable String target, List<String> moduleFiles, List<String> hidden,
+                               Map<String, String> entries) {
+        if (target == null || target.indexOf('*') < 0) {
+            return;
+        }
+        int star = target.indexOf('*');
+        String keyPrefix = key.substring(1, key.indexOf('*'));
+        String keySuffix = key.substring(key.indexOf('*') + 1);
+        String targetPrefix = target.substring(target.startsWith("./") ? 2 : 0, star);
+        String targetSuffix = target.substring(star + 1);
+        for (String file : moduleFiles) {
+            if (file.length() >= targetPrefix.length() + targetSuffix.length() && file.startsWith(targetPrefix) && file.endsWith(targetSuffix)) {
+                String matched = file.substring(targetPrefix.length(), file.length() - targetSuffix.length());
+                String subpath = "." + keyPrefix + matched + keySuffix;
+                if (!isHidden(subpath, hidden)) {
+                    entries.putIfAbsent(name + subpath.substring(1), file);
                 }
             }
         }
+    }
+
+    // Whether an export that is null, named in full or as a pattern, hides a subpath of the package
+    private static boolean isHidden(String subpath, List<String> hidden) {
+        for (String key : hidden) {
+            int star = key.indexOf('*');
+            if (star < 0 ? key.equals(subpath)
+                : subpath.length() >= key.length() - 1 && subpath.startsWith(key.substring(0, star)) && subpath.endsWith(key.substring(star + 1))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // What an export stands for: a file, the first of the conditions that selects one, or the first of a list of

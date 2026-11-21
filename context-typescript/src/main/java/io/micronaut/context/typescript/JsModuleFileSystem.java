@@ -329,6 +329,15 @@ public final class JsModuleFileSystem implements FileSystem {
     public Path toRealPath(Path path, LinkOption... linkOptions) {
         Path real = toAbsolutePath(path).normalize();
         Path name = real.getFileName();
+        if (!path.isAbsolute()) {
+            // The loader hands over an import by the name of a package as the name, and a relative import resolved
+            // against the importing module. So a name a package is imported by is the package, before a module of
+            // the application that has the name as its path.
+            String bare = packageImports.get(key(real).substring(1));
+            if (bare != null) {
+                return Path.of(bare);
+            }
+        }
         if (name == null || real.startsWith(JAVA_ROOT) || exists(real)) {
             return real;
         }
@@ -342,8 +351,7 @@ public final class JsModuleFileSystem implements FileSystem {
         if (exists(index)) {
             return index;
         }
-        // The module loader resolves the name of a package against the importing module, as it does a relative
-        // path, so the name is what the path ends with. A module of the application of that path came first.
+        // A name a package is imported by that reaches here as a path: what the path ends with
         String wanted = key(real);
         String imported = null;
         for (Map.Entry<String, String> candidate : packageImports.entrySet()) {

@@ -61,9 +61,12 @@ class NpmPackagesTest {
 
         NpmPackages packages = NpmPackages.read(nodeModules, List.of("@scope/runner", "absent"));
 
+        // "./*" stands for every module of the package by its path
         assertEquals(Map.of(
             "@scope/runner", "/node_modules/@scope/runner/dist/index.js",
             "@scope/runner/utils", "/node_modules/@scope/runner/dist/utils.js",
+            "@scope/runner/dist/index.js", "/node_modules/@scope/runner/dist/index.js",
+            "@scope/runner/dist/utils.js", "/node_modules/@scope/runner/dist/utils.js",
             "paths", "/node_modules/paths/dist/index.mjs"), packages.imports());
         assertEquals(List.of(
             "/node_modules/@scope/runner/dist/index.js",
@@ -79,7 +82,64 @@ class NpmPackagesTest {
         assertEquals(List.of(
             "@scope/runner /node_modules/@scope/runner/dist/index.js",
             "@scope/runner/utils /node_modules/@scope/runner/dist/utils.js",
+            "@scope/runner/dist/index.js /node_modules/@scope/runner/dist/index.js",
+            "@scope/runner/dist/utils.js /node_modules/@scope/runner/dist/utils.js",
             "paths /node_modules/paths/dist/index.mjs"), Files.readAllLines(output.resolve(NpmPackages.IMPORTS)));
+    }
+
+    @Test
+    void aPatternOfTheExportsStandsForTheFilesItMatchesAndNullHidesThem() throws IOException {
+        Path nodeModules = directory.resolve("node_modules");
+        write(nodeModules, "kit/package.json", """
+            {"name": "kit", "type": "module",
+             "exports": {".": "./dist/index.js",
+                         "./tools/*": {"import": "./dist/tools/*.js", "require": "./cjs/tools/*.cjs"},
+                         "./tools/internal/*": null,
+                         "./tools/special": "./dist/special.js",
+                         "./locale/*.json": "./locale/*.json"}}""");
+        write(nodeModules, "kit/dist/index.js", "export {};");
+        write(nodeModules, "kit/dist/special.js", "export {};");
+        write(nodeModules, "kit/dist/tools/hammer.js", "export {};");
+        write(nodeModules, "kit/dist/tools/saws/fret.js", "export {};");
+        write(nodeModules, "kit/dist/tools/internal/secret.js", "export {};");
+        write(nodeModules, "kit/cjs/tools/hammer.cjs", "module.exports = {};");
+        write(nodeModules, "kit/locale/en.json", "{}");
+
+        NpmPackages packages = NpmPackages.read(nodeModules, List.of("kit"));
+
+        // a name in full comes before a pattern, a * matches across directories, and what is no module is not taken
+        assertEquals(Map.of(
+            "kit", "/node_modules/kit/dist/index.js",
+            "kit/tools/special", "/node_modules/kit/dist/special.js",
+            "kit/tools/hammer", "/node_modules/kit/dist/tools/hammer.js",
+            "kit/tools/saws/fret", "/node_modules/kit/dist/tools/saws/fret.js"), packages.imports());
+        assertEquals(List.of(), packages.leftOut());
+    }
+
+    @Test
+    void aPackageInstalledBelowAnotherIsReported() throws IOException {
+        Path nodeModules = directory.resolve("node_modules");
+        write(nodeModules, "runner/package.json", """
+            {"name": "runner", "type": "module", "exports": "./index.js", "dependencies": {"joiner": "^2.0.0", "@marks/pad": "^1.0.0"}}""");
+        write(nodeModules, "runner/index.js", "export {};");
+        // the versions runner needs, installed below it: one differs from that at the top, one is only there
+        write(nodeModules, "runner/node_modules/joiner/package.json", """
+            {"name": "joiner", "version": "2.0.0", "type": "module", "exports": "./two.js"}""");
+        write(nodeModules, "runner/node_modules/joiner/two.js", "export {};");
+        write(nodeModules, "runner/node_modules/@marks/pad/package.json", """
+            {"name": "@marks/pad", "version": "1.2.0", "type": "module", "exports": "./pad.js"}""");
+        write(nodeModules, "runner/node_modules/@marks/pad/pad.js", "export {};");
+        write(nodeModules, "joiner/package.json", "{\"name\": \"joiner\", \"version\": \"1.0.0\", \"type\": \"module\", \"exports\": \"./one.js\"}");
+        write(nodeModules, "joiner/one.js", "export {};");
+
+        NpmPackages packages = NpmPackages.read(nodeModules, List.of("runner"));
+
+        // the run time is told the name a package is imported by, and not which module imports it
+        assertEquals(Map.of("runner", "/node_modules/runner/index.js", "joiner", "/node_modules/joiner/one.js"), packages.imports());
+        assertEquals(List.of(
+            "@marks/pad 1.2.0, installed below runner: a package is imported by its name alone, so runner is given none, since none is installed at the top",
+            "joiner 2.0.0, installed below runner: a package is imported by its name alone, so runner is given the one installed at the top, 1.0.0",
+            "@marks/pad: not installed in " + nodeModules), packages.leftOut());
     }
 
     private static void write(Path nodeModules, String path, String content) throws IOException {
