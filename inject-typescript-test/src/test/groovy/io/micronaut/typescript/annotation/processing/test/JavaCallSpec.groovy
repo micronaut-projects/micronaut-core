@@ -636,4 +636,32 @@ export class Workshop implements Shapes.Required {
         cleanup:
         context?.close()
     }
+
+    void "a Java method that takes an interface takes what implements its Required type (BL114)"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Shape, ShapeReader } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+class Square implements Shape.Required {
+    sides(): number {
+        return 4;
+    }
+}
+
+@Singleton
+export class Reader {
+    read(): string {
+        return ShapeReader.read(new Square());
+    }
+}
+''')
+        def reader = getBean(context, "app.Reader")
+
+        expect: "Java calls the default method on the object TypeScript made"
+        reader.read() == "4 sides"
+
+        cleanup:
+        context?.close()
+    }
 }

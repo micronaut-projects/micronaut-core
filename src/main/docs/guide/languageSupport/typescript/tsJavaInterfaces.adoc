@@ -8,7 +8,7 @@ snippet::docs.implementing.interfaces[tags="required", indent=0, source="main", 
 
 The same form is used for the interfaces of the framework, for example `MethodInterceptor.Required` for an interceptor.
 
-Where a Java method returns an interface that has a `Required` type, the method that implements it may return an object of a class that implements `Required`, and Java is given the interface with its default methods. An interface whose method returns such an interface therefore has a `Required` type too, with the wider result, though it has no default methods of its own; implement that type to return such an object.
+Where a Java method takes an interface that has a `Required` type, it takes an object of a class that implements `Required`, and Java is given the interface with its default methods: `builder.buildAsync(uri, listener)` takes a `WebSocket.Listener` that implements `WebSocket.Listener.Required`. Where a Java method returns such an interface, the method that implements it may return such an object. An interface whose method returns such an interface therefore has a `Required` type too, with the wider result, though it has no default methods of its own; implement that type to return such an object.
 
 Where a Java interface declares several methods of one name, the class writes their signatures as overloads and one method that takes what each of them does. That method stands for all of them in Java:
 
@@ -32,8 +32,6 @@ snippet::docs.interfaces[tags="merged", indent=0, source="main", language="types
 
 <1> The class implements what the interface of its name extends. No `implements` clause is needed.
 <2> `andThen` is a default method of `Function`.
-
-The same form hands an object of such a class to a Java method that takes the interface: `builder.buildAsync(uri, listener)` takes a `WebSocket.Listener`, which a class that implements `WebSocket.Listener.Required` is only once it says so.
 
 The same form declares a class whose methods the framework implements, where the methods come from a Java interface: an abstract class, and an interface of its name that extends the Java one. <<tsProvided, Methods the Framework Implements>> has the forms for a method the class declares itself.
 

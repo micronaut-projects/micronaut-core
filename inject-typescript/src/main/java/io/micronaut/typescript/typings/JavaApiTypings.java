@@ -1157,7 +1157,7 @@ public final class JavaApiTypings {
             return !SIMPLE_TYPES.containsKey(name) && !HELPER_TYPES.containsKey(name) && hasRequired(name);
         }
 
-        // The Required type of the interface a method returns, which what implements the method may return in its place
+        // The Required type of the interface a method returns or takes, which what implements it may stand in for
         private @Nullable String requiredReturn(Signature result, Scope scope) {
             if (!(result instanceof Signature.ClassTypeSig type)) {
                 return null;
@@ -1428,6 +1428,12 @@ public final class JavaApiTypings {
                     if (own != null) {
                         parameterType = parameterType + " | " + own;
                     }
+                }
+                String required = rest || functionDepth > 0 || method.flags().has(AccessFlag.ABSTRACT) || parameterType.equals(ANY) ? null : requiredReturn(arguments.get(i), scope);
+                if (required != null) {
+                    // what implements the Required type of an interface is one, with the default methods, to Java, where
+                    // TypeScript calls the method; a method Java calls, of a function or one TypeScript writes, is given one (BL114)
+                    parameterType = parameterType + " | " + required;
                 }
                 if (THROWN.contains(parameterType) && functionDepth == 0) {
                     // an error of JavaScript is an exception where Java takes one
