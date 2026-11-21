@@ -245,7 +245,7 @@ public final class TypeScriptCompile {
             try (TypeScriptCompiler compiler = TypeScriptCompiler.start(tsc, project)) {
                 compiled = compiler.compile(sources, library, before.model());
             } catch (TypeScriptCompilationException e) {
-                e.getErrors().forEach(messages::println);
+                e.getErrors().forEach(error -> messages.println(located(error, project, sourceDirectories)));
                 return false;
             }
             if (!process(compiled, functionTypes, messages)) {
@@ -464,6 +464,37 @@ public final class TypeScriptCompile {
             }
         }
         return compiledJava;
+    }
+
+    /**
+     * A message of the compiler names a source by its path in the project of the work directory, where the sources
+     * are copied: relative to the project, or absolute. A reader and an editor want the file of the source directory
+     * it was copied from, so that is what the message names where one of the directories has it (BL38).
+     *
+     * @param message The message
+     * @param project The project in the work directory
+     * @param sourceDirectories The directories of the sources
+     * @return The message, naming the file of a source directory
+     */
+    static String located(String message, Path project, List<Path> sourceDirectories) {
+        Path sourceRoot = project.resolve(TypeScriptCompiler.SOURCE_DIRECTORY);
+        for (String prefix : List.of(sourceRoot + File.separator, TypeScriptCompiler.SOURCE_DIRECTORY + "/")) {
+            if (!message.startsWith(prefix)) {
+                continue;
+            }
+            int end = prefix.length();
+            while (end < message.length() && message.charAt(end) != '(' && message.charAt(end) != ':') {
+                end++;
+            }
+            String relative = message.substring(prefix.length(), end);
+            for (Path directory : sourceDirectories) {
+                Path file = directory.resolve(relative);
+                if (Files.isRegularFile(file)) {
+                    return file.toAbsolutePath().normalize() + message.substring(end);
+                }
+            }
+        }
+        return message;
     }
 
     private static boolean isVitestFile(String path) {

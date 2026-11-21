@@ -152,6 +152,29 @@ class TypeScriptCompileTest {
         return model;
     }
 
+    @Test
+    void aMessageOfTheCompilerNamesTheFileOfTheSourceDirectory() throws IOException {
+        Path project = directory.resolve("work");
+        Path main = directory.resolve("main");
+        Path more = directory.resolve("more");
+        write(main.resolve("shop/items.ts"), "export class Item {}");
+        write(more.resolve("shop/prices.ts"), "export class Price {}");
+        String items = main.resolve("shop/items.ts").toAbsolutePath().normalize().toString();
+        String prices = more.resolve("shop/prices.ts").toAbsolutePath().normalize().toString();
+        List<Path> sources = List.of(main, more);
+
+        // relative to the project, as the compiler writes a diagnostic, with the position
+        assertEquals(items + "(3,5): TS2339: Property 'x' does not exist on type 'Item'.",
+            TypeScriptCompile.located("src/shop/items.ts(3,5): TS2339: Property 'x' does not exist on type 'Item'.", project, sources));
+        // absolute, as the build writes what it refuses, in the second directory
+        assertEquals(prices + ": the annotation Audit is refused",
+            TypeScriptCompile.located(project.resolve("src/shop/prices.ts") + ": the annotation Audit is refused", project, sources));
+        // a source no directory has, such as one of a library, and a message that names none, are left as they are
+        assertEquals("src/library/tax.ts(1,1): TS1005: ';' expected.",
+            TypeScriptCompile.located("src/library/tax.ts(1,1): TS1005: ';' expected.", project, sources));
+        assertEquals("The compiler opened no project", TypeScriptCompile.located("The compiler opened no project", project, sources));
+    }
+
     private static void write(Path file, String text) throws IOException {
         Files.createDirectories(file.getParent());
         Files.writeString(file, text);
