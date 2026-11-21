@@ -1281,6 +1281,12 @@ public final class JsBean {
                 bind(current);
                 return current;
             }
+            if (initializing) {
+                // a listener for beans that are initialized, told of the bean before Micronaut has created it (BL120)
+                throw new IllegalStateException("The TypeScript class [" + exportName + "] of [" + module + "] is still being created and has no objects yet: "
+                    + "a listener for beans that are initialized may call a method that returns nothing, which every event loop makes on its object "
+                    + "once the bean is created, but not one that returns a value");
+            }
             throw new IllegalStateException("The TypeScript class [" + exportName + "] of [" + module + "] has no event loops: an application context gives a bean its loops, "
                 + "and this object was created without one");
         }

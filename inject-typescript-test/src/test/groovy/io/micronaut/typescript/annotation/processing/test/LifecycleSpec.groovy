@@ -323,4 +323,62 @@ export class Garage {
         RuntimeException e = thrown()
         e.message.contains("TS2693")
     }
+
+    void "a listener for a bean that is initialized configures it, and is told why it cannot call a method that returns a value yet (BL120)"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { BeanInitializedEventListener, BeanInitializingEvent } from "java:io.micronaut.context.event";
+import { Inject, Singleton } from "java:jakarta.inject";
+import type { Recorder } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import { PostConstruct } from "java:jakarta.annotation";
+
+@Singleton
+export class Counter {
+    private count = 1;
+
+    @PostConstruct
+    ready(): void {
+    }
+
+    bump(): void {
+        this.count++;
+    }
+
+    current(): number {
+        return this.count;
+    }
+}
+
+@Singleton
+export class Watcher implements BeanInitializedEventListener<Counter> {
+    @Inject
+    private recorder!: Recorder;
+
+    onInitialized(event: BeanInitializingEvent<Counter>): Counter {
+        const counter = event.getBean();
+        counter.bump();
+        try {
+            counter.current();
+        } catch (e) {
+            this.recorder.record(String((e as Error).message));
+        }
+        return counter;
+    }
+}
+''')
+
+        Recorder recorder = new Recorder()
+        context.registerSingleton(Recorder, recorder)
+
+        when:
+        def counter = getBean(context, "app.Counter")
+
+        then: "what returns nothing is made on every object once there are objects, and what returns a value is refused with the reason"
+        counter.current() == 2
+        recorder.recorded().size() == 1
+        recorder.recorded()[0].contains("is still being created and has no objects yet")
+
+        cleanup:
+        context?.close()
+    }
 }
