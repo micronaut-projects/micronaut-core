@@ -600,4 +600,40 @@ export class Mine implements Listing.Required {
         cleanup:
         context?.close()
     }
+
+    void "a method that implements a Java method returning an interface returns what implements its Required type (BL114)"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Shape, Shapes } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+class Polygon implements Shape.Required {
+    constructor(private readonly count: number) {
+    }
+
+    sides(): number {
+        return this.count;
+    }
+}
+
+@Singleton
+export class Workshop implements Shapes.Required {
+    create(sides: number): Polygon {
+        return new Polygon(sides);
+    }
+}
+''')
+        def workshop = getBean(context, "app.Workshop")
+
+        when:
+        def shape = workshop.create(5)
+
+        then: "Java is given a Shape, whose default method calls the method TypeScript wrote"
+        shape instanceof io.micronaut.typescript.annotation.processing.test.fixture.Shape
+        shape.sides() == 5
+        shape.describe() == "5 sides"
+
+        cleanup:
+        context?.close()
+    }
 }

@@ -8,6 +8,8 @@ snippet::docs.implementing.interfaces[tags="required", indent=0, source="main", 
 
 The same form is used for the interfaces of the framework, for example `MethodInterceptor.Required` for an interceptor.
 
+Where a Java method returns an interface that has a `Required` type, the method that implements it may return an object of a class that implements `Required`, and Java is given the interface with its default methods. An interface whose method returns such an interface therefore has a `Required` type too, with the wider result, though it has no default methods of its own; implement that type to return such an object.
+
 Where a Java interface declares several methods of one name, the class writes their signatures as overloads and one method that takes what each of them does. That method stands for all of them in Java:
 
 snippet::docs.implementing.interfaces[tags="overloads", indent=0, source="main", language="typescript"]

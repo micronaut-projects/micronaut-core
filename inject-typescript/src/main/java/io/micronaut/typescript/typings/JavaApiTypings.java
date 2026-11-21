@@ -44,6 +44,7 @@ import java.util.Collection;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -139,6 +140,8 @@ public final class JavaApiTypings {
 
     /** The collections of the JDK whose helper type a class that implements one extends. */
     private static final Set<String> COLLECTIONS = Set.of("java.lang.Iterable", "java.util.Collection", "java.util.List", "java.util.Set", "java.util.Map");
+    // what a method returns that what implements it may return as the collection of TypeScript (BL127)
+    private static final Set<String> COLLECTION_RETURNS = Set.of("java.util.List", "java.util.Collection", "java.util.Set", "java.util.Map");
 
     private static final String FUNCTIONAL_INTERFACE = "Ljava/lang/FunctionalInterface;";
     private static final String FUNCTION = "java.util.function.Function";
@@ -186,6 +189,8 @@ public final class JavaApiTypings {
     private final Map<String, ClassModel> classes = new TreeMap<>();
     private final Map<String, Map<String, String>> documentation;
     private final Map<String, Boolean> functional = new HashMap<>();
+    // whether an interface has the type a TypeScript class implements in place of it, Interface.Required
+    private final Map<String, Boolean> required = new HashMap<>();
     // the functional interfaces a function is offered for, with the type their method returns
     private final Map<String, FunctionType> functions = new TreeMap<>();
     private final Set<String> leftOut = new TreeSet<>();
@@ -586,17 +591,18 @@ public final class JavaApiTypings {
     // One overload: what distinguishes it, where it was declared and what it returns.
     private record Member(String declaringType, String name, boolean isStatic, String typeParameters, String parameters, String returns,
                           @Nullable String returnClass, @Nullable String documentation, boolean blocking, boolean isAbstract, String overrideKey,
-                          boolean isProtected) {
+                          boolean isProtected, @Nullable String requiredReturn) {
         // What a method marked as giving one result returns is awaited, whatever kind of publisher it declares
         Member single() {
             return new Member(declaringType, name, isStatic, typeParameters, parameters, SINGLE_PUBLISHER_OF + returns.substring(PUBLISHER_OF.length()),
-                returnClass, documentation, blocking, isAbstract, overrideKey, isProtected);
+                returnClass, documentation, blocking, isAbstract, overrideKey, isProtected, requiredReturn);
         }
 
         // What a class that implements the method may return: an array where Java returns a list or a collection, a Set
-        // or a Map of JavaScript where it returns one, which the generated type copies (BL127)
+        // or a Map of JavaScript where it returns one, which the generated type copies (BL127), and what implements the
+        // Required type of an interface where Java returns the interface, whose default methods Java calls (BL114)
         Member implementable() {
-            String own = returnClass == null || !returns.endsWith(">") ? null : switch (returnClass) {
+            String own = requiredReturn != null ? requiredReturn : returnClass == null || !returns.endsWith(">") ? null : switch (returnClass) {
                 case "java.util.List", "java.util.Collection" -> returns.startsWith("JavaList<") || returns.startsWith("JavaCollection<")
                     ? elementArray(returns.substring(returns.indexOf('<') + 1, returns.length() - 1)) : null;
                 case "java.util.Set" -> returns.startsWith("JavaSet<") ? "Set<" + returns.substring(returns.indexOf('<') + 1) : null;
@@ -604,7 +610,7 @@ public final class JavaApiTypings {
                 default -> null;
             };
             return own == null ? this : new Member(declaringType, name, isStatic, typeParameters, parameters, returns + " | " + own, returnClass, documentation,
-                blocking, isAbstract, overrideKey, isProtected);
+                blocking, isAbstract, overrideKey, isProtected, requiredReturn);
         }
 
         private static String elementArray(String element) {
@@ -612,11 +618,11 @@ public final class JavaApiTypings {
         }
 
         Member notBlocking() {
-            return new Member(declaringType, name, isStatic, typeParameters, parameters, returns, returnClass, documentation, false, isAbstract, overrideKey, isProtected);
+            return new Member(declaringType, name, isStatic, typeParameters, parameters, returns, returnClass, documentation, false, isAbstract, overrideKey, isProtected, requiredReturn);
         }
 
         Member asPublic() {
-            return new Member(declaringType, name, isStatic, typeParameters, parameters, returns, returnClass, documentation, blocking, isAbstract, overrideKey, false);
+            return new Member(declaringType, name, isStatic, typeParameters, parameters, returns, returnClass, documentation, blocking, isAbstract, overrideKey, false, requiredReturn);
         }
 
         String key() {
@@ -1082,16 +1088,16 @@ public final class JavaApiTypings {
          * Writes the type a TypeScript class implements in place of a Java interface that has default methods: the
          * methods the class has to write, and none of those the interface or one it extends gives a body. It is
          * declared beside the interface as {@code Interface.Required}. An interface without default methods has
-         * none, since a class implements it as it is, unless a method returns a collection: what implements it may
-         * return the collection of TypeScript, which only the type it implements in place of the interface says.
+         * none, since a class implements it as it is, unless a method returns a collection or an interface that has
+         * the type: what implements it may return the collection of TypeScript, or what implements the type of the
+         * interface it returns, which only the type it implements in place of the interface says.
          */
         private void writeRequired(ClassModel model, String name, String simpleName, String typeParameters, List<Member> own, List<Member> inherited, String indent) {
-            Set<String> implemented = new TreeSet<>();
-            implementedBy(model, new TreeSet<>(), implemented);
-            boolean returnsCollection = own.stream().anyMatch(member -> !member.isStatic() && member.isAbstract() && member.implementable() != member);
-            if ((implemented.isEmpty() && !returnsCollection) || classes.containsKey(name + "$" + REQUIRED)) {
+            if (!hasRequired(name)) {
                 return;
             }
+            Set<String> implemented = new TreeSet<>();
+            implementedBy(model, new TreeSet<>(), implemented);
             // what every object has, which an interface may declare again without a body
             implemented.addAll(OBJECT_METHODS);
             Map<String, Member> required = new LinkedHashMap<>();
@@ -1110,6 +1116,58 @@ public final class JavaApiTypings {
                 body.append(inner).append("    ").append(member.implementable().render()).append('\n');
             }
             body.append(inner).append("}\n").append(indent).append("}\n");
+        }
+
+        /**
+         * Whether an interface has the type a TypeScript class implements in place of it: the interface, or one it
+         * extends, gives a method a body, or a method without one returns a collection or an interface that has the
+         * type, either of which what implements the method may return in place of what Java declares.
+         */
+        private boolean hasRequired(String name) {
+            Boolean known = required.get(name);
+            if (known != null) {
+                return known;
+            }
+            // an interface whose method returns the interface again is decided by what else it has
+            required.put(name, false);
+            ClassModel model = classes.get(name);
+            boolean has = false;
+            if (model != null && model.flags().has(AccessFlag.INTERFACE) && !isAnnotation(model) && !classes.containsKey(name + "$" + REQUIRED)) {
+                Set<String> implemented = new TreeSet<>();
+                implementedBy(model, new TreeSet<>(), implemented);
+                has = !implemented.isEmpty();
+                for (Iterator<MethodModel> methods = model.methods().iterator(); !has && methods.hasNext();) {
+                    MethodModel method = methods.next();
+                    if (method.flags().has(AccessFlag.ABSTRACT) && !method.flags().has(AccessFlag.STATIC)
+                        && signature(method).result() instanceof Signature.ClassTypeSig result) {
+                        String returned = binaryName(result);
+                        has = COLLECTION_RETURNS.contains(returned) || hasRequiredType(returned);
+                    }
+                }
+                for (Iterator<Signature.ClassTypeSig> supertypes = supertypes(model).iterator(); !has && supertypes.hasNext();) {
+                    has = hasRequired(binaryName(supertypes.next()));
+                }
+            }
+            required.put(name, has);
+            return has;
+        }
+
+        // Whether a type is a Java interface of its own declaration, not a value of TypeScript, with a Required type
+        private boolean hasRequiredType(String name) {
+            return !SIMPLE_TYPES.containsKey(name) && !HELPER_TYPES.containsKey(name) && hasRequired(name);
+        }
+
+        // The Required type of the interface a method returns, which what implements the method may return in its place
+        private @Nullable String requiredReturn(Signature result, Scope scope) {
+            if (!(result instanceof Signature.ClassTypeSig type)) {
+                return null;
+            }
+            String name = binaryName(type);
+            ClassModel model = classes.get(name);
+            if (model == null || !hasRequiredType(name)) {
+                return null;
+            }
+            return reference(name) + "." + REQUIRED + typeArguments(type.typeArgs(), typeParametersOf(model).size(), scope);
         }
 
         private List<Member> membersOf(ClassModel model, String name, Scope scope) {
@@ -1147,7 +1205,8 @@ public final class JavaApiTypings {
                 }
                 Member member = new Member(name, methodName, isStatic, typeParameters(signature.typeParameters(), methodScope),
                     parameters, returns, returnClass, documentation(name, methodName), !isStatic && (blockingType || isBlocking(method)),
-                    method.flags().has(AccessFlag.ABSTRACT), overrideKey(method), method.flags().has(AccessFlag.PROTECTED));
+                    method.flags().has(AccessFlag.ABSTRACT), overrideKey(method), method.flags().has(AccessFlag.PROTECTED),
+                    requiredReturn(signature.result(), methodScope));
                 result.add(!isStatic && returns.startsWith(PUBLISHER_OF) && isMarked(method, SINGLE_RESULT) ? single(member) : member);
             }
             return result;
