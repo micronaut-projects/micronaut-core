@@ -567,4 +567,62 @@ export class Prices {
         cleanup:
         blocking.close()
     }
+
+    void "an error thrown on the loop of a bean with one object is caught on another loop as an error of its class (BL19)"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { OneObject } from "java:io.micronaut.context.typescript";
+
+export class Refused extends Error {
+    constructor(readonly code: number) {
+        super(`refused ${code}`);
+    }
+}
+
+@Singleton
+@OneObject
+export class Gate {
+    async open(code: number): Promise<string> {
+        await Promise.resolve();
+        throw new Refused(code);
+    }
+
+    shut(code: number): string {
+        throw new Refused(code);
+    }
+}
+
+@Singleton
+export class Visitor {
+    constructor(private readonly gate: Gate) {
+    }
+
+    async visit(): Promise<string> {
+        try {
+            return await this.gate.open(7);
+        } catch (e) {
+            return e instanceof Refused ? `${e.code} ${e.message}` : `not the class: ${e}`;
+        }
+    }
+
+    knock(): string {
+        try {
+            return this.gate.shut(8);
+        } catch (e) {
+            return e instanceof Refused ? `${e.code} ${e.message}` : `not the class: ${e}`;
+        }
+    }
+}
+''')
+        def visitor = getBean(context, "app.Visitor")
+        def loops = eventLoops(context).loops()
+
+        expect: "each loop catches the error of the class, the one of the gate's loop and the other alike, awaited or not"
+        loops.collect { loop -> loop.submit { visitor.visit() }.get(5, TimeUnit.SECONDS).toCompletableFuture().get(5, TimeUnit.SECONDS) } == ["7 refused 7", "7 refused 7"]
+        loops.collect { loop -> loop.submit { visitor.knock() }.get(5, TimeUnit.SECONDS) } == ["8 refused 8", "8 refused 8"]
+
+        cleanup:
+        context?.close()
+    }
 }
