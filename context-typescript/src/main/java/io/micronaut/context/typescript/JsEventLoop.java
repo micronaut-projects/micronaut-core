@@ -441,6 +441,8 @@ public final class JsEventLoop implements AutoCloseable {
             (ProxyExecutable) arguments -> arguments[0].asString().getBytes(StandardCharsets.UTF_8),
             (ProxyExecutable) arguments -> new String(arguments[0].isHostObject() && arguments[0].asHostObject() instanceof byte[] given ? given : toBytes(arguments[0]), StandardCharsets.UTF_8),
             (ProxyExecutable) arguments -> arguments[0].isHostObject() || arguments[0].isProxyObject());
+        target.eval("js", JsUrls.SOURCE).executeVoid(
+            (ProxyExecutable) arguments -> java.net.IDN.toASCII(arguments[0].asString(), java.net.IDN.ALLOW_UNASSIGNED));
     }
 
     /**

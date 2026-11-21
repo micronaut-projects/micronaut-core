@@ -146,6 +146,35 @@ class JsWebApisTest {
                     });
                 }
 
+                urls() {
+                    const refused = (run) => {
+                        try {
+                            run();
+                            return "accepted";
+                        } catch (e) {
+                            return e.name;
+                        }
+                    };
+                    const url = new URL("../d/./e?x=1 2#top", "HTTPS://User:pw@Example.COM:443/a/b/c");
+                    url.searchParams.append("y", "z&w");
+                    const params = new URLSearchParams("?a=1&b=%E2%82%AC&a=3+4");
+                    params.sort();
+                    return JSON.stringify({
+                        href: url.href,
+                        parts: [url.protocol, url.username, url.password, url.host, url.port, url.pathname, url.search, url.hash, url.origin],
+                        query: url.searchParams.get("x") + "|" + url.searchParams.get("y"),
+                        host: new URL("http://münchen.de/straße").href,
+                        address: new URL("http://0x7f.1:8080/").host,
+                        file: new URL("file:///C:/a/../b").pathname,
+                        opaque: new URL("mailto:someone@example.com").pathname,
+                        params: [params.toString(), params.getAll("a"), params.get("b"), params.size, [...params.keys()]],
+                        json: JSON.stringify({ at: new URL("https://a/b") }),
+                        relative: refused(() => new URL("/no/base")),
+                        port: refused(() => new URL("http://a:99999/")),
+                        checks: [URL.canParse("x", "https://a/"), URL.parse("not a url")]
+                    });
+                }
+
                 cloned(java) {
                     const refused = (run) => {
                         try {
@@ -267,6 +296,16 @@ class JsWebApisTest {
             + "\"sparse\":\"3 false\",\"nothing\":true,\"primitive\":\"plain\",\"fn\":\"DataCloneError true\","
             + "\"symbol\":\"DataCloneError true\",\"java\":\"DataCloneError true\",\"transfer\":\"DataCloneError true\"}",
             bean.call("cloned", STRING, new StringBuilder("java")));
+    }
+
+    @Test
+    void aUrlIsParsedAsTheStandardHasIt() {
+        assertEquals("{\"href\":\"https://User:pw@example.com/a/d/e?x=1+2&y=z%26w#top\",\"parts\":[\"https:\",\"User\",\"pw\",\"example.com\",\"\","
+            + "\"/a/d/e\",\"?x=1+2&y=z%26w\",\"#top\",\"https://example.com\"],\"query\":\"1 2|z&w\","
+            + "\"host\":\"http://xn--mnchen-3ya.de/stra%C3%9Fe\",\"address\":\"127.0.0.1:8080\",\"file\":\"/C:/b\","
+            + "\"opaque\":\"someone@example.com\",\"params\":[\"a=1&a=3+4&b=%E2%82%AC\",[\"1\",\"3 4\"],\"€\",3,[\"a\",\"a\",\"b\"]],"
+            + "\"json\":\"{\\\"at\\\":\\\"https://a/b\\\"}\",\"relative\":\"TypeError\",\"port\":\"TypeError\",\"checks\":[true,null]}",
+            bean.call("urls", STRING));
     }
 
     @Test
