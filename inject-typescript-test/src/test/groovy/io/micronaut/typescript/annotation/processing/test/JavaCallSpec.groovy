@@ -567,4 +567,37 @@ export class Either {
         cleanup:
         context?.close()
     }
+
+    void "a method that implements a Java method returning a collection returns an array, a Set or a Map of TypeScript (BL127)"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Listing } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+export class Mine implements Listing.Required {
+    names(): string[] {
+        return ["a", "b"];
+    }
+
+    tags(): Set<string> {
+        return new Set(["x"]);
+    }
+
+    counts(): Map<string, number> {
+        return new Map([["a", 1]]);
+    }
+}
+''')
+        def mine = getBean(context, "app.Mine")
+
+        expect: "Java is given the collections of Java"
+        mine.names() == ["a", "b"]
+        mine.names() instanceof List
+        mine.tags() == ["x"] as Set
+        mine.counts() == [a: 1]
+
+        cleanup:
+        context?.close()
+    }
 }

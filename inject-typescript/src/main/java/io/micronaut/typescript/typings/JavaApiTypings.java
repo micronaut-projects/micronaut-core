@@ -593,6 +593,24 @@ public final class JavaApiTypings {
                 returnClass, documentation, blocking, isAbstract, overrideKey, isProtected);
         }
 
+        // What a class that implements the method may return: an array where Java returns a list or a collection, a Set
+        // or a Map of JavaScript where it returns one, which the generated type copies (BL127)
+        Member implementable() {
+            String own = returnClass == null || !returns.endsWith(">") ? null : switch (returnClass) {
+                case "java.util.List", "java.util.Collection" -> returns.startsWith("JavaList<") || returns.startsWith("JavaCollection<")
+                    ? elementArray(returns.substring(returns.indexOf('<') + 1, returns.length() - 1)) : null;
+                case "java.util.Set" -> returns.startsWith("JavaSet<") ? "Set<" + returns.substring(returns.indexOf('<') + 1) : null;
+                case "java.util.Map" -> returns.startsWith("JavaMap<") ? "Map<" + returns.substring(returns.indexOf('<') + 1) : null;
+                default -> null;
+            };
+            return own == null ? this : new Member(declaringType, name, isStatic, typeParameters, parameters, returns + " | " + own, returnClass, documentation,
+                blocking, isAbstract, overrideKey, isProtected);
+        }
+
+        private static String elementArray(String element) {
+            return (element.contains(" | ") || element.contains("=>") ? "(" + element + ")" : element) + "[]";
+        }
+
         Member notBlocking() {
             return new Member(declaringType, name, isStatic, typeParameters, parameters, returns, returnClass, documentation, false, isAbstract, overrideKey, isProtected);
         }
@@ -1064,12 +1082,14 @@ public final class JavaApiTypings {
          * Writes the type a TypeScript class implements in place of a Java interface that has default methods: the
          * methods the class has to write, and none of those the interface or one it extends gives a body. It is
          * declared beside the interface as {@code Interface.Required}. An interface without default methods has
-         * none, since a class implements it as it is.
+         * none, since a class implements it as it is, unless a method returns a collection: what implements it may
+         * return the collection of TypeScript, which only the type it implements in place of the interface says.
          */
         private void writeRequired(ClassModel model, String name, String simpleName, String typeParameters, List<Member> own, List<Member> inherited, String indent) {
             Set<String> implemented = new TreeSet<>();
             implementedBy(model, new TreeSet<>(), implemented);
-            if (implemented.isEmpty() || classes.containsKey(name + "$" + REQUIRED)) {
+            boolean returnsCollection = own.stream().anyMatch(member -> !member.isStatic() && member.isAbstract() && member.implementable() != member);
+            if ((implemented.isEmpty() && !returnsCollection) || classes.containsKey(name + "$" + REQUIRED)) {
                 return;
             }
             // what every object has, which an interface may declare again without a body
@@ -1087,7 +1107,7 @@ public final class JavaApiTypings {
             body.append(inner).append("/** What a class that implements ").append(simpleName).append(" has to write: the methods without a default. */\n");
             body.append(inner).append("export interface ").append(REQUIRED).append(typeParameters).append(" {\n");
             for (Member member : required.values()) {
-                body.append(inner).append("    ").append(member.render()).append('\n');
+                body.append(inner).append("    ").append(member.implementable().render()).append('\n');
             }
             body.append(inner).append("}\n").append(indent).append("}\n");
         }
