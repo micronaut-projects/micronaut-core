@@ -1,0 +1,7 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`the greeter > greets as it did 1`] = `
+{
+  "greeting": "Hello Sam",
+}
+`;

@@ -13,9 +13,15 @@ A file is a test file by its name, as in Vitest: `.test.ts` or `.spec.ts`. The b
 Hooks, `it.each`, `it.skip`, fixtures through `test.extend`, timeouts, the matchers of `expect` with `expect.soft`, `expect.poll` and `expect.assertions`, spies with `vi.fn` and `vi.spyOn`, and fake timers work as Vitest documents them.
 
 * `vi.mock` does not work. Vitest mocks a module through a transform of Vite, which is not part of the build.
-* Snapshots are not yet kept as files, and inline snapshots do not work.
+* Inline snapshots do not work.
 * The tests of a file are reported when the whole file has run.
 * Each test file runs in an application context of its own.
+
+== Snapshots
+
+A snapshot is kept as Vitest keeps it on Node: in a directory `__snapshots__` beside the test file, named after it, as `__snapshots__/greeter.test.ts.snap`. Keep the file with the sources. A snapshot that is missing is written when the test runs, and one that differs fails the test with the difference. Where the environment variable `CI` is set, as on a server of continuous integration, no snapshot is written, so a missing one fails its test too.
+
+The build tells the tests where the sources are with the system property `micronaut.typescript.vitest.snapshots`, the directory of the TypeScript sources of the tests. `micronaut.typescript.vitest.update` says how snapshots are updated: `new`, the default, writes those that are missing, `all` writes every snapshot again, as `vitest -u` does, and `none` writes none. Without the first property a snapshot is kept in memory for the run, so every snapshot passes as new.
 
 == Tests with the annotations of JUnit
 

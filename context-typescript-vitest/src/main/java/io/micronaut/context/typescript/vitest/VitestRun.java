@@ -24,6 +24,7 @@ import io.micronaut.core.annotation.Experimental;
 import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.proxy.ProxyArray;
 import org.graalvm.polyglot.proxy.ProxyExecutable;
+import org.graalvm.polyglot.proxy.ProxyObject;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.DynamicContainer;
 import org.junit.jupiter.api.DynamicNode;
@@ -32,10 +33,16 @@ import org.opentest4j.AssertionFailedError;
 import org.opentest4j.MultipleFailuresError;
 import org.opentest4j.TestAbortedException;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletionException;
 import java.util.function.Function;
 import java.util.stream.Stream;
@@ -51,8 +58,24 @@ import java.util.stream.Stream;
 @Experimental
 public final class VitestRun {
 
+    /**
+     * The system property that names the directory of the TypeScript sources of the tests, where a snapshot file is
+     * kept beside the test file it is for. Without it, the snapshots of a run are kept in memory and every one of
+     * them is new.
+     */
+    public static final String SNAPSHOTS_PROPERTY = "micronaut.typescript.vitest.snapshots";
+
+    /**
+     * The system property that says how snapshots are updated: {@code new}, {@code all} or {@code none}. Without
+     * it, {@code none} where the environment variable {@code CI} is set, as Vitest does, and {@code new} otherwise.
+     */
+    public static final String UPDATE_PROPERTY = "micronaut.typescript.vitest.update";
+
     private static final String DRIVER_MODULE = "/micronaut-vitest/driver.js";
     private static final String DRIVER = "Driver";
+    private static final String UPDATE_NEW = "new";
+    private static final String UPDATE_NONE = "none";
+    private static final Set<String> UPDATES = Set.of(UPDATE_NEW, "all", UPDATE_NONE);
 
     private VitestRun() {
     }
@@ -67,7 +90,7 @@ public final class VitestRun {
     public static Stream<DynamicNode> run(ApplicationContext context, String module) {
         JsRuntime runtime = context.getBean(JsRuntime.class);
         Suite root = new Suite("");
-        for (VitestReport.Test test : report(context, List.of(module)).tests()) {
+        for (VitestReport.Test test : report(context, List.of(module), snapshotDirectory(), updateMode()).tests()) {
             Suite suite = root;
             for (String name : test.suites()) {
                 Suite inner = suite.suites.get(name);
@@ -91,15 +114,34 @@ public final class VitestRun {
      * @return The tests and the snapshot files that were written
      */
     public static VitestReport report(ApplicationContext context, List<String> modules) {
+        return report(context, modules, null, UPDATE_NEW);
+    }
+
+    /**
+     * Runs test files and returns what Vitest reported, with the snapshot files of a directory.
+     *
+     * @param context The application the tests run in
+     * @param modules The absolute paths of the modules the compiler emitted for the test files
+     * @param snapshots The directory of the TypeScript sources of the tests, where a snapshot file is read and
+     *     written beside the test file it is for, or {@code null} to keep the snapshot files of the run in memory
+     * @param update What Vitest does with a snapshot: {@code new} writes those that are missing, {@code all} writes
+     *     every snapshot again, and {@code none} writes none, so that a missing snapshot fails its test
+     * @return The tests and the snapshot files that were written
+     */
+    public static VitestReport report(ApplicationContext context, List<String> modules, @Nullable Path snapshots, String update) {
+        if (!UPDATES.contains(update)) {
+            throw new IllegalArgumentException("Snapshots are updated by [" + update + "]: Vitest knows " + UPDATES);
+        }
         JsRuntime runtime = context.getBean(JsRuntime.class);
         // a run stays on one loop: the tests of a file share the variables of its module
         JsEventLoop loop = runtime.group().next();
         ProxyExecutable beans = arguments -> bean(context, loop, arguments[0]);
+        ProxyObject store = snapshotStore(snapshots, update);
         PolyglotValueConverter<VitestReport> read = VitestRun::read;
         try {
             return loop.submit(() -> {
                 Value driver = loop.exported(DRIVER_MODULE, DRIVER);
-                return loop.toCompletableFuture(driver.invokeMember("run", ProxyArray.fromList(new ArrayList<Object>(modules)), beans), read);
+                return loop.toCompletableFuture(driver.invokeMember("run", ProxyArray.fromList(new ArrayList<Object>(modules)), beans, store), read);
             }).thenCompose(Function.identity()).join();
         } catch (CompletionException e) {
             if (e.getCause() instanceof RuntimeException failure) {
@@ -109,7 +151,70 @@ public final class VitestRun {
         }
     }
 
-    // What `inject` of micronaut/test returns: the JavaScript object a bean written in TypeScript has on the loop of
+    // What the driver reads and writes snapshot files through: the update mode, and where there is a directory, the
+    // functions that read, write and remove a file of it by the path of the module system
+    private static ProxyObject snapshotStore(@Nullable Path directory, String update) {
+        Map<String, Object> store = new HashMap<>();
+        store.put("update", update);
+        if (directory != null) {
+            Path root = directory.toAbsolutePath().normalize();
+            store.put("read", (ProxyExecutable) arguments -> {
+                Path file = snapshotFile(root, arguments[0].asString());
+                try {
+                    return Files.isRegularFile(file) ? Files.readString(file) : null;
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+            });
+            store.put("write", (ProxyExecutable) arguments -> {
+                Path file = snapshotFile(root, arguments[0].asString());
+                try {
+                    Files.createDirectories(file.getParent());
+                    Files.writeString(file, arguments[1].asString());
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+                return null;
+            });
+            store.put("remove", (ProxyExecutable) arguments -> {
+                try {
+                    Files.deleteIfExists(snapshotFile(root, arguments[0].asString()));
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+                return null;
+            });
+        }
+        return ProxyObject.fromMap(store);
+    }
+
+    // The file of the directory of the test sources at a path of the module system, which starts at its root
+    private static Path snapshotFile(Path root, String path) {
+        Path file = root.resolve(path.startsWith("/") ? path.substring(1) : path).normalize();
+        if (!file.startsWith(root)) {
+            throw new IllegalArgumentException("The snapshot file [" + path + "] is outside the directory of the test sources");
+        }
+        return file;
+    }
+
+    // The directory of the snapshot files a run of the build names, or none
+    private static @Nullable Path snapshotDirectory() {
+        String directory = System.getProperty(SNAPSHOTS_PROPERTY);
+        return directory == null || directory.isBlank() ? null : Path.of(directory);
+    }
+
+    // How snapshots are updated: as the build says, and otherwise as Vitest does, which writes none on a server of
+    // continuous integration, so that a snapshot that was not kept fails there
+    private static String updateMode() {
+        String update = System.getProperty(UPDATE_PROPERTY);
+        if (update != null && !update.isBlank()) {
+            return update;
+        }
+        String ci = System.getenv("CI");
+        return ci != null && !ci.isBlank() && !"false".equals(ci) ? UPDATE_NONE : UPDATE_NEW;
+    }
+
+    // What `inject` of micronaut/test returns:the JavaScript object a bean written in TypeScript has on the loop of
     // the run, or a Java bean by its type
     private static Object bean(ApplicationContext context, JsEventLoop loop, Value type) {
         if (type.isHostObject() && type.asHostObject() instanceof Class<?> javaType) {

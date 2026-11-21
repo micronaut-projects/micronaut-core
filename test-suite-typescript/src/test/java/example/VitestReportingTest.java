@@ -44,9 +44,9 @@ class VitestReportingTest {
         Events tests = run("example.greeter_test");
 
         // a test for each test of Vitest, under the suites it is in, and the factory method that ran the file
-        assertEquals(List.of("greets", "greets later", "is given what a test asks for by name", "greets Ada by name",
-            "greets Sam by name", "is called once for each greeting", "is not written yet"), names(tests, "dynamic-test"));
-        tests.assertStatistics(statistics -> statistics.succeeded(6).aborted(1).failed(0));
+        assertEquals(List.of("greets", "greets later", "is given what a test asks for by name", "greets as it did",
+            "greets Ada by name", "greets Sam by name", "is called once for each greeting", "is not written yet"), names(tests, "dynamic-test"));
+        tests.assertStatistics(statistics -> statistics.succeeded(7).aborted(1).failed(0));
         Event nested = tests.succeeded().stream().filter(event -> event.getTestDescriptor().getDisplayName().equals("is called once for each greeting")).findFirst().orElseThrow();
         assertTrue(nested.getTestDescriptor().getUniqueId().toString().contains("[dynamic-container:#"), nested.getTestDescriptor().getUniqueId().toString());
     }

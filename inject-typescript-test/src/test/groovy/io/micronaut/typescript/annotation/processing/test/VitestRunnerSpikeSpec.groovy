@@ -22,6 +22,9 @@ import io.micronaut.context.typescript.vitest.VitestReport
 import io.micronaut.context.typescript.vitest.VitestRun
 import spock.lang.Requires
 
+import java.nio.file.Files
+import java.nio.file.Path
+
 /**
  * Spike S7: tests written against Vitest's API run in the JVM on the vitest package itself, loaded by the module
  * loader of the run time with no Node, and a test is given beans of the application it runs in. The test files
@@ -207,7 +210,7 @@ describe("the vitest module", () => {
 
         and: "a snapshot is written through the environment the run supplies, where Java can keep it as a file"
         byName["matches a snapshot"].state == "pass"
-        written.keySet() == ["/app/__snapshots__/whole.test.js.snap"] as Set
+        written.keySet() == ["/app/__snapshots__/whole.test.ts.snap"] as Set
         written.values().first().contains('exports[`the vitest module > matches a snapshot 1`]')
         written.values().first().contains('"title": "Dune"')
 
@@ -217,6 +220,70 @@ describe("the vitest module", () => {
 
         cleanup:
         context?.close()
+    }
+
+    void "a snapshot is kept as a file beside the TypeScript source of its test file, and checked against it (BL31)"() {
+        given: "four test files that match one snapshot, each run as snapshots are updated in one way, and a bean for the run time"
+        String test = '''\
+import { expect, it } from "vitest";
+
+it("matches", () => {
+    expect({ title: "Dune" }).toMatchSnapshot();
+});
+'''
+        ApplicationContext context = buildContext(
+            ["app/greeter.ts": GREETER, "app/none.test.ts": test, "app/new.test.ts": test, "app/changed.test.ts": test, "app/all.test.ts": test],
+            [:],
+            [:])
+        Path sources = Files.createTempDirectory("vitest-sources")
+        Path snapshots = sources.resolve("app/__snapshots__")
+        Closure<VitestReport.Test> run = { String name, String update ->
+            VitestRun.report(context, ["/app/${name}.test.js".toString()], sources, update).tests()[0]
+        }
+
+        when: "a snapshot that was not kept, where none is written, as on a server of continuous integration"
+        VitestReport.Test missing = run("none", "none")
+
+        then: "the test fails, and no file is written"
+        missing.state == "fail"
+        !Files.exists(snapshots.resolve("none.test.ts.snap"))
+
+        when: "a snapshot that was not kept, where new ones are written"
+        VitestReport.Test written = run("new", "new")
+        String kept = Files.readString(snapshots.resolve("new.test.ts.snap"))
+
+        then: "the file is written in __snapshots__ beside the source, named after it as Vitest names it on Node"
+        written.state == "pass"
+        kept.contains('exports[`matches 1`]')
+        kept.contains('"title": "Dune"')
+
+        when: "a kept file that says something else"
+        Files.writeString(snapshots.resolve("changed.test.ts.snap"), kept.replace("Dune", "Emma"))
+        Files.writeString(snapshots.resolve("all.test.ts.snap"), kept.replace("Dune", "Emma"))
+        VitestReport.Test changed = run("changed", "new")
+
+        then: "the test fails with the difference, and the file is left as it was"
+        changed.state == "fail"
+        changed.failures[0].message.contains("Snapshot `matches 1` mismatched")
+        Files.readString(snapshots.resolve("changed.test.ts.snap")).contains("Emma")
+
+        when: "every snapshot is written again"
+        VitestReport.Test rewritten = run("all", "all")
+
+        then:
+        rewritten.state == "pass"
+        Files.readString(snapshots.resolve("all.test.ts.snap")) == kept
+
+        when: "an update Vitest does not know"
+        run("new", "sometimes")
+
+        then:
+        IllegalArgumentException refused = thrown()
+        refused.message.contains("sometimes")
+
+        cleanup:
+        context?.close()
+        sources?.toFile()?.deleteDir()
     }
 
     void "a test file is checked against the declarations of the vitest package"() {

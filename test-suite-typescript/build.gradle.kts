@@ -116,7 +116,8 @@ sourceSets.all {
         dependsOn(sourceSet.compileJavaTaskName)
         classpath = typescriptCompiler + against
         mainClass.set("io.micronaut.typescript.tool.TypeScriptCompile")
-        inputs.dir(sources).withPropertyName("typeScriptSources").withPathSensitivity(PathSensitivity.RELATIVE).optional()
+        // the snapshot files of Vitest are kept with the sources, and are no input of the compiler
+        inputs.files(fileTree(sources) { exclude("**/__snapshots__/**") }).withPropertyName("typeScriptSources").withPathSensitivity(PathSensitivity.RELATIVE)
         inputs.files(against).withPropertyName("typeScriptClasspath").withNormalizer(ClasspathNormalizer::class)
         inputs.property("typeScriptNodeModules", nodeModules.orElse(""))
 
@@ -151,6 +152,13 @@ tasks.withType<Test>().configureEach {
     if (providers.gradleProperty("micronaut.typescript.react-benchmark").isPresent) {
         systemProperty("micronaut.typescript.react-benchmark", "true")
     }
+    // A snapshot of a test file written against Vitest is kept in __snapshots__ beside its source, as Vitest keeps
+    // it on Node. -Pmicronaut.typescript.vitest.update=all writes every snapshot again; on a server of continuous
+    // integration none is written, so that one that was not kept fails its test.
+    val testSources = layout.projectDirectory.dir("src/test/typescript")
+    systemProperty("micronaut.typescript.vitest.snapshots", testSources.asFile.path)
+    inputs.files(fileTree(testSources) { include("**/__snapshots__/**") }).withPropertyName("vitestSnapshots").withPathSensitivity(PathSensitivity.RELATIVE)
+    providers.gradleProperty("micronaut.typescript.vitest.update").orNull?.let { systemProperty("micronaut.typescript.vitest.update", it) }
     filter {
         // test files that fail on purpose are run by a test that checks how they fail
         excludeTestsMatching("example.failing.*")

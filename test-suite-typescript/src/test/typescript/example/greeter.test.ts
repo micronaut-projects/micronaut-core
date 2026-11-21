@@ -23,6 +23,11 @@ describe("the greeter", () => {
         expect(inject(Greeter).greet("Ada")).toMatch(/^Hello/);
     });
 
+    // the snapshot is kept in __snapshots__/greeter.test.ts.snap, beside this file
+    it("greets as it did", () => {
+        expect({ greeting: greeter.greet("Sam") }).toMatchSnapshot();
+    });
+
     it.each(["Ada", "Sam"])("greets %s by name", (name) => {
         expect(greeter.greet(name)).toContain(name);
     });
