@@ -522,4 +522,49 @@ export class Finder {
         cleanup:
         context?.close()
     }
+
+    void "an object or a Map of JavaScript goes to the method of a name that takes a map, where another takes an Object (BL103)"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Expander } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+export class Expansions {
+    all(): string[] {
+        return [Expander.expand({ name: "Fred" }), Expander.expand(new Map<string, unknown>([["age", 45]])), Expander.expand("a string")];
+    }
+}
+''')
+
+        expect:
+        getBean(context, "app.Expansions").all() == ["map {name=Fred}", "map {age=45}", "object String"]
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a function goes to the overload whose interface takes as many parameters as it declares, where both return nothing"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Callbacks } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+export class Either {
+    both(): string[] {
+        let ran = 0;
+        const none = Callbacks.voids(() => { ran++; });
+        const one = Callbacks.voids((given: string) => { ran++; });
+        return [none, one, `ran ${ran}`];
+    }
+}
+''')
+
+        expect:
+        getBean(context, "app.Either").both() == ["runnable", "consumer", "ran 2"]
+
+        cleanup:
+        context?.close()
+    }
 }

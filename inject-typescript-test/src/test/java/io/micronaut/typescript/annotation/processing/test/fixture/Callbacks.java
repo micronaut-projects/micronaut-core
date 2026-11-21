@@ -36,4 +36,24 @@ public final class Callbacks {
     public static void elsewhere(Runnable callback) {
         Thread.ofPlatform().start(callback);
     }
+
+    /**
+     * One of two methods whose callbacks both return nothing, and take a different number of parameters.
+     *
+     * @param callback A callback of no parameter
+     * @return Which method ran it
+     */
+    public static String voids(Runnable callback) {
+        callback.run();
+        return "runnable";
+    }
+
+    /**
+     * @param callback A callback of one parameter
+     * @return Which method ran it
+     */
+    public static String voids(java.util.function.Consumer<String> callback) {
+        callback.accept("given");
+        return "consumer";
+    }
 }
