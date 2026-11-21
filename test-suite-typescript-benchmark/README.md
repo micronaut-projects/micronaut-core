@@ -97,3 +97,15 @@ Two variants were measured and left out: copying the nested data in JavaScript t
 list (39% and 72%), and handing the lists to Java as whole arrays (29% and 64%). A call from JavaScript into Java
 with a value of JavaScript checks every target type mapping the run time registers with the engine, and that cost
 more than the one call back into JavaScript that the converter of a nested object makes.
+
+With BL132 fixed as well, the mappings that target `Object` merged into one (same machine and settings):
+
+| Profile | Loops | Java | TypeScript | TypeScript / Java |
+| --- | ---: | ---: | ---: | ---: |
+| baseline | 1 | 107,179 | 101,605 | 95% |
+| baseline | 4 | 100,031 | 99,466 | 99% |
+| json | 1 | 45,189 | 18,607 | 41% |
+| json | 4 | 90,325 | 74,973 | 83% |
+
+On one loop the JSON route of TypeScript now spends 44% of its time in serde, about what Java's route spends there
+(86% of a shorter request), 36% in the copy, and 4% in the predicates of mappings, where they took about half before.

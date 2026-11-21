@@ -490,33 +490,38 @@ public final class JsEventLoop implements AutoCloseable {
                 classes.add(known);
             }
         }
-        if (!classes.isEmpty()) {
-            // A Java method that declares no more than Object, a generic one for example, is handed an object of a
-            // data class as the Java type of that class, and not as a view of the JavaScript object: what crosses
-            // is a copy, here as everywhere. An object of no such class arrives as the engine hands it over.
-            builder.targetTypeMapping(Value.class, Object.class,
-                value -> isObject(value) && classMapping(classes, value) != null,
-                value -> {
-                    JsClassMapping<?> mapping = classMapping(classes, value);
-                    return mapping == null ? value : mapping.convert(value);
-                });
-            // A class of TypeScript that has a Java type is that type where a Java method takes a class, as the
-            // type of a body: client.exchange(request, Person)
-            builder.targetTypeMapping(Value.class, Class.class,
-                value -> javaType(classes, value) != null,
-                value -> javaType(classes, value));
-        }
+        // Where a Java method declares no more than Object, a generic one for example, or the body of a response:
+        // - an object of a data class is the Java type of that class, and not a view of the JavaScript object: what
+        //   crosses is a copy, here as everywhere;
+        // - what an async generator returns is a publisher, as it is where a method of a class returns it:
+        //   HttpResponse.ok(lines());
+        // - what has no class is a copy: a plain object and a Map as a map, an array as a list, each with what it
+        //   holds copied the same way. A view of the JavaScript object would be good on this thread only, and only
+        //   until the loop goes on.
+        // - anything else arrives as the engine hands it over.
+        // One mapping decides, in that order (BL132): the engine checks every mapping that targets Object for each
+        // value of JavaScript handed to such a parameter, converting it for each, and a string or a Java object is
+        // turned away by its first question.
+        builder.targetTypeMapping(Value.class, Object.class, value -> objectPlan(classes, value) != ObjectPlan.NONE, value -> switch (objectPlan(classes, value)) {
+            case DATA -> Objects.requireNonNull(classMapping(classes, value)).convert(value);
+            case PUBLISHER -> JsFunctions.iterated(Objects.requireNonNull(CURRENT.get()), value);
+            case COPY -> JsConversions.ANY.convert(value);
+            case NONE -> value;
+        });
+        // A class of TypeScript that has a Java type is that type where a Java method takes a class, as the type of a
+        // body: client.exchange(request, Person); and an annotation is its Java type, as annotation metadata is asked
+        // for the value of one: metadata.stringValue(Named). One mapping again, for the same reason.
+        builder.targetTypeMapping(Value.class, Class.class,
+            value -> !value.isHostObject() && (javaType(classes, value) != null || annotationType(value) != null),
+            value -> {
+                Class<?> known = javaType(classes, value);
+                return known != null ? known : annotationType(value);
+            });
         // A Uint8Array or an array of numbers is copied where a Java method takes bytes. The engine does so itself
         // for numbers a byte holds, and refuses the others: 200 is a byte of a Uint8Array, and -56 to Java.
         builder.targetTypeMapping(Value.class, byte[].class, value -> !value.isHostObject() && value.hasArrayElements(), JsEventLoop::toBytes);
-        // What an async generator returns is a publisher where a Java method takes one, as it is where a method of
-        // a class returns it: session.sendAllAsync(ticks())
+        // What an async generator returns is a publisher where a Java method takes one
         builder.targetTypeMapping(Value.class, Publisher.class, JsEventLoop::isAsyncIterable, value -> JsFunctions.iterated(Objects.requireNonNull(CURRENT.get()), value));
-        // and where the method declares no more than Object, as the body of a response: HttpResponse.ok(lines())
-        builder.targetTypeMapping(Value.class, Object.class, JsEventLoop::isAsyncIterable, value -> JsFunctions.iterated(Objects.requireNonNull(CURRENT.get()), value));
-        // An annotation is its Java type where a Java method takes a class, as annotation metadata is asked for
-        // the value of one: metadata.stringValue(Named)
-        builder.targetTypeMapping(Value.class, Class.class, value -> annotationType(value) != null, JsEventLoop::annotationType);
         // An error of JavaScript is an exception where a Java method takes one, as the cause of another: the
         // exception of its class where the class has one, and otherwise the one a call that threw it ends with
         for (Class<?> thrown : List.of(Throwable.class, Exception.class, RuntimeException.class)) {
@@ -530,11 +535,25 @@ public final class JsEventLoop implements AutoCloseable {
                 return error;
             });
         }
-        // And it is handed a copy of what has no class: a plain object and a Map as a map, an array as a list, each
-        // with what it holds copied the same way. A view of the JavaScript object would be good on this thread only,
-        // and only until the loop goes on.
-        builder.targetTypeMapping(Value.class, Object.class, JsConversions::isCopiedUntyped, JsConversions.ANY::convert);
         return builder.build();
+    }
+
+    // What a value of JavaScript becomes where Java declares no more than Object
+    private enum ObjectPlan { DATA, PUBLISHER, COPY, NONE }
+
+    private static ObjectPlan objectPlan(List<JsClassMapping<?>> classes, Value value) {
+        // a string, a number, a boolean and null have no members; a Java object, a view of one and a function are
+        // handed over as they are
+        if (!value.hasMembers() || value.isHostObject() || value.isProxyObject() || value.canExecute()) {
+            return ObjectPlan.NONE;
+        }
+        if (!classes.isEmpty() && !value.hasArrayElements() && classMapping(classes, value) != null) {
+            return ObjectPlan.DATA;
+        }
+        if (isAsyncIterable(value)) {
+            return ObjectPlan.PUBLISHER;
+        }
+        return JsConversions.isCopiedUntyped(value) ? ObjectPlan.COPY : ObjectPlan.NONE;
     }
 
     private static byte[] toBytes(Value array) {
