@@ -37,21 +37,24 @@ public final class JsDataCopy {
     private final String exportName;
     private final Class<?> javaType;
     private final String source;
+    private final Class<?>[] nested;
     private final PolyglotValueConverter<?>[] converters;
 
     /**
      * @param module The absolute path of the module of the class
      * @param exportName The name the class is exported with
      * @param javaType The generated Java type of the class
-     * @param source The function, which takes the class, the Java type and the converters, and returns the function
-     *     that copies
+     * @param source The function, which takes the class, the Java type, the Java types of the data it copies by their
+     *     own functions and the converters, and returns the function that copies
+     * @param nested The Java types of data classes whose objects the function copies by their own functions
      * @param converters The converters the function calls for the properties it does not convert itself
      */
-    public JsDataCopy(String module, String exportName, Class<?> javaType, String source, PolyglotValueConverter<?>... converters) {
+    public JsDataCopy(String module, String exportName, Class<?> javaType, String source, Class<?>[] nested, PolyglotValueConverter<?>... converters) {
         this.module = module;
         this.exportName = exportName;
         this.javaType = javaType;
         this.source = source;
+        this.nested = nested;
         this.converters = converters;
     }
 
@@ -72,16 +75,31 @@ public final class JsDataCopy {
     }
 
     /**
+     * The function of this class, which the function of another data class calls for a property of this one, on the
+     * loop it runs.
+     *
+     * @return The function that copies an object of this class, for the loop of the calling thread
+     */
+    public Value function() {
+        JsEventLoop loop = JsEventLoop.current();
+        if (loop == null) {
+            throw new IllegalStateException("A JavaScript object is copied on its event loop");
+        }
+        return loop.dataCopy(this);
+    }
+
+    /**
      * Evaluates the function on a loop.
      *
      * @param loop The loop the function is evaluated on
      * @return The function that copies, for the loop
      */
     Value evaluate(JsEventLoop loop) {
-        Object[] arguments = new Object[2 + converters.length];
+        Object[] arguments = new Object[3 + converters.length];
         arguments[0] = loop.exported(module, exportName);
         arguments[1] = javaType;
-        System.arraycopy(converters, 0, arguments, 2, converters.length);
+        arguments[2] = nested;
+        System.arraycopy(converters, 0, arguments, 3, converters.length);
         return loop.eval(source).execute(arguments);
     }
 }

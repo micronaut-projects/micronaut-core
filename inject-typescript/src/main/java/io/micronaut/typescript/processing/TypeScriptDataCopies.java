@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * Writes the function of JavaScript that makes the Java copy of an object of a data class (D39): it reads the
@@ -39,12 +40,12 @@ import java.util.function.Function;
  * ({@code JsDataCopy}), and the generated {@code fromPolyglotValue} asks it first.
  *
  * <p>The function converts what it can tell at once: a number to a primitive number or its box, a boolean, a
- * string, and an array of strings to a list. Any other property, an object of a data class among them, is converted by
- * the converter the generated type already has, which the function calls: that copy is again made by the function of
- * its class. Copying nested data in JavaScript itself was measured slower: a call from JavaScript into Java with a
- * value of JavaScript checks every mapping of the engine, which costs more than the converter's one call back. A
- * value of another type than the declared one, or an object of a class that extends the class, makes the function
- * return {@code null}, and Java converts the object as it would without it, failing where it fails.</p>
+ * string, and an array of strings to a list; an object of a data class that JavaScript copies too, and an array of
+ * them, by the function of that class, which it reads from the public field of the class's Java type when it first
+ * needs it. Any other property is converted by the converter the generated type already has, which the function
+ * calls, and so is an object the function of its class returns nothing for. A value of another type than the declared
+ * one, or an object of a class that extends the class, makes the function return {@code null}, and Java converts the
+ * object as it would without it, failing where it fails.</p>
  */
 @Internal
 final class TypeScriptDataCopies {
@@ -85,12 +86,15 @@ final class TypeScriptDataCopies {
      * @param exportName The name the class is exported with
      * @param parameters The parameters of the constructor that every property is given to, in order
      * @param converter The converter the generated type has for a declared type
+     * @param copiedByJs Whether JavaScript copies an object of a declared type too
      * @return What writes, for the value {@code fromPolyglotValue} is given, the statement that returns the copy the
      *     function made
      */
     static Function<ExpressionDef, StatementDef> add(ClassDef.ClassDefBuilder builder, ClassTypeDef thisType, String modulePath, String exportName,
-                                                     ParameterElement[] parameters, Function<ClassElement, ExpressionDef> converter) {
+                                                     ParameterElement[] parameters, Function<ClassElement, ExpressionDef> converter,
+                                                     Predicate<ClassElement> copiedByJs) {
         List<ExpressionDef> converters = new ArrayList<>();
+        List<ExpressionDef> nested = new ArrayList<>();
         List<String> reads = new ArrayList<>();
         List<String> arguments = new ArrayList<>();
         for (int i = 0; i < parameters.length; i++) {
@@ -112,7 +116,17 @@ final class TypeScriptDataCopies {
             String slot = "c[" + converters.size() + "]";
             converters.add(converter.apply(type));
             ClassElement element = GuestConversions.kindOf(type, declared -> false) == GuestConversions.Kind.LIST ? type.getFirstTypeArgument().orElse(null) : null;
-            if (element != null && element.getArrayDimensions() == 0 && "java.lang.String".equals(element.getName())) {
+            if (copiedByJs.test(type)) {
+                // an object of a data class that JavaScript copies too: by its function
+                reads.add("const " + local + " = one(" + nested.size() + ", " + member + ", " + slot + ");");
+                nested.add(new ExpressionDef.Constant(CLASS, ClassTypeDef.of(type.getName())));
+            } else if (element != null && copiedByJs.test(element)) {
+                // a list of them: an ArrayList filled by that function
+                String elementSlot = "c[" + converters.size() + "]";
+                converters.add(converter.apply(element));
+                reads.add("const " + local + " = many(" + nested.size() + ", " + member + ", " + slot + ", " + elementSlot + ");");
+                nested.add(new ExpressionDef.Constant(CLASS, ClassTypeDef.of(element.getName())));
+            } else if (element != null && element.getArrayDimensions() == 0 && "java.lang.String".equals(element.getName())) {
                 reads.add("const " + local + " = strings(" + member + "); if (" + local + " === FALLBACK) return null;");
             } else {
                 reads.add("const " + local + " = " + slot + ".convert(" + member + ");");
@@ -120,10 +134,25 @@ final class TypeScriptDataCopies {
             arguments.add(local);
         }
         StringBuilder source = new StringBuilder()
-            .append("(function (Type, javaType, ...c) {\n")
+            .append("(function (Type, javaType, nested, ...c) {\n")
             .append("  const Copy = javaType.static;\n")
             .append("  const ArrayList = Java.type('java.util.ArrayList');\n")
             .append("  const FALLBACK = {};\n")
+            .append("  const copies = [];\n")
+            // read when first needed: a class whose property is of the class itself is still being initialised
+            .append("  const copyOf = (i) => copies[i] ?? (copies[i] = nested[i].static.micronautDataCopy.function());\n")
+            .append("  const one = (i, x, convert) => x == null ? null : (copyOf(i)(x) ?? convert.convert(x));\n")
+            .append("  const many = (i, a, convert, each) => {\n")
+            .append("    if (a === null || a === undefined) return null;\n")
+            .append("    if (!Array.isArray(a)) return convert.convert(a);\n")
+            .append("    const copy = copyOf(i);\n")
+            .append("    const list = new ArrayList(a.length);\n")
+            .append("    for (let k = 0; k < a.length; k++) {\n")
+            .append("      const e = a[k];\n")
+            .append("      list.add(e == null ? null : (copy(e) ?? each.convert(e)));\n")
+            .append("    }\n")
+            .append("    return list;\n")
+            .append("  };\n")
             .append("  const strings = (a) => {\n")
             .append("    if (a === null || a === undefined) return null;\n")
             .append("    if (!Array.isArray(a)) return FALLBACK;\n")
@@ -148,8 +177,10 @@ final class TypeScriptDataCopies {
         created.add(ExpressionDef.constant(exportName));
         created.add(new ExpressionDef.Constant(CLASS, thisType));
         created.add(ExpressionDef.constant(source.toString()));
+        created.add(CLASS.array().instantiate(nested));
         created.addAll(converters);
-        builder.addField(FieldDef.builder(FIELD, JS_DATA_COPY).addModifiers(Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL)
+        // public: the function of a class whose property is of this one reads it
+        builder.addField(FieldDef.builder(FIELD, JS_DATA_COPY).addModifiers(Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL)
             .initializer(JS_DATA_COPY.instantiate(created)).build());
         return value -> thisType.getStaticField(FIELD, JS_DATA_COPY).invoke("copy", TypeDef.OBJECT, value)
             .newLocal("copied", copied -> copied.isNonNull().doIf(copied.cast(thisType).returning()));

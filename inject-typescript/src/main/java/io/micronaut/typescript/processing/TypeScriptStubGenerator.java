@@ -807,7 +807,7 @@ final class TypeScriptStubGenerator {
         String exportName = type.exportName() != null ? type.exportName() : element.getSimpleName();
         // JavaScript makes the copy of an object whose properties the constructor is all given (D39)
         var jsCopy = copiedByJs(element)
-            ? TypeScriptDataCopies.add(builder, thisType, modulePath, exportName, constructorParameters, declared -> converter(declared, 0)) : null;
+            ? TypeScriptDataCopies.add(builder, thisType, modulePath, exportName, constructorParameters, declared -> converter(declared, 0), this::copiedByJs) : null;
         builder.addMethod(MethodDef.builder(FROM_POLYGLOT_VALUE).addModifiers(Modifier.PUBLIC, Modifier.STATIC).addParameter("value", VALUE).returns(thisType)
             .buildStatic(parameters -> {
                 ExpressionDef value = parameters.get(0);

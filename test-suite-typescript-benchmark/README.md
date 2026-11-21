@@ -109,3 +109,10 @@ With BL132 fixed as well, the mappings that target `Object` merged into one (sam
 
 On one loop the JSON route of TypeScript now spends 44% of its time in serde, about what Java's route spends there
 (86% of a shorter request), 36% in the copy, and 4% in the predicates of mappings, where they took about half before.
+
+And with the nested data copied in JavaScript too, which was slower before BL132 and is now a little faster:
+
+| Profile | Loops | Java | TypeScript | TypeScript / Java |
+| --- | ---: | ---: | ---: | ---: |
+| json | 1 | 44,854 | 19,078 | 43% |
+| json | 4 | 90,508 | 76,974 | 85% |

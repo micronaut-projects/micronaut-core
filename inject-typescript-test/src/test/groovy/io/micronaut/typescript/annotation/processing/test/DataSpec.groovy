@@ -283,8 +283,19 @@ export class Special extends Item {
     }
 }
 
+@Introspected
+export class Basket {
+    constructor(readonly items: Item[], readonly first: Item | null) {
+    }
+}
+
 @Singleton
 export class Items {
+    basket(): Basket {
+        const special = new Special("in a basket");
+        return new Basket([this.item(), special, null as unknown as Item], special);
+    }
+
     item(): Item {
         return new Item(7, "seven", 0.25, true, ["a", "b"], new Rating(9, 2), [new Rating(1, 1), new Rating(2, 3)]);
     }
@@ -355,6 +366,17 @@ export class Items {
         special.class.simpleName == "Special"
         special.note == "noted"
         special.name == "special"
+
+        when: "nested data, and a list of it, holds an object of the class and one of a class that extends it"
+        def basket = onLoop { items.basket() }
+
+        then: "each is copied as the class it is, the one by the function of its class, the other by Java"
+        items.class.classLoader.loadClass("app.Basket").getDeclaredFields()*.name.contains("micronautDataCopy")
+        basket.items*.getClass()*.simpleName == ["Item", "Special", null]
+        basket.items[0].ratings*.score == [1L, 2L]
+        basket.items[1].note == "in a basket"
+        basket.first.class.simpleName == "Special"
+        basket.first.note == "in a basket"
 
         when: "a property holds a value of another type"
         onLoop { items.wrongType() }
