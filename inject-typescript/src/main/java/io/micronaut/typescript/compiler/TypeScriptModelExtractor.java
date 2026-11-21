@@ -42,7 +42,6 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -92,6 +91,11 @@ final class TypeScriptModelExtractor {
     private static final Set<String> ASYNC_ITERABLES = Set.of("AsyncGenerator", "AsyncIterable", "AsyncIterableIterator");
     private static final Set<String> FUNCTIONS = Set.of("FunctionDeclaration", "FunctionExpression", "ArrowFunction", "MethodDeclaration", "Constructor",
         "GetAccessor", "SetAccessor");
+    // the methods that change an array, a Map or a Set, and what such a collection is declared as or created by
+    private static final Set<String> MUTATORS = Set.of("push", "pop", "shift", "unshift", "splice", "sort", "reverse", "fill", "copyWithin",
+        "set", "add", "delete", "clear");
+    private static final Set<String> COLLECTIONS = Set.of("Array", "Map", "Set", "WeakMap", "WeakSet");
+    private static final java.util.regex.Pattern COLLECTION_TYPE = java.util.regex.Pattern.compile("(Array|ReadonlyArray|Map|Set|WeakMap|WeakSet)\\s*<.*", java.util.regex.Pattern.DOTALL);
     private static final Set<String> COMPARISONS = Set.of("EqualsEqualsToken", "EqualsEqualsEqualsToken", "ExclamationEqualsToken",
         "ExclamationEqualsEqualsToken", "LessThanEqualsToken", "GreaterThanEqualsToken");
     private static final String THROWABLE = "java.lang.Throwable";
@@ -1146,11 +1150,12 @@ final class TypeScriptModelExtractor {
         /** The fields of a class and the properties its constructor declares, with whether a method assigns them. */
         private List<Field> fields(int declaration) {
             Set<String> assigned = new HashSet<>();
+            Set<String> mutated = new HashSet<>();
             currentClass = file.text(file.child(declaration, "name"));
             for (int member : file.list(declaration, "members")) {
                 // what the constructor assigns is how the object starts, not a change to it
                 if (!file.is(member, "Constructor")) {
-                    assignments(member, assigned, true, true, Set.of());
+                    assignments(member, assigned, mutated, true, true, Set.of());
                 }
             }
             List<Field> fields = new ArrayList<>();
@@ -1161,14 +1166,14 @@ final class TypeScriptModelExtractor {
                         mark(currentClass + "." + name, file.child(member, "name"));
                         document(currentClass + "." + name, member);
                         fields.add(new Field(name, fieldType(member), has(member, "StaticKeyword"), has(member, "ReadonlyKeyword"), isPublic(member) && !name.startsWith("#"),
-                            assigned.contains(name), false, annotations(member)));
+                            assigned.contains(name) || mutated.contains(name) && holdsCollection(member), false, annotations(member)));
                     }
                 } else if (file.is(member, "Constructor")) {
                     for (int parameter : file.list(member, "parameters")) {
                         String name = file.text(file.child(parameter, "name"));
                         boolean property = has(parameter, "PublicKeyword") || has(parameter, "PrivateKeyword") || has(parameter, "ProtectedKeyword") || has(parameter, "ReadonlyKeyword");
                         if (property && name != null) {
-                            fields.add(new Field(name, fieldType(parameter), false, has(parameter, "ReadonlyKeyword"), isPublic(parameter), assigned.contains(name), true, annotations(parameter)));
+                            fields.add(new Field(name, fieldType(parameter), false, has(parameter, "ReadonlyKeyword"), isPublic(parameter), assigned.contains(name) || mutated.contains(name) && holdsCollection(parameter), true, annotations(parameter)));
                         }
                     }
                 }
@@ -1232,13 +1237,13 @@ final class TypeScriptModelExtractor {
 
         /** The variables of the module that a function assigns, other than the ones a function declares again. */
         private List<String> reassignedVariables() {
-            Set<String> declared = new LinkedHashSet<>();
+            Map<String, Integer> declared = new LinkedHashMap<>();
             for (int statement : file.list(file.root(), "statements")) {
                 if (file.is(statement, "VariableStatement")) {
                     for (int declaration : file.list(file.child(statement, "declarationList"), "declarations")) {
                         String name = file.is(file.child(declaration, "name"), "Identifier") ? file.text(file.child(declaration, "name")) : null;
                         if (name != null && !annotationDeclarations.containsKey(name)) {
-                            declared.add(name);
+                            declared.put(name, declaration);
                         }
                     }
                 }
@@ -1247,17 +1252,21 @@ final class TypeScriptModelExtractor {
                 return List.of();
             }
             Set<String> assigned = new HashSet<>();
-            assignments(file.root(), assigned, false, false, Set.of());
-            declared.retainAll(assigned);
-            return List.copyOf(declared);
+            Set<String> mutated = new HashSet<>();
+            assignments(file.root(), assigned, mutated, false, false, Set.of());
+            return declared.entrySet().stream()
+                .filter(variable -> assigned.contains(variable.getKey()) || mutated.contains(variable.getKey()) && holdsCollection(variable.getValue()))
+                .map(Map.Entry::getKey)
+                .toList();
         }
 
         /**
          * Collects what is assigned under a node: the names of the fields of {@code this}, or the names of variables
          * that no enclosing function declares. Only an assignment inside a function counts for a variable, since what
-         * a module assigns as it is loaded is how the variable starts.
+         * a module assigns as it is loaded is how the variable starts. What a method changes in a collection one holds is
+         * collected apart, since only one that holds a collection of JavaScript changes by it.
          */
-        private void assignments(int node, Set<String> assigned, boolean ofThis, boolean inFunction, Set<String> shadowed) {
+        private void assignments(int node, Set<String> assigned, Set<String> mutated, boolean ofThis, boolean inFunction, Set<String> shadowed) {
             Set<String> hidden = shadowed;
             boolean inside = inFunction;
             if (!ofThis && FUNCTIONS.contains(file.kindName(node))) {
@@ -1266,29 +1275,83 @@ final class TypeScriptModelExtractor {
                 inside = true;
             }
             int target = 0;
+            int changed = 0;
             if (file.is(node, "BinaryExpression")) {
                 String operator = file.kindName(file.child(node, "operatorToken"));
                 if (operator.endsWith("EqualsToken") && !COMPARISONS.contains(operator)) {
                     target = file.child(node, "left");
+                    if (file.is(target, "ElementAccessExpression")) {
+                        // an element of what the field holds: items[i] = item, cache[key] = value
+                        changed = file.child(target, "expression");
+                        target = 0;
+                    }
                 }
             } else if (file.is(node, "PrefixUnaryExpression") || file.is(node, "PostfixUnaryExpression")) {
                 String operator = file.operatorName(node);
                 if ("PlusPlusToken".equals(operator) || "MinusMinusToken".equals(operator)) {
                     target = file.child(node, "operand");
+                    if (file.is(target, "ElementAccessExpression")) {
+                        changed = file.child(target, "expression");
+                        target = 0;
+                    }
                 }
+            } else if (file.is(node, "CallExpression")) {
+                // a method that changes a collection: items.push(item), names.set(key, name)
+                int callee = file.child(node, "expression");
+                if (file.is(callee, "PropertyAccessExpression") && MUTATORS.contains(file.text(file.child(callee, "name")))) {
+                    changed = file.child(callee, "expression");
+                }
+            } else if (file.is(node, "DeleteExpression") && file.is(file.child(node, "expression"), "ElementAccessExpression")) {
+                changed = file.child(file.child(node, "expression"), "expression");
             }
-            String name = null;
-            if (ofThis && file.is(target, "PropertyAccessExpression") && isSelf(file.child(target, "expression"))) {
-                name = file.text(file.child(target, "name"));
-            } else if (!ofThis && inside && file.is(target, "Identifier")) {
-                name = file.text(target);
-            }
+            String name = assignedName(target, ofThis, inside);
             if (name != null && !hidden.contains(name)) {
                 assigned.add(name);
             }
-            for (int child : file.children(node)) {
-                assignments(child, assigned, ofThis, inside, hidden);
+            String collection = assignedName(changed, ofThis, inside);
+            if (collection != null && !hidden.contains(collection)) {
+                mutated.add(collection);
             }
+            for (int child : file.children(node)) {
+                assignments(child, assigned, mutated, ofThis, inside, hidden);
+            }
+        }
+
+        // The field of this or the class, or the variable, that an expression names, or null
+        private @Nullable String assignedName(int target, boolean ofThis, boolean inside) {
+            if (target == 0) {
+                return null;
+            }
+            if (ofThis && file.is(target, "PropertyAccessExpression") && isSelf(file.child(target, "expression"))) {
+                return file.text(file.child(target, "name"));
+            }
+            if (!ofThis && inside && file.is(target, "Identifier")) {
+                return file.text(target);
+            }
+            return null;
+        }
+
+        /**
+         * Whether a field, a property of the constructor or a variable holds a collection of JavaScript, by how it is
+         * declared: an array or a Map or a Set by its type, or an array literal or such a collection created as it
+         * starts. Only of such a one does a method like push or set change state: an injected Java object has methods
+         * of those names too.
+         */
+        private boolean holdsCollection(int declaration) {
+            int typeNode = file.child(declaration, "type");
+            if (typeNode != 0) {
+                String text = file.sourceText(typeNode).strip();
+                return text.endsWith("[]") || COLLECTION_TYPE.matcher(text).matches();
+            }
+            int initializer = file.child(declaration, "initializer");
+            if (file.is(initializer, "ArrayLiteralExpression")) {
+                return true;
+            }
+            if (file.is(initializer, "NewExpression")) {
+                int created = file.child(initializer, "expression");
+                return file.is(created, "Identifier") && COLLECTIONS.contains(file.text(created));
+            }
+            return false;
         }
 
         // this, or the class by its name, through which a static field is assigned

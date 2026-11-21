@@ -238,6 +238,8 @@ export class Visits {
     private count = 0;
     private last: string | null = null;
     private readonly names = new Map<string, number>();
+    private readonly seen: string[] = [];
+    private readonly ledger = new Ledger();
     private started: number;
     static total = 0;
     #secret = 1;
@@ -249,12 +251,19 @@ export class Visits {
     visit(name: string): number {
         this.last = name;
         this.names.set(name, 1);
+        this.seen[0] = name;
+        this.ledger.add(name);
         Visits.total++;
         this.#secret *= 2;
         if (this.limit === 0) {
             this.limit -= 1;
         }
         return ++this.count;
+    }
+}
+
+export class Ledger {
+    add(name: string): void {
     }
 }
 
@@ -269,8 +278,8 @@ export class Draft {
 }
 ''')
 
-        then: "the fields a method assigns, and not the ones only the constructor does or whose contents change"
-        fieldsOf(warnings, "app.Visits") == ["#secret", "count", "last", "limit", "total"]
+        then: "the fields a method assigns or changes the collection of, and not the ones only the constructor does, nor an object that is no collection (BL7)"
+        fieldsOf(warnings, "app.Visits") == ["#secret", "count", "last", "limit", "names", "seen", "total"]
 
         and: "an object that lives as long as its owner is the owner's business"
         fieldsOf(warnings, "app.Draft") == []
@@ -355,8 +364,8 @@ export class Counter {
 }
 ''')
 
-        then: "what a module assigns as it loads, and what a function declares again, are left alone"
-        warnings.findAll { it.contains("of the module") }.collect { it.substring(it.indexOf('[') + 1, it.indexOf(']')) } == ["hits"]
+        then: "what a module assigns as it loads, and what a function declares again, are left alone; a collection a function changes is pointed out (BL7)"
+        warnings.findAll { it.contains("of the module") }.collect { it.substring(it.indexOf('[') + 1, it.indexOf(']')) } == ["hits", "limits"]
         warnings.find { it.contains("[hits]") }.contains("every event loop has its own copy of the module")
     }
 
