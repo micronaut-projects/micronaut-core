@@ -25,6 +25,7 @@ TypeScript support is under development. This is what an application cannot do t
 * The propagated context of a call is gone after the first `await` of the method or function that was called.
 * A bean that extends a Java class has one object, on one event loop: a call from another loop waits for it.
 * A tracer of bean resolution and its provider are written in Java (<<beanResolutionTracers, Custom Bean Resolution Tracers>>).
+* Advice around a constructor, and around the methods Micronaut calls as it creates a bean, runs before the bean has event loops: an interceptor written in TypeScript cannot call the bean that `proceed()` made or that `getTarget()` gives (<<lifecycleAdvice, Bean Life Cycle Advice>>).
 
 == Tests
 

@@ -1,0 +1,48 @@
+# The examples of the guide that have no TypeScript source, and why.
+#
+# The guide's build checks this file (checkTypeScriptSnippets): it fails for a snippet:: reference that the TypeScript
+# tab would show and that has neither a source in this project nor an entry here, and for an entry here that no longer
+# applies, a class that has a source now or that the guide no longer names.
+#
+# An entry is `<class> = <reason>`, or `page:<path below src/main/docs/guide> = <reason>` for every reference of the
+# pages whose path starts so. A reason is declared once as `reason.<name> = <text>`. A reason that is a limitation has
+# its line on the page of limitations of the TypeScript chapter (tsLimitations.adoc); one that is a gap to close says
+# what it waits for.
+
+reason.python-chapter = The example belongs to the chapter on Python and shows what Python writes in its own way; the chapter on TypeScript shows TypeScript's.
+reason.kotlin-chapter = The example belongs to the chapter on Kotlin and shows its coroutines; TypeScript writes the same with promises (tsAsync).
+reason.entry-point = An application written in TypeScript has no main class or other entry point of its own yet (limitation, Tooling).
+reason.lifecycle-advice = Advice around a constructor and around the lifecycle methods runs before the bean has event loops, so an interceptor written in TypeScript cannot call the bean it is around (limitation, Run time).
+reason.reactor = The operators of Reactor are not declared to TypeScript (limitation, Data and exceptions).
+reason.tracer = A tracer of bean resolution and its provider are written in Java (limitation, Run time).
+reason.package = TypeScript has no declaration of a package, so an annotation of a package cannot be written (limitation, Language).
+reason.dev-mode = Development mode does not compile TypeScript sources yet, and the harness of the test kit compiles Java (limitation, Tooling).
+reason.netty-customizer = A gap to close: the suite lacks Logbook and the declarations of Netty's packages, and a customizer written in TypeScript runs on the threads that set up Netty's channels, which no test covers yet.
+reason.awaiting-client-filter = A gap to close: a client filter whose method awaits waits for micronaut-core#14563, in which a filter method that returns a CompletionStage of Void is awaited.
+
+page:languageSupport/python/ = python-chapter
+page:languageSupport/kotlin/ = kotlin-chapter
+
+io.micronaut.docs.context.Application = entry-point
+io.micronaut.docs.server.intro.Application = entry-point
+io.micronaut.docs.server.functional.MainApplication = entry-point
+io.micronaut.docs.context.env.ConfigurationLoadStrategySnippet = entry-point
+
+io.micronaut.docs.aop.lifecycle.Product = lifecycle-advice
+io.micronaut.docs.aop.lifecycle.ProductBean = lifecycle-advice
+io.micronaut.docs.aop.lifecycle.ProductInterceptors = lifecycle-advice
+
+io.micronaut.docs.propagation.reactor.HelloController = reactor
+
+io.micronaut.docs.inject.tracer.TimingTracer = tracer
+io.micronaut.docs.inject.tracer.TimingTracerProvider = tracer
+io.micronaut.docs.inject.tracer.TimingTracerSpec = tracer
+
+io.micronaut.docs.ioc.introspection.pck.foobar.package-info = package
+
+io.micronaut.docs.devmode.tck.GreetingRegistryReloadTest = dev-mode
+
+io.micronaut.docs.netty.LogbookNettyClientCustomizer = netty-customizer
+io.micronaut.docs.netty.LogbookNettyServerCustomizer = netty-customizer
+
+io.micronaut.docs.client.filter.GoogleAuthFilter = awaiting-client-filter

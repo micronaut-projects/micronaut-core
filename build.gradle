@@ -1,3 +1,4 @@
+import io.micronaut.build.internal.docs.CheckTypeScriptSnippets
 import io.micronaut.build.docs.PublishGuideTask
 import io.micronaut.build.python.MicronautPythonPlugin
 import org.gradle.api.tasks.PathSensitivity
@@ -37,7 +38,19 @@ def languageSnippetSources = files(
         }
 )
 
+// every example the TypeScript tab of the guide shows has a source, or a reason in WITHOUT-TYPESCRIPT.txt
+def checkTypeScriptSnippets = tasks.register("checkTypeScriptSnippets", CheckTypeScriptSnippets) {
+    description = "Checks that every example of the guide has a TypeScript source or a reason it has none."
+    group = "documentation"
+    guide = layout.projectDirectory.dir("src/main/docs/guide")
+    root = layout.projectDirectory
+    sources = layout.projectDirectory.dir("test-suite-typescript/src")
+    reasons = layout.projectDirectory.file("test-suite-typescript/WITHOUT-TYPESCRIPT.txt")
+    report = layout.buildDirectory.file("reports/typescript-snippets.txt")
+}
+
 tasks.withType(PublishGuideTask).configureEach {
+    dependsOn(checkTypeScriptSnippets)
     inputs.files(languageSnippetSources)
             .withPropertyName("languageSnippetSources")
             .withPathSensitivity(PathSensitivity.RELATIVE)
