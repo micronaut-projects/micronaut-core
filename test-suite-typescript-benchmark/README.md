@@ -1,0 +1,83 @@
+# Spike S5: TypeScript on Micronaut against Java, on HttpArena's profiles
+
+The question of spike S5 of the TypeScript study: does a route written in TypeScript come within 25% of the same
+route in Java, on the same Micronaut server, on HttpArena's baseline and JSON profiles, on Linux benchmark hardware
+with 32 or more event loops?
+
+This project is one Micronaut application with two controllers of the same routes:
+
+- `JavaBenchmarkController`, the routes as HttpArena's `micronaut-production` entry writes them;
+- `TsBenchmarkController` in `src/main/typescript/httparena/ts/routes.ts`, the same contract in TypeScript.
+
+`-Dbench.lang=java` (the default) or `-Dbench.lang=typescript` picks one. The routes:
+
+- `GET /baseline11?a=13&b=42` → `55`, and `POST` with a body of `20`, with a Content-Length or chunked → `75`,
+  `text/plain`;
+- `GET /json/{count}?m={multiplier}` → `{"items":[...],"count":N}`, each item of the dataset with its
+  `total` = price × quantity × multiplier, `application/json`.
+
+`requests/` holds HttpArena's request files and `src/main/resources/dataset.json` its dataset, copied from
+github.com/MDA2AV/HttpArena (MIT licence) on 21 November 2026. The baseline profile rotates `get.raw`,
+`post_cl.raw` and `post_chunked.raw` over every connection, as HttpArena does; the JSON profile sends `json-get.raw`,
+`GET /json/50?m=1`.
+
+## Build
+
+```bash
+./gradlew :test-suite-typescript-benchmark:installDist -Pmicronaut.typescript.tsc=<path to tsc>
+```
+
+`<path to tsc>` is the `lib/tsc` of the npm package `@typescript/typescript-<os>-<cpu>@7.1.0-beta`, as for
+`test-suite-typescript`. Run it on a GraalVM JDK: GraalJS compiles JavaScript only with the Graal compiler.
+
+## Run
+
+```bash
+test-suite-typescript-benchmark/s5.sh validate
+test-suite-typescript-benchmark/s5.sh run --loops 1,8,32,64 --conns 4096
+```
+
+`validate` starts each server, checks every response against HttpArena's contract, checks that the server that
+answers is the one of the language asked for, and compares the `/json/50` bodies of the two. `run` starts the server
+of each language for each loop count, runs each profile with a warm-up round and then measured rounds, keeps the
+best round as HttpArena does, and prints TypeScript as a share of Java. Results go to `build/s5/results.tsv`, with
+the setup in `setup.txt`, the server logs and a GC log of each run.
+
+`wrk` stands in for HttpArena's gcannon, which needs io_uring. With `--load-cpus` and `--server-cpus` the two are
+pinned with `taskset`; HttpArena pins the server to 64 threads, `--server-cpus 0-31,64-95` on its host, and the
+load generator to the rest.
+
+On Linux benchmark hardware, for S5:
+
+```bash
+test-suite-typescript-benchmark/s5.sh run --loops 1,8,32,64 --conns 4096 --threads 32 \
+    --server-cpus 0-31,64-95 --load-cpus 32-63,96-127 --duration 15s --warmup 30s --rounds 3
+```
+
+`S5_JAVA_OPTS` passes more options to the server's JVM, such as a heap size.
+
+## Two routes that are experiments
+
+The TypeScript controller has two routes that are not part of HttpArena's contract, to measure where the JSON
+profile's time goes. Both answer the same body as `/json/{count}`:
+
+- `/json-stringify/{count}` serializes the response with JavaScript's `JSON.stringify` and hands Java the string;
+- `/json-java/{count}` builds the response in TypeScript as HttpArena's Java records, which serde writes without a
+  conversion.
+
+## Provisional results, on a Mac (21 November 2026)
+
+Not S5's answer: an Apple M2 Max with 12 cores, wrk on the same machine with 4 threads and 256 connections, three
+10-second rounds after 20 seconds of warm-up, Oracle GraalVM 25.0.4.
+
+| Profile | Loops | Java | TypeScript | TypeScript / Java |
+| --- | ---: | ---: | ---: | ---: |
+| baseline | 1 | 82,934 | 99,339 | 120% |
+| baseline | 4 | 99,785 | 99,950 | 100% (wrk is the limit) |
+| json | 1 | 43,800 | 12,393 | 28% |
+| json | 4 | 90,313 | 48,543 | 54% |
+
+On one loop, the JSON route in TypeScript spent 75% of the loop's time converting its response into the Java copy
+that serde writes, one call into the JavaScript context for each field, and 22% serializing. `JSON.stringify` gave
+about 15,500 requests a second, with 90% of the time in GraalJS's own `stringify`; building the Java records from
+TypeScript gave about 25,000, 57% of Java.
