@@ -9,10 +9,10 @@ declare module "micronaut/test" {
      */
     export function inject<T>(type: abstract new (...args: any[]) => T): T;
     /**
-     * Returns a Java bean by its type. A Java interface is declared as a value that constructs nothing, so its
-     * type is named: `inject<ApplicationContext>(ApplicationContext)`.
+     * Returns a Java bean by its type. A Java type is declared as a class that cannot be constructed, whose
+     * prototype names the type: `inject(ApplicationContext)` is an ApplicationContext.
      */
-    export function inject<T>(type: object): T;
+    export function inject<T>(type: { readonly prototype: T }): T;
 
     /** Vitest's `test`, with `inject` among what a test can ask for by name. */
     export const test: TestAPI<{ inject: typeof inject }>;

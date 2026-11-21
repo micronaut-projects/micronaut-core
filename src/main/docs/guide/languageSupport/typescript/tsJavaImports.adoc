@@ -34,7 +34,7 @@ GraalJS chooses among the overloads of a Java method when the method is called, 
 
 == A Java interface as a value
 
-A Java interface is declared as a value that constructs nothing. Where a function takes a class to return an object of it, such as `inject` of `micronaut/test`, the type of an interface is named: `inject<ApplicationContext>(ApplicationContext)`.
+A Java interface is declared as a class that cannot be constructed. A function that takes a class to return an object of it, such as `inject` of `micronaut/test`, reads the type from its prototype: `inject(ApplicationContext)` is an `ApplicationContext`.
 
 == Java exceptions
 

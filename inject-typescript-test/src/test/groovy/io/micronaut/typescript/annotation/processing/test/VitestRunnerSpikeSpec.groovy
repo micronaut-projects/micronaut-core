@@ -89,7 +89,7 @@ describe("greeter", () => {
     });
 
     it("is given a Java bean by its type", () => {
-        expect(inject<ApplicationContext>(ApplicationContext).isRunning()).toBe(true);
+        expect(inject(ApplicationContext).isRunning()).toBe(true);
     });
 
     it.each([[1, 1, 2], [2, 3, 5]])("adds %i and %i", (a, b, sum) => {
