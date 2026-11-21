@@ -92,6 +92,9 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     private static final String REPEATABLE = "java.lang.annotation.Repeatable";
     private static final String JAVA_TYPE_FUNCTION = "__micronautJavaType";
     // a constant the emitted JavaScript declares with the helper that declares a Java interface
+    // an import of names from a java: specifier in emitted JavaScript, and any mention of such a specifier
+    private static final java.util.regex.Pattern EMITTED_JAVA_IMPORT = java.util.regex.Pattern.compile("\\bimport\\s*\\{([^}]*)}\\s*from\\s*[\"']java:([^\"']+)[\"']");
+    private static final java.util.regex.Pattern JAVA_SPECIFIER = java.util.regex.Pattern.compile("[\"']java:([^\"']+)[\"']");
     private static final java.util.regex.Pattern JAVA_INTERFACE_CONSTANT = java.util.regex.Pattern.compile("\\bconst\\s+(\\w+)\\s*=\\s*(?:\\(0,\\s*)?[\\w$.]*javaInterface\\)?\\(");
     private static final String SINGLETON = "jakarta.inject.Singleton";
     private static final String DEFAULT_SCOPE = "io.micronaut.context.annotation.DefaultScope";
@@ -393,12 +396,22 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         if (javaScript.isEmpty()) {
             return;
         }
-        javaScript.forEach((path, source) -> writeResource(MODULES + path, namingAnnotations(path, convertingCaught(path, extendingJavaBases(path, source, current)), current)));
+        Set<String> emittedImports = new HashSet<>();
+        javaScript.forEach((path, source) -> {
+            String written = namingAnnotations(path, convertingCaught(path, extendingJavaBases(path, source, current)), current);
+            emittedImports.addAll(emittedJavaImports(written));
+            writeResource(MODULES + path, written);
+        });
         // beside each module, which line of the TypeScript every line of it was emitted for
         sourceLines.forEach((path, table) -> writeResource(MODULES + path + ".lines", table));
         Set<String> imports = new LinkedHashSet<>();
         for (Module module : modules) {
             for (JavaImport imported : module.javaImports()) {
+                if (!emittedImports.contains(imported.packageName() + " " + imported.name()) && !emittedImports.contains(imported.packageName() + " *")) {
+                    // a name the source uses as a type only, which the compiler left out of the JavaScript: its
+                    // module need not look the class up when it loads (BL14)
+                    continue;
+                }
                 ClassElement type = javaVisitorContext.getClassElement(imported.packageName() + "." + imported.name()).orElse(null);
                 String kind = type == null ? null : importKind(type);
                 if (kind != null) {
@@ -416,6 +429,33 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             }
         }
         writeResource(JAVA_IMPORTS, String.join("\n", imports) + "\n");
+    }
+
+    /**
+     * The names a module of emitted JavaScript imports from Java, each as its package and name, as in
+     * {@code jakarta.inject Singleton}. A package the module refers to otherwise than by a list of names, as a
+     * namespace import or a re-export, is given as its package and {@code *}: every name imported from it is kept.
+     */
+    static Set<String> emittedJavaImports(String javaScript) {
+        Set<String> names = new HashSet<>();
+        Set<Integer> named = new HashSet<>();
+        java.util.regex.Matcher imports = EMITTED_JAVA_IMPORT.matcher(javaScript);
+        while (imports.find()) {
+            named.add(imports.start(2));
+            for (String element : imports.group(1).split(",")) {
+                String[] words = element.strip().split("\\s+");
+                if (!words[0].isEmpty() && !words[0].equals("type")) {
+                    names.add(imports.group(2) + " " + words[0]);
+                }
+            }
+        }
+        java.util.regex.Matcher specifiers = JAVA_SPECIFIER.matcher(javaScript);
+        while (specifiers.find()) {
+            if (!named.contains(specifiers.start(1))) {
+                names.add(specifiers.group(1) + " *");
+            }
+        }
+        return names;
     }
 
     // What a name imported from Java is at run time: an annotation that is applied as it is or called, one that is
