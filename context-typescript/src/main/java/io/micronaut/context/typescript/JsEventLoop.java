@@ -101,6 +101,18 @@ public final class JsEventLoop implements AutoCloseable {
     private static final String CAUGHT_FUNCTION = "__micronautCaught";
     // what an await of a publisher of one result goes through, which the build writes into the module
     private static final String SINGLE_FUNCTION = "__micronautSingle";
+    private static final String REJECTION_HANDLERS = """
+        (caught) => {
+            const original = Promise.prototype.then;
+            Object.defineProperty(Promise.prototype, "then", {
+                configurable: true,
+                writable: true,
+                value: function then(onFulfilled, onRejected) {
+                    return Reflect.apply(original, this, [onFulfilled, typeof onRejected === "function" ? (reason) => onRejected(caught(reason)) : onRejected]);
+                }
+            });
+        }
+        """;
     // what the build calls with the prototype of a class and the methods it marks @EveryLoop, and the prefix of the
     // member each such method is kept as, which the run time calls on every loop
     private static final String EVERY_LOOP_FUNCTION = "__micronautEveryLoop";
@@ -455,6 +467,10 @@ public final class JsEventLoop implements AutoCloseable {
             }
             return caught;
         });
+        // A handler of a rejected promise is no catch block, which the build writes the call into: so that it is given the
+        // error of a class as a block is, a function handed to then for the rejection goes through the same call. A
+        // handler given to catch is one, since catch calls then; an await is not, since a block catches what it throws (BL81)
+        target.eval("js", REJECTION_HANDLERS).executeVoid(global.getMember(CAUGHT_FUNCTION));
         // What an await of a publisher of one result awaits: the build writes the call where the declarations say
         // the value is one, as what HttpClient.retrieve returns. A Java publisher is a promise of its first item;
         // anything else, such as the promise of an object a class is injected with, is what it was.

@@ -165,6 +165,16 @@ export class Desk {
             return `${e instanceof Error} ${e}`;
         }
     }
+
+    caughtByHandler(): Promise<string> {
+        const thrown = new OutOfStock("nut", 4);
+        return (async () => this.thrower.raise(thrown))().catch((e) => this.describe(e, thrown));
+    }
+
+    rejectedByThen(): Promise<string> {
+        const thrown = new OutOfStock("pin", 5);
+        return (async () => this.thrower.raise(thrown))().then(() => "resolved", (e) => this.describe(e, thrown));
+    }
 }
 ''')
         Thrower thrower = new Thrower()
@@ -173,6 +183,10 @@ export class Desk {
 
         expect: "an error that Java was handed and throws is the error it was handed"
         desk.handedBack() == "true widget 3 no widget left"
+
+        and: "a handler of a rejected promise is given the error too, as a catch block is (BL81)"
+        desk.caughtByHandler().get(5, TimeUnit.SECONDS) == "true nut 4 no nut left"
+        desk.rejectedByThen().get(5, TimeUnit.SECONDS) == "true pin 5 no pin left"
 
         and: "one that TypeScript threw into a Java method that called it is the error that was thrown"
         desk.throughJava() == "false axle 1 no axle left"
