@@ -21,6 +21,7 @@ import io.micronaut.inject.annotation.AnnotationMetadataHierarchy;
 import io.micronaut.inject.annotation.MutableAnnotationMetadata;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.annotation.ElementAnnotationMetadata;
+import io.micronaut.inject.ast.annotation.MutableAnnotationMetadataDelegate;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.ast.ArrayableClassElement;
 import io.micronaut.inject.ast.ClassElement;
@@ -71,6 +72,8 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
     private final Type type;
     private final @Nullable Map<String, ClassElement> boundTypeArguments;
     private final int arrayDimensions;
+    // the annotations of one use of the type, as of the class that may be null inside Promise<Book | null>
+    private @Nullable ElementAnnotationMetadata typeUse;
     private final Members members = new Members();
     private @Nullable List<TypeScriptGenericPlaceholderElement> placeholders;
     private @Nullable Map<String, ClassElement> typeArguments;
@@ -506,6 +509,31 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
     @Override
     public ClassElement withAnnotationMetadata(AnnotationMetadata annotationMetadata) {
         return (ClassElement) copyWith(annotationMetadata);
+    }
+
+    /**
+     * The type as it is used in one place, with the annotations of that use, which Java writes on a type argument:
+     * the class inside a promise that may give null is nullable there. It stays a type of TypeScript, which the
+     * build asks what it is by its class.
+     *
+     * @param annotations The annotations of the use
+     * @return The type of that use
+     */
+    ClassElement withTypeUse(ElementAnnotationMetadata annotations) {
+        TypeScriptClassElement copy = copyThis();
+        copy.typeUse = annotations;
+        return copy;
+    }
+
+    @Override
+    public AnnotationMetadata getAnnotationMetadata() {
+        AnnotationMetadata own = super.getAnnotationMetadata();
+        return typeUse == null ? own : new AnnotationMetadataHierarchy(true, own, typeUse);
+    }
+
+    @Override
+    public MutableAnnotationMetadataDelegate<AnnotationMetadata> getTypeAnnotationMetadata() {
+        return typeUse == null ? ArrayableClassElement.super.getTypeAnnotationMetadata() : typeUse;
     }
 
     @Override

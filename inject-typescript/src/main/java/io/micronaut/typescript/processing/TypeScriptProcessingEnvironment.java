@@ -862,10 +862,15 @@ final class TypeScriptProcessingEnvironment {
             ClassElement resolved = resolve(argument, variables, true);
             // A Java type that may be null inside another, as the response of Promise<HttpResponse | null>, says
             // so where it is used, which is where Micronaut reads it: Java writes it on the type argument. A
-            // TypeScript type and an enum are left as they are, since the build asks what they are by their class.
+            // TypeScript class or enum carries the mark itself, since the build asks what it is by its class.
             boolean javaType = !argument.typeVariable() && !(resolved instanceof TypeScriptClassElement) && !(resolved instanceof EnumElement)
                 && !resolved.isPrimitive() && !resolved.isArray();
-            arguments.add(argument.nullable() && javaType ? nullableUse(resolved) : resolved);
+            if (argument.nullable() && javaType) {
+                resolved = nullableUse(resolved);
+            } else if (argument.nullable() && !argument.typeVariable() && resolved instanceof TypeScriptClassElement typeScript && !typeScript.isArray()) {
+                resolved = typeScript.withTypeUse(java.getElementAnnotationMetadataFactory().buildMutable(nullable()));
+            }
+            arguments.add(resolved);
         }
         TypeScriptClassElement declared = findClassElement(name);
         if (declared != null && !hasJavaType(declared.getNativeType())) {
@@ -891,9 +896,13 @@ final class TypeScriptProcessingEnvironment {
     }
 
     private ClassElement nullableUse(ClassElement type) {
+        return new TypeUseClassElement(type, java.getElementAnnotationMetadataFactory().buildMutable(nullable()));
+    }
+
+    private static MutableAnnotationMetadata nullable() {
         MutableAnnotationMetadata nullable = new MutableAnnotationMetadata();
         nullable.addDeclaredAnnotation(AnnotationUtil.NULLABLE, Map.of());
-        return new TypeUseClassElement(type, java.getElementAnnotationMetadataFactory().buildMutable(nullable));
+        return nullable;
     }
 
     private boolean declaredAnnotation(String name) {

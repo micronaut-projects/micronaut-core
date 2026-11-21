@@ -270,6 +270,49 @@ export class Gate {
         !given("always").isNullable()
     }
 
+    void "test what a promise may give is nullable where it is a class or an enum of TypeScript (BL110)"() {
+        given:
+        def definition = buildBeanDefinition("app", "Shelf", '''
+import { Controller, Get } from "java:io.micronaut.http.annotation";
+
+export class Book {
+    title = "";
+}
+
+export enum Shade {
+    LIGHT = "LIGHT",
+    DARK = "DARK"
+}
+
+@Controller("/shelf")
+export class Shelf {
+    @Get("/maybe")
+    async maybe(): Promise<Book | null> {
+        return null;
+    }
+
+    @Get("/always")
+    async always(): Promise<Book> {
+        return new Book();
+    }
+
+    @Get("/shade")
+    async shade(): Promise<Shade | null> {
+        return null;
+    }
+}
+''')
+        def given = { String name -> definition.executableMethods.find { it.methodName == name }.returnType.asArgument().firstTypeVariable.get() }
+
+        expect: "the class stays the class, and its use is nullable where the promise may give null"
+        given("maybe").type.name == "app.Book"
+        given("maybe").isNullable()
+        !given("always").isNullable()
+        given("always").type.name == "app.Book"
+        given("shade").type.name == "app.Shade"
+        given("shade").isNullable()
+    }
+
     void "test a field of a Java type that is no string is refused where a decorator takes a string"() {
         when:
         buildBeanDefinition("app", "Greetings", '''
