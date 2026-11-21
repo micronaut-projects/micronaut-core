@@ -1234,7 +1234,7 @@ public final class JavaApiTypings {
         // in that one parameter only, where GraalJS would give the function to the other overload or to neither.
         private Map<MethodModel, boolean[]> functionsRefused(List<MethodModel> methods) {
             Map<MethodModel, boolean[]> refused = new IdentityHashMap<>();
-            List<MethodModel[]> fewerFirst = new ArrayList<>();
+            List<MethodModel[]> firstOfTwo = new ArrayList<>();
             for (int i = 0; i < methods.size(); i++) {
                 for (int j = i + 1; j < methods.size(); j++) {
                     MethodModel first = methods.get(i);
@@ -1271,26 +1271,35 @@ public final class JavaApiTypings {
                             // as the function declares: both overloads take one, the one of fewer parameters first,
                             // as the compiler takes the first that fits
                             if (firstArity > secondArity) {
-                                fewerFirst.add(new MethodModel[] {second, first});
+                                firstOfTwo.add(new MethodModel[] {second, first});
                             }
                             continue;
                         }
                     }
-                    // a map wins a function, java.util.function.Function wins it from another functional interface,
-                    // and two other functional interfaces are an ambiguity GraalJS reports as an error
-                    if (secondTakesFunction && (firstKind == ParameterKind.MAP || firstKind.compareTo(secondKind) <= 0 && firstTakesFunction)) {
+                    // java.util.function.Function wins a function from another functional interface, and two other
+                    // functional interfaces are an ambiguity GraalJS reports as an error. A map takes no function: the
+                    // run time copies an object or a Map of JavaScript where Java takes one, and the function goes to
+                    // the overload that takes a function (BL100)
+                    if (firstKind == ParameterKind.MAP && secondTakesFunction || secondKind == ParameterKind.MAP && firstTakesFunction) {
+                        // the compiler gives a function its parameter types from the first overload that fits, which
+                        // a map would be: the overload that takes a function comes first
+                        firstOfTwo.add(firstKind == ParameterKind.MAP ? new MethodModel[] {second, first} : new MethodModel[] {first, second});
+                        continue;
+                    }
+                    if (secondTakesFunction && firstKind.compareTo(secondKind) <= 0 && firstTakesFunction) {
                         refused.computeIfAbsent(second, ignored -> new boolean[count])[position] = true;
                     }
-                    if (firstTakesFunction && (secondKind == ParameterKind.MAP || secondKind.compareTo(firstKind) <= 0 && secondTakesFunction)) {
+                    if (firstTakesFunction && secondKind.compareTo(firstKind) <= 0 && secondTakesFunction) {
                         refused.computeIfAbsent(first, ignored -> new boolean[count])[position] = true;
                     }
                 }
             }
-            for (MethodModel[] pair : fewerFirst) {
-                int fewer = methods.indexOf(pair[0]);
-                int more = methods.indexOf(pair[1]);
-                if (fewer > more) {
-                    methods.add(more, methods.remove(fewer));
+            for (MethodModel[] pair : firstOfTwo) {
+                // the overload the compiler should try first, then the other
+                int earlier = methods.indexOf(pair[0]);
+                int later = methods.indexOf(pair[1]);
+                if (earlier > later) {
+                    methods.add(later, methods.remove(earlier));
                 }
             }
             return refused;

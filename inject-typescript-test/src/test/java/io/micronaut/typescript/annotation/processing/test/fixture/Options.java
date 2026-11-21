@@ -1,0 +1,61 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.typescript.annotation.processing.test.fixture;
+
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.function.Function;
+
+/**
+ * A Java class whose overloads take a map or a function, which the run time tells apart (BL100).
+ */
+public final class Options {
+
+    private Options() {
+    }
+
+    /**
+     * @param values Values by name
+     * @return What the overload of a map made of them
+     */
+    public static String read(Map<String, Object> values) {
+        return "map " + new TreeMap<>(values);
+    }
+
+    /**
+     * @param lookup What gives a value by its name
+     * @return What the overload of a function made of it
+     */
+    public static String read(Function<String, Object> lookup) {
+        return "function " + lookup.apply("size");
+    }
+
+    /**
+     * @param values Values by name
+     * @return What the overload of a map made of them
+     */
+    public static String accept(Map<String, Object> values) {
+        return "map " + values.size();
+    }
+
+    /**
+     * @param check What accepts a text
+     * @return What the overload of a functional interface made of it
+     */
+    public static String accept(Parsing.Check check) {
+        return "check " + check.accepts("abc");
+    }
+}

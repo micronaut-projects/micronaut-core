@@ -30,7 +30,7 @@ A type that a type of the JDK declares inside itself is imported with it, and na
 
 == Overloads
 
-GraalJS chooses among the overloads of a Java method when the method is called, and for a function it does not always choose what the declarations of the Java method would suggest: it prefers a parameter of type `Map` to a functional interface, and reports an error between two functional interfaces. The generated declarations leave out, or narrow, an overload that could not be reached, so that such a call is a compile error and not a failure at run time.
+GraalJS chooses among the overloads of a Java method when the method is called. Where one overload takes a `Map` and another a function, an object or a `Map` of JavaScript goes to the first and a function to the second. Between two functional interfaces, a function goes to the one whose method takes as many parameters as the function declares; two whose methods take as many parameters are an error, unless one of them is `java.util.function.Function`, which wins. The generated declarations leave out, or narrow, an overload that could not be reached, so that such a call is a compile error and not a failure at run time.
 
 == A Java interface as a value
 

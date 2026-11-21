@@ -1654,13 +1654,15 @@ final class TypeScriptStubGenerator {
         // a type variable of the method is written by its name: a cast is rendered without the method in scope
         TypeDef cast = typeVariables ? JavaSignatures.typeVariableReferencesAsClassNames(declared) : declared;
         String returnName = returnType.getName();
+        // a promise or a publisher of a type variable is asked for as one of objects, which is what the declared type says
+        boolean untypedItems = described != null || itemType(returnType) instanceof GenericPlaceholderElement;
         if (returnName.equals(COMPLETION_STAGE) || returnName.equals(COMPLETABLE_FUTURE)) {
             // a promise: the caller is handed a stage and never waits
-            return bean.invoke("callAsync", described != null ? TypeDef.OBJECT : declared, name, described != null ? described : classLiteral(itemType(returnType)), arguments).cast(cast).returning();
+            return bean.invoke("callAsync", untypedItems ? TypeDef.OBJECT : declared, name, described != null ? described : classLiteral(itemType(returnType)), arguments).cast(cast).returning();
         }
         if (returnName.equals(PUBLISHER)) {
             // an async generator: it starts when Java subscribes
-            return bean.invoke("callPublisher", described != null ? TypeDef.OBJECT : declared, name, described != null ? described : classLiteral(itemType(returnType)), arguments).cast(cast).returning();
+            return bean.invoke("callPublisher", untypedItems ? TypeDef.OBJECT : declared, name, described != null ? described : classLiteral(itemType(returnType)), arguments).cast(cast).returning();
         }
         // A converter kept without its type argument returns an object, which is what the declared type says it is.
         // So does a call for a type variable, which is asked for as an object.

@@ -665,6 +665,70 @@ export class Reader {
         context?.close()
     }
 
+    void "a method that returns a promise or an async generator of a type variable of its class (BL72)"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+
+export class Box<T> {
+    constructor(private readonly content: T) {
+    }
+
+    async value(): Promise<T> {
+        return this.content;
+    }
+
+    async *values(): AsyncGenerator<T> {
+        yield this.content;
+        yield this.content;
+    }
+}
+
+@Singleton
+export class Names extends Box<string> {
+    constructor() {
+        super("Ada");
+    }
+}
+''')
+        def names = getBean(context, "app.Names")
+
+        expect: "Java is given the promise and the publisher of what the subclass binds the variable to"
+        names.value().get(10, java.util.concurrent.TimeUnit.SECONDS) == "Ada"
+        reactor.core.publisher.Flux.from(names.values()).collectList().block(java.time.Duration.ofSeconds(10)) == ["Ada", "Ada"]
+
+        cleanup:
+        context?.close()
+    }
+
+    void "of two overloads, a map and a function go each to its own (BL100)"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Options } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+export class Reader {
+    read(): string[] {
+        return [
+            Options.read({ size: 3 }),
+            Options.read(new Map([["size", 4]])),
+            Options.read((name) => name + "!"),
+            Options.accept({ a: 1, b: 2 }),
+            Options.accept((value) => value.length === 3)
+        ];
+    }
+}
+''')
+        def reader = getBean(context, "app.Reader")
+
+        expect: "an object and a Map are copied to the map, and a function is the functional interface"
+        reader.read() as List == ["map {size=3}", "map {size=4}", "function size!", "map 2", "check true"]
+
+        cleanup:
+        context?.close()
+    }
+
     void "a method that implements a Java method returning a functional interface returns a function (BL127)"() {
         given:
         ApplicationContext context = buildContext('''\
