@@ -1014,6 +1014,11 @@ public final class JavaApiTypings {
                     heritage.add(type(supertype, scope));
                 }
             }
+            if (name.equals("java.lang.Throwable")) {
+                // a Java exception that TypeScript catches is an Error of JavaScript too, with its message, the name
+                // of its class and a stack: so the compiler knows of e.message where e is narrowed to a Java class
+                heritage.add("Error");
+            }
             if (!heritage.isEmpty()) {
                 // Heritage goes on an interface that merges with the class, which lets a class extend several types
                 body.append(indent).append("export interface ").append(simpleName).append(typeParameters)

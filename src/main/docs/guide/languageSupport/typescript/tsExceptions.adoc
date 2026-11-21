@@ -14,7 +14,7 @@ snippet::docs.books[tags="controller", indent=0, source="main", language="typesc
 
 In the other direction, a Java exception that TypeScript does not catch reaches the Java caller as the exception it is, not wrapped. That holds for a checked exception too. TypeScript has no checked exceptions, so a method lets out whatever the Java method it calls throws, as a method of Kotlin does, and an error handler for `IOException` is given the `IOException`. A method that implements a method of a Java interface declares the checked exceptions that one declares.
 
-A Java method can also throw the exception of an error class into TypeScript: one it was handed, one it caught from another TypeScript bean, or one it created. A `catch` block then catches an error of the class, so `e instanceof BookNotFound` holds and the properties are there. It is the error that was thrown, if it was thrown on the same event loop, and otherwise a new error made by the constructor of the class. Any other Java exception is caught as the Java exception.
+A Java method can also throw the exception of an error class into TypeScript: one it was handed, one it caught from another TypeScript bean, or one it created. A `catch` block then catches an error of the class, so `e instanceof BookNotFound` holds and the properties are there. It is the error that was thrown, if it was thrown on the same event loop, and otherwise a new error made by the constructor of the class. Any other Java exception is caught as the Java exception, which is an `Error` as well: after `e instanceof IllegalStateException`, `e.message`, `e.name`, which is the name of its class, and `e.stack` are there beside `getMessage()` and the other methods of the Java class.
 
 == What to know
 

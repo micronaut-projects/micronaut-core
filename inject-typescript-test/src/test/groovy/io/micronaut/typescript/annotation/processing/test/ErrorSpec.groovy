@@ -358,4 +358,40 @@ export class Reader implements Loader {
         cleanup:
         context?.close()
     }
+
+    void "a Java exception that TypeScript catches is an Error to the compiler too (BL126)"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Thrower } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import { IllegalStateException } from "java:java.lang";
+
+@Singleton
+export class Catcher {
+    constructor(private readonly thrower: Thrower) {
+    }
+
+    caught(): string {
+        try {
+            return this.thrower.raiseNext();
+        } catch (e) {
+            if (e instanceof IllegalStateException) {
+                const error: Error = e;
+                return `${e.message} ${e.name} ${error.message === e.getMessage()} ${typeof e.stack}`;
+            }
+            return "not caught as the Java class";
+        }
+    }
+}
+''')
+        def thrower = new Thrower()
+        thrower.setNext(new IllegalStateException("no ticket"))
+        context.registerSingleton(Thrower, thrower)
+
+        expect: "the declarations give it the message, name and stack the run time gives it"
+        getBean(context, "app.Catcher").caught() == "no ticket java.lang.IllegalStateException true string"
+
+        cleanup:
+        context?.close()
+    }
 }
