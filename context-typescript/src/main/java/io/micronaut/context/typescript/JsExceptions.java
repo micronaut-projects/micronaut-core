@@ -39,6 +39,8 @@ import java.util.function.Consumer;
 final class JsExceptions implements Consumer<PolyglotException> {
 
     private static final int MAX_CAUSES = 16;
+    // the class a frame of JavaScript is given in a stack trace of Java
+    private static final String GUEST_FRAME = "<js>";
 
     private final List<JsExceptionMapping<?>> mappings;
     private final @Nullable JsModuleFileSystem modules;
@@ -77,6 +79,7 @@ final class JsExceptions implements Consumer<PolyglotException> {
     public void accept(PolyglotException exception) {
         if (exception.isHostException()) {
             Throwable host = exception.asHostException();
+            withSourceFrames(host, exception);
             if (host instanceof RuntimeException runtime) {
                 throw runtime;
             }
@@ -100,6 +103,27 @@ final class JsExceptions implements Consumer<PolyglotException> {
         JsError error = toJava(thrown, exception.getMessage(), 0);
         error.setStackTrace(stackTrace(exception));
         throw error;
+    }
+
+    // A Java exception that passed through JavaScript is given the frames of the TypeScript it passed through, among
+    // its own, so that a failed assertion or a log names the line of the source (BL18). An exception that has them
+    // already, from a call into JavaScript further down, keeps what it has.
+    private void withSourceFrames(Throwable host, PolyglotException exception) {
+        if (modules == null) {
+            return;
+        }
+        for (StackTraceElement frame : host.getStackTrace()) {
+            if (GUEST_FRAME.equals(frame.getClassName())) {
+                return;
+            }
+        }
+        StackTraceElement[] frames = stackTrace(exception);
+        for (StackTraceElement frame : frames) {
+            if (GUEST_FRAME.equals(frame.getClassName())) {
+                host.setStackTrace(frames);
+                return;
+            }
+        }
     }
 
     // The frames of the exception, those of JavaScript naming the TypeScript source and the line that was written

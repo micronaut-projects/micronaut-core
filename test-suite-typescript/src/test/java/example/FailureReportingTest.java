@@ -45,6 +45,10 @@ class FailureReportingTest {
         AssertionFailedError assertion = assertInstanceOf(AssertionFailedError.class, failure(tests, "wrongValue"));
         assertEquals("one", assertion.getExpected().getValue());
         assertEquals("two", assertion.getActual().getValue());
+        // and names the line of the TypeScript source, among the frames of JUnit (BL18)
+        assertTrue(Arrays.stream(assertion.getStackTrace()).anyMatch(frame ->
+                "example/failing/FailingTests.ts".equals(frame.getFileName()) && frame.getLineNumber() == 10),
+            () -> "No frame of the TypeScript source in " + Arrays.toString(assertion.getStackTrace()));
         // an error thrown after an await fails the test too, and names the line of the TypeScript source
         Throwable thrown = failure(tests, "throwsLater");
         assertEquals("Error: thrown by the test", thrown.getMessage());

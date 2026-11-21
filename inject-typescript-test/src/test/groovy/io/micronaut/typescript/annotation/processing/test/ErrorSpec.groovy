@@ -255,6 +255,11 @@ export class Reader implements Loader {
         elsewhere.class == IOException
         elsewhere.message == "no book"
 
+        and: "with the frames of the TypeScript it passed through, by the line of the source, among its own (BL18)"
+        elsewhere.stackTrace[0].className == Failing.name
+        elsewhere.stackTrace.findAll { it.className == "<js>" }.collect { "${it.methodName} ${it.fileName}:${it.lineNumber}".toString() } ==
+            ["load app/source.ts:10"]
+
         when: "the caller is an event loop"
         Throwable onLoop = eventLoops(context).loops()[0].submit { thrownBy { reader.load("page") } }.get(5, TimeUnit.SECONDS)
 

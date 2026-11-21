@@ -22,4 +22,4 @@ A Java method can also throw the exception of an error class into TypeScript: on
 * A TypeScript class cannot extend a Java exception.
 * A Java method that calls a bean written in TypeScript can be thrown a checked exception that the method of the bean does not declare. Catch it as `Exception`, or call the bean through a Java interface that declares it.
 * The build adds one call at the start of every `catch` block of the JavaScript it writes, which is how the block is handed an error of the class. A handler passed to `promise.catch()`, or to `then` for the rejection, goes through the same call at run time, so it is handed the error of the class as well.
-* A Java exception that passed through TypeScript keeps its Java stack trace, in which the TypeScript frames it crossed do not appear.
+* A Java exception that passed through TypeScript is given the TypeScript frames it crossed, among its Java frames, each naming the file and line of the source, so a failed assertion of JUnit in a test written in TypeScript names its line. One that leaves an `async` method, through a rejected promise, keeps its Java stack trace without them.
