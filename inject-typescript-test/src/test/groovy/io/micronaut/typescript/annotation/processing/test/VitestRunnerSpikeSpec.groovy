@@ -277,9 +277,9 @@ test("asks for what is not there", ({ context }) => {
         and: "a test that does not end is stopped by Vitest's timeout, on the timers of the event loop"
         byName["never ends"].failures[0].message.contains("timed out in 50ms")
 
-        and: "a Java exception fails the test, though Vitest cannot read it as it reads an error of JavaScript"
+        and: "a Java exception fails the test with its message, which Vitest reads through what it gives as JSON (BL20)"
         byName["is thrown a Java exception"].failures[0].message.contains("The application has no bean of the class Unknown")
-        byName["is thrown a Java exception"].failures[0].message.contains("Failed to fully serialize error")
+        !byName["is thrown a Java exception"].failures[0].message.contains("Failed to fully serialize error")
 
         and: "a failed assertion comes with the difference Vitest prints"
         VitestReport.Failure compared = byName["compares objects"].failures[0]

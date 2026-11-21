@@ -7,6 +7,20 @@ import { startTests } from "vitest/internal/browser";
 import { TestRunner } from "vitest";
 import { configuration, reportOf } from "./report.js";
 
+// A Java exception thrown in a test is an Error to JavaScript. Vitest writes the error of a failed test by walking it
+// with a WeakMap, which takes no Java object, unless the error gives what is to be written with toJSON: a Java
+// exception does, its name, message and stack. Any other error has no toJSON, as before.
+if (!Object.hasOwn(Error.prototype, "toJSON")) {
+    Object.defineProperty(Error.prototype, "toJSON", {
+        configurable: true,
+        get() {
+            return typeof this.getMessage === "function" && typeof this.printStackTrace === "function"
+                ? () => ({ name: String(this.name), message: String(this.message), stack: this.stack === undefined ? undefined : String(this.stack) })
+                : undefined;
+        }
+    });
+}
+
 // The snapshot files of the run, by their path. Vitest reads and writes them through an environment; this one keeps
 // them in memory, where Java can read what was written.
 const snapshotFiles = new Map();
