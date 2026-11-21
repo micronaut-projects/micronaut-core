@@ -124,4 +124,57 @@ export class Tickets {
         def none = thrown(IllegalStateException)
         none.message.contains("no application that has beans written in TypeScript is running")
     }
+
+    void "a static method returns the object of a bean, and a data class has static methods (BL62)"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Introspected } from "java:io.micronaut.core.annotation";
+
+@Introspected()
+export class Point {
+    constructor(readonly x: number, readonly y: number) {
+    }
+
+    static origin(): Point {
+        return new Point(0, 0);
+    }
+
+    static distance(a: Point, b: Point): number {
+        return Math.hypot(a.x - b.x, a.y - b.y);
+    }
+}
+
+@Singleton
+export class Registry {
+    private static last: Registry | null = null;
+
+    constructor() {
+        Registry.last = this;
+    }
+
+    static current(): Registry | null {
+        return Registry.last;
+    }
+
+    name(): string {
+        return "registry";
+    }
+}
+''')
+        Class<?> points = context.classLoader.loadClass("app.Point")
+        Class<?> registries = context.classLoader.loadClass("app.Registry")
+        def bean = getBean(context, "app.Registry")
+        bean.name()
+
+        expect: "a static method of a data class takes and returns copies of its data"
+        points.origin().x == 0d
+        points.distance(points.origin(), points.getConstructor(double, double).newInstance(3d, 4d)) == 5d
+
+        and: "a static method that returns the object of a bean returns the bean"
+        registries.current().is(bean)
+
+        cleanup:
+        context?.close()
+    }
 }
