@@ -40,6 +40,10 @@ export class Sales extends Report<string> {
     kindOfReport(): string {
         return Report.kind();
     }
+
+    self(): Report<string> {
+        return this;
+    }
 }
 
 export class Quarterly extends Sales {
@@ -65,6 +69,9 @@ export class Quarterly extends Sales {
         and: "the class calls a method it inherits, and names the Java class for a static method"
         sales.describe() == "described: Report by nobody, for sales: - north, - south"
         sales.kindOfReport() == "report"
+
+        and: "the class returns itself as the Java class it extends, which is the Java object of the bean (BL121)"
+        sales.self().is(sales)
 
         and: "Micronaut injected the method of the Java class"
         sales.running()

@@ -1428,7 +1428,7 @@ final class TypeScriptStubGenerator {
      * The bean that tells the run time how an object of a class that is not data becomes the Java type of the class
      * where TypeScript hands it to a Java method: by the {@code fromPolyglotValue} of that type, which gives the
      * Java object that stands for that one JavaScript object. It serves a Java method that declares the type, one of
-     * the interfaces the class implements, or no more than {@code Object}.
+     * the interfaces the class implements, a Java class it extends, or no more than {@code Object}.
      */
     private ClassDef objectMappingType(TypeScriptClassElement element) {
         ClassTypeDef type = ClassTypeDef.of(element.getName());
@@ -1448,13 +1448,18 @@ final class TypeScriptStubGenerator {
             .build((aThis, parameters) -> JS_CONVERSIONS.invokeStatic("isInstance", TypeDef.Primitive.BOOLEAN, parameters.get(0),
                 ExpressionDef.constant(environment.modulePath(element.getName())),
                 ExpressionDef.constant(declared.exportName() != null ? declared.exportName() : element.getSimpleName())).returning()));
-        Map<String, ClassElement> interfaces = new LinkedHashMap<>();
+        Map<String, ClassElement> assignable = new LinkedHashMap<>();
         for (ClassElement current = element; current != null; current = current.getSuperType().orElse(null)) {
-            collectInterfaces(current, interfaces);
+            collectInterfaces(current, assignable);
+            if (current != element && !(current instanceof TypeScriptClassElement) && !current.getName().equals(Object.class.getName())) {
+                // a Java class it extends: the object is handed over as its Java object where Java takes that class,
+                // as when a method returns this as the Java class (BL121)
+                assignable.putIfAbsent(current.getName(), current);
+            }
         }
-        if (!interfaces.isEmpty()) {
+        if (!assignable.isEmpty()) {
             List<ExpressionDef> literals = new ArrayList<>();
-            interfaces.values().forEach(implemented -> literals.add(classLiteral(implemented)));
+            assignable.values().forEach(target -> literals.add(classLiteral(target)));
             mapping.addMethod(MethodDef.builder("assignableTargetTypes").addModifiers(Modifier.PUBLIC).returns(CLASS.array())
                 .build((aThis, parameters) -> CLASS.array().instantiate(literals).returning()));
         }
