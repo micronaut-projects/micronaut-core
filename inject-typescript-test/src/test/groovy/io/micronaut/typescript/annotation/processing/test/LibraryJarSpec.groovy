@@ -379,6 +379,29 @@ export class Drawing {
         checked.contains("TS2322")
     }
 
+    void "a package that a source imports is declared without being named (BL28)"() {
+        when: "only the packages of Micronaut are named, and a source imports from SLF4J and the JDK"
+        compile("logging", ["app/names.ts": '''\
+import { LoggerFactory } from "java:org.slf4j";
+import type { Duration } from "java:java.time";
+
+export function loggerName(name: string): string {
+    return LoggerFactory.getLogger(name).getName();
+}
+
+export function seconds(duration: Duration): number {
+    return duration.toSeconds();
+}
+'''], [], ["io.micronaut."])
+        Path types = directory.resolve("logging/work/.micronaut/types/java")
+
+        then: "the packages imported are declared and the calls check, and a package below one imported is not declared"
+        Files.readString(types.resolve("org.slf4j.d.ts")).contains("getLogger(arg0: string): Logger;")
+        Files.readString(types.resolve("java.time.d.ts")).contains("class Duration")
+        !Files.exists(types.resolve("org.slf4j.event.d.ts"))
+        !Files.exists(types.resolve("jakarta.inject.d.ts"))
+    }
+
     // Runs the compiler on the project of a tsconfig.json, writing nothing, and returns what it reports
     private static String check(Path project, String... options) {
         Process process = new ProcessBuilder([System.getProperty("micronaut.typescript.tsc"), "-p", project.resolve("tsconfig.json").toString(), "--pretty", "false"] + options.toList())
@@ -389,6 +412,10 @@ export class Drawing {
     }
 
     private Path compile(String name, Map<String, String> sources, List<Path> against) {
+        return compile(name, sources, against, TypeScriptCompile.DEFAULT_PACKAGES)
+    }
+
+    private Path compile(String name, Map<String, String> sources, List<Path> against, List<String> packages) {
         Path source = directory.resolve(name + "/src")
         sources.each { String path, String text ->
             Path file = source.resolve(path)
@@ -399,7 +426,7 @@ export class Drawing {
         List<Path> classpath = against + System.getProperty("java.class.path").split(File.pathSeparator).collect { Path.of(it) }
         ByteArrayOutputStream told = new ByteArrayOutputStream()
         boolean compiled = new TypeScriptCompile(Path.of(System.getProperty("micronaut.typescript.tsc")), [source], classpath, output,
-            directory.resolve(name + "/work"), TypeScriptCompile.DEFAULT_PACKAGES, []).run(new PrintStream(told, true))
+            directory.resolve(name + "/work"), packages, []).run(new PrintStream(told, true))
         messages = told.toString()
         assert compiled: messages
         return output

@@ -52,6 +52,7 @@ import java.util.Locale;
 import java.util.Map;
 
 import java.util.ServiceLoader;
+import java.util.Set;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
 import java.util.zip.CRC32;
@@ -74,7 +75,7 @@ import java.util.zip.ZipFile;
 public final class TypeScriptCompile {
 
     /**
-     * The packages whose Java types are declared for TypeScript when none are named.
+     * The packages whose Java types are declared for TypeScript when none are named, beside those the sources import.
      */
     public static final List<String> DEFAULT_PACKAGES = List.of("io.micronaut.", "jakarta.", "java.");
 
@@ -153,7 +154,8 @@ public final class TypeScriptCompile {
      * Runs a compilation from the command line. The arguments are {@code --tsc}, {@code --sources},
      * {@code --classpath}, {@code --output} and {@code --work}, each followed by its value, lists in the form of a
      * class path. {@code --node-modules} takes the directory of the npm packages of the project. {@code --packages} takes
-     * the prefixes of the Java packages to declare, separated by commas. An
+     * the prefixes of the Java packages to declare, separated by commas, beside the packages the sources import, which are
+     * declared whether named or not. An
      * argument that starts with {@code -A} is an option of the processors.
      *
      * @param args The arguments
@@ -415,8 +417,11 @@ public final class TypeScriptCompile {
     private Map<String, JavaApiTypings.FunctionType> declareJavaApi(Path project, Collection<String> sources) throws IOException {
         // of the JDK, the types the sources import and a few that every application meets
         List<byte[]> jdk = List.copyOf(JavaApiTypings.jdkTypes(sources, JDK_CLASSES).values());
-        // a prefix selects the package it names and the ones below it
-        Predicate<String> selected = name -> packages.stream().anyMatch(prefix -> (name + ".").startsWith(prefix.endsWith(".") ? prefix : prefix + "."));
+        // a prefix selects the package it names and the ones below it, and a package a source imports is selected
+        // whether it is named or not (BL28)
+        Set<String> imported = JavaApiTypings.importedPackages(sources);
+        Predicate<String> selected = name -> imported.contains(name)
+            || packages.stream().anyMatch(prefix -> (name + ".").startsWith(prefix.endsWith(".") ? prefix : prefix + "."));
         List<Path> present = classpath.stream().filter(Files::exists).toList();
         JavaApiTypings.Result declared = JavaApiTypings.generate(present, jdk, selected, Map.of());
         declared.writeTo(project.resolve(".micronaut/types"));

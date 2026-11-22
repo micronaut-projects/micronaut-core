@@ -129,8 +129,9 @@ sourceSets.all {
                 "--sources", sources.asFile.path,
                 "--classpath", against.asPath,
                 "--output", classes.get().asFile.path,
-                "--work", work.get().asFile.path,
-                "--packages", "io.micronaut.,io.netty.resolver.,jakarta.,java.,javax.net.ssl.,javax.sql.,org.junit.jupiter.api.,example.react.,example.notices.,com.fasterxml.jackson.annotation.,org.slf4j."
+                "--work", work.get().asFile.path
+                // no packages are named: the Java API of Micronaut, Jakarta and the JDK is declared, and the packages the
+                // sources import (BL28)
             )
         })
         doFirst {

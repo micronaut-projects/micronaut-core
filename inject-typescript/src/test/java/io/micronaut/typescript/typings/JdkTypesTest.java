@@ -91,6 +91,25 @@ class JdkTypesTest {
     }
 
     @Test
+    void thePackagesSourcesImportAreReadInEveryFormOfImport() {
+        assertEquals(java.util.Set.of("org.slf4j", "java.time", "javax.sql", "example.notices", "com.acme.types", "com.acme.again", "com.acme.loaded"),
+            JavaApiTypings.importedPackages(List.of("""
+                import { LoggerFactory } from "java:org.slf4j";
+                import type { Duration } from 'java:java.time';
+                import * as sql from "java:javax.sql";
+                """, """
+                export { Notice } from "java:example.notices";
+                import {
+                    Shape,
+                    Box
+                } from "java:com.acme.types";
+                import "java:com.acme.again";
+                const loaded = await import("java:com.acme.loaded");
+                const text = "java:not.an.import";
+                """)));
+    }
+
+    @Test
     void aCollectionOfTheJdkImportedByItsNameIsTheTypeTheJavaApiReturns() throws IOException {
         Map<String, byte[]> types = JavaApiTypings.jdkTypes(List.of("import { List, Set, Map } from \"java:java.util\";"), List.of());
         JavaApiTypings.Result result = JavaApiTypings.generate(List.of(), List.copyOf(types.values()), name -> name.startsWith("java."), Map.of());

@@ -101,6 +101,8 @@ public final class JavaApiTypings {
     private static final String TARGET = "Ljava/lang/annotation/Target;";
     // import { A, type B, C as D } from "java:java.util", of a package of the JDK
     private static final Pattern JDK_IMPORT = Pattern.compile("import\\s+(?:type\\s+)?\\{([^}]*)}\\s*from\\s*[\"']java:(javax?\\.[\\w.]+)[\"']");
+    // a string that names a Java package as a module, wherever a source imports or exports it
+    private static final Pattern JAVA_MODULE = Pattern.compile("(?:from|import)\\s*\\(?\\s*[\"']java:([\\w.]+)[\"']");
     // where the chain of superclasses of the JDK is not followed further
     private static final Set<String> JDK_ROOTS = Set.of("java/lang/Object", "java/lang/Enum", "java/lang/Record");
     // the prefix of a helper type imported where a Java type of its name is declared
@@ -216,6 +218,25 @@ public final class JavaApiTypings {
     private JavaApiTypings(Predicate<String> packages, Map<String, Map<String, String>> documentation) {
         this.packages = packages;
         this.documentation = documentation;
+    }
+
+    /**
+     * Reads the Java packages that sources import, in any form: {@code import { LoggerFactory } from "java:org.slf4j"},
+     * {@code import type}, {@code import * as}, {@code export ... from} and {@code import("java:...")}. A build declares
+     * them whether or not it names them (BL28).
+     *
+     * @param sources The text of the TypeScript sources
+     * @return The names of the packages
+     */
+    public static Set<String> importedPackages(Collection<String> sources) {
+        Set<String> packages = new TreeSet<>();
+        for (String source : sources) {
+            Matcher imported = JAVA_MODULE.matcher(source);
+            while (imported.find()) {
+                packages.add(imported.group(1));
+            }
+        }
+        return packages;
     }
 
     /**
