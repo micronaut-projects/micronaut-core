@@ -25,6 +25,7 @@ import org.jspecify.annotations.Nullable;
 public final class TscApiException extends RuntimeException {
 
     private final @Nullable String method;
+    private final boolean connectionLost;
 
     /**
      * @param method The API method, if the failure belongs to one request
@@ -32,8 +33,27 @@ public final class TscApiException extends RuntimeException {
      * @param cause The cause
      */
     public TscApiException(@Nullable String method, String message, @Nullable Throwable cause) {
+        this(method, message, cause, false);
+    }
+
+    /**
+     * @param method The API method, if the failure belongs to one request
+     * @param message The message
+     * @param cause The cause
+     * @param connectionLost Whether the process of the compiler could not be talked to, as when it died
+     */
+    public TscApiException(@Nullable String method, String message, @Nullable Throwable cause, boolean connectionLost) {
         super(method == null ? message : method + ": " + message, cause);
         this.method = method;
+        this.connectionLost = connectionLost;
+    }
+
+    /**
+     * @return Whether the process of the compiler could not be talked to, as when it died in a request: a new process
+     *     may serve the request, where a request the compiler rejected would be rejected again
+     */
+    public boolean isConnectionLost() {
+        return connectionLost;
     }
 
     /**

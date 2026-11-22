@@ -157,7 +157,7 @@ public final class TscApiClient implements AutoCloseable {
                 }
             }
         } catch (IOException e) {
-            throw new TscApiException(method, "The connection to the TypeScript compiler failed: " + e.getMessage() + stderrSuffix(), e);
+            throw new TscApiException(method, "The connection to the TypeScript compiler failed: " + e.getMessage() + stderrSuffix(), e, true);
         } finally {
             requestCount++;
             requestNanos += System.nanoTime() - start;
@@ -207,6 +207,13 @@ public final class TscApiClient implements AutoCloseable {
             continuationToken = token != null && token.isString() ? token.getStringValue() : null;
         } while (continuationToken != null && !continuationToken.isEmpty());
         return results;
+    }
+
+    /**
+     * @return The process of the compiler, which a test may end to see a compilation recover
+     */
+    public ProcessHandle getProcess() {
+        return process.toHandle();
     }
 
     /**

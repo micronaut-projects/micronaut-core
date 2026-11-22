@@ -18,6 +18,7 @@ package io.micronaut.typescript.compiler;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.json.tree.JsonNode;
 import io.micronaut.typescript.compiler.api.TscApiClient;
+import io.micronaut.typescript.compiler.api.TscApiException;
 import io.micronaut.typescript.compiler.api.TscResponse;
 import io.micronaut.typescript.compiler.api.TscSourceFile;
 import io.micronaut.typescript.compiler.api.TscSyntax;
@@ -99,13 +100,16 @@ public final class TypeScriptCompiler implements AutoCloseable {
     // the declaration of an alias, as a source and as the declarations of one write it: type Name = and type Name<T> =
     private static final Pattern ALIAS = Pattern.compile("\\btype\\s+[\\w$]+\\s*[<=]");
 
-    private final TscApiClient client;
+    private final Path tsc;
     private final Path project;
     private final TscSyntax syntax = TscSyntax.forVersion(TscApiClient.COMPILER_VERSION);
+    // the process of the compiler, started again where it dies (BL25)
+    private TscApiClient client;
 
-    private TypeScriptCompiler(TscApiClient client, Path project) {
-        this.client = client;
+    private TypeScriptCompiler(Path tsc, Path project) {
+        this.tsc = tsc;
         this.project = project;
+        this.client = TscApiClient.start(tsc, project);
     }
 
     /**
@@ -173,7 +177,7 @@ public final class TypeScriptCompiler implements AutoCloseable {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
-        return new TypeScriptCompiler(TscApiClient.start(tsc, project), project);
+        return new TypeScriptCompiler(tsc, project);
     }
 
     /**
@@ -219,6 +223,34 @@ public final class TypeScriptCompiler implements AutoCloseable {
      * @throws TypeScriptCompilationException If the sources do not compile
      */
     public Result compile(Map<String, String> sources, Map<String, String> library, Map<String, TypeScriptModel.Module> compiledBefore) {
+        try {
+            return compileOnce(sources, library, compiledBefore);
+        } catch (TscApiException e) {
+            if (!e.isConnectionLost()) {
+                throw e;
+            }
+            // The process died in a request, or between compilations: a compiler that serves many, as the one of
+            // a dev mode or of the specifications of a JVM, starts a new one and compiles the sources once more.
+            // Nothing of the old process is needed, since each compilation sends the sources it compiles.
+            client.close();
+            try {
+                client = TscApiClient.start(tsc, project);
+                return compileOnce(sources, library, compiledBefore);
+            } catch (RuntimeException again) {
+                again.addSuppressed(e);
+                throw again;
+            }
+        }
+    }
+
+    /**
+     * @return The process of the compiler that serves the next compilation
+     */
+    public ProcessHandle getProcess() {
+        return client.getProcess();
+    }
+
+    private Result compileOnce(Map<String, String> sources, Map<String, String> library, Map<String, TypeScriptModel.Module> compiledBefore) {
         Map<String, String> files = new LinkedHashMap<>();
         Map<String, String> all = new LinkedHashMap<>();
         library.forEach((path, source) -> all.put(project.resolve(SOURCE_DIRECTORY).resolve(path).toString(), source));
