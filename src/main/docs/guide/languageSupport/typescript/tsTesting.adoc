@@ -23,6 +23,8 @@ A snapshot is kept as Vitest keeps it on Node: in a directory `__snapshots__` be
 
 The build tells the tests where the sources are with the system property `micronaut.typescript.vitest.snapshots`, the directory of the TypeScript sources of the tests. `micronaut.typescript.vitest.update` says how snapshots are updated: `new`, the default, writes those that are missing, `all` writes every snapshot again, as `vitest -u` does, and `none` writes none. Without the first property a snapshot is kept in memory for the run, so every snapshot passes as new.
 
+A snapshot that the file keeps and none of its tests checks any more is obsolete. With `new` it is kept and the run logs a warning that names it, with `all` it is removed, and with `none` the file fails, as Vitest does on Node. A file that fails after its tests is reported as one more test, named by the path of the file.
+
 == Tests with the annotations of JUnit
 
 A test can also be a class with the annotations of JUnit and Micronaut Test as decorators. The guide uses this form where an example stands beside the same test in Java:

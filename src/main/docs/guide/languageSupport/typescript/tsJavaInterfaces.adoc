@@ -6,7 +6,7 @@ snippet::docs.implementing.interfaces[tags="required", indent=0, source="main", 
 
 <1> `Function` declares `andThen` and `compose` as default methods. A class that implements `Function.Required` implements `Function`, and Java finds the default methods on it.
 
-The same form is used for the interfaces of the framework, for example `MethodInterceptor.Required` for an interceptor.
+The same form is used for the interfaces of the framework, for example `MethodInterceptor.Required` for an interceptor. A Java interface that has a nested type of its own named `Required` keeps that name for the nested type, and its type to implement is named `Required$` instead.
 
 Where a Java method takes an interface that has a `Required` type, it takes an object of a class that implements `Required`, and Java is given the interface with its default methods: `builder.buildAsync(uri, listener)` takes a `WebSocket.Listener` that implements `WebSocket.Listener.Required`. Where a Java method returns such an interface, the method that implements it may return such an object. An interface whose method returns such an interface therefore has a `Required` type too, with the wider result, though it has no default methods of its own; implement that type to return such an object.
 

@@ -32,6 +32,8 @@ import org.junit.jupiter.api.DynamicTest;
 import org.opentest4j.AssertionFailedError;
 import org.opentest4j.MultipleFailuresError;
 import org.opentest4j.TestAbortedException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -71,6 +73,7 @@ public final class VitestRun {
      */
     public static final String UPDATE_PROPERTY = "micronaut.typescript.vitest.update";
 
+    private static final Logger LOG = LoggerFactory.getLogger(VitestRun.class);
     private static final String DRIVER_MODULE = "/micronaut-vitest/driver.js";
     private static final String DRIVER = "Driver";
     private static final String UPDATE_NEW = "new";
@@ -90,7 +93,11 @@ public final class VitestRun {
     public static Stream<DynamicNode> run(ApplicationContext context, String module) {
         JsRuntime runtime = context.getBean(JsRuntime.class);
         Suite root = new Suite("");
-        for (VitestReport.Test test : report(context, List.of(module), snapshotDirectory(), updateMode()).tests()) {
+        VitestReport report = report(context, List.of(module), snapshotDirectory(), updateMode());
+        // as Vitest says of them on Node, without failing a test: the file is written again only where every snapshot is
+        report.obsolete().forEach((file, keys) -> LOG.warn("{} keeps snapshots that none of its tests checked: {}. Set the system property {} to all "
+            + "to remove them", file, keys, UPDATE_PROPERTY));
+        for (VitestReport.Test test : report.tests()) {
             Suite suite = root;
             for (String name : test.suites()) {
                 Suite inner = suite.suites.get(name);
@@ -264,7 +271,17 @@ public final class VitestRun {
         for (String path : files.getMemberKeys()) {
             snapshots.put(path, files.getMember(path).asString());
         }
-        return new VitestReport(List.copyOf(tests), snapshots);
+        Map<String, List<String>> obsolete = new LinkedHashMap<>();
+        Value unchecked = report.getMember("obsolete");
+        for (String path : unchecked.getMemberKeys()) {
+            Value keys = unchecked.getMember(path);
+            List<String> names = new ArrayList<>();
+            for (long i = 0; i < keys.getArraySize(); i++) {
+                names.add(keys.getArrayElement(i).asString());
+            }
+            obsolete.put(path, List.copyOf(names));
+        }
+        return new VitestReport(List.copyOf(tests), snapshots, obsolete);
     }
 
     private static @Nullable String text(Value object, String member) {

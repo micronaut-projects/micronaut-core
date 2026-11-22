@@ -32,6 +32,7 @@ import java.lang.classfile.MethodModel;
 import java.lang.classfile.MethodSignature;
 import java.lang.classfile.Signature;
 import java.lang.classfile.constantpool.ClassEntry;
+import java.lang.constant.ClassDesc;
 import java.lang.constant.MethodTypeDesc;
 import java.lang.classfile.TypeAnnotation;
 import java.lang.classfile.attribute.MethodParameterInfo;
@@ -88,6 +89,11 @@ public final class JavaApiTypings {
 
     /** The name of the type, declared beside a Java interface, that holds only the methods a class has to write. */
     public static final String REQUIRED = "Required";
+
+    /**
+     * The name of that type beside a Java interface that has a nested type of its own named {@code Required}.
+     */
+    public static final String REQUIRED_RENAMED = REQUIRED + "$";
 
     private static final String NULLABLE = "Nullable;";
     private static final String DEPRECATED = "Ljava/lang/Deprecated;";
@@ -1094,7 +1100,8 @@ public final class JavaApiTypings {
         /**
          * Writes the type a TypeScript class implements in place of a Java interface that has default methods: the
          * methods the class has to write, and none of those the interface or one it extends gives a body. It is
-         * declared beside the interface as {@code Interface.Required}. An interface without default methods has
+         * declared beside the interface as {@code Interface.Required}, or {@code Interface.Required$} where the
+         * interface has a nested type named {@code Required} (BL8). An interface without default methods has
          * none, since a class implements it as it is, unless a method returns a collection or an interface that has
          * the type: what implements it may return the collection of TypeScript, or what implements the type of the
          * interface it returns, which only the type it implements in place of the interface says.
@@ -1118,7 +1125,7 @@ public final class JavaApiTypings {
             String inner = indent + "    ";
             body.append(indent).append("export namespace ").append(simpleName).append(" {\n");
             body.append(inner).append("/** What a class that implements ").append(simpleName).append(" has to write: the methods without a default. */\n");
-            body.append(inner).append("export interface ").append(REQUIRED).append(typeParameters).append(" {\n");
+            body.append(inner).append("export interface ").append(requiredName(name)).append(typeParameters).append(" {\n");
             for (Member member : required.values()) {
                 body.append(inner).append("    ").append(member.implementable().render()).append('\n');
             }
@@ -1139,7 +1146,7 @@ public final class JavaApiTypings {
             required.put(name, false);
             ClassModel model = classes.get(name);
             boolean has = false;
-            if (model != null && model.flags().has(AccessFlag.INTERFACE) && !isAnnotation(model) && !classes.containsKey(name + "$" + REQUIRED)) {
+            if (model != null && model.flags().has(AccessFlag.INTERFACE) && !isAnnotation(model)) {
                 Set<String> implemented = new TreeSet<>();
                 implementedBy(model, new TreeSet<>(), implemented);
                 has = !implemented.isEmpty();
@@ -1157,6 +1164,11 @@ public final class JavaApiTypings {
             }
             required.put(name, has);
             return has;
+        }
+
+        // The name of the Required type of an interface: Required$ where the interface has a nested type named Required
+        private String requiredName(String name) {
+            return classes.containsKey(name + "$" + REQUIRED) ? REQUIRED_RENAMED : REQUIRED;
         }
 
         // Whether a type is a Java interface of its own declaration, not a value of TypeScript, with a Required type
@@ -1190,7 +1202,7 @@ public final class JavaApiTypings {
             if (model == null || !hasRequiredType(name)) {
                 return null;
             }
-            return reference(name) + "." + REQUIRED + typeArguments(type.typeArgs(), typeParametersOf(model).size(), scope);
+            return reference(name) + "." + requiredName(name) + typeArguments(type.typeArgs(), typeParametersOf(model).size(), scope);
         }
 
         private List<Member> membersOf(ClassModel model, String name, Scope scope) {
@@ -1227,7 +1239,7 @@ public final class JavaApiTypings {
                     narrowed.add(overload);
                 }
                 Member member = new Member(name, methodName, isStatic, typeParameters(signature.typeParameters(), methodScope),
-                    parameters, returns, returnClass, documentation(name, methodName), !isStatic && (blockingType || isBlocking(method)),
+                    parameters, returns, returnClass, documentation(name, method), !isStatic && (blockingType || isBlocking(method)),
                     method.flags().has(AccessFlag.ABSTRACT), overrideKey(method), method.flags().has(AccessFlag.PROTECTED),
                     alsoReturned(method, signature.result(), returns, methodScope));
                 result.add(!isStatic && returns.startsWith(PUBLISHER_OF) && isMarked(method, SINGLE_RESULT) ? single(member) : member);
@@ -1630,6 +1642,25 @@ public final class JavaApiTypings {
         private @Nullable String documentation(String type, String member) {
             Map<String, String> ofType = documentation.get(type.replace('$', '.'));
             return ofType == null ? null : ofType.get(member);
+        }
+
+        // The documentation of an overload: by its parameter types, then by their number, then by the name (BL27)
+        private @Nullable String documentation(String type, MethodModel method) {
+            Map<String, String> ofType = documentation.get(type.replace('$', '.'));
+            if (ofType == null) {
+                return null;
+            }
+            String name = method.methodName().stringValue();
+            List<String> parameters = new ArrayList<>();
+            for (ClassDesc parameter : method.methodTypeSymbol().parameterList()) {
+                String simple = parameter.displayName();
+                parameters.add(simple.substring(simple.lastIndexOf('$') + 1));
+            }
+            String found = ofType.get(JavadocReader.signatureKey(name, parameters));
+            if (found == null) {
+                found = ofType.get(JavadocReader.arityKey(name, parameters.size()));
+            }
+            return found == null ? ofType.get(name) : found;
         }
 
         private void line(String indent, @Nullable String documentation) {

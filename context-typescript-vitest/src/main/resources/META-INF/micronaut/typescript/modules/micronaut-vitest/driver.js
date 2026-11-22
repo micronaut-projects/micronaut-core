@@ -26,6 +26,8 @@ if (!Object.hasOwn(Error.prototype, "toJSON")) {
 // directory __snapshots__ beside it. Where Java gives the run a store, a file is read from it and written to it too:
 // the directory of the test sources, where the files are kept with them.
 const snapshotFiles = new Map();
+// The snapshots each test file keeps that no test checked, by the TypeScript source of the file, where Vitest keeps them
+const obsoleteSnapshots = new Map();
 let snapshotStore = null;
 const snapshotEnvironment = {
     getVersion: () => "1",
@@ -57,6 +59,7 @@ export class Driver {
         // what `inject` of micronaut/test asks, a module the test files import
         globalThis.__micronautTestBeans = beans;
         snapshotFiles.clear();
+        obsoleteSnapshots.clear();
         snapshotStore = snapshots ?? null;
         const config = {
             ...configuration(),
@@ -77,7 +80,13 @@ export class Driver {
             onCleanup() {
             },
             rpc: {
-                snapshotSaved: async () => undefined
+                // what Vitest says of the snapshots of a file as it finishes it. Where every snapshot is written again the
+                // obsolete ones were removed, and where none is the file failed; otherwise they are kept, as on Node
+                snapshotSaved: async (result) => {
+                    if (result.unchecked > 0 && config.snapshotOptions.updateSnapshot === "new") {
+                        obsoleteSnapshots.set(result.filepath.replace(/\.js$/, ".ts"), result.uncheckedKeys);
+                    }
+                }
             }
         };
         const runner = new TestRunner(config);
@@ -89,6 +98,6 @@ export class Driver {
             return collectStart(file);
         };
         const collected = await startTests(Array.from(files), runner);
-        return { tests: reportOf(collected), snapshots: Object.fromEntries(snapshotFiles) };
+        return { tests: reportOf(collected), snapshots: Object.fromEntries(snapshotFiles), obsolete: Object.fromEntries(obsoleteSnapshots) };
     }
 }

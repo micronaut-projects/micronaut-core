@@ -8,6 +8,7 @@ import io.micronaut.inject.BeanDefinition
 import io.micronaut.typescript.annotation.processing.test.fixture.Group
 import io.micronaut.typescript.annotation.processing.test.fixture.Marked
 import io.micronaut.typescript.annotation.processing.test.fixture.StubInterceptor
+import io.micronaut.typescript.annotation.processing.test.fixture.Tagged
 
 /**
  * What a TypeScript class has from the Java interfaces it implements: the annotations of the methods it writes, the
@@ -108,6 +109,44 @@ export class Shelf implements Measured.Required<string> {
         stub.contains("public String first()")
         stub.contains("public void put(String key)")
         stub.contains("public void put(String key, int count)")
+
+        cleanup:
+        context?.close()
+    }
+
+    void "an interface with a nested type named Required has its type to implement named Required\$ (BL8)"() {
+        given:
+        String source = '''\
+import { Singleton } from "java:jakarta.inject";
+import { Tagged } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+export class Labels implements Tagged.Required$ {
+    tag(): string {
+        return "ts";
+    }
+}
+
+@Singleton
+export class Needs implements Tagged.Required {
+    need(): string {
+        return "tests";
+    }
+}
+'''
+        ApplicationContext context = buildContext(source)
+        def labels = getBean(context, "app.Labels")
+        def needs = getBean(context, "app.Needs")
+
+        expect: "the class that implements Required\$ is a Tagged, with its default method"
+        labels instanceof Tagged
+        !(labels instanceof Tagged.Required)
+        labels.label() == "[ts]"
+
+        and: "the class that implements the nested Java type is that type, not the interface around it"
+        needs instanceof Tagged.Required
+        !(needs instanceof Tagged)
+        needs.need() == "tests"
 
         cleanup:
         context?.close()

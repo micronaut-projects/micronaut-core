@@ -26,12 +26,13 @@ function report(task, path, tests) {
 export function reportOf(files) {
     const tests = [];
     for (const file of files) {
-        // a file that cannot be imported has no tests and an error of its own
-        if (file.result && file.result.errors && file.result.errors.length > 0 && file.tasks.length === 0) {
-            tests.push({ name: file.filepath, suites: [], state: "fail", errors: file.result.errors.map((error) => ({ name: error.name, message: error.message, stack: error.stack })) });
-        }
         for (const task of file.tasks) {
             report(task, [], tests);
+        }
+        // a file that cannot be imported has no tests and an error of its own, and a file that has tests may fail as
+        // a whole after them, as with snapshots that no test checked where none may be written
+        if (file.result && file.result.errors && file.result.errors.length > 0) {
+            tests.push({ name: file.filepath, suites: [], state: "fail", errors: file.result.errors.map((error) => ({ name: error.name, message: error.message, stack: error.stack })) });
         }
     }
     return tests;

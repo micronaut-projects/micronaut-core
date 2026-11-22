@@ -136,6 +136,9 @@ public class JavaApiTypingsSpikeTest {
         assertTrue(http.contains("getContentType(): JavaOptional<MediaType>;"));
         // documentation
         assertTrue(Pattern.compile("/\\*\\* [^\\n]*Common interface for HTTP response[^\\n]* \\*/\\n\\s+export abstract class HttpResponse").matcher(http).find(), "the type's Javadoc is carried over");
+        // each overload has its own (BL27)
+        assertTrue(Pattern.compile("/\\*\\* Return an io.micronaut.http.HttpStatus#OK response with an empty body. \\*/\\n\\s+static ok<T = any>\\(\\): ").matcher(http).find(), "ok() has its Javadoc");
+        assertTrue(Pattern.compile("/\\*\\* Return an io.micronaut.http.HttpStatus#OK response with a body. \\*/\\n\\s+static ok<T = any>\\(body: T\\): ").matcher(http).find(), "ok(body) has its Javadoc");
 
         // a functional interface also takes a function
         System.out.println("function types, for example: " + http.lines().filter(line -> line.contains("=>")).map(String::strip).limit(4).toList());

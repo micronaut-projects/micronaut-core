@@ -61,6 +61,8 @@ final class TypeScriptModelExtractor {
     private static final long SYMBOL_ALIAS = 1L << 21;
     // SymbolFlags.RegularEnum and ConstEnum
     private static final long SYMBOL_ENUM = 1L << 8 | 1L << 7;
+    // SymbolFlags.Function, Class and TypeAlias: what the declarations of a Java type are, and the Required type is not
+    private static final long SYMBOL_JAVA_TYPE = 1L << 4 | 1L << 5 | 1L << 19;
     private static final String JAVA_MODULE = "\"java:";
     private static final String JAVA_SCHEME = "java:";
     private static final String CREATOR = "io.micronaut.core.annotation.Creator";
@@ -103,6 +105,7 @@ final class TypeScriptModelExtractor {
         "ExclamationEqualsEqualsToken", "LessThanEqualsToken", "GreaterThanEqualsToken");
     private static final String THROWABLE = "java.lang.Throwable";
     private static final String REQUIRED_SUFFIX = "." + io.micronaut.typescript.typings.JavaApiTypings.REQUIRED;
+    private static final String REQUIRED_RENAMED_SUFFIX = "." + io.micronaut.typescript.typings.JavaApiTypings.REQUIRED_RENAMED;
     // the Java class the generated type of a TypeScript class that extends Error extends
     private static final String JS_ERROR = "io.micronaut.context.typescript.JsError";
     // the types of JavaScript that are a map with keys of any type, and not an object used as one
@@ -1836,8 +1839,11 @@ final class TypeScriptModelExtractor {
             if (qualified.startsWith(JAVA_MODULE)) {
                 java = javaName(qualified);
                 // Beside a Java interface with default methods the declarations have a type with only the methods
-                // a class has to write. A class that implements it implements the interface.
-                if (java.endsWith(REQUIRED_SUFFIX)) {
+                // a class has to write. A class that implements it implements the interface. It is Required$ where the
+                // interface has a nested Java type named Required, which the declarations declare as a class (BL8)
+                if (java.endsWith(REQUIRED_RENAMED_SUFFIX)) {
+                    java = java.substring(0, java.length() - REQUIRED_RENAMED_SUFFIX.length());
+                } else if (java.endsWith(REQUIRED_SUFFIX) && (name.flags() & (SYMBOL_JAVA_TYPE | SYMBOL_ENUM)) == 0) {
                     java = java.substring(0, java.length() - REQUIRED_SUFFIX.length());
                 }
             } else if (qualified.startsWith(HELPER_MODULE)) {

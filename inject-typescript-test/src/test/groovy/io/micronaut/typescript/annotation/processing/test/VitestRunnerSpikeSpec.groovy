@@ -232,7 +232,8 @@ it("matches", () => {
 });
 '''
         ApplicationContext context = buildContext(
-            ["app/none.test.ts": test, "app/new.test.ts": test, "app/changed.test.ts": test, "app/all.test.ts": test],
+            ["app/none.test.ts": test, "app/new.test.ts": test, "app/changed.test.ts": test, "app/all.test.ts": test,
+             "app/kept.test.ts": test, "app/strict.test.ts": test, "app/pruned.test.ts": test],
             [:],
             [:])
         Path sources = Files.createTempDirectory("vitest-sources")
@@ -273,6 +274,29 @@ it("matches", () => {
         then:
         rewritten.state == "pass"
         Files.readString(snapshots.resolve("all.test.ts.snap")) == kept
+
+        when: "a kept file with a snapshot no test checks any more, run as each update says"
+        String obsolete = kept + '\nexports[`removed 1`] = `"gone"`;\n'
+        ["kept", "strict", "pruned"].each { Files.writeString(snapshots.resolve("${it}.test.ts.snap".toString()), obsolete) }
+        VitestReport keptReport = VitestRun.report(context, ["/app/kept.test.js"], sources, "new")
+        VitestReport strictReport = VitestRun.report(context, ["/app/strict.test.js"], sources, "none")
+        VitestReport prunedReport = VitestRun.report(context, ["/app/pruned.test.js"], sources, "all")
+
+        then: "where new ones are written it is kept, and reported as obsolete by the source of the test file"
+        keptReport.tests()*.state == ["pass"]
+        keptReport.obsolete() == ["/app/kept.test.ts": ["removed 1"]]
+        Files.readString(snapshots.resolve("kept.test.ts.snap")).contains("removed 1")
+
+        and: "where none is written the file fails, as Vitest fails it, beside its test that passed"
+        strictReport.tests()*.state == ["pass", "fail"]
+        strictReport.tests()[1].name == "/app/strict.test.js"
+        strictReport.tests()[1].failures[0].message.contains("Obsolete snapshots found")
+        strictReport.tests()[1].failures[0].message.contains("removed 1")
+
+        and: "where every one is written it is removed"
+        prunedReport.tests()*.state == ["pass"]
+        prunedReport.obsolete() == [:]
+        Files.readString(snapshots.resolve("pruned.test.ts.snap")) == kept
 
         when: "an update Vitest does not know"
         run("new", "sometimes")

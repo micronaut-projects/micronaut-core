@@ -18,6 +18,7 @@ package io.micronaut.typescript.typings;
 import com.sun.source.tree.ClassTree;
 import com.sun.source.tree.CompilationUnitTree;
 import com.sun.source.tree.MethodTree;
+import com.sun.source.tree.VariableTree;
 import com.sun.source.util.DocTrees;
 import com.sun.source.util.JavacTask;
 import com.sun.source.util.TreePathScanner;
@@ -51,6 +52,8 @@ public final class JavadocReader {
     private static final Pattern INLINE_TAG = Pattern.compile("\\{@\\w+\\s+([^}]*)}");
     private static final Pattern HTML_TAG = Pattern.compile("<[^>]+>");
     private static final Pattern WHITESPACE = Pattern.compile("\\s+");
+    private static final Pattern TYPE_ARGUMENTS = Pattern.compile("<[^<>]*>");
+    private static final Pattern TYPE_ANNOTATION = Pattern.compile("@[\\w.]+(\\([^)]*\\))?\\s*");
     private static final int MAX_LENGTH = 400;
 
     private JavadocReader() {
@@ -60,7 +63,9 @@ public final class JavadocReader {
      * @param sourceRoots The directories Java packages start in
      * @param packages Selects the packages to read
      * @return For each documented type, by its name with nested types separated by dots, the description of the
-     *     type under the empty key and of each documented method under the method's name
+     *     type under the empty key. A documented method is kept under three keys: its parameter types, see
+     *     {@link #signatureKey}, its number of parameters, see {@link #arityKey}, and its name. Of overloads, the first
+     *     keeps a key they share. The declarations look an overload up by those keys in that order (BL27)
      * @throws IOException If a source cannot be read
      */
     public static Map<String, Map<String, String>> read(List<Path> sourceRoots, Predicate<String> packages) throws IOException {
@@ -103,7 +108,15 @@ public final class JavadocReader {
 
                     @Override
                     public Void visitMethod(MethodTree node, Void unused) {
-                        remember(node.getName().toString(), docTrees.getDocComment(getCurrentPath()));
+                        String name = node.getName().toString();
+                        String comment = docTrees.getDocComment(getCurrentPath());
+                        List<String> parameters = new ArrayList<>();
+                        for (VariableTree parameter : node.getParameters()) {
+                            parameters.add(erased(parameter.getType().toString()));
+                        }
+                        remember(signatureKey(name, parameters), comment);
+                        remember(arityKey(name, parameters.size()), comment);
+                        remember(name, comment);
                         return null;
                     }
 
@@ -117,6 +130,37 @@ public final class JavadocReader {
             }
         }
         return documentation;
+    }
+
+    /**
+     * @param method The name of a method
+     * @param parameters The simple names of the erased types of its parameters, an array type with {@code []}
+     * @return The key the documentation of that overload is kept under
+     */
+    public static String signatureKey(String method, List<String> parameters) {
+        return method + "(" + String.join(",", parameters) + ")";
+    }
+
+    /**
+     * @param method The name of a method
+     * @param parameterCount How many parameters the overload takes
+     * @return The key the documentation of the first overload with that many parameters is kept under
+     */
+    public static String arityKey(String method, int parameterCount) {
+        return method + "/" + parameterCount;
+    }
+
+    // The simple name of a type as the source writes it, erased: List<String> is List, String... is String[]
+    private static String erased(String type) {
+        String text = TYPE_ANNOTATION.matcher(type).replaceAll("");
+        for (String previous = ""; !previous.equals(text);) {
+            previous = text;
+            text = TYPE_ARGUMENTS.matcher(text).replaceAll("");
+        }
+        text = text.replace("...", "[]").replace(" ", "");
+        int dims = text.indexOf('[');
+        String base = dims < 0 ? text : text.substring(0, dims);
+        return base.substring(base.lastIndexOf('.') + 1) + (dims < 0 ? "" : text.substring(dims));
     }
 
     private static String describe(String comment) {
