@@ -16,6 +16,7 @@
 package io.micronaut.typescript.annotation.processing.test
 
 import io.micronaut.context.ApplicationContext
+import io.micronaut.typescript.compiler.TypeScriptCompiler
 import io.micronaut.typescript.tool.TypeScriptCompile
 import spock.lang.Requires
 import spock.lang.Specification
@@ -341,6 +342,44 @@ export class Drawing {
         context?.close()
         loader?.close()
         told
+    }
+
+    void "an editor is given a configuration that checks the sources as the build does, against the Java API and the library (BL38)"() {
+        given:
+        Path library = compile("library", ["shop/items.ts": SHOP, "shop/prices.ts": PRICES], [])
+        Path jar = jar(library, "shop-1.0.jar")
+        compile("application", ["orders/orders.ts": ORDERS], [jar])
+        Path source = directory.resolve("application/src")
+        Path work = directory.resolve("application/work")
+
+        expect: "the work directory has the configuration, and the declarations of the library beside those of the Java API"
+        Files.exists(work.resolve(TypeScriptCompiler.EDITOR_CONFIGURATION))
+        Files.readString(work.resolve(TypeScriptCompiler.LIBRARY_DIRECTORY + "/shop/items.d.ts")).contains("find(name: string): Item;")
+
+        when: "a tsconfig.json of the source directory extends it, as the guide says, and the compiler checks the project as an editor does"
+        Files.writeString(source.resolve("tsconfig.json"), '{ "extends": "../work/' + TypeScriptCompiler.EDITOR_CONFIGURATION + '" }')
+        String checked = check(source)
+
+        then: "the sources check, the imports of java: modules and of the library resolved"
+        checked == ""
+
+        when: "a source has an error"
+        Path orders = source.resolve("orders/orders.ts")
+        Files.writeString(orders, Files.readString(orders) + "\nexport const wrong: number = new Item(\"hat\", 1).name;\n")
+        checked = check(source)
+
+        then: "it is reported in the file of the source directory"
+        checked.contains("orders/orders.ts(")
+        checked.contains("TS2322")
+    }
+
+    // Runs the compiler on the project of a tsconfig.json, writing nothing, and returns what it reports
+    private static String check(Path project) {
+        Process process = new ProcessBuilder(System.getProperty("micronaut.typescript.tsc"), "-p", project.resolve("tsconfig.json").toString(), "--pretty", "false")
+            .redirectErrorStream(true).start()
+        String output = process.inputStream.text
+        process.waitFor()
+        return output.trim()
     }
 
     private Path compile(String name, Map<String, String> sources, List<Path> against) {

@@ -37,4 +37,4 @@ TypeScript support is under development. This is what an application cannot do t
 * There is no command-line tool and no build plugin for applications yet.
 * Development mode does not compile TypeScript sources yet: `mnDev`, `mn:dev` and their test modes do not reload a change to a TypeScript source.
 * An application has no main class or other entry point of its own yet. Its tests run it.
-* An editor is not yet given the declarations of the Java API.
+* An editor is given the declarations through a configuration that a `tsconfig.json` of each source directory extends by hand; nothing writes that file yet.

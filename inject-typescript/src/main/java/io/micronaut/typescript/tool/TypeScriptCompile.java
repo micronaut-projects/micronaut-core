@@ -241,6 +241,8 @@ public final class TypeScriptCompile {
             if (packages != null && Files.isDirectory(packages.resolve("vitest"))) {
                 JavaApiTypings.writeTestModule(declarations);
             }
+            // what an editor is given to check the sources as this compilation does, before it may fail
+            TypeScriptCompiler.writeEditorConfiguration(project, sourceDirectories, library);
             TypeScriptCompiler.Result compiled;
             try (TypeScriptCompiler compiler = TypeScriptCompiler.start(tsc, project)) {
                 compiled = compiler.compile(sources, library, before.model());

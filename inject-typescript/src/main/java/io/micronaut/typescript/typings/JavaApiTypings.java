@@ -103,6 +103,8 @@ public final class JavaApiTypings {
     private static final Pattern JDK_IMPORT = Pattern.compile("import\\s+(?:type\\s+)?\\{([^}]*)}\\s*from\\s*[\"']java:(javax?\\.[\\w.]+)[\"']");
     // where the chain of superclasses of the JDK is not followed further
     private static final Set<String> JDK_ROOTS = Set.of("java/lang/Object", "java/lang/Enum", "java/lang/Record");
+    // the prefix of a helper type imported where a Java type of its name is declared
+    private static final String HELPER_ALIAS = "micronaut_";
     private static final Set<String> JDK_CLOSEABLE = Set.of("java/io/Closeable", "java/lang/AutoCloseable");
     // types of the JDK the API names that are not declared for it: an annotation the sources declare is no Annotation
     // to the compiler, so a bound of Annotation stays any
@@ -740,13 +742,20 @@ public final class JavaApiTypings {
         /** Imported top-level types by qualified name, with the local name of each. */
         private final Map<String, String> imports = new TreeMap<>();
         private final Set<String> localNames = new TreeSet<>();
+        // the simple names of every type of the package, nested ones among them: ClassTypeDef.JavaClass of
+        // sourcegen hides the helper type JavaClass inside its namespace, so the helper is imported by another name
+        private final Set<String> declaredNames = new TreeSet<>();
         private int functionDepth;
 
         ModuleWriter(String packageName) {
             this.packageName = packageName;
             for (String name : classes.keySet()) {
-                if (name.indexOf('$') < 0 && packageOf(name).equals(packageName)) {
-                    localNames.add(name.substring(packageName.length() + 1));
+                if (packageOf(name).equals(packageName)) {
+                    String simpleName = name.substring(packageName.length() + 1);
+                    if (simpleName.indexOf('$') < 0) {
+                        localNames.add(simpleName);
+                    }
+                    declaredNames.addAll(List.of(simpleName.split("\\$")));
                 }
             }
         }
@@ -756,7 +765,8 @@ public final class JavaApiTypings {
             file.append("// Generated from the Java API on the class path. Do not edit.\n");
             file.append("declare module \"java:").append(packageName).append("\" {\n");
             if (!helperImports.isEmpty()) {
-                file.append("    import type { ").append(String.join(", ", helperImports)).append(" } from \"").append(HELPER_MODULE).append("\";\n");
+                List<String> names = helperImports.stream().map(name -> declaredNames.contains(name) ? name + " as " + HELPER_ALIAS + name : name).toList();
+                file.append("    import type { ").append(String.join(", ", names)).append(" } from \"").append(HELPER_MODULE).append("\";\n");
             }
             Map<String, List<String>> byPackage = new TreeMap<>();
             imports.forEach((qualified, local) -> {
@@ -1737,7 +1747,7 @@ public final class JavaApiTypings {
 
         private String helper(String name) {
             helperImports.add(name);
-            return name;
+            return declaredNames.contains(name) ? HELPER_ALIAS + name : name;
         }
 
         private @Nullable String documentation(String type, String member) {

@@ -2,7 +2,7 @@ A Java type is imported from a module named after its package, with the prefix `
 
 snippet::docs.javaimports.imports[tags="imports", indent=0, language="typescript"]
 
-The build generates declarations for the Java API of the classpath, so the compiler checks calls of Java methods. An editor is not given them yet (<<tsLimitations, Limitations>>). An annotation is declared as a decorator, a class with its constructors, methods and fields, generics and nullability included.
+The build generates declarations for the Java API of the classpath, so the compiler checks calls of Java methods. An editor is given them too (see <<tsEditors, Editors>> below). An annotation is declared as a decorator, a class with its constructors, methods and fields, generics and nullability included.
 
 == Numbers
 
@@ -45,3 +45,15 @@ A Java interface is declared as a class that cannot be constructed. A function t
 A Java exception that TypeScript catches is an `Error`, and an object of its Java class:
 
 snippet::docs.javaimports.exceptions[tags="exceptions", indent=0, language="typescript"]
+
+[[tsEditors]]
+== Editors
+
+Each compilation writes `tsconfig.editor.json` into its work directory, `build/typescript/main` for the main sources of a Gradle build. It has the options the build checks the sources with, the declarations of the Java API, and the declarations of the sources compiled before, such as those of the application for its tests, or of a library jar. A `tsconfig.json` in the source directory that extends it is what an editor reads:
+
+[source,json]
+----
+{ "extends": "../../../build/typescript/main/tsconfig.editor.json" }
+----
+
+An editor then resolves `java:` modules and the `micronaut` module, and a source imports one compiled before by its path, as the build does. The configuration is written as the compilation starts, so an editor has it after the first build, even one that failed. Where the build is named a `node_modules` directory, a package such as `vitest` is found through it. As the build does, it reports the errors of the sources and not those of the generated declarations. Two errors the build lets pass are shown by an editor: an interface used as a value in a decorator, as `@Replaces(Engine)`, and a class named in a decorator above its declaration. The test sources have a `tsconfig.json` of their own, which extends the one of `build/typescript/test`.

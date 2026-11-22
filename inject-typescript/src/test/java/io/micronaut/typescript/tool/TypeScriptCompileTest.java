@@ -15,6 +15,7 @@
  */
 package io.micronaut.typescript.tool;
 
+import io.micronaut.typescript.compiler.TypeScriptCompiler;
 import io.micronaut.typescript.compiler.TypeScriptModel;
 import io.micronaut.typescript.compiler.TypeScriptModelFile;
 import org.junit.jupiter.api.Test;
@@ -34,6 +35,8 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * What is kept beside the classes of the TypeScript sources they were written for, which a later compilation reads
@@ -175,7 +178,30 @@ class TypeScriptCompileTest {
         assertEquals("The compiler opened no project", TypeScriptCompile.located("The compiler opened no project", project, sources));
     }
 
-    private static void write(Path file, String text) throws IOException {
+    @Test
+    void theConfigurationOfAnEditorNamesTheSourcesTheDeclarationsAndTheLibrary() throws IOException {
+        Path project = Files.createDirectories(directory.resolve("work"));
+        Path sources = Files.createDirectories(directory.resolve("src/main/typescript"));
+        write(project.resolve(TypeScriptCompiler.LIBRARY_DIRECTORY + "/old/gone.d.ts"), "export {};");
+
+        Path written = TypeScriptCompiler.writeEditorConfiguration(project, List.of(sources), Map.of("shop/items.d.ts", "export declare class Item {}"));
+
+        String configuration = Files.readString(written);
+        assertEquals(project.resolve(TypeScriptCompiler.EDITOR_CONFIGURATION), written);
+        assertTrue(configuration.contains("\"experimentalDecorators\": true"), configuration);
+        assertTrue(configuration.contains("\"rootDirs\": [\"" + sources.toAbsolutePath().toString().replace(java.io.File.separatorChar, '/') + "\", \"./.micronaut/library\"]"), configuration);
+        assertTrue(configuration.contains("\"./.micronaut/types\""), configuration);
+        assertFalse(configuration.contains("\"paths\""), configuration);
+        assertEquals("export declare class Item {}", Files.readString(project.resolve(TypeScriptCompiler.LIBRARY_DIRECTORY + "/shop/items.d.ts")));
+        assertFalse(Files.exists(project.resolve(TypeScriptCompiler.LIBRARY_DIRECTORY + "/old/gone.d.ts")));
+
+        // where the build was named the npm packages, a source outside the work directory finds them through it
+        Files.createDirectories(project.resolve("node_modules"));
+        configuration = Files.readString(TypeScriptCompiler.writeEditorConfiguration(project, List.of(sources), Map.of()));
+        assertTrue(configuration.contains("\"paths\": { \"*\": [\"./node_modules/*\"] }"), configuration);
+    }
+
+        private static void write(Path file, String text) throws IOException {
         Files.createDirectories(file.getParent());
         Files.writeString(file, text);
     }

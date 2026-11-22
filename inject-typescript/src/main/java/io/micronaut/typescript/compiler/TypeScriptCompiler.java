@@ -29,6 +29,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -37,6 +38,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Compiles TypeScript sources into Java sources for the Java compiler: the TypeScript compiler checks them, their
@@ -54,18 +56,33 @@ public final class TypeScriptCompiler implements AutoCloseable {
      */
     public static final String SOURCE_DIRECTORY = "src";
 
+    /**
+     * The configuration an editor is given beside the work directory of a compilation, which a {@code tsconfig.json}
+     * of a source directory extends: {@code { "extends": "../../../build/typescript/main/tsconfig.editor.json" }}.
+     */
+    public static final String EDITOR_CONFIGURATION = "tsconfig.editor.json";
+
+    /**
+     * Where the declarations of the sources compiled before are written for an editor, below the project directory.
+     */
+    public static final String LIBRARY_DIRECTORY = ".micronaut/library";
+
     private static final String OUTPUT_DIRECTORY = "dist";
     // where the declarations of the Java API are, which the project includes
     private static final String TYPES_DIRECTORY = ".micronaut/types";
 
-    private static final String TSCONFIG = """
-        {
-          "compilerOptions": {
+    // what the sources are checked with, for the build and for an editor alike
+    private static final String LANGUAGE_OPTIONS = """
             "target": "es2023",
             "module": "esnext",
             "moduleResolution": "bundler",
             "strict": true,
             "experimentalDecorators": true,
+        """;
+    private static final String TSCONFIG = """
+        {
+          "compilerOptions": {
+        """ + LANGUAGE_OPTIONS + """
             "rootDir": "src",
             "outDir": "dist",
             "sourceMap": true,
@@ -89,6 +106,56 @@ public final class TypeScriptCompiler implements AutoCloseable {
     private TypeScriptCompiler(TscApiClient client, Path project) {
         this.client = client;
         this.project = project;
+    }
+
+    /**
+     * Writes the configuration an editor is given, so that it checks the sources as the build does (BL38): with the
+     * declarations of the Java API, and with those of the sources compiled before, which a source imports by its
+     * path as if they were beside it. It checks and writes nothing of its own, and as the build it reports the
+     * errors of the sources and not those of the declarations.
+     *
+     * @param project The project directory of the compilation
+     * @param sourceDirectories The directories of the sources
+     * @param library The declarations of the sources compiled before, by their path below the source directory
+     * @return The configuration that was written
+     * @throws IOException If it cannot be written
+     */
+    public static Path writeEditorConfiguration(Path project, List<Path> sourceDirectories, Map<String, String> library) throws IOException {
+        Path libraryDirectory = project.resolve(LIBRARY_DIRECTORY);
+        if (Files.isDirectory(libraryDirectory)) {
+            try (Stream<Path> files = Files.walk(libraryDirectory)) {
+                for (Path file : files.sorted(Comparator.reverseOrder()).toList()) {
+                    Files.delete(file);
+                }
+            }
+        }
+        for (Map.Entry<String, String> entry : library.entrySet()) {
+            Path file = libraryDirectory.resolve(entry.getKey());
+            Files.createDirectories(file.getParent());
+            Files.writeString(file, entry.getValue());
+        }
+        List<String> roots = new ArrayList<>();
+        for (Path directory : sourceDirectories) {
+            roots.add(jsonString(directory.toAbsolutePath().normalize().toString().replace(File.separatorChar, '/')));
+        }
+        List<String> rootDirs = new ArrayList<>(roots);
+        rootDirs.add(jsonString("./" + LIBRARY_DIRECTORY));
+        List<String> include = new ArrayList<>(roots);
+        include.add(jsonString("./" + TYPES_DIRECTORY));
+        include.add(jsonString("./" + LIBRARY_DIRECTORY));
+        // the npm packages the build was named, which a source outside the project does not find by its directory
+        String paths = Files.exists(project.resolve("node_modules")) ? "    \"paths\": { \"*\": [\"./node_modules/*\"] },\n" : "";
+        String configuration = "{\n  \"compilerOptions\": {\n" + LANGUAGE_OPTIONS
+            + paths
+            + "    \"noEmit\": true,\n    \"skipLibCheck\": true,\n    \"types\": [],\n    \"rootDirs\": [" + String.join(", ", rootDirs) + "]\n  },\n"
+            + "  \"include\": [" + String.join(", ", include) + "]\n}\n";
+        Path file = project.resolve(EDITOR_CONFIGURATION);
+        Files.writeString(file, configuration);
+        return file;
+    }
+
+    private static String jsonString(String value) {
+        return '"' + value.replace("\\", "\\\\").replace("\"", "\\\"") + '"';
     }
 
     /**

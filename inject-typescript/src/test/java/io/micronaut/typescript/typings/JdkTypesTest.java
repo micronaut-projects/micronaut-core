@@ -105,6 +105,21 @@ class JdkTypesTest {
     }
 
         @Test
+    void aHelperTypeIsImportedByAnotherNameWhereTheModuleDeclaresATypeOfItsName() throws IOException {
+        byte[] names;
+        try (var stream = JdkTypesTest.class.getResourceAsStream("HelperNames.class");
+             var nested = JdkTypesTest.class.getResourceAsStream("HelperNames$JavaList.class")) {
+            names = stream.readAllBytes();
+            JavaApiTypings.Result result = JavaApiTypings.generate(List.of(), List.of(names, nested.readAllBytes()), name -> name.startsWith("io.micronaut"), Map.of());
+
+            String api = result.files().get("java/io.micronaut.typescript.typings.d.ts");
+            assertTrue(api.contains("import type { JavaList as micronaut_JavaList } from \"micronaut\";"), api);
+            assertTrue(api.contains("names(): micronaut_JavaList<string>;"), api);
+            assertTrue(api.contains("class JavaList"), api);
+        }
+    }
+
+        @Test
     void aClassWhoseObjectsAreValuesIsTheTypeOfTheValueAndAClassOfIt() throws IOException {
         Map<String, byte[]> types = JavaApiTypings.jdkTypes(List.of("import { Long, String as JavaString, BigDecimal } from \"java:java.lang\";",
             "import { BigDecimal } from \"java:java.math\";"), List.of());
