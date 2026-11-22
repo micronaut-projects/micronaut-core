@@ -90,21 +90,61 @@ class JdkTypesTest {
         assertTrue(!stream.contains("class Collector"), stream);
     }
 
-        @Test
+    @Test
     void aCollectionOfTheJdkImportedByItsNameIsTheTypeTheJavaApiReturns() throws IOException {
         Map<String, byte[]> types = JavaApiTypings.jdkTypes(List.of("import { List, Set, Map } from \"java:java.util\";"), List.of());
         JavaApiTypings.Result result = JavaApiTypings.generate(List.of(), List.copyOf(types.values()), name -> name.startsWith("java."), Map.of());
 
         String util = result.files().get("java/java.util.d.ts");
-        assertTrue(util.contains("export type Set<E = any> = JavaSet<E>;"), util);
-        assertTrue(util.contains("export const Set: JavaClass<JavaSet<any>> & {"), util);
-        assertTrue(util.contains("[Symbol.hasInstance](value: unknown): value is JavaSet<any>;"), util);
-        assertTrue(util.contains("export type Map<K = any, V = any> = JavaMap<K, V>;"), util);
-        assertTrue(util.contains("export type List<E = any> = JavaList<E>;"), util);
-        assertTrue(!util.contains("class Set"), util);
+        assertTrue(util.contains("export abstract class Set<E = any> {\n        private constructor();\n"), util);
+        assertTrue(util.contains("        static of<E = any>(): JavaSet<E>;\n"), util);
+        assertTrue(util.contains("export interface Set<E = any> extends JavaSet<E> {}"), util);
+        assertTrue(util.contains("export interface Map<K = any, V = any> extends JavaMap<K, V> {}"), util);
+        assertTrue(util.contains("export interface List<E = any> extends JavaList<E> {}"), util);
+        // and the class has no members of its own, which an object of the helper type would lack
+        assertTrue(!util.contains("        add(arg0: E): boolean;"), util);
+        // a type the Java type nests is in a namespace of its name, which a type alias could not merge with (BL133)
+        assertTrue(util.contains("export namespace Map {\n        export abstract class Entry<K = any, V = any> {"), util);
+        assertTrue(util.contains("static entry<K = any, V = any>(arg0: K, arg1: V): Map.Entry<K, V>;"), util);
     }
 
-        @Test
+    @Test
+    void anInterfaceOfTheJdkThatExtendsACollectionKeepsTheOverloadsItInheritsForANameItDeclares() throws IOException {
+        Map<String, byte[]> types = JavaApiTypings.jdkTypes(List.of("import { Queue } from \"java:java.util\";"), List.of());
+        JavaApiTypings.Result result = JavaApiTypings.generate(List.of(), List.copyOf(types.values()), name -> name.startsWith("java."), Map.of());
+
+        String util = result.files().get("java/java.util.d.ts");
+        String queue = util.substring(util.indexOf("class Queue"));
+        queue = queue.substring(0, queue.indexOf("\n    }"));
+        assertTrue(queue.contains("remove(): E;"), queue);
+        // Collection.remove(Object), which TypeScript would otherwise take Queue.remove() to replace
+        assertTrue(queue.contains("remove(arg0: any): boolean;"), queue);
+    }
+
+    @Test
+    void aMethodThatMayReturnNullWhereTheMethodItOverridesDoesNotReturnsWhatThatOneDoes() throws IOException {
+        List<byte[]> classes = new java.util.ArrayList<>();
+        try (var stream = JdkTypesTest.class.getResourceAsStream("NullableMessage.class")) {
+            classes.add(stream.readAllBytes());
+        }
+        JavaApiTypings.Result result = JavaApiTypings.generate(List.of(), classes, name -> name.startsWith("io.micronaut") || name.startsWith("java."), Map.of());
+
+        String api = result.files().get("java/io.micronaut.typescript.typings.d.ts");
+        assertTrue(api.contains("getMessage(): string;"), api);
+        assertTrue(api.contains("getDetail(): string | null;"), api);
+    }
+
+    @Test
+    void aBoundThatTheTypeStandingForAJavaTypeCannotMeetIsLeftOut() throws IOException {
+        Map<String, byte[]> types = JavaApiTypings.jdkTypes(List.of("import { TypeVariable } from \"java:java.lang.reflect\";"), List.of());
+        JavaApiTypings.Result result = JavaApiTypings.generate(List.of(), List.copyOf(types.values()), name -> name.startsWith("java."), Map.of());
+
+        String reflect = result.files().get("java/java.lang.reflect.d.ts");
+        // a Class is a GenericDeclaration to Java, and JavaClass is not one to TypeScript
+        assertTrue(reflect.contains("class TypeVariable<D = any>"), reflect);
+    }
+
+    @Test
     void aHelperTypeIsImportedByAnotherNameWhereTheModuleDeclaresATypeOfItsName() throws IOException {
         byte[] names;
         try (var stream = JdkTypesTest.class.getResourceAsStream("HelperNames.class");
@@ -119,7 +159,7 @@ class JdkTypesTest {
         }
     }
 
-        @Test
+    @Test
     void aClassWhoseObjectsAreValuesIsTheTypeOfTheValueAndAClassOfIt() throws IOException {
         Map<String, byte[]> types = JavaApiTypings.jdkTypes(List.of("import { Long, String as JavaString, BigDecimal } from \"java:java.lang\";",
             "import { BigDecimal } from \"java:java.math\";"), List.of());

@@ -363,6 +363,12 @@ export class Drawing {
         then: "the sources check, the imports of java: modules and of the library resolved"
         checked == ""
 
+        when: "the declarations are checked too, which the configuration skips as the build does"
+        checked = check(source, "--skipLibCheck", "false")
+
+        then: "the declarations of the Java API and of the library check on their own (BL133)"
+        checked == ""
+
         when: "a source has an error"
         Path orders = source.resolve("orders/orders.ts")
         Files.writeString(orders, Files.readString(orders) + "\nexport const wrong: number = new Item(\"hat\", 1).name;\n")
@@ -374,8 +380,8 @@ export class Drawing {
     }
 
     // Runs the compiler on the project of a tsconfig.json, writing nothing, and returns what it reports
-    private static String check(Path project) {
-        Process process = new ProcessBuilder(System.getProperty("micronaut.typescript.tsc"), "-p", project.resolve("tsconfig.json").toString(), "--pretty", "false")
+    private static String check(Path project, String... options) {
+        Process process = new ProcessBuilder([System.getProperty("micronaut.typescript.tsc"), "-p", project.resolve("tsconfig.json").toString(), "--pretty", "false"] + options.toList())
             .redirectErrorStream(true).start()
         String output = process.inputStream.text
         process.waitFor()

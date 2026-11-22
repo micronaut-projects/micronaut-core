@@ -109,6 +109,7 @@ public final class JavaApiTypings {
     // types of the JDK the API names that are not declared for it: an annotation the sources declare is no Annotation
     // to the compiler, so a bound of Annotation stays any
     private static final Set<String> JDK_UNDECLARED = Set.of("java.lang.annotation.Annotation");
+    private static final String OR_NULL = " | null";
     private static final String BLOCKING = "Lio/micronaut/core/annotation/Blocking;";
     private static final String SINGLE_RESULT = "Lio/micronaut/core/async/annotation/SingleResult;";
     private static final String PUBLISHER_OF = "JavaPublisher<";
@@ -207,6 +208,9 @@ public final class JavaApiTypings {
     private final Map<String, FunctionType> functions = new TreeMap<>();
     private final Set<String> leftOut = new TreeSet<>();
     private final Set<String> narrowed = new TreeSet<>();
+    // the class files of the JDK read for what they declare, not to be declared themselves
+    private final Map<String, Optional<ClassModel>> jdkModels = new HashMap<>();
+    private @Nullable Set<String> helperSupertypes;
     private int members;
 
     private JavaApiTypings(Predicate<String> packages, Map<String, Map<String, String>> documentation) {
@@ -341,6 +345,47 @@ public final class JavaApiTypings {
                 }
             }
         }
+    }
+
+    // A class of the JDK as it is on the class path of the build, without declaring it
+    private @Nullable ClassModel jdkModel(String name) {
+        return jdkModels.computeIfAbsent(name, ignored -> {
+            try (InputStream stream = ClassLoader.getSystemResourceAsStream(name.replace('.', '/') + ".class")) {
+                return stream == null ? Optional.empty() : Optional.of(ClassFile.of().parse(stream.readAllBytes()));
+            } catch (IOException e) {
+                return Optional.empty();
+            }
+        }).orElse(null);
+    }
+
+    // The supertypes of the JDK types that are a helper type or a value to TypeScript: Class is a GenericDeclaration,
+    // String a Comparable. The helper types and the values do not extend their declarations, so a bound that names
+    // one of them would refuse the type that stands for the Java type, as TypeVariable<Class<T>> would (BL133).
+    private Set<String> helperSupertypes() {
+        if (helperSupertypes == null) {
+            Set<String> found = new TreeSet<>();
+            Deque<String> pending = new ArrayDeque<>(HELPER_TYPES.keySet());
+            SIMPLE_TYPES.forEach((name, value) -> {
+                if (!value.equals(ANY) && !value.equals("void")) {
+                    pending.add(name);
+                }
+            });
+            while (!pending.isEmpty()) {
+                ClassModel model = jdkModel(pending.poll());
+                if (model == null) {
+                    continue;
+                }
+                model.superclass().map(superclass -> superclass.asInternalName().replace('/', '.')).filter(found::add).ifPresent(pending::add);
+                for (ClassEntry entry : model.interfaces()) {
+                    String name = entry.asInternalName().replace('/', '.');
+                    if (found.add(name)) {
+                        pending.add(name);
+                    }
+                }
+            }
+            helperSupertypes = found;
+        }
+        return helperSupertypes;
     }
 
     private static boolean visible(boolean isPublic, boolean isProtected, boolean synthetic) {
@@ -699,6 +744,12 @@ public final class JavaApiTypings {
             return (element.contains(" | ") || element.contains("=>") ? "(" + element + ")" : element) + "[]";
         }
 
+        // What a method returns without the null it may return, where it overrides one that does not (BL133)
+        Member notNull() {
+            return new Member(declaringType, name, isStatic, typeParameters, parameters, returns.substring(0, returns.length() - OR_NULL.length()),
+                returnClass, documentation, blocking, isAbstract, overrideKey, isProtected, alsoReturned);
+        }
+
         Member notBlocking() {
             return new Member(declaringType, name, isStatic, typeParameters, parameters, returns, returnClass, documentation, false, isAbstract, overrideKey, isProtected, alsoReturned);
         }
@@ -917,31 +968,31 @@ public final class JavaApiTypings {
         // the Java class. So find("name", String) gives an optional of string, and Long.TYPE and Long.max are there.
         private void writeValueClass(ClassModel model, String name, String simpleName, String value, String indent) {
             String valueType = value.equals("int") || value.equals("long") ? helper(value) : value;
-            writeAliasClass(model, name, simpleName, "", valueType, valueType, false, indent);
+            body.append(indent).append("export type ").append(simpleName).append(" = ").append(valueType).append(";\n");
+            body.append(indent).append("export const ").append(simpleName).append(": ").append(helper("JavaClass")).append('<').append(valueType).append("> & {\n");
+            writeStatics(model, name, "", indent + "    ");
+            body.append(indent).append("};\n");
         }
 
         // A type of the JDK that has a helper type, java.util.Set, is the helper type where a source imports it by
         // its name, since that is what the Java API returns: Set.of() is a JavaSet, and so is a Set (BL114). The
-        // class is a java.lang.Class with the static members of the Java type, as for a value class.
+        // class has the static members of the Java type and no members of its own, and its objects are the helper
+        // type, so value instanceof Set narrows to it, and a namespace of the name holds what the type nests: Map.Entry.
         private void writeHelperClass(ClassModel model, String name, String simpleName, HelperType helperType, String indent) {
             List<Signature.TypeParam> parameters = typeParametersOf(model);
-            Scope scope = Scope.EMPTY.with(parameters);
+            String typeParameters = typeParameters(parameters, Scope.EMPTY.with(parameters));
             List<String> names = parameters.stream().map(Signature.TypeParam::identifier).toList();
             String arguments = names.isEmpty() ? "" : "<" + String.join(", ", names) + ">";
-            String anyArguments = names.isEmpty() ? "" : "<" + String.join(", ", names.stream().map(ignored -> ANY).toList()) + ">";
-            writeAliasClass(model, name, simpleName, typeParameters(parameters, scope), helper(helperType.name()) + arguments,
-                helper(helperType.name()) + anyArguments, true, indent);
+            body.append(indent).append("export abstract class ").append(simpleName).append(typeParameters).append(" {\n");
+            body.append(indent).append("    private constructor();\n");
+            writeStatics(model, name, "static ", indent + "    ");
+            body.append(indent).append("}\n");
+            body.append(indent).append("export interface ").append(simpleName).append(typeParameters).append(" extends ")
+                .append(helper(helperType.name())).append(arguments).append(" {}\n");
         }
 
-        // instanceOf: the class is the right side of instanceof, value instanceof JavaMap, which narrows the value
-        private void writeAliasClass(ClassModel model, String name, String simpleName, String typeParameters, String aliased, String classOf,
-                                     boolean instanceOf, String indent) {
-            String inner = indent + "    ";
-            body.append(indent).append("export type ").append(simpleName).append(typeParameters).append(" = ").append(aliased).append(";\n");
-            body.append(indent).append("export const ").append(simpleName).append(": ").append(helper("JavaClass")).append('<').append(classOf).append("> & {\n");
-            if (instanceOf) {
-                body.append(inner).append("[Symbol.hasInstance](value: unknown): value is ").append(classOf).append(";\n");
-            }
+        // The public static fields and methods of a class, each prefixed as given
+        private void writeStatics(ClassModel model, String name, String prefix, String inner) {
             Set<String> methodNames = new TreeSet<>();
             List<Member> methods = new ArrayList<>();
             Set<String> keys = new TreeSet<>();
@@ -960,15 +1011,14 @@ public final class JavaApiTypings {
                 Signature signature = field.findAttribute(Attributes.signature())
                     .map(attribute -> attribute.asTypeSignature())
                     .orElseGet(() -> Signature.of(field.fieldTypeSymbol()));
-                body.append(inner).append("readonly ").append(fieldName).append(": ").append(type(signature, Scope.EMPTY)).append(";\n");
+                body.append(inner).append(prefix).append("readonly ").append(fieldName).append(": ").append(type(signature, Scope.EMPTY)).append(";\n");
                 members++;
             }
             for (Member member : methods) {
                 line(inner, member.documentation());
-                body.append(inner).append(member.render().substring("static ".length())).append('\n');
+                body.append(inner).append(prefix).append(member.render().substring("static ".length())).append('\n');
                 members++;
             }
-            body.append(indent).append("};\n");
         }
 
         private void writeClass(ClassModel model, String name, String simpleName, String indent) {
@@ -1028,6 +1078,15 @@ public final class JavaApiTypings {
                 }
             }
             declared.replaceAll((key, member) -> member.blocking() && plain.contains(key) ? member.notBlocking() : member);
+            // and one that may return null where the method it overrides does not returns what that one does, since
+            // TypeScript refuses the wider type: getMessage() of an exception, which Throwable declares without the mark
+            Set<String> notNull = new TreeSet<>();
+            for (Member member : inherited) {
+                if (!member.returns().endsWith(OR_NULL)) {
+                    notNull.add(member.key());
+                }
+            }
+            declared.replaceAll((key, member) -> member.returns().endsWith(OR_NULL) && notNull.contains(key) ? member.notNull() : member);
             // and one that overrides a method marked as giving one result gives one result too
             Set<String> single = new TreeSet<>();
             for (Member member : inherited) {
@@ -1162,7 +1221,9 @@ public final class JavaApiTypings {
         /** Collects the instance methods of a supertype and of its supertypes, written for the subtype's scope. */
         private void collectInherited(Signature.ClassTypeSig supertype, Scope scope, List<Member> into, Set<String> visited) {
             String name = binaryName(supertype);
-            ClassModel model = classes.get(name);
+            // A collection of the JDK is its helper type, which is not declared, but a method a subtype declares
+            // replaces the methods of its name: Queue.remove() would hide remove(Object) of Collection (BL133)
+            ClassModel model = classes.containsKey(name) ? classes.get(name) : HELPER_TYPES.containsKey(name) ? jdkModel(name) : null;
             if (model == null || isAnnotation(model) || !visited.add(name)) {
                 return;
             }
@@ -1337,7 +1398,7 @@ public final class JavaApiTypings {
                 Scope methodScope = (isStatic ? Scope.EMPTY : scope).with(signature.typeParameters());
                 String returns = type(signature.result(), methodScope);
                 if (isNullable(method, TypeAnnotation.TargetType.METHOD_RETURN, -1) && !returns.equals("void") && !returns.equals(ANY)) {
-                    returns = returns + " | null";
+                    returns = returns + OR_NULL;
                 }
                 String returnClass = signature.result() instanceof Signature.ClassTypeSig classType ? binaryName(classType) : null;
                 String parameters = parameters(method, signature, methodScope, refused.get(method));
@@ -1479,7 +1540,7 @@ public final class JavaApiTypings {
                 }
                 String returned = later(type(signature.result(), functionScope));
                 if (isNullable(method, TypeAnnotation.TargetType.METHOD_RETURN, -1) && !returned.equals("void") && !returned.equals(ANY)) {
-                    returned = returned + " | null";
+                    returned = returned + OR_NULL;
                 }
                 return "(" + rendered + ") => " + returned;
             } finally {
@@ -1644,6 +1705,7 @@ public final class JavaApiTypings {
             List<String> rendered = new ArrayList<>();
             for (Signature.TypeParam parameter : parameters) {
                 String bound = parameter.classBound().or(() -> parameter.interfaceBounds().stream().findFirst())
+                    .filter(type -> !(type instanceof Signature.ClassTypeSig classType) || !helperSupertypes().contains(binaryName(classType)))
                     .map(type -> type(type, scope))
                     .orElse(ANY);
                 // A bound that maps to a primitive or to anything says nothing TypeScript can use

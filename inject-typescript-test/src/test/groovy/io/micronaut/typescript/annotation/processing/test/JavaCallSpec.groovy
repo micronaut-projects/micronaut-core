@@ -479,15 +479,16 @@ export class Tags {
         const tags: Set<string> = Set.of("a", "b");
         const names: List<string> = List.of("x", "y");
         const sizes: Map<string, number> = Map.of("x", 1);
+        const entry: Map.Entry<string, number> = Map.entry("k", 2);
         const unknown: unknown = names;
         const listed = unknown instanceof List ? unknown.get(0) : "none";
-        return [tags.size(), tags.contains("a"), names.get(1), sizes.get("x"), listed, unknown instanceof Set].join(" ");
+        return [tags.size(), tags.contains("a"), names.get(1), sizes.get("x"), listed, unknown instanceof Set, entry.getKey() + entry.getValue()].join(" ");
     }
 }
 ''')
 
-        expect: "what Set.of() returns is a Set, and so for a list and a map, and instanceof narrows to the type"
-        getBean(context, "app.Tags").describe() == "2 true y 1 x false"
+        expect: "what Set.of() returns is a Set, and so for a list and a map, instanceof narrows to the type, and Map.Entry is the type Map nests"
+        getBean(context, "app.Tags").describe() == "2 true y 1 x false k2"
 
         cleanup:
         context.close()
