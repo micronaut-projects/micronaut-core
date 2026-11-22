@@ -5,7 +5,7 @@
 import "./process.js";
 import { startTests } from "vitest/internal/browser";
 import { TestRunner } from "vitest";
-import { configuration, reportOf } from "./report.js";
+import { collectedOf, configuration, reportOf, suitesOf, testReport } from "./report.js";
 
 // A Java exception thrown in a test is an Error to JavaScript. Vitest writes the error of a failed test by walking it
 // with a WeakMap, which takes no Java object, unless the error gives what is to be written with toJSON: a Java
@@ -55,7 +55,9 @@ const snapshotEnvironment = {
 };
 
 export class Driver {
-    static async run(files, beans, snapshots) {
+    // events, where Java gives them, is told of the tests of the files once they are collected, and of each test as it
+    // ends, so that JUnit ends a test when Vitest does
+    static async run(files, beans, snapshots, events) {
         // what `inject` of micronaut/test asks, a module the test files import
         globalThis.__micronautTestBeans = beans;
         snapshotFiles.clear();
@@ -97,6 +99,20 @@ export class Driver {
             globalThis.__vitest_worker__.filepath = file.filepath;
             return collectStart(file);
         };
+        if (events) {
+            const onCollected = runner.onCollected?.bind(runner);
+            runner.onCollected = async (collectedFiles) => {
+                await onCollected?.(collectedFiles);
+                events.collected(collectedOf(collectedFiles));
+            };
+            // after the runner of Vitest, which checks the snapshots and assertions of the test as it ends it. A test
+            // that does not run, as one that is skipped, is not ended here, and Java ends it by the report of the run
+            const onAfterRunTask = runner.onAfterRunTask?.bind(runner);
+            runner.onAfterRunTask = async (test) => {
+                await onAfterRunTask?.(test);
+                events.finished(testReport(test, suitesOf(test)));
+            };
+        }
         const collected = await startTests(Array.from(files), runner);
         return { tests: reportOf(collected), snapshots: Object.fromEntries(snapshotFiles), obsolete: Object.fromEntries(obsoleteSnapshots) };
     }

@@ -14,7 +14,7 @@ Hooks, `it.each`, `it.skip`, fixtures through `test.extend`, timeouts, the match
 
 * `vi.mock` does not work. Vitest mocks a module through a transform of Vite, which is not part of the build.
 * Inline snapshots do not work.
-* The tests of a file are reported when the whole file has run.
+* A single test of a file cannot be selected to run: the file runs whole. Each test is reported as it ends, with its time.
 * Each test file runs in an application context of its own.
 
 == Snapshots

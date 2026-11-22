@@ -45,7 +45,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
@@ -54,8 +56,8 @@ import java.util.stream.Stream;
  * the {@code vitest} package the application has, and with the beans of its context for the tests that ask for them.
  *
  * <p>The files are run by Vitest's own runner, which collects the tests of a file as it imports it. So the tests
- * are known only once the run is over, and JUnit is handed them as dynamic tests: a container for each suite, and for
- * each test one that ends as the test ended.</p>
+ * are known once the file is collected, and JUnit is handed them as dynamic tests: a container for each suite, and for
+ * each test one that ends when and as the test of Vitest ends, so that JUnit times each test (BL29).</p>
  */
 @Experimental
 public final class VitestRun {
@@ -92,12 +94,35 @@ public final class VitestRun {
      */
     public static Stream<DynamicNode> run(ApplicationContext context, String module) {
         JsRuntime runtime = context.getBean(JsRuntime.class);
+        // what Vitest says of each test as it ends it, by the id of the test, and of the tests of the file once it
+        // has collected them
+        Map<String, CompletableFuture<VitestReport.Test>> results = new ConcurrentHashMap<>();
+        CompletableFuture<List<Collected>> collected = new CompletableFuture<>();
+        Map<String, Object> events = new HashMap<>();
+        events.put("collected", (ProxyExecutable) arguments -> {
+            collected.complete(readCollected(arguments[0]));
+            return null;
+        });
+        events.put("finished", (ProxyExecutable) arguments -> {
+            result(results, text(arguments[0], "id")).complete(readTest(arguments[0]));
+            return null;
+        });
+        CompletableFuture<Reported> run = start(context, List.of(module), snapshotDirectory(), updateMode(), ProxyObject.fromMap(events), VitestRun::readReported);
+        run.whenComplete((reported, failure) -> {
+            if (failure != null) {
+                collected.completeExceptionally(failure);
+                results.values().forEach(result -> result.completeExceptionally(failure));
+                return;
+            }
+            // a test Vitest did not run, as one that is skipped, is ended by the report of the run
+            reported.ids().forEach((id, test) -> result(results, id).complete(test));
+            collected.complete(List.of());
+            // as Vitest says of them on Node, without failing a test: the file is written again only where every snapshot is
+            reported.report().obsolete().forEach((file, keys) -> LOG.warn("{} keeps snapshots that none of its tests checked: {}. Set the system property {} "
+                + "to all to remove them", file, keys, UPDATE_PROPERTY));
+        });
         Suite root = new Suite("");
-        VitestReport report = report(context, List.of(module), snapshotDirectory(), updateMode());
-        // as Vitest says of them on Node, without failing a test: the file is written again only where every snapshot is
-        report.obsolete().forEach((file, keys) -> LOG.warn("{} keeps snapshots that none of its tests checked: {}. Set the system property {} to all "
-            + "to remove them", file, keys, UPDATE_PROPERTY));
-        for (VitestReport.Test test : report.tests()) {
+        for (Collected test : join(collected)) {
             Suite suite = root;
             for (String name : test.suites()) {
                 Suite inner = suite.suites.get(name);
@@ -108,9 +133,29 @@ public final class VitestRun {
                 }
                 suite = inner;
             }
-            suite.nodes.add(DynamicTest.dynamicTest(test.name(), () -> end(runtime, test)));
+            CompletableFuture<VitestReport.Test> result = result(results, test.id());
+            suite.nodes.add(DynamicTest.dynamicTest(test.name(), () -> end(runtime, join(result))));
         }
-        return root.children().stream();
+        // and once the tests have ended, what failed the file as a whole, which no test was collected for: a file that
+        // cannot be imported, snapshots that no test checked where none may be written
+        Stream<DynamicNode> file = Stream.of(run).flatMap(ended -> join(ended).file().stream()
+            .map(test -> DynamicTest.dynamicTest(test.name(), () -> end(runtime, test))));
+        return Stream.concat(root.children().stream(), file);
+    }
+
+    private static CompletableFuture<VitestReport.Test> result(Map<String, CompletableFuture<VitestReport.Test>> results, @Nullable String id) {
+        return results.computeIfAbsent(id == null ? "" : id, ignored -> new CompletableFuture<>());
+    }
+
+    private static <T> T join(CompletableFuture<T> future) {
+        try {
+            return future.join();
+        } catch (CompletionException e) {
+            if (e.getCause() instanceof RuntimeException failure) {
+                throw failure;
+            }
+            throw e;
+        }
     }
 
     /**
@@ -136,6 +181,12 @@ public final class VitestRun {
      * @return The tests and the snapshot files that were written
      */
     public static VitestReport report(ApplicationContext context, List<String> modules, @Nullable Path snapshots, String update) {
+        return join(start(context, modules, snapshots, update, null, VitestRun::read));
+    }
+
+    // Starts a run on one loop of the run time, which tells the events of the run as they happen where it is given them
+    private static <T> CompletableFuture<T> start(ApplicationContext context, List<String> modules, @Nullable Path snapshots, String update,
+                                                  @Nullable ProxyObject events, PolyglotValueConverter<T> read) {
         if (!UPDATES.contains(update)) {
             throw new IllegalArgumentException("Snapshots are updated by [" + update + "]: Vitest knows " + UPDATES);
         }
@@ -144,18 +195,10 @@ public final class VitestRun {
         JsEventLoop loop = runtime.group().next();
         ProxyExecutable beans = arguments -> bean(context, loop, arguments[0]);
         ProxyObject store = snapshotStore(snapshots, update);
-        PolyglotValueConverter<VitestReport> read = VitestRun::read;
-        try {
-            return loop.submit(() -> {
-                Value driver = loop.exported(DRIVER_MODULE, DRIVER);
-                return loop.toCompletableFuture(driver.invokeMember("run", ProxyArray.fromList(new ArrayList<Object>(modules)), beans, store), read);
-            }).thenCompose(Function.identity()).join();
-        } catch (CompletionException e) {
-            if (e.getCause() instanceof RuntimeException failure) {
-                throw failure;
-            }
-            throw e;
-        }
+        return loop.submit(() -> {
+            Value driver = loop.exported(DRIVER_MODULE, DRIVER);
+            return loop.toCompletableFuture(driver.invokeMember("run", ProxyArray.fromList(new ArrayList<Object>(modules)), beans, store, events), read);
+        }).thenCompose(Function.identity());
     }
 
     // What the driver reads and writes snapshot files through: the update mode, and where there is a directory, the
@@ -241,31 +284,74 @@ public final class VitestRun {
         throw new IllegalArgumentException("The application has no bean of the class " + (type.hasMember("name") ? type.getMember("name") : type));
     }
 
+    // Reads the report of the driver with the id of each test Vitest collected, on the loop that ran the tests
+    private static Reported readReported(Value report) {
+        Map<String, VitestReport.Test> ids = new LinkedHashMap<>();
+        List<VitestReport.Test> file = new ArrayList<>();
+        Value reported = report.getMember("tests");
+        List<VitestReport.Test> tests = new ArrayList<>();
+        for (long i = 0; i < reported.getArraySize(); i++) {
+            Value value = reported.getArrayElement(i);
+            VitestReport.Test test = readTest(value);
+            tests.add(test);
+            String id = text(value, "id");
+            if (id != null) {
+                ids.put(id, test);
+            } else {
+                file.add(test);
+            }
+        }
+        return new Reported(read(report, List.copyOf(tests)), ids, List.copyOf(file));
+    }
+
+    // The tests of a file as Vitest collected them, before it runs them
+    private static List<Collected> readCollected(Value tests) {
+        List<Collected> collected = new ArrayList<>();
+        for (long i = 0; i < tests.getArraySize(); i++) {
+            Value test = tests.getArrayElement(i);
+            String id = text(test, "id");
+            collected.add(new Collected(id == null ? "" : id, test.getMember("name").asString(), suites(test)));
+        }
+        return collected;
+    }
+
+    private static List<String> suites(Value test) {
+        List<String> suites = new ArrayList<>();
+        Value path = test.getMember("suites");
+        for (long j = 0; j < path.getArraySize(); j++) {
+            suites.add(path.getArrayElement(j).asString());
+        }
+        return List.copyOf(suites);
+    }
+
+    // What the driver says of one test
+    private static VitestReport.Test readTest(Value test) {
+        List<VitestReport.Failure> failures = new ArrayList<>();
+        Value errors = test.getMember("errors");
+        for (long j = 0; j < errors.getArraySize(); j++) {
+            Value error = errors.getArrayElement(j);
+            String name = text(error, "name");
+            String message = text(error, "message");
+            failures.add(new VitestReport.Failure(name == null ? "Error" : name, message == null ? "" : message,
+                text(error, "stack"), text(error, "diff"), text(error, "expected"), text(error, "actual")));
+        }
+        Value duration = test.getMember("duration");
+        String state = text(test, "state");
+        return new VitestReport.Test(test.getMember("name").asString(), suites(test), state == null ? "skip" : state,
+            duration != null && duration.isNumber() ? duration.asDouble() : 0, List.copyOf(failures));
+    }
+
     // Reads the report of the driver, on the loop that ran the tests
     private static VitestReport read(Value report) {
         List<VitestReport.Test> tests = new ArrayList<>();
         Value reported = report.getMember("tests");
         for (long i = 0; i < reported.getArraySize(); i++) {
-            Value test = reported.getArrayElement(i);
-            List<String> suites = new ArrayList<>();
-            Value path = test.getMember("suites");
-            for (long j = 0; j < path.getArraySize(); j++) {
-                suites.add(path.getArrayElement(j).asString());
-            }
-            List<VitestReport.Failure> failures = new ArrayList<>();
-            Value errors = test.getMember("errors");
-            for (long j = 0; j < errors.getArraySize(); j++) {
-                Value error = errors.getArrayElement(j);
-                String name = text(error, "name");
-                String message = text(error, "message");
-                failures.add(new VitestReport.Failure(name == null ? "Error" : name, message == null ? "" : message,
-                    text(error, "stack"), text(error, "diff"), text(error, "expected"), text(error, "actual")));
-            }
-            Value duration = test.getMember("duration");
-            String state = text(test, "state");
-            tests.add(new VitestReport.Test(test.getMember("name").asString(), List.copyOf(suites), state == null ? "skip" : state,
-                duration != null && duration.isNumber() ? duration.asDouble() : 0, List.copyOf(failures)));
+            tests.add(readTest(reported.getArrayElement(i)));
         }
+        return read(report, List.copyOf(tests));
+    }
+
+    private static VitestReport read(Value report, List<VitestReport.Test> tests) {
         Map<String, String> snapshots = new LinkedHashMap<>();
         Value files = report.getMember("snapshots");
         for (String path : files.getMemberKeys()) {
@@ -281,7 +367,7 @@ public final class VitestRun {
             }
             obsolete.put(path, List.copyOf(names));
         }
-        return new VitestReport(List.copyOf(tests), snapshots, obsolete);
+        return new VitestReport(tests, snapshots, obsolete);
     }
 
     private static @Nullable String text(Value object, String member) {
@@ -330,6 +416,14 @@ public final class VitestRun {
         return thrown;
     }
 
+
+    // A test as Vitest collected it: its id, which names it in the events of the run, its name and its suites
+    private record Collected(String id, String name, List<String> suites) {
+    }
+
+    // The report of a run, with the tests of it that Vitest collected by their id, and what failed the file as a whole
+    private record Reported(VitestReport report, Map<String, VitestReport.Test> ids, List<VitestReport.Test> file) {
+    }
 
     // The tests and suites of one suite, in the order they were reported
     private static final class Suite {

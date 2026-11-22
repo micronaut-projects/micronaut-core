@@ -25,6 +25,7 @@ import org.junit.platform.testkit.engine.Events;
 import org.opentest4j.AssertionFailedError;
 import org.opentest4j.MultipleFailuresError;
 
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 
@@ -69,6 +70,25 @@ class VitestReportingTest {
         // every soft failure of a test is reported
         MultipleFailuresError soft = assertInstanceOf(MultipleFailuresError.class, failure(tests, "fails softly, twice"));
         assertEquals(2, soft.getFailures().size());
+    }
+
+    @Test
+    void eachTestEndsWhenVitestEndsIt() {
+        Events tests = run("example.timing_test");
+
+        tests.assertStatistics(statistics -> statistics.succeeded(2));
+        Event waitsStarted = event(tests.started(), "waits");
+        Event waitsFinished = event(tests.finished(), "waits");
+        Event followsStarted = event(tests.started(), "follows");
+        // JUnit is told of the test as it runs, and not once the file has, so it times the test (BL29)
+        Duration waited = Duration.between(waitsStarted.getTimestamp(), waitsFinished.getTimestamp());
+        assertTrue(waited.toMillis() >= 250, waited.toString());
+        assertTrue(!followsStarted.getTimestamp().isBefore(waitsFinished.getTimestamp()));
+    }
+
+    private static Event event(Events events, String name) {
+        return events.stream().filter(event -> event.getTestDescriptor().getDisplayName().equals(name)).findFirst()
+            .orElseThrow(() -> new AssertionError("No event of a test named " + name));
     }
 
     private static Events run(String className) {
