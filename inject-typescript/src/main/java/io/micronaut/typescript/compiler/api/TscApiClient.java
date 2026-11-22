@@ -30,10 +30,14 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -55,6 +59,18 @@ public final class TscApiClient implements AutoCloseable {
      */
     public static final String COMPILER_VERSION = "7.1.0-beta";
 
+    /**
+     * The system property that sets how many seconds a request may take before the process of the compiler is ended;
+     * zero or less sets no limit.
+     */
+    public static final String TIMEOUT_PROPERTY = "micronaut.typescript.compiler.timeout";
+
+    /**
+     * How long a request may take where the system property does not say: long enough for the checking of a large
+     * project, short enough that a compiler that hangs does not hold a build for ever.
+     */
+    public static final Duration DEFAULT_TIMEOUT = Duration.ofMinutes(10);
+
     private static final int TUPLE_OF_THREE = 0x93;
     private static final int UINT8 = 0xCC;
     private static final int BIN8 = 0xC4;
@@ -73,12 +89,16 @@ public final class TscApiClient implements AutoCloseable {
     private final InputStream in;
     private final OutputStream out;
     private final StringBuilder stderr = new StringBuilder();
+    private final Duration timeout;
+    // set by the watchdog that ended the process, where a request took longer than the timeout
+    private volatile boolean timedOut;
 
     private long requestCount;
     private long requestNanos;
 
-    private TscApiClient(Process process) {
+    private TscApiClient(Process process, Duration timeout) {
         this.process = process;
+        this.timeout = timeout;
         this.in = new BufferedInputStream(process.getInputStream(), 1 << 16);
         this.out = new BufferedOutputStream(process.getOutputStream(), 1 << 16);
         Thread drain = new Thread(this::drainStderr, "tsc-api-stderr");
@@ -94,6 +114,19 @@ public final class TscApiClient implements AutoCloseable {
      * @return The client, initialized
      */
     public static TscApiClient start(Path executable, Path workingDirectory) {
+        return start(executable, workingDirectory, configuredTimeout());
+    }
+
+    /**
+     * Starts the compiler's API server, whose process is ended where a request takes longer than the timeout. The
+     * request then fails, and so does every later one, as for a process that died (BL25).
+     *
+     * @param executable The {@code tsc} executable
+     * @param workingDirectory The directory relative paths resolve against
+     * @param timeout How long a request may take; zero or less for no limit
+     * @return The client, initialized
+     */
+    public static TscApiClient start(Path executable, Path workingDirectory, Duration timeout) {
         ProcessBuilder builder = new ProcessBuilder(
             executable.toString(), "--api", "--cwd", workingDirectory.toString()
         );
@@ -104,7 +137,7 @@ public final class TscApiClient implements AutoCloseable {
         } catch (IOException e) {
             throw new TscApiException(null, "Cannot start the TypeScript compiler at " + executable + ": " + e.getMessage(), e);
         }
-        TscApiClient client = new TscApiClient(process);
+        TscApiClient client = new TscApiClient(process, timeout);
         try {
             client.request("initialize", null);
         } catch (RuntimeException e) {
@@ -140,6 +173,10 @@ public final class TscApiClient implements AutoCloseable {
      */
     public byte[] requestBinary(String method, @Nullable Object params) {
         long start = System.nanoTime();
+        ScheduledFuture<?> watchdog = timeout.isPositive() ? Watchdog.INSTANCE.schedule(() -> {
+            timedOut = true;
+            process.destroyForcibly();
+        }, timeout.toMillis(), TimeUnit.MILLISECONDS) : null;
         try {
             writeTuple(TYPE_REQUEST, method, new JsonWriter().value(params).toString().getBytes(StandardCharsets.UTF_8));
             while (true) {
@@ -157,8 +194,16 @@ public final class TscApiClient implements AutoCloseable {
                 }
             }
         } catch (IOException e) {
+            if (timedOut) {
+                // not a lost connection: the same request would take as long in a new process
+                throw new TscApiException(method, "The TypeScript compiler did not answer within " + timeout.toSeconds()
+                    + " seconds, so its process was ended. The limit is set in seconds by the system property " + TIMEOUT_PROPERTY + stderrSuffix(), e, false);
+            }
             throw new TscApiException(method, "The connection to the TypeScript compiler failed: " + e.getMessage() + stderrSuffix(), e, true);
         } finally {
+            if (watchdog != null) {
+                watchdog.cancel(false);
+            }
             requestCount++;
             requestNanos += System.nanoTime() - start;
         }
@@ -325,6 +370,36 @@ public final class TscApiClient implements AutoCloseable {
     private String stderrSuffix() {
         synchronized (stderr) {
             return stderr.isEmpty() ? "" : "\n" + stderr;
+        }
+    }
+
+    private static Duration configuredTimeout() {
+        String configured = System.getProperty(TIMEOUT_PROPERTY);
+        if (configured == null || configured.isBlank()) {
+            return DEFAULT_TIMEOUT;
+        }
+        try {
+            return Duration.ofSeconds(Long.parseLong(configured.strip()));
+        } catch (NumberFormatException e) {
+            throw new TscApiException(null, "The system property " + TIMEOUT_PROPERTY + " is a number of seconds, not " + configured, e);
+        }
+    }
+
+    /**
+     * Ends the process of a compiler whose request took too long; one daemon thread for every client.
+     */
+    private static final class Watchdog {
+        static final ScheduledExecutorService INSTANCE = create();
+
+        private static ScheduledExecutorService create() {
+            ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(1, runnable -> {
+                Thread thread = new Thread(runnable, "tsc-api-watchdog");
+                thread.setDaemon(true);
+                return thread;
+            });
+            // a request that answered in time leaves nothing behind, though its limit is minutes away
+            executor.setRemoveOnCancelPolicy(true);
+            return executor;
         }
     }
 

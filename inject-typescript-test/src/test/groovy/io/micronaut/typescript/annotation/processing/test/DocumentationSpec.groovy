@@ -2,6 +2,7 @@ package io.micronaut.typescript.annotation.processing.test
 
 import io.micronaut.inject.ast.ClassElement
 import io.micronaut.inject.ast.ElementQuery
+import io.micronaut.inject.ast.EnumElement
 
 /**
  * The documentation comments of a TypeScript source, as {@code Element.getDocumentation()} gives them: what the tools
@@ -122,5 +123,30 @@ export interface Canvas {
 
         and: "a shape and its property"
         shape == [type: "A shape.", sides: "Its sides."]
+    }
+
+    void "a member of an enum has the documentation of its comment (BL66)"() {
+        given:
+        def read = buildClassElement("app", '''\
+/** What a book is about. */
+export enum Genre {
+    /** Made up. */
+    FICTION = "fiction",
+    /**
+     * True, or meant to be.
+     * @since 1.1
+     */
+    HISTORY = "history",
+    POETRY = "poetry"
+}
+''', "Genre") { ClassElement genre ->
+            def members = ((EnumElement) genre).elements().collectEntries { [(it.name): it.documentation.orElse(null)] }
+            [type: genre.documentation.orElse(null), members: members, described: ((EnumElement) genre).elements()[1].getDocumentation(true).orElse(null)]
+        }
+
+        expect:
+        read.type == "What a book is about."
+        read.members == [FICTION: "Made up.", HISTORY: "True, or meant to be.\n@since 1.1", POETRY: null]
+        read.described == "True, or meant to be."
     }
 }
