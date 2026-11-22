@@ -26,7 +26,11 @@ snippet::docs.javaimports.classes[tags="classes", indent=0, language="typescript
 
 <1> `name` is a `string`, the value and not an object of the class. Its declared type is `string | null`, since `orElse` returns what it is given.
 
+The collections of the JDK, `List`, `Set` and `Map` of `java:java.util`, are imported in the same way: the name is the type the Java API returns and takes, so `const tags: Set<string> = Set.of("a", "b")` type-checks, and the class has the static members of the Java interface. `value instanceof Map` narrows `value` to the Java map. `CompletableFuture`, which can be created with `new`, stays a class.
+
 A type that a type of the JDK declares inside itself is imported with it, and named through it: `WebSocket.Listener` of `java:java.net.http`.
+
+A type of the JDK that the Java API names and no source imports is declared too, `Stream` where `BeanProvider.stream()` returns one, so a call it does not have is a compile error. What such a type names in turn, which no source imports either, is `any`: the JDK is too large to declare whole.
 
 == Overloads
 

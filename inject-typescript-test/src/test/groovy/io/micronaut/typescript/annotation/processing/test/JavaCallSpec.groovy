@@ -24,6 +24,7 @@ import io.micronaut.typescript.annotation.processing.test.fixture.ElsewhereInter
 import io.micronaut.typescript.annotation.processing.test.fixture.Envelope
 import io.micronaut.typescript.annotation.processing.test.fixture.Store
 import io.micronaut.typescript.annotation.processing.test.fixture.Untyped
+import io.micronaut.typescript.compiler.TypeScriptCompilationException
 
 import java.util.concurrent.TimeUnit
 import java.util.function.Supplier
@@ -404,6 +405,89 @@ export class Garage {
 
         expect: "the bean the context hands out is the object the class was given, with its fields and its class"
         getBean(context, "app.Garage").describe() == "true true V8 true true 1 true true true"
+
+        cleanup:
+        context.close()
+    }
+
+    void "a type of the JDK that the Java API names and no source imports is declared, the Stream of a provider (BL27)"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { BeanProvider } from "java:io.micronaut.context";
+import { Singleton } from "java:jakarta.inject";
+
+export abstract class Engine {
+    abstract name(): string;
+}
+
+@Singleton
+export class V8Engine extends Engine {
+    name(): string {
+        return "V8";
+    }
+}
+
+@Singleton
+export class Garage {
+    constructor(private readonly provider: BeanProvider<Engine>) {
+    }
+
+    names(): string {
+        return [...this.provider.stream().map(engine => engine.name()).toList()].join(",") + " " + this.provider.stream().count();
+    }
+}
+''')
+
+        expect: "the stream is a Java stream that TypeScript calls as declared"
+        getBean(context, "app.Garage").names() == "V8 1"
+
+        cleanup:
+        context.close()
+    }
+
+    void "a call that the Stream of a provider does not have is a type error, where it was any before (BL27)"() {
+        when:
+        buildBeanDefinition("app", "Garage", '''
+import { BeanProvider } from "java:io.micronaut.context";
+import { Singleton } from "java:jakarta.inject";
+
+@Singleton
+export class Garage {
+    constructor(private readonly provider: BeanProvider<string>) {
+    }
+
+    count(): number {
+        return this.provider.stream().size();
+    }
+}
+''')
+
+        then:
+        def e = thrown(TypeScriptCompilationException)
+        e.message.contains("TS2339: Property 'size' does not exist on type 'Stream<string>'.")
+    }
+
+    void "a collection of the JDK that a source imports by its name is the type the Java API returns (BL114)"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { List, Map, Set } from "java:java.util";
+import { Singleton } from "java:jakarta.inject";
+
+@Singleton
+export class Tags {
+    describe(): string {
+        const tags: Set<string> = Set.of("a", "b");
+        const names: List<string> = List.of("x", "y");
+        const sizes: Map<string, number> = Map.of("x", 1);
+        const unknown: unknown = names;
+        const listed = unknown instanceof List ? unknown.get(0) : "none";
+        return [tags.size(), tags.contains("a"), names.get(1), sizes.get("x"), listed, unknown instanceof Set].join(" ");
+    }
+}
+''')
+
+        expect: "what Set.of() returns is a Set, and so for a list and a map, and instanceof narrows to the type"
+        getBean(context, "app.Tags").describe() == "2 true y 1 x false"
 
         cleanup:
         context.close()

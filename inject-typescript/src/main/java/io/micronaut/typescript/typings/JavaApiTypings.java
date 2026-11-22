@@ -104,6 +104,9 @@ public final class JavaApiTypings {
     // where the chain of superclasses of the JDK is not followed further
     private static final Set<String> JDK_ROOTS = Set.of("java/lang/Object", "java/lang/Enum", "java/lang/Record");
     private static final Set<String> JDK_CLOSEABLE = Set.of("java/io/Closeable", "java/lang/AutoCloseable");
+    // types of the JDK the API names that are not declared for it: an annotation the sources declare is no Annotation
+    // to the compiler, so a bound of Annotation stays any
+    private static final Set<String> JDK_UNDECLARED = Set.of("java.lang.annotation.Annotation");
     private static final String BLOCKING = "Lio/micronaut/core/annotation/Blocking;";
     private static final String SINGLE_RESULT = "Lio/micronaut/core/async/annotation/SingleResult;";
     private static final String PUBLISHER_OF = "JavaPublisher<";
@@ -290,8 +293,77 @@ public final class JavaApiTypings {
             typings.read(entry);
         }
         classFiles.forEach(typings::accept);
+        typings.declareJdkReferences();
         typings.declareJdkSuperclasses();
         return typings.write();
+    }
+
+    // A type of the JDK that a member of the declared API names, Stream where BeanProvider.stream() returns one, is
+    // declared too, so that what TypeScript calls on it is checked and not any (BL27). Only the types the API of the
+    // class path names directly: what those name in turn stays any, since the JDK is too large to follow.
+    private void declareJdkReferences() throws IOException {
+        Set<String> referenced = new TreeSet<>();
+        for (ClassModel model : List.copyOf(classes.values())) {
+            if (model.thisClass().asInternalName().startsWith("java/")) {
+                continue;
+            }
+            model.findAttribute(Attributes.signature()).ifPresent(signature -> {
+                ClassSignature classSignature = signature.asClassSignature();
+                collectJdkTypes(classSignature.superclassSignature(), referenced);
+                classSignature.superinterfaceSignatures().forEach(type -> collectJdkTypes(type, referenced));
+            });
+            for (MethodModel method : model.methods()) {
+                if (visible(method.flags().has(AccessFlag.PUBLIC), method.flags().has(AccessFlag.PROTECTED), method.flags().has(AccessFlag.SYNTHETIC))) {
+                    MethodSignature signature = method.findAttribute(Attributes.signature())
+                        .map(attribute -> attribute.asMethodSignature())
+                        .orElseGet(() -> MethodSignature.of(method.methodTypeSymbol()));
+                    collectJdkTypes(signature.result(), referenced);
+                    signature.arguments().forEach(argument -> collectJdkTypes(argument, referenced));
+                }
+            }
+            for (FieldModel field : model.fields()) {
+                if (visible(field.flags().has(AccessFlag.PUBLIC), field.flags().has(AccessFlag.PROTECTED), field.flags().has(AccessFlag.SYNTHETIC))) {
+                    collectJdkTypes(field.findAttribute(Attributes.signature()).map(attribute -> attribute.asTypeSignature())
+                        .orElseGet(() -> Signature.of(field.fieldTypeSymbol())), referenced);
+                }
+            }
+        }
+        for (String name : referenced) {
+            if (classes.containsKey(name) || SIMPLE_TYPES.containsKey(name) || HELPER_TYPES.containsKey(name) || JDK_FUNCTIONS.containsKey(name)
+                || JDK_ROOTS.contains(name.replace('.', '/')) || JDK_UNDECLARED.contains(name)) {
+                continue;
+            }
+            try (InputStream stream = ClassLoader.getSystemResourceAsStream(name.replace('.', '/') + ".class")) {
+                if (stream != null) {
+                    accept(stream.readAllBytes());
+                }
+            }
+        }
+    }
+
+    private static boolean visible(boolean isPublic, boolean isProtected, boolean synthetic) {
+        return (isPublic || isProtected) && !synthetic;
+    }
+
+    private static void collectJdkTypes(Signature type, Set<String> names) {
+        switch (type) {
+            case Signature.ArrayTypeSig array -> collectJdkTypes(array.componentSignature(), names);
+            case Signature.ClassTypeSig classType -> {
+                String name = binaryName(classType);
+                if (name.startsWith("java.") && !name.contains("$")) {
+                    names.add(name);
+                }
+                classType.outerType().ifPresent(outer -> collectJdkTypes(outer, names));
+                for (Signature.TypeArg argument : classType.typeArgs()) {
+                    if (argument instanceof Signature.TypeArg.Bounded bounded) {
+                        collectJdkTypes(bounded.boundType(), names);
+                    }
+                }
+            }
+            default -> {
+                // a primitive type or a type variable names no class
+            }
+        }
     }
 
     // A class that extends a class of the JDK has the members of that class, getMessage of an exception among
@@ -834,10 +906,32 @@ public final class JavaApiTypings {
         // the type of the value, and the class itself is a java.lang.Class of that value with the static members of
         // the Java class. So find("name", String) gives an optional of string, and Long.TYPE and Long.max are there.
         private void writeValueClass(ClassModel model, String name, String simpleName, String value, String indent) {
-            String inner = indent + "    ";
             String valueType = value.equals("int") || value.equals("long") ? helper(value) : value;
-            body.append(indent).append("export type ").append(simpleName).append(" = ").append(valueType).append(";\n");
-            body.append(indent).append("export const ").append(simpleName).append(": ").append(helper("JavaClass")).append('<').append(valueType).append("> & {\n");
+            writeAliasClass(model, name, simpleName, "", valueType, valueType, false, indent);
+        }
+
+        // A type of the JDK that has a helper type, java.util.Set, is the helper type where a source imports it by
+        // its name, since that is what the Java API returns: Set.of() is a JavaSet, and so is a Set (BL114). The
+        // class is a java.lang.Class with the static members of the Java type, as for a value class.
+        private void writeHelperClass(ClassModel model, String name, String simpleName, HelperType helperType, String indent) {
+            List<Signature.TypeParam> parameters = typeParametersOf(model);
+            Scope scope = Scope.EMPTY.with(parameters);
+            List<String> names = parameters.stream().map(Signature.TypeParam::identifier).toList();
+            String arguments = names.isEmpty() ? "" : "<" + String.join(", ", names) + ">";
+            String anyArguments = names.isEmpty() ? "" : "<" + String.join(", ", names.stream().map(ignored -> ANY).toList()) + ">";
+            writeAliasClass(model, name, simpleName, typeParameters(parameters, scope), helper(helperType.name()) + arguments,
+                helper(helperType.name()) + anyArguments, true, indent);
+        }
+
+        // instanceOf: the class is the right side of instanceof, value instanceof JavaMap, which narrows the value
+        private void writeAliasClass(ClassModel model, String name, String simpleName, String typeParameters, String aliased, String classOf,
+                                     boolean instanceOf, String indent) {
+            String inner = indent + "    ";
+            body.append(indent).append("export type ").append(simpleName).append(typeParameters).append(" = ").append(aliased).append(";\n");
+            body.append(indent).append("export const ").append(simpleName).append(": ").append(helper("JavaClass")).append('<').append(classOf).append("> & {\n");
+            if (instanceOf) {
+                body.append(inner).append("[Symbol.hasInstance](value: unknown): value is ").append(classOf).append(";\n");
+            }
             Set<String> methodNames = new TreeSet<>();
             List<Member> methods = new ArrayList<>();
             Set<String> keys = new TreeSet<>();
@@ -871,6 +965,13 @@ public final class JavaApiTypings {
             String value = SIMPLE_TYPES.get(name);
             if (value != null && !value.equals(ANY) && !value.equals("void")) {
                 writeValueClass(model, name, simpleName, value, indent);
+                return;
+            }
+            HelperType helperType = HELPER_TYPES.get(name);
+            // a class that can be created, CompletableFuture, stays a class, which has its constructors
+            if (helperType != null && helperType.typeArguments() == typeParametersOf(model).size()
+                && (model.flags().has(AccessFlag.INTERFACE) || model.flags().has(AccessFlag.ABSTRACT))) {
+                writeHelperClass(model, name, simpleName, helperType, indent);
                 return;
             }
             Scope scope = Scope.EMPTY.with(typeParametersOf(model));

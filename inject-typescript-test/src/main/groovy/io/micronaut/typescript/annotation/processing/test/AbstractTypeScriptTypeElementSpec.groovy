@@ -60,7 +60,9 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
      */
     private static final List<String> JDK_CLASSES = ["java.lang.Runnable", "java.util.function.Function",
         "java.lang.Throwable", "java.lang.Exception", "java.lang.RuntimeException", "java.lang.IllegalStateException",
-        "java.lang.annotation.Repeatable"]
+        "java.lang.annotation.Repeatable",
+        // the collections a source imports by name, which are the types the Java API returns
+        "java.util.List", "java.util.Set", "java.util.Map"]
 
     // The Java compiler needs a source to start on: the Java types of the TypeScript ones are written while it runs
     private static final String TRIGGER = "typescript.Sources"

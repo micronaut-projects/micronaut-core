@@ -72,6 +72,39 @@ class JdkTypesTest {
     }
 
     @Test
+    void aTypeOfTheJdkThatTheApiNamesIsDeclaredAndWhatItNamesInTurnIsNot() throws IOException {
+        byte[] names;
+        try (var stream = JdkTypesTest.class.getResourceAsStream("JdkNames.class")) {
+            names = stream.readAllBytes();
+        }
+        JavaApiTypings.Result result = JavaApiTypings.generate(List.of(), List.of(names), name -> name.startsWith("java.") || name.startsWith("io.micronaut"), Map.of());
+
+        String api = result.files().get("java/io.micronaut.typescript.typings.d.ts");
+        assertTrue(api.contains("names(): Stream<string>;"), api);
+        assertTrue(api.contains("locales(locales: JavaList<Locale> | readonly Locale[]): void;"), api);
+        String stream = result.files().get("java/java.util.stream.d.ts");
+        assertTrue(stream != null && stream.contains("abstract class Stream<T = any>"), String.valueOf(result.files().keySet()));
+        assertTrue(result.files().get("java/java.time.d.ts").contains("class Duration"), result.files().get("java/java.time.d.ts"));
+        assertTrue(result.files().get("java/java.util.d.ts").contains("class Locale"), result.files().get("java/java.util.d.ts"));
+        // what Stream names, a Collector, is not followed
+        assertTrue(!stream.contains("class Collector"), stream);
+    }
+
+        @Test
+    void aCollectionOfTheJdkImportedByItsNameIsTheTypeTheJavaApiReturns() throws IOException {
+        Map<String, byte[]> types = JavaApiTypings.jdkTypes(List.of("import { List, Set, Map } from \"java:java.util\";"), List.of());
+        JavaApiTypings.Result result = JavaApiTypings.generate(List.of(), List.copyOf(types.values()), name -> name.startsWith("java."), Map.of());
+
+        String util = result.files().get("java/java.util.d.ts");
+        assertTrue(util.contains("export type Set<E = any> = JavaSet<E>;"), util);
+        assertTrue(util.contains("export const Set: JavaClass<JavaSet<any>> & {"), util);
+        assertTrue(util.contains("[Symbol.hasInstance](value: unknown): value is JavaSet<any>;"), util);
+        assertTrue(util.contains("export type Map<K = any, V = any> = JavaMap<K, V>;"), util);
+        assertTrue(util.contains("export type List<E = any> = JavaList<E>;"), util);
+        assertTrue(!util.contains("class Set"), util);
+    }
+
+        @Test
     void aClassWhoseObjectsAreValuesIsTheTypeOfTheValueAndAClassOfIt() throws IOException {
         Map<String, byte[]> types = JavaApiTypings.jdkTypes(List.of("import { Long, String as JavaString, BigDecimal } from \"java:java.lang\";",
             "import { BigDecimal } from \"java:java.math\";"), List.of());
