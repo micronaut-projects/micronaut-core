@@ -101,6 +101,9 @@ declare module "micronaut" {
         orElseGet(supplier: () => T): T;
         orElseThrow(): T;
         ifPresent(action: (value: T) => void): void;
+        ifPresentOrElse(action: (value: T) => void, otherwise: () => void): void;
+        or(supplier: () => JavaOptional<T>): JavaOptional<T>;
+        stream(): import("java:java.util.stream").Stream<T>;
         filter(predicate: (value: T) => boolean): JavaOptional<T>;
         map<U>(mapper: (value: T) => U | null): JavaOptional<U>;
         flatMap<U>(mapper: (value: T) => JavaOptional<U>): JavaOptional<U>;

@@ -179,7 +179,7 @@ final class TypeScriptStubGenerator {
             });
             if (environment.isData(type)) {
                 definitions.add(mappingType(element));
-            } else if (isHandedOver(element) && type.exportName() != null && !TypeScriptTestFiles.isConfiguration(type, environment)) {
+            } else if (isHandedOver(element) && type.exportName() != null && !type.packageName().isEmpty() && !TypeScriptTestFiles.isConfiguration(type, environment)) {
                 definitions.add(objectMappingType(element));
             }
         }

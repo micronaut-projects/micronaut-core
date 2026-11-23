@@ -136,8 +136,9 @@ final class TypeScriptProcessingEnvironment {
      * @param library The model of the sources that were compiled before and that the sources import from, such as
      *     those of an application for its tests. A type of theirs is to the sources what it was where it was
      *     compiled, and nothing is written for it again.
+     * @param extensions What the compilation has beside what the class path of the build registers
      */
-    TypeScriptProcessingEnvironment(JavaVisitorContext java, List<Module> modules, List<Module> library) {
+    TypeScriptProcessingEnvironment(JavaVisitorContext java, List<Module> modules, List<Module> library, TypeScriptProcessingExtensions extensions) {
         this.java = java;
         library.forEach(module -> module.types().forEach(type -> compiledBefore.add(type.qualifiedName())));
         // a type of the sources being compiled replaces one of that name
@@ -179,7 +180,7 @@ final class TypeScriptProcessingEnvironment {
         // a type whose Java type is not where it should be is left to the Java compiler to miss, where it is named
         this.stubs = new TypeScriptStubs(java.getElements(), types, this::isData, this::isInjected, this::isInjection, this::isConfiguration, this::isDataMethod,
             type -> hasJavaType(type) && (!compiledBefore.contains(type.qualifiedName()) || java.getElements().getTypeElement(type.qualifiedName()) != null));
-        this.metadataBuilder = new TypeScriptAnnotationMetadataBuilder(java, stubs);
+        this.metadataBuilder = new TypeScriptAnnotationMetadataBuilder(java, stubs, extensions);
         this.metadataFactory = new TypeScriptElementAnnotationMetadataFactory(false, metadataBuilder, java.getElementAnnotationMetadataFactory());
         this.visitorContext = new TypeScriptVisitorContext(this);
     }

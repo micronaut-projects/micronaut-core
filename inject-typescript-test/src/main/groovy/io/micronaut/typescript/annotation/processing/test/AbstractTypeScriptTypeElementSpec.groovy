@@ -30,9 +30,15 @@ import org.intellij.lang.annotations.Language
 import java.util.function.Consumer
 import io.micronaut.inject.BeanDefinitionReference
 import io.micronaut.inject.annotation.AbstractAnnotationMetadataBuilder
+import io.micronaut.inject.annotation.AnnotationMapper
+import io.micronaut.inject.annotation.AnnotationRemapper
+import io.micronaut.inject.annotation.AnnotationTransformer
+import io.micronaut.inject.visitor.TypeElementVisitor
+import io.micronaut.inject.writer.BeanDefinitionVisitor
 import io.micronaut.inject.writer.BeanDefinitionWriter
 import io.micronaut.typescript.compiler.TypeScriptCompiler
 import io.micronaut.typescript.processing.TypeScriptBeanDefinitionProcessor
+import io.micronaut.typescript.processing.TypeScriptProcessingExtensions
 import io.micronaut.annotation.processing.test.JavaParser
 import javax.annotation.processing.Processor
 import io.micronaut.typescript.typings.JavaApiTypings
@@ -56,13 +62,12 @@ import java.nio.file.Path
 abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec {
 
     /**
-     * The classes of the JDK that the declarations of the Java API include, beside the jars of the class path.
+     * The packages of the JDK whose public types the declarations of the Java API include, beside the jars of the
+     * class path.
      */
-    private static final List<String> JDK_CLASSES = ["java.lang.Runnable", "java.util.function.Function",
-        "java.lang.Throwable", "java.lang.Exception", "java.lang.RuntimeException", "java.lang.IllegalStateException",
-        "java.lang.annotation.Repeatable",
-        // the collections a source imports by name, which are the types the Java API returns
-        "java.util.List", "java.util.Set", "java.util.Map", 'java.util.Map$Entry']
+    private static final List<String> JDK_PACKAGES = ["java.io", "java.lang", "java.lang.annotation", "java.math", "java.net", "java.nio.charset", "java.nio.file",
+        "java.security", "java.time", "java.time.temporal", "java.util", "java.util.concurrent", "java.util.concurrent.atomic", "java.util.function",
+        "java.util.regex", "java.util.stream"]
 
     // The Java compiler needs a source to start on: the Java types of the TypeScript ones are written while it runs
     private static final String TRIGGER = "typescript.Sources"
@@ -73,8 +78,14 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
 
     private static TypeScriptCompiler compiler
 
+    // where the declarations of the Java types are
+    private static Path typesDirectory
+
     // the functional interfaces the declarations of the Java types offer a function for
     private static Map<String, JavaApiTypings.FunctionType> functionTypes = [:]
+
+    // and those of the Java sources of the feature
+    private Map<String, JavaApiTypings.FunctionType> declaredFunctions = [:]
 
     // what the TypeScript compiler made of the sources of the compilation that is running
     private TypeScriptCompiler.Result compiled = new TypeScriptCompiler.Result([], [:])
@@ -88,11 +99,39 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
     // the options the processors of the next compilation are given, by their name
     private Map<String, String> processorOptions = [:]
 
-    // what the compilation that ran last warned about
+    // what the compilation that ran last warned about, and everything it said
     private List<String> warnings = []
+    private List<Diagnostic<? extends JavaFileObject>> diagnostics = []
+
+    // what the compilation that ran last wrote
+    private List<JavaFileObject> written = []
+
+    // the Java sources the TypeScript of a feature is compiled beside, their classes, and what was declared for them
+    private Path javaClasses
+    private List<Path> javaDeclarations = []
+    private List<JavaFileObject> javaWritten = []
 
     // a directory of classes the next compilation is compiled against, beside the class path of the tests
     private Path libraryClasses
+
+    private static List<Path> apiClasspath() {
+        return System.getProperty("java.class.path").split(File.pathSeparator)
+            .collect { Path.of(it) }
+            .findAll {
+                String name = it.fileName.toString()
+                name.endsWith(".jar") && (name.startsWith("micronaut-") || name.startsWith("jakarta."))
+            }
+    }
+
+    private static List<byte[]> jdkClasses() {
+        java.nio.file.FileSystem modules = java.nio.file.FileSystems.getFileSystem(URI.create("jrt:/"))
+        return JDK_PACKAGES.collectMany { String name ->
+            Files.list(modules.getPath("/modules/java.base/" + name.replace('.', '/'))).withCloseable { files ->
+                // not a preview API, which the Java types written for a source cannot name, nor what the declarations leave out
+                files.filter { it.toString().endsWith(".class") && !it.fileName.toString().startsWith("StructuredTaskScope") && it.toString() != "/modules/java.base/java/lang/annotation/Annotation.class" }.sorted().toList().collect { Files.readAllBytes(it) }
+            }
+        }
+    }
 
     /**
      * @return The compiler all specifications of a JVM share, in a project whose declarations describe the Micronaut
@@ -101,13 +140,9 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
     protected static synchronized TypeScriptCompiler compiler() {
         if (compiler == null) {
             Path project = Files.createTempDirectory("micronaut-typescript-test").toRealPath()
-            List<Path> classpath = System.getProperty("java.class.path").split(File.pathSeparator)
-                .collect { Path.of(it) }
-                .findAll {
-                    String name = it.fileName.toString()
-                    name.endsWith(".jar") && (name.startsWith("micronaut-") || name.startsWith("jakarta."))
-                }
-            List<byte[]> jdk = JDK_CLASSES.collect { ClassLoader.systemClassLoader.getResourceAsStream(it.replace('.', '/') + ".class").bytes }
+            List<Path> classpath = apiClasspath()
+            typesDirectory = project.resolve(".micronaut/types")
+            List<byte[]> jdk = jdkClasses()
             // the Java classes a specification wrote for its TypeScript to use: those of a package named fixture
             System.getProperty("java.class.path").split(File.pathSeparator).collect { Path.of(it) }.findAll { Files.isDirectory(it) }.each { Path directory ->
                 Files.walk(directory).withCloseable { files ->
@@ -131,6 +166,59 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
         return compiler
     }
 
+    def cleanup() {
+        javaDeclarations.each { Files.deleteIfExists(it) }
+        javaDeclarations = []
+        javaWritten = []
+        javaClasses?.toFile()?.deleteDir()
+        javaClasses = null
+        processorOptions = [:]
+    }
+
+    /**
+     * Compiles Java sources that the TypeScript of the feature imports from, by their packages: annotations with a
+     * retention, an interface to implement, a listener. The classes and the bean definitions of them are part of what
+     * the compilations and the contexts of the feature have.
+     *
+     * @param sources The sources, each with its package
+     */
+    protected void java(@Language("java") String... sources) {
+        List<JavaFileObject> files = sources.collect { String source ->
+            def packageName = source =~ /(?m)^\s*package\s+([\w.]+)\s*;/
+            def typeName = source =~ /(?m)^\s*(?:(?:public|abstract|final|sealed|non-sealed)\s+)*(?:class|@?interface|enum|record)\s+(\w+)/
+            assert packageName.find() && typeName.find(): "A Java source has a package and a type: " + source
+            def publicName = source =~ /(?m)^\s*public\s+(?:(?:abstract|final|sealed|non-sealed)\s+)*(?:class|@?interface|enum|record)\s+(\w+)/
+            return JavaFileObjects.forSourceString(packageName.group(1) + "." + (publicName.find() ? publicName.group(1) : typeName.group(1)), source)
+        }
+        javaClasses = Files.createTempDirectory("micronaut-typescript-java")
+        AbstractAnnotationMetadataBuilder.clearMutated()
+        Set<String> packages = []
+        try (def parser = super.newJavaParser()) {
+            parser.generate(files as JavaFileObject[]).each { JavaFileObject file ->
+                if (file.name.startsWith("/CLASS_OUTPUT/")) {
+                    String name = file.name.substring("/CLASS_OUTPUT/".length())
+                    Path target = javaClasses.resolve(name)
+                    Files.createDirectories(target.parent)
+                    file.openInputStream().withCloseable { Files.copy(it, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING) }
+                    javaWritten << file
+                    if (name.endsWith(".class") && name.contains("/")) {
+                        packages << name.substring(0, name.lastIndexOf('/')).replace('/', '.')
+                    }
+                }
+            }
+        }
+        compiler()
+        JavaApiTypings.Result declared = JavaApiTypings.generate([javaClasses] + apiClasspath(), [], { String name -> name in packages }, [:])
+        declared.files().each { String path, String text ->
+            if (packages.any { path == "java/" + it + ".d.ts" }) {
+                Path file = typesDirectory.resolve(path)
+                Files.writeString(file, text)
+                javaDeclarations << file
+            }
+        }
+        declaredFunctions = declared.functions()
+    }
+
     /**
      * Compiles a TypeScript source and the Java types generated for it.
      *
@@ -140,7 +228,7 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
      */
     protected ClassLoader buildTypeScriptClassLoader(String packageName, String typeScript) {
         Iterable<? extends JavaFileObject> files = compile(packageName, typeScript)
-        return new JavaFileObjectClassLoader(files)
+        return new JavaFileObjectClassLoader(files.toList() + javaWritten)
     }
 
     @Override
@@ -151,6 +239,116 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
         } catch (ClassNotFoundException e) {
             return null
         }
+    }
+
+    /**
+     * @param sources The sources by their path, such as {@code app/orders.ts}: the directory is the Java package
+     * @param className The qualified name of the TypeScript class
+     * @return The bean definition of the class, or null if it has none
+     */
+    protected BeanDefinition buildBeanDefinition(Map<String, String> sources, String className) {
+        return loadDefinition(new JavaFileObjectClassLoader(compile(sources).toList() + javaWritten), definitionName(className))
+    }
+
+    /**
+     * @param packageName The Java package of the types the source declares
+     * @param className The name of a TypeScript class that has advice
+     * @param typeScript The source
+     * @return The bean definition of the type advice is put in, or null if the class has none
+     */
+    protected BeanDefinition buildInterceptedBeanDefinition(String packageName, String className, String typeScript) {
+        return loadDefinition(buildTypeScriptClassLoader(packageName, typeScript),
+            packageName + '.$' + className + BeanDefinitionWriter.CLASS_SUFFIX + BeanDefinitionVisitor.PROXY_SUFFIX + BeanDefinitionWriter.CLASS_SUFFIX)
+    }
+
+    /**
+     * @param packageName The Java package of the types the source declares
+     * @param className The name of an abstract TypeScript class that introduction advice implements
+     * @param typeScript The source
+     * @return The bean definition of the type that implements it, or null if there is none
+     */
+    protected BeanDefinition buildIntroducedBeanDefinition(String packageName, String className, String typeScript) {
+        return loadDefinition(buildTypeScriptClassLoader(packageName, typeScript),
+            packageName + '.$' + className + BeanDefinitionVisitor.PROXY_SUFFIX + BeanDefinitionWriter.CLASS_SUFFIX)
+    }
+
+    /**
+     * @param packageName The Java package of the types the source declares
+     * @param typeScript The source
+     * @return The bean definitions the compilation wrote, by the simple names of their classes: those of a factory, of
+     * an adapter and of a visitor have names of their own
+     */
+    protected Map<String, BeanDefinition> buildBeanDefinitions(String packageName, String typeScript) {
+        ClassLoader classLoader = buildTypeScriptClassLoader(packageName, typeScript)
+        return written
+            .findAll { it.kind == JavaFileObject.Kind.CLASS && it.name.endsWith(BeanDefinitionWriter.CLASS_SUFFIX + ".class") }
+            .collectEntries {
+                Class<?> type = classLoader.loadClass(it.name.substring("/CLASS_OUTPUT/".length()).replace('/', '.') - '.class')
+                [type.simpleName, type.newInstance()]
+            }
+    }
+
+    /**
+     * @param packageName The Java package of the types the source declares
+     * @param typeScript The source
+     * @return The errors the build reports, as messages that name the source and the line
+     */
+    protected List<String> buildErrors(String packageName, String typeScript) {
+        try {
+            compile(packageName, typeScript)
+            return []
+        } catch (io.micronaut.typescript.compiler.TypeScriptCompilationException e) {
+            return e.errors
+        } catch (RuntimeException e) {
+            List<String> errors = diagnostics.findAll { it.kind == Diagnostic.Kind.ERROR }.collect { it.getMessage(Locale.ENGLISH) }
+            if (errors.empty) {
+                throw e
+            }
+            return errors
+        }
+    }
+
+    /**
+     * @param packageName The Java package of the types the source declares
+     * @param typeScript The source
+     * @return What the compilation wrote, by its path below the output
+     */
+    protected Map<String, byte[]> buildOutput(String packageName, String typeScript) {
+        compile(packageName, typeScript)
+        return written.findAll { it.name.startsWith("/CLASS_OUTPUT/") }
+            .collectEntries { [it.name.substring("/CLASS_OUTPUT/".length()), it.openInputStream().withCloseable { stream -> stream.readAllBytes() }] }
+    }
+
+    /**
+     * @param context A context built from TypeScript sources
+     * @param className The qualified name of a class whose objects are data
+     * @return Its introspection
+     */
+    protected BeanIntrospection getIntrospection(ApplicationContext context, String className) {
+        int dot = className.lastIndexOf('.')
+        return (BeanIntrospection) context.classLoader.loadClass(className.substring(0, dot) + '.$' + className.substring(dot + 1) + '$Introspection').newInstance()
+    }
+
+    /**
+     * Sets the options the processors of the compilations of the feature are given.
+     *
+     * @param options The options by their names
+     */
+    protected void processorOptions(Map<String, String> options) {
+        processorOptions = options
+    }
+
+    private static BeanDefinition loadDefinition(ClassLoader classLoader, String name) {
+        try {
+            return (BeanDefinition) classLoader.loadClass(name).newInstance()
+        } catch (ClassNotFoundException e) {
+            return null
+        }
+    }
+
+    private static String definitionName(String className) {
+        int dot = className.lastIndexOf('.')
+        return dot < 0 ? '$' + className + BeanDefinitionWriter.CLASS_SUFFIX : definitionName(className.substring(0, dot), className.substring(dot + 1))
     }
 
     /**
@@ -262,6 +460,16 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
      * @return What the closure returns
      */
     protected <T> T buildClassElement(String packageName, String typeScript, String simpleName, Closure<T> closure) {
+        return buildClassElement([(sourcePath(packageName)): typeScript], simpleName, closure)
+    }
+
+    /**
+     * @param sources The sources by their path
+     * @param simpleName The name of the class
+     * @param closure Receives the element
+     * @return What the closure returns
+     */
+    protected <T> T buildClassElement(Map<String, String> sources, String simpleName, Closure<T> closure) {
         T result = null
         classElements = { ClassElement element ->
             if (element.simpleName == simpleName) {
@@ -269,7 +477,7 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
             }
         } as Consumer<ClassElement>
         try {
-            compile(packageName, typeScript)
+            compile(sources)
         } finally {
             classElements = null
         }
@@ -296,11 +504,19 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
      * @return The context. Should be shutdown after use
      */
     ApplicationContext buildContext(@Language("typescript") String typeScript, Map<String, Object> properties, boolean includeAllBeans = false) {
-        JavaFiles files = new JavaFiles()
-        TypeScriptCompiler.Result result = compiler().compile(["app/source.ts": typeScript])
-        files.add(TRIGGER, TRIGGER_SOURCE)
-        compiled = result
-        return buildContext(files, includeAllBeans, properties)
+        return startContext(compile(["app/source.ts": typeScript]).toList() + javaWritten, properties, includeAllBeans)
+    }
+
+    /**
+     * Builds a context of the beans of several TypeScript sources.
+     *
+     * @param sources The sources by their path, such as {@code app/orders.ts}: the directory is the Java package
+     * @param properties The configuration
+     * @param includeAllBeans Whether the context also has every bean of the class path, a server among them
+     * @return The context. Should be shutdown after use
+     */
+    ApplicationContext buildContext(Map<String, String> sources, Map<String, Object> properties = [:], boolean includeAllBeans = false) {
+        return startContext(compile(sources).toList() + javaWritten, properties, includeAllBeans)
     }
 
     /**
@@ -315,7 +531,10 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
      * @return The context. Should be shutdown after use
      */
     ApplicationContext buildContext(Map<String, String> sources, Map<String, String> library, Map<String, Object> properties, boolean includeAllBeans = false) {
-        List<JavaFileObject> written = compileBoth(sources, library, true).flatten() as List<JavaFileObject>
+        return startContext(compileBoth(sources, library, true).flatten() as List<JavaFileObject>, properties, includeAllBeans)
+    }
+
+    private ApplicationContext startContext(List<JavaFileObject> written, Map<String, Object> properties, boolean includeAllBeans) {
         ClassLoader classLoader = new JavaFileObjectClassLoader(written)
         ApplicationContextBuilder builder = ApplicationContext.builder()
         builder.classLoader(classLoader)
@@ -368,15 +587,17 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
         TypeScriptCompiler.Result current = compiled
         Consumer<ClassElement> callback = classElements
         Map<String, String> options = processorOptions
-        Path library = libraryClasses
+        List<Path> library = [libraryClasses, javaClasses].findAll { it != null }
+        Map<String, JavaApiTypings.FunctionType> functions = functionTypes + declaredFunctions
+        TypeScriptProcessingExtensions extensions = localExtensions()
         return new JavaParser() {
             @Override
             protected Set<String> getCompilerOptions() {
                 Set<String> compilerOptions = new LinkedHashSet<>(super.getCompilerOptions())
                 options.each { String name, String value -> compilerOptions.add("-A" + name + "=" + value) }
-                if (library != null) {
+                if (library) {
                     compilerOptions.add("-classpath")
-                    compilerOptions.add(System.getProperty("java.class.path") + File.pathSeparator + library)
+                    compilerOptions.add(([System.getProperty("java.class.path")] + library).join(File.pathSeparator))
                 }
                 return compilerOptions
             }
@@ -384,21 +605,57 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
             @Override
             protected List<Processor> getAnnotationProcessors() {
                 List<Processor> processors = super.getAnnotationProcessors()
-                processor = new TypeScriptBeanDefinitionProcessor(current, callback).functionTypes(functionTypes)
+                processor = new TypeScriptBeanDefinitionProcessor(current, callback).functionTypes(functions).extensions(extensions)
                 processors.add(processor)
                 return processors
             }
         }
     }
 
+    // the visitors, mappers, transformers and remappers a specification overrides the methods of the Java harness for
+    private TypeScriptProcessingExtensions localExtensions() {
+        def spec = this
+        return new TypeScriptProcessingExtensions() {
+            @Override
+            Collection<TypeElementVisitor<?, ?>> visitors() {
+                return spec.getLocalTypeElementVisitors() as Collection<TypeElementVisitor<?, ?>>
+            }
+
+            @Override
+            List<AnnotationMapper<?>> mappers(String annotation) {
+                return spec.getLocalAnnotationMappers(annotation) as List<AnnotationMapper<?>>
+            }
+
+            @Override
+            List<AnnotationTransformer<?>> transformers(String annotation) {
+                return spec.getLocalAnnotationTransformers(annotation) as List<AnnotationTransformer<?>>
+            }
+
+            @Override
+            List<AnnotationRemapper> remappers(String packageName) {
+                return spec.getLocalAnnotationRemappers(packageName)
+            }
+        }
+    }
+
+    private static String sourcePath(String packageName) {
+        return packageName ? packageName.replace('.', '/') + "/source.ts" : "source.ts"
+    }
+
     private Iterable<? extends JavaFileObject> compile(String packageName, String typeScript) {
-        TypeScriptCompiler.Result result = compiler().compile([(packageName.replace('.', '/') + "/source.ts"): typeScript])
+        return compile([(sourcePath(packageName)): typeScript])
+    }
+
+    private Iterable<? extends JavaFileObject> compile(Map<String, String> sources) {
+        TypeScriptCompiler.Result result = compiler().compile(sources)
         compiled = result
         AbstractAnnotationMetadataBuilder.clearMutated()
         try (def parser = newJavaParser()) {
             try {
-                return parser.generate(JavaFileObjects.forSourceString(TRIGGER, TRIGGER_SOURCE))
+                written = parser.generate(JavaFileObjects.forSourceString(TRIGGER, TRIGGER_SOURCE)).toList()
+                return written
             } finally {
+                diagnostics = parser.diagnosticCollector.diagnostics.toList()
                 warnings = parser.diagnosticCollector.diagnostics
                     .findAll { it.kind == Diagnostic.Kind.WARNING || it.kind == Diagnostic.Kind.MANDATORY_WARNING }
                     .collect { it.getMessage(Locale.ENGLISH) }

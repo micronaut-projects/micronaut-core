@@ -114,6 +114,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     private final Map<String, String> stubSources = new LinkedHashMap<>();
     private Map<String, JavaApiTypings.FunctionType> functionTypes = Map.of();
     private @Nullable TypeScriptProcessingEnvironment environment;
+    private TypeScriptProcessingExtensions extensions = TypeScriptProcessingExtensions.NONE;
     private boolean processed;
 
     /**
@@ -156,6 +157,15 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         return this;
     }
 
+    /**
+     * @param added What the compilation has beside what the class path of the build registers
+     * @return This processor
+     */
+    public TypeScriptBeanDefinitionProcessor extensions(TypeScriptProcessingExtensions added) {
+        this.extensions = added;
+        return this;
+    }
+
     @Override
     public Set<String> getSupportedAnnotationTypes() {
         return Set.of("*");
@@ -176,7 +186,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         }
         TypeScriptProcessingEnvironment current = environment;
         if (current == null) {
-            current = new TypeScriptProcessingEnvironment(javaVisitorContext, modules, library);
+            current = new TypeScriptProcessingEnvironment(javaVisitorContext, modules, library, extensions);
             environment = current;
             List<String> missing = current.missingJavaTypes();
             if (!missing.isEmpty()) {
@@ -206,7 +216,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         }
         // The visitors see every class before a bean definition is written, as they do for a Java source: what one
         // adds to an element is part of the definition, and the beans it registers are written with the others
-        GuestTypeElementVisitors.load(getClass().getClassLoader(), visitorContext).visit(current.classElements(), visitorContext);
+        GuestTypeElementVisitors.load(getClass().getClassLoader(), visitorContext).with(extensions.visitors()).visit(current.classElements(), visitorContext);
         writeAssociatedBeans(visitorContext);
         boolean stateMessages = !"false".equalsIgnoreCase(visitorContext.getOptions().get(LOOP_STATE_MESSAGES));
         for (TypeScriptClassElement classElement : current.classElements()) {

@@ -19,11 +19,17 @@ import io.micronaut.annotation.processing.JavaAnnotationMetadataBuilder;
 import io.micronaut.annotation.processing.visitor.JavaVisitorContext;
 import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.inject.annotation.AnnotationMapper;
+import io.micronaut.inject.annotation.AnnotationRemapper;
+import io.micronaut.inject.annotation.AnnotationTransformer;
 import io.micronaut.inject.annotation.MutableAnnotationMetadata;
 import io.micronaut.typescript.compiler.TypeScriptModel.Annotation;
 
+import org.jspecify.annotations.Nullable;
+
 import javax.lang.model.element.AnnotationMirror;
 import javax.lang.model.element.Element;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -37,13 +43,41 @@ import java.util.Map;
 final class TypeScriptAnnotationMetadataBuilder extends JavaAnnotationMetadataBuilder {
 
     private final TypeScriptStubs stubs;
+    private final TypeScriptProcessingExtensions extensions;
     private final DecoratorMirrors mirrors;
     private final Map<Element, List<AnnotationMirror>> annotations = new HashMap<>();
 
-    TypeScriptAnnotationMetadataBuilder(JavaVisitorContext java, TypeScriptStubs stubs) {
+    TypeScriptAnnotationMetadataBuilder(JavaVisitorContext java, TypeScriptStubs stubs, TypeScriptProcessingExtensions extensions) {
         super(java.getElements(), java.getMessager(), java.getModelUtils(), java.getNativeElementsHelper(), java);
         this.stubs = stubs;
+        this.extensions = extensions;
         this.mirrors = new DecoratorMirrors(java.getElements(), java.getTypes());
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    protected <K extends java.lang.annotation.Annotation> List<AnnotationMapper<K>> getAnnotationMappers(String annotationName) {
+        return with(super.<K>getAnnotationMappers(annotationName), (List<AnnotationMapper<K>>) (List<?>) extensions.mappers(annotationName));
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    protected <K extends java.lang.annotation.Annotation> List<AnnotationTransformer<K>> getAnnotationTransformers(String annotationName) {
+        return with(super.<K>getAnnotationTransformers(annotationName), (List<AnnotationTransformer<K>>) (List<?>) extensions.transformers(annotationName));
+    }
+
+    @Override
+    protected List<AnnotationRemapper> getAnnotationRemappers(String packageName) {
+        return with(super.getAnnotationRemappers(packageName), extensions.remappers(packageName));
+    }
+
+    private static <T> List<T> with(@Nullable List<T> registered, List<T> added) {
+        if (added.isEmpty() || registered == null) {
+            return registered == null ? added : registered;
+        }
+        List<T> all = new ArrayList<>(registered);
+        all.addAll(added);
+        return all;
     }
 
     @Override

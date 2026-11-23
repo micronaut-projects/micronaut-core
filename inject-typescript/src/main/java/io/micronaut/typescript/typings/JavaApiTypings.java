@@ -1159,6 +1159,11 @@ public final class JavaApiTypings {
             }
         }
 
+        // Whether a class has a constructor others may call: Optional has none
+        private static boolean canBeCreated(ClassModel model) {
+            return model.methods().stream().anyMatch(method -> method.methodName().equalsString("<init>") && method.flags().has(AccessFlag.PUBLIC));
+        }
+
         private void writeClass(ClassModel model, String name, String simpleName, String indent) {
             String value = SIMPLE_TYPES.get(name);
             if (value != null && !value.equals(ANY) && !value.equals("void")) {
@@ -1168,7 +1173,7 @@ public final class JavaApiTypings {
             HelperType helperType = HELPER_TYPES.get(name);
             // a class that can be created, CompletableFuture, stays a class, which has its constructors
             if (helperType != null && helperType.typeArguments() == typeParametersOf(model).size()
-                && (model.flags().has(AccessFlag.INTERFACE) || model.flags().has(AccessFlag.ABSTRACT))) {
+                && (model.flags().has(AccessFlag.INTERFACE) || model.flags().has(AccessFlag.ABSTRACT) || !canBeCreated(model))) {
                 writeHelperClass(model, name, simpleName, helperType, indent);
                 return;
             }

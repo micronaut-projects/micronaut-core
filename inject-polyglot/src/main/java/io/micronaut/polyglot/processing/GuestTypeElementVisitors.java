@@ -134,6 +134,20 @@ public final class GuestTypeElementVisitors {
         return new GuestTypeElementVisitors(loaded);
     }
 
+    /**
+     * @param added Visitors that are not registered on the class path of the build
+     * @return The visitors with those, in the order they run in
+     */
+    public GuestTypeElementVisitors with(Collection<? extends TypeElementVisitor<?, ?>> added) {
+        if (added.isEmpty()) {
+            return this;
+        }
+        List<Loaded> all = new ArrayList<>(visitors);
+        added.forEach(visitor -> all.add(new Loaded(visitor)));
+        OrderUtil.reverseSort(all);
+        return new GuestTypeElementVisitors(all);
+    }
+
     private static boolean isUsable(TypeElementVisitor<?, ?> visitor, Consumer<String> warnings) {
         if (!visitor.isEnabled()) {
             return false;
