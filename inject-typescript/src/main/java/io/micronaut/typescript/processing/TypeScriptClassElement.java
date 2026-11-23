@@ -286,6 +286,9 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
         if (includes.isEmpty() && excludes.isEmpty()) {
             return all;
         }
+        if (all.isEmpty() && !isData() && arrayDimensions == 0 && type.kind() != TypeKind.ENUM) {
+            return namedProperties(query);
+        }
         List<PropertyElement> selected = new ArrayList<>();
         for (PropertyElement property : all) {
             if ((includes.isEmpty() || includes.contains(property.getName())) && !excludes.contains(property.getName())) {
@@ -293,6 +296,40 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
             }
         }
         return selected;
+    }
+
+    // The properties of a class whose objects are no data, by their names: what it has a getter or an accessor for, as
+    // an expression reads it. They are found when they are asked for, and not listed: a getter of a bean is a method
+    // like any other to what processes the bean.
+    private List<PropertyElement> namedProperties(PropertyElementQuery query) {
+        List<PropertyElement> named = new ArrayList<>();
+        for (String name : query.getIncludes()) {
+            if (query.getExcludes().contains(name)) {
+                continue;
+            }
+            Set<String> getters = new HashSet<>();
+            for (String prefix : query.getReadPrefixes()) {
+                getters.add(NameUtils.getterNameFor(name, prefix));
+            }
+            getters.add(NameUtils.getterNameFor(name, "is"));
+            PropertyElement property = null;
+            for (MethodElement method : members.getEnclosedElements(this, ElementQuery.ALL_METHODS.onlyInstance().named(getters::contains))) {
+                if (method instanceof TypeScriptMethodElement getter && getter.isPublic() && getter.getParameters().length == 0 && !getter.getReturnType().isVoid()) {
+                    property = new TypeScriptGetterPropertyElement(environment, getter, name);
+                    break;
+                }
+            }
+            for (ClassElement javaType : property == null ? javaSupertypes() : List.<ClassElement>of()) {
+                property = javaType.getBeanProperties(query).stream().filter(inherited -> inherited.getName().equals(name)).findFirst().orElse(null);
+                if (property != null) {
+                    break;
+                }
+            }
+            if (property != null) {
+                named.add(property);
+            }
+        }
+        return named;
     }
 
     // The properties of an interface the configuration is bound to: its getters
