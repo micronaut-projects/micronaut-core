@@ -33,8 +33,13 @@ TypeScript support is under development. This is what an application cannot do t
 
 == Run time
 
-* The APIs of Node.js do not exist, and of the web APIs only those listed in <<tsRuntime, Runtime Requirements>>.
-* An npm package that needs a module of Node.js, as `fs`, fails where it asks for it.
+* Of Node.js there are five modules, each a subset, and a `process` with the environment (<<tsModules, Modules of Node.js>>). There is no `require`, no global `Buffer`, and no module that reads files, opens sockets or starts processes: an import of one fails and names what to use instead. Of the web APIs there are only those listed in <<tsRuntime, Runtime Requirements>>.
+* An npm package that needs another module of Node.js, as `fs`, fails where it asks for it.
+* `crypto.subtle` has digests, HMAC, AES-GCM, AES-CBC, PBKDF2 and HKDF. It has no keys of RSA or of elliptic curves, so a signature of those is verified with a Java library.
+* The streams of the web have no stream of bytes whose reader fills a buffer of the caller, and there is no `CompressionStream`.
+* Everything `console` logs has one logger, `micronaut.typescript.console`, whichever module logs it.
+* What one event loop assigns to `process.env`, another does not see.
+* The modules of Node.js are imported through paths that Windows does not take: `node:events` cannot be imported there.
 * A static method that a thread which is no event loop calls is refused where several applications in one JVM run TypeScript: nothing says which of them is meant.
 * Of two overloads of a Java method that each take a function of as many parameters, the declarations offer neither, as `HttpApplication.run(args, routes)`. A class that implements the interface is accepted.
 * A Java exception that passed through TypeScript has a suppressed exception named "Attached Guest Language Frames", which the engine adds.
@@ -64,3 +69,4 @@ TypeScript support is under development. This is what an application cannot do t
 * Development mode does not compile TypeScript sources yet: `mnDev`, `mn:dev` and their test modes do not reload a change to a TypeScript source.
 * The main class of an application is Java: the one of the run time, or one of the application that configures how it is started.
 * An editor is given the declarations through a configuration that a `tsconfig.json` of each source directory extends by hand; nothing writes that file yet.
+* A project that has `@types/node` installed is not given the declarations of the modules of Node.js the run time has, and the compiler reads the package only for a source that names it with `/// <reference types="node" />`.

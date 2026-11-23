@@ -6,7 +6,9 @@ Truffle compiles JavaScript to native code at run time only when the JVM provide
 
 == There is no Node.js
 
-GraalJS is the language and nothing else. The modules of Node.js (`node:fs`, `node:http` and the others), `require` and the `process` object do not exist, and an npm package that needs them does not load. A package that is written as ECMAScript modules and uses only the language and the web APIs below can be loaded; see <<tsModules, Modules, Packages and npm>>.
+GraalJS is the language and nothing else. There is no `require`, and the modules of Node.js that read files, open sockets or start processes (`node:fs`, `node:http`, `node:net` and the others) do not exist: an import of one fails with a message that names what an application uses in its place, and an npm package that needs one does not load. Five modules that need nothing but the language are written for the run time, each as a subset: `node:events`, `node:buffer`, `node:path`, `node:util` and `node:assert`; see <<tsModules, Modules, Packages and npm>>. A package that is written as ECMAScript modules and uses only the language, those modules and the web APIs below can be loaded.
+
+== Web APIs
 
 An event loop defines these web APIs:
 
@@ -19,10 +21,75 @@ An event loop defines these web APIs:
 * `structuredClone`, without `transfer`; a function, a symbol or an object of Java cannot be cloned
 * `URL` and `URLSearchParams`, as the URL standard has them; a host of another script is made ASCII by `java.net.IDN`, whose mapping is that of IDNA2003
 * `fetch`, where the application has an HTTP client of Micronaut, which sends the request, with its filters and its configuration. What it does where it is redirected is configured for the client. The body of a response arrives as it is read
-* `Request`, `Response` and `Headers`, as the Fetch standard has them, and `ReadableStream`, `Blob`, `File` and `FormData`, which bodies are made of. A stream is read, and not piped; a form is read from a body that is URL encoded
-* `crypto.getRandomValues` and `crypto.randomUUID`, from Java's `SecureRandom`; `crypto.subtle` is absent
+* `Request`, `Response` and `Headers`, as the Fetch standard has them, and `Blob`, `File` and `FormData`, which bodies are made of. A form is read from a body that is URL encoded
+* `ReadableStream`, `WritableStream` and `TransformStream`, with their readers, writers and controllers, `pipeTo` and `pipeThrough`, `CountQueuingStrategy` and `ByteLengthQueuingStrategy`. A stream of the type `bytes`, and a reader that fills a buffer of the caller, are not written
+* `TextEncoderStream` and `TextDecoderStream`, for UTF-8
+* `crypto.getRandomValues` and `crypto.randomUUID`, from Java's `SecureRandom`
+* `crypto.subtle`, computed by the providers of the JDK: `digest` with SHA-1, SHA-256, SHA-384 and SHA-512; HMAC with `generateKey`, `importKey`, `exportKey`, `sign` and `verify`; AES-GCM and AES-CBC with `generateKey`, `importKey`, `exportKey`, `encrypt` and `decrypt`; PBKDF2 and HKDF with `importKey`, `deriveBits` and `deriveKey`. Keys are imported and exported in the `raw` and `jwk` formats. Keys of RSA and of elliptic curves, AES-CTR, AES-KW, `wrapKey` and `unwrapKey` are not written, and a tag of AES-GCM has 96 bits or more: asking for what is not written is a `NotSupportedError` that names it
+* `console`, `process`, `self`, `navigator.userAgent` and `reportError`, described below
 
-Assume that a web API that is not in this list is absent. `crypto.subtle`, for example, is.
+Assume that a web API that is not in this list is absent.
+
+=== The minimum common API
+
+The https://min-common-api.proposal.wintertc.org/[Minimum Common Web Platform API] of WinterTC names what a server-side run time of JavaScript should have. Of its names the run time has:
+
+* `AbortController`, `AbortSignal`, `Blob`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `Crypto`, `CryptoKey`, `DOMException`, `Event`, `EventTarget`, `File`, `FormData`, `Headers`, `ReadableStream`, `ReadableStreamDefaultController`, `ReadableStreamDefaultReader`, `Request`, `Response`, `SubtleCrypto`, `TextDecoder`, `TextDecoderStream`, `TextEncoder`, `TextEncoderStream`, `TransformStream`, `TransformStreamDefaultController`, `URL`, `URLSearchParams`, `WritableStream`, `WritableStreamDefaultController` and `WritableStreamDefaultWriter`
+* `globalThis`, `self`, `atob`, `btoa`, `console`, `crypto`, `fetch` (with an HTTP client), `navigator.userAgent`, `performance.now()`, `performance.timeOrigin`, `queueMicrotask`, `reportError`, `setTimeout`, `clearTimeout`, `setInterval`, `clearInterval` and `structuredClone`
+
+and it does not have:
+
+* `CompressionStream` and `DecompressionStream`; use `java.util.zip`
+* `ReadableByteStreamController`, `ReadableStreamBYOBReader` and `ReadableStreamBYOBRequest`
+* `URLPattern`
+* `WebAssembly`
+* `ErrorEvent`, `PromiseRejectionEvent`, and the `error`, `unhandledrejection` and `rejectionhandled` events of the global object. An error that nothing catches goes to the handler of uncaught errors of the event loop, and so does what `reportError` is given
+* the class `Performance`: `performance` is an object with `now()` and `timeOrigin`
+
+A test of the run time checks each of these names, so the two lists are what the run time has.
+
+=== The console
+
+`console` logs with SLF4J, so that what an application writes to its console goes where the rest of its log goes. Everything is logged by one logger, `micronaut.typescript.console`:
+
+|===
+|Method |Level
+
+|`console.error`, and `console.assert` where the assertion fails
+|`ERROR`
+
+|`console.warn`
+|`WARN`
+
+|`console.log`, `console.info`, `console.dir`, `console.table`, `console.count`, `console.group`, `console.timeLog` and `console.timeEnd`
+|`INFO`
+
+|`console.debug`
+|`DEBUG`
+
+|`console.trace`, with the stack
+|`TRACE`
+|===
+
+The arguments are written as Node.js writes them: a format string with `%s`, `%d`, `%i`, `%f`, `%j`, `%o` and `%O` is filled in, and an object is inspected as `util.inspect` of `node:util` inspects it. An object of Java is what its `toString()` gives. Nothing is formatted for a level that is off. `console.table` writes no table, and `console.group` indents what is logged until `console.groupEnd`.
+
+[source,xml]
+----
+<logger name="micronaut.typescript.console" level="DEBUG"/>
+----
+
+Where SLF4J has nothing to log with, the console of GraalJS stays, which writes to standard output.
+
+=== The process
+
+`process` tells where the code runs, and is no process of Node.js:
+
+* `process.env` has the variables of the environment of the JVM. What is assigned to it is seen on the event loop that assigned it, and changes nothing of the JVM
+* `process.platform` and `process.arch` name the operating system and the processor as Node.js names them, such as `linux` and `x64`
+* `process.pid` is the identifier of the process of the JVM, and `process.cwd()` its working directory
+* `process.versions.graalvm` is the version of GraalVM. There is no `process.versions.node`, so that a package which asks whether it runs on Node.js is told that it does not
+
+There is no `process.argv`, `process.exit`, `process.nextTick`, `process.stdout` or `process.on`. An application reads its configuration from the environment of Micronaut, which has the variables as well, with <<valueAnnotation, `@Value`>> or a configuration class; `process.env` is there for packages that read it.
 
 == Starting an application
 
