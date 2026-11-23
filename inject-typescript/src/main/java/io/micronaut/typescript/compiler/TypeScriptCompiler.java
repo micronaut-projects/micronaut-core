@@ -69,6 +69,11 @@ public final class TypeScriptCompiler implements AutoCloseable {
      */
     public static final String LIBRARY_DIRECTORY = ".micronaut/library";
 
+    /**
+     * The system property that lets a compiler of another release than {@link TscApiClient#COMPILER_VERSION} be tried.
+     */
+    public static final String ANY_VERSION_PROPERTY = "micronaut.typescript.compiler.any-version";
+
     private static final String OUTPUT_DIRECTORY = "dist";
     // where the declarations of the Java API are, which the project includes
     private static final String TYPES_DIRECTORY = ".micronaut/types";
@@ -101,10 +106,6 @@ public final class TypeScriptCompiler implements AutoCloseable {
     // the declaration of an alias, as a source and as the declarations of one write it: type Name = and type Name<T> =
     private static final Pattern ALIAS = Pattern.compile("\\btype\\s+[\\w$]+\\s*[<=]");
 
-    /**
-     * The system property that lets a compiler of another release than {@link TscApiClient#COMPILER_VERSION} be tried.
-     */
-    public static final String ANY_VERSION_PROPERTY = "micronaut.typescript.compiler.any-version";
     // the release of each executable that was asked
     private static final Map<Path, String> VERSIONS = new ConcurrentHashMap<>();
 
