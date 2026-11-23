@@ -83,7 +83,7 @@ public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListen
             }
         }
         JsModuleFileSystem modules = JsModuleFileSystem.ofClassPath(beanContext.getClassLoader());
-        Engine created = Engine.newBuilder("js").option("engine.WarnInterpreterOnly", "false").exceptionHandler(new JsExceptions(errors, modules)).build();
+        Engine created = engine(configuration, new JsExceptions(errors, modules));
         try {
             // another language of the application may have mappings of its own, which say nothing about JavaScript
             List<TargetTypeMapping<?>> data = mappings.stream()
@@ -116,6 +116,22 @@ public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListen
         this.engine = created;
         this.modules = modules;
         RUNNING.add(this);
+    }
+
+    private static Engine engine(JsConfiguration configuration, JsExceptions exceptions) {
+        Engine.Builder builder = Engine.newBuilder("js").option("engine.WarnInterpreterOnly", "false").exceptionHandler(exceptions);
+        String inspect = configuration.getInspect();
+        if (inspect == null) {
+            return builder.build();
+        }
+        try {
+            return builder.option("inspect", inspect).option("inspect.Suspend", Boolean.toString(configuration.isInspectSuspend())).build();
+        } catch (IllegalArgumentException e) {
+            // the engine knows no such option where the inspector is not there
+            String message = String.valueOf(e.getMessage());
+            throw new IllegalStateException("A debugger cannot attach as [" + JsConfiguration.PREFIX + ".inspect] asks: " + message
+                + (message.contains("Could not find option") ? ". The inspector of GraalVM, org.graalvm.polyglot:inspect, has to be on the class path" : ""), e);
+        }
     }
 
     /**

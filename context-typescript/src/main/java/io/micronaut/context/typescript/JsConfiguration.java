@@ -17,6 +17,7 @@ package io.micronaut.context.typescript;
 
 import io.micronaut.context.annotation.ConfigurationProperties;
 import io.micronaut.core.annotation.Experimental;
+import org.jspecify.annotations.Nullable;
 
 /**
  * How the TypeScript of an application runs.
@@ -33,6 +34,8 @@ public final class JsConfiguration {
     private int eventLoops = Runtime.getRuntime().availableProcessors();
     private boolean warmUp;
     private int workers = 4;
+    private @Nullable String inspect;
+    private boolean inspectSuspend;
 
     /**
      * @return How many event loops run JavaScript when the application has no server whose event loops it shares
@@ -93,5 +96,42 @@ public final class JsConfiguration {
      */
     public void setWarmUp(boolean warmUp) {
         this.warmUp = warmUp;
+    }
+
+    /**
+     * @return The port, or the host and the port, a debugger attaches to, or null where none can
+     */
+    public @Nullable String getInspect() {
+        return inspect;
+    }
+
+    /**
+     * Sets where a debugger that speaks the protocol of Chrome DevTools attaches to the JavaScript of the application,
+     * as {@code 9229}: the value is the one the {@code inspect} option of GraalVM takes. It takes the inspector of GraalVM on the class path,
+     * {@code org.graalvm.polyglot:inspect}, and is meant for development: whoever reaches the port runs code in the
+     * application. The debugger shows the JavaScript the compiler emitted, on every event loop. By default no
+     * debugger can attach.
+     *
+     * @param inspect The port, or the host and the port
+     */
+    public void setInspect(@Nullable String inspect) {
+        this.inspect = inspect == null || inspect.isBlank() ? null : inspect.strip();
+    }
+
+    /**
+     * @return Whether the JavaScript waits for a debugger before it runs its first statement
+     */
+    public boolean isInspectSuspend() {
+        return inspectSuspend;
+    }
+
+    /**
+     * Sets whether the JavaScript waits for a debugger before it runs its first statement, so that the start of the
+     * application can be stepped through. By default it does not wait.
+     *
+     * @param inspectSuspend Whether to wait for a debugger
+     */
+    public void setInspectSuspend(boolean inspectSuspend) {
+        this.inspectSuspend = inspectSuspend;
     }
 }

@@ -40,3 +40,21 @@ micronaut:
 ----
 
 `event-loops` is the number of event loops, and of JavaScript contexts, when the application has no Netty server; with the server, TypeScript runs on the event loops of the server's worker group. `warm-up` creates the JavaScript object of every bean on every loop when the application starts, and not when a loop first calls the bean. `workers` is how many worker contexts each executor may have that a method is marked to run on with `@ExecuteOn`; see <<tsAsync, Promises and Blocking Calls>>.
+
+== Debugging
+
+A debugger that speaks the protocol of Chrome DevTools attaches to the JavaScript of an application where the configuration names a port and the inspector of GraalVM, `org.graalvm.polyglot:inspect`, is on the class path:
+
+[configuration]
+----
+micronaut:
+  typescript:
+    inspect: 9229
+    inspect-suspend: false
+----
+
+The application prints the address to open, and runs whether or not a debugger is attached; with `inspect-suspend` the JavaScript waits for one before its first statement. The debugger shows the JavaScript the compiler emitted, which is the TypeScript source without its types, on every event loop. Whoever reaches the port runs code in the application, so it is for development and not for production.
+
+== The compiler
+
+A version of Micronaut works with one release of the TypeScript compiler, since it drives the compiler through an interface that changes with each release. A compiler of another release is refused when a build starts it, with its version.
