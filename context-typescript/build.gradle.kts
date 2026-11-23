@@ -39,6 +39,8 @@ dependencies {
     testImplementation(libs.managed.netty.handler)
     // a Mono is awaited and a Flux iterated
     testImplementation(libs.managed.reactor)
+    // what the console of JavaScript logs is read from the logger
+    testImplementation(libs.logback.classic)
     // the HTTP comparison serves the same route from Java and from TypeScript
     testImplementation(projects.micronautHttpServerNetty)
     // JSON is Micronaut Serialization, which reads introspections and needs no reflection

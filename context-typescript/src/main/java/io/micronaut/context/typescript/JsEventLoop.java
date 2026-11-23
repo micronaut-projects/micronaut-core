@@ -541,6 +541,24 @@ public final class JsEventLoop implements AutoCloseable {
             (ProxyExecutable) arguments -> new String(toBytes(arguments[0]), StandardCharsets.UTF_8));
         target.eval("js", JsStreams.SOURCE).executeVoid();
         target.eval("js", JsCrypto.SOURCE).executeVoid((ProxyExecutable) JsCrypto::call);
+        target.eval("js", JsProcess.SOURCE).executeVoid(
+            (ProxyExecutable) arguments -> JsProcess.environment(),
+            JsProcess.platform(), JsProcess.arch(), ProcessHandle.current().pid(), System.getProperty("user.dir", "/"),
+            (ProxyExecutable) arguments -> {
+                uncaught(rejection(arguments.length == 0 ? null : arguments[0]));
+                return null;
+            });
+        if (JsConsole.isAvailable()) {
+            target.eval("js", JsConsole.SOURCE).executeVoid(
+                (ProxyExecutable) arguments -> {
+                    JsConsole.log(arguments[0].asInt(), arguments[1].asString());
+                    return null;
+                },
+                (ProxyExecutable) arguments -> JsConsole.isEnabled(arguments[0].asInt()),
+                // the context of the application imports the module; another context of the loop has no modules, and runs its text
+                (ProxyExecutable) arguments -> target.equals(context) ? importModule(JsNodeModules.path("util").toString()) : target.eval(JsNodeModules.utilSource()),
+                (ProxyExecutable) arguments -> (System.nanoTime() - created) / 1_000_000d);
+        }
     }
 
     // The client that sends what this loop fetches, where the application has one
