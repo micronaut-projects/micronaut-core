@@ -98,3 +98,72 @@ tasks.withType<Test>().configureEach {
         systemProperty("micronaut.typescript.node-modules", nodeModules.get())
     }
 }
+
+// PARITY.md says what answers each compiler specification of the other languages. A specification that is added or
+// moved needs an entry, and so does the answer that an entry names.
+val checkTypeScriptParity = tasks.register("checkTypeScriptParity") {
+    group = "verification"
+    description = "Checks that PARITY.md has an entry for every compiler specification of the other languages."
+    val root = rootDir
+    val inventory = layout.projectDirectory.file("PARITY.md").asFile
+    val specifications = fileTree(rootDir) {
+        include("*/src/test/**/*.groovy", "*/src/test/**/*.kt", "*/src/test/**/*.java")
+    }
+    val answers = files(fileTree(layout.projectDirectory.dir("src/test")), fileTree(rootDir.resolve("test-suite-typescript/src/test")))
+    val marker = layout.buildDirectory.file("parity/checked.txt")
+    inputs.file(inventory).withPathSensitivity(PathSensitivity.NONE)
+    inputs.files(specifications).withPathSensitivity(PathSensitivity.RELATIVE)
+    outputs.file(marker)
+    doLast {
+        val base = Regex("""\bextends\s+(AbstractTypeElementSpec|AbstractBeanDefinitionSpec|AbstractKotlinCompilerSpec|""" +
+            """AbstractPythonTypeElementSpec|AbstractEvaluatedExpressionsSpec)\b""")
+        val statuses = setOf("covered", "partial", "candidate", "by-reference", "not-applicable", "unsupported")
+        val expected = specifications.files.filter { base.containsMatchIn(it.readText()) }
+            .map { it.relativeTo(root).invariantSeparatorsPath }.toSet()
+        val names = answers.files.map { it.nameWithoutExtension }.toSet()
+        val problems = mutableListOf<String>()
+        val entries = mutableSetOf<String>()
+        val references = mutableMapOf<String, String>()
+        val specificationName = Regex("""\b[A-Z][A-Za-z0-9]*(?:Spec|Test)\b""")
+        val entry = Regex("""^- `([^`]+)` \((\d+), P\d\) - ([a-z-]+)(?:: (.+?))?\. """)
+        inventory.readLines().filter { it.startsWith("- `") && it.contains("/") }.forEach { line ->
+            val match = entry.find("$line ")
+            if (match == null) {
+                problems += "not an entry: ${line.take(160)}"
+            } else {
+                val (path, _, status, answer) = match.destructured
+                if (!entries.add(path)) {
+                    problems += "two entries: $path"
+                }
+                if (status !in statuses) {
+                    problems += "the status $status of $path is none of $statuses"
+                }
+                val named = specificationName.findAll(answer).map { it.value }.toList()
+                if ((status == "covered" || status == "partial") && named.isEmpty()) {
+                    problems += "no specification answers $path"
+                }
+                if (status == "covered" || status == "partial") {
+                    named.filter { it !in names }.forEach {
+                        problems += "$path is answered by $it, which does not exist"
+                    }
+                }
+                if (status == "by-reference" && answer.startsWith("inject-") && !answer.contains(' ')) {
+                    references[path] = answer
+                }
+            }
+        }
+        references.filter { it.value !in entries }.forEach {
+            problems += "${it.key} refers to ${it.value}, which has no entry"
+        }
+        (expected - entries).sorted().forEach { problems += "no entry: $it" }
+        (entries - expected).sorted().forEach { problems += "an entry for a specification that does not exist: $it" }
+        if (problems.isNotEmpty()) {
+            throw GradleException("PARITY.md does not match the compiler specifications:\n  " +
+                problems.joinToString("\n  "))
+        }
+        marker.get().asFile.writeText("${entries.size} entries")
+    }
+}
+tasks.named("check") {
+    dependsOn(checkTypeScriptParity)
+}

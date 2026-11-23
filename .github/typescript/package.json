@@ -1,0 +1,12 @@
+{
+  "name": "micronaut-typescript-tests",
+  "description": "The TypeScript compiler and the packages the TypeScript tests need, pinned by package-lock.json",
+  "private": true,
+  "dependencies": {
+    "vitest": "5.1.0"
+  },
+  "optionalDependencies": {
+    "@typescript/typescript-linux-x64": "7.1.0-beta",
+    "@typescript/typescript-darwin-arm64": "7.1.0-beta"
+  }
+}

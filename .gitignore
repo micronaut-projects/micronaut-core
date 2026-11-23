@@ -47,3 +47,6 @@ src/main/docs/resources/img/micronaut-logo-white.svg
 CLAUDE.local.md
 **/.claude/settings.local.json
 .claude/worktrees/
+
+# npm packages of the TypeScript tests
+.github/typescript/node_modules/

@@ -86,7 +86,7 @@ val reactResources = layout.buildDirectory.dir("react-bundle")
 val copyReactBundle = tasks.register<Copy>("copyReactBundle") {
     description = "Puts the React server bundle where the React module of Micronaut Views looks for it."
     onlyIf { reactBundle.isPresent }
-    from(reactBundle.map { file(it) })
+    from(reactBundle.map { listOf(file(it)) }.orElse(listOf()))
     into(reactResources.map { it.dir("views") })
     rename { "ssr-components.mjs" }
 }

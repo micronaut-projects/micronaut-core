@@ -1,0 +1,72 @@
+name: TypeScript CI
+# Runs the tests that compile TypeScript with the compiler and the npm packages pinned, by checksum, in
+# .github/typescript/package-lock.json. The Java CI has no TypeScript compiler, so those tests are skipped there.
+# Like python-static-compilation.yml, this file is not synced from micronaut-project-template.
+on:
+  pull_request:
+    branches:
+      - master
+      - main
+      - '[0-9]+.[0-9]+.x'
+      - 'stack/**'
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches:
+      - '[0-9]+.[0-9]+.x'
+  workflow_dispatch:
+# A new push to a pull request cancels its older run; pushes and manual runs get a group of their own.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+jobs:
+  build:
+    if: github.repository == 'micronaut-projects/micronaut-core' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # like the pull request builds of gradle.yml, only read the remote build cache
+      ORG_GRADLE_PROJECT_cachePush: false
+    steps:
+      # https://github.com/actions/virtual-environments/issues/709
+      - name: Remove system JDKs
+        run: |
+          sudo rm -rf /usr/lib/jvm/*
+          unset JAVA_HOME
+          export PATH=$(echo "$PATH" | tr ':' '\n' | grep -v '/usr/lib/jvm' | paste -sd:)
+      - name: "📥 Checkout repository"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - name: "🔧 Setup GraalVM CE"
+        uses: graalvm/setup-graalvm@f70bc8032f90a104502824a54bcb94b6f01715bc # v1
+        with:
+          distribution: 'graalvm'
+          java-version: '25'
+          version: '25.5'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: "🔧 Setup Gradle"
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+        with:
+          develocity-access-key: >-
+            ${{ (github.event_name == 'push' && secrets.GRADLE_ENTERPRISE_ACCESS_KEY) ||
+                (github.event_name != 'push' && (secrets.DEVELOCITY_PULL_REQUEST_ACCESS_KEY || secrets.GRADLE_ENTERPRISE_ACCESS_KEY)) ||
+                '' }}
+      - name: "📦 Install the TypeScript compiler and the packages of the tests"
+        # npm refuses a package whose checksum is not the one of the lock file
+        run: npm ci --ignore-scripts --no-audit --no-fund --prefix .github/typescript
+      - name: "🟦 Run the TypeScript tests"
+        env:
+          GH_TOKEN_PUBLIC_REPOS_READONLY: ${{ secrets.GH_TOKEN_PUBLIC_REPOS_READONLY }}
+          GH_USERNAME: ${{ secrets.GH_USERNAME }}
+        run: |
+          ./gradlew typescriptCheck \
+            -Pmicronaut.typescript.tsc="$PWD/.github/typescript/node_modules/@typescript/typescript-linux-x64/lib/tsc" \
+            -Pmicronaut.typescript.node-modules="$PWD/.github/typescript/node_modules" \
+            --no-daemon --continue
+      - name: "📊 Publish Test Report"
+        if: always()
+        uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6
+        with:
+          check_name: "TypeScript CI / Test Report"
+          report_paths: '**/build/test-results/test/TEST-*.xml'
+          check_retries: 'true'

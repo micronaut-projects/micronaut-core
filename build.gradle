@@ -86,6 +86,15 @@ def pythonUnshardedProjects = [
         ":test-suite-python-corpus"
 ]
 def pythonProjects = pythonTestProjects + [":test-suite-python"]
+// Projects whose tests compile or run TypeScript
+def typescriptTestProjects = [
+        ":micronaut-inject-typescript",
+        ":micronaut-inject-typescript-test",
+        ":micronaut-context-typescript",
+        ":micronaut-context-typescript-vitest",
+        ":micronaut-http-browser-client",
+        ":test-suite-typescript"
+]
 
 if (System.getenv("SONAR_TOKEN") != null) {
     // deprecated and compile time only classes excluded from analysis
@@ -176,6 +185,27 @@ subprojects { project ->
 }
 tasks.matching { it.name == "pythonCheck" }.configureEach {
     dependsOn pythonTestProjects.collect { "${it}:check" }
+}
+// Tests that compile TypeScript are skipped without a compiler: they run in the TypeScript CI workflow, which runs
+// `typescriptCheck` with the compiler and the npm packages of .github/typescript
+def requireTypeScriptTools = tasks.register("requireTypeScriptTools") {
+    description = "Fails when no TypeScript compiler is named, which would skip the TypeScript tests."
+    def tools = ["micronaut.typescript.tsc", "micronaut.typescript.node-modules"].collectEntries {
+        [(it): providers.gradleProperty(it)]
+    }
+    doLast {
+        tools.each { name, path ->
+            if (!path.isPresent() || !new File(path.get()).exists()) {
+                throw new GradleException("-P$name names nothing that exists: the TypeScript tests would be skipped")
+            }
+        }
+    }
+}
+tasks.register("typescriptCheck") {
+    group = "verification"
+    description = "Runs the checks of the projects that compile or run TypeScript."
+    dependsOn(requireTypeScriptTools, checkTypeScriptSnippets)
+    dependsOn(typescriptTestProjects.collect { "${it}:check" })
 }
 // The benchmarks have no tests: the Java CI already compiles them
 if (providers.gradleProperty("python-ci").isPresent()) {
