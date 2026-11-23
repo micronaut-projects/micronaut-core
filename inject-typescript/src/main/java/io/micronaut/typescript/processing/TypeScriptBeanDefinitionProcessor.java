@@ -96,6 +96,9 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     private static final String JAVA_IMPORTS = "micronaut/typescript/java.imports";
     // the modules of the test files, which the condition of the run time looks for
     private static final String TEST_FILES = "micronaut/typescript/test.files";
+    // where a native image looks for what it is told of the application, below META-INF
+    private static final String NATIVE_IMAGE = "native-image/";
+    private static final String NATIVE_IMAGE_METADATA = "/reachability-metadata.json";
     // the function of the run time that gives what a class extends in place of a Java class
     private static final String JAVA_BASE_FUNCTION = "__micronautJavaBase";
     private static final String CAUGHT_FUNCTION = "__micronautCaught";
@@ -120,6 +123,10 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     private final @Nullable Consumer<ClassElement> classElements;
     private final Set<String> written = new HashSet<>();
     private final Map<String, String> stubSources = new LinkedHashMap<>();
+    // what the emitted JavaScript says of the Java it reaches, for the metadata of a native image
+    private final Set<String> emittedMembers = new HashSet<>();
+    private final Set<String> importedJavaTypes = new LinkedHashSet<>();
+    private final Set<String> constructedJavaTypes = new LinkedHashSet<>();
     private Map<String, JavaApiTypings.FunctionType> functionTypes = Map.of();
     private @Nullable TypeScriptProcessingEnvironment environment;
     private TypeScriptProcessingExtensions extensions = TypeScriptProcessingExtensions.NONE;
@@ -221,6 +228,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             return false;
         }
         processed = true;
+        writeNativeImageMetadata(current);
         List<String> invalidDecorators = current.metadataBuilder().invalidDecorators(current::position);
         if (!invalidDecorators.isEmpty()) {
             // the metadata of the declarations cannot be read
@@ -507,6 +515,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         javaScript.forEach((path, source) -> {
             String written = everyLoopMethods(path, namingAnnotations(path, convertingCaught(path, extendingJavaBases(path, source, current)), current), current);
             emittedImports.addAll(emittedJavaImports(written));
+            emittedMembers.addAll(TypeScriptNativeImage.memberNames(written));
             writeResource(MODULES + path, written);
         });
         // beside each module, which line of the TypeScript every line of it was emitted for
@@ -514,6 +523,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         Set<String> imports = new LinkedHashSet<>();
         for (Module module : modules) {
             for (JavaImport imported : module.javaImports()) {
+                importedJavaTypes.add(imported.packageName() + "." + imported.name());
                 if (!emittedImports.contains(imported.packageName() + " " + imported.name()) && !emittedImports.contains(imported.packageName() + " *")) {
                     // a name the source uses as a type only, which the compiler left out of the JavaScript: its
                     // module need not look the class up when it loads (BL14)
@@ -523,6 +533,9 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
                 String kind = type == null ? null : importKind(type);
                 if (kind != null) {
                     imports.add(kind + " " + imported.packageName() + " " + imported.name());
+                    if (kind.equals("type")) {
+                        constructedJavaTypes.add(imported.packageName() + "." + imported.name());
+                    }
                 }
                 if (type != null && kind != null && !kind.equals("type")) {
                     // The types an annotation declares, as Mapper.Mapping. An annotation is a function at run time,
@@ -536,6 +549,24 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             }
         }
         writeResource(JAVA_IMPORTS, String.join("\n", imports) + "\n");
+    }
+
+    // Writes what a native image is told of the Java that the JavaScript reaches. It is written in the second round,
+    // when the Java types of the TypeScript ones are there to be read. A build that names its group and module has
+    // the file under those names, apart from a file the project keeps there itself.
+    private void writeNativeImageMetadata(TypeScriptProcessingEnvironment current) {
+        if (javaScript.isEmpty()) {
+            return;
+        }
+        // the Java types that stand for the TypeScript ones, and not what else is written for them
+        List<String> written = current.types().keySet().stream().filter(stubSources::containsKey).toList();
+        String metadata = TypeScriptNativeImage.metadata(javaVisitorContext.getElements(), javaVisitorContext.getTypes(), written,
+            importedJavaTypes, constructedJavaTypes, emittedMembers, functionTypes.keySet());
+        Map<String, String> options = javaVisitorContext.getOptions();
+        String group = options.get(VisitorContext.MICRONAUT_PROCESSING_GROUP);
+        String module = options.get(VisitorContext.MICRONAUT_PROCESSING_MODULE);
+        writeResource(NATIVE_IMAGE + (group == null ? TypeScriptNativeImage.DEFAULT_GROUP : group) + "/"
+            + (module == null ? TypeScriptNativeImage.nameOf(metadata) : module + "-typescript") + NATIVE_IMAGE_METADATA, metadata);
     }
 
     /**
