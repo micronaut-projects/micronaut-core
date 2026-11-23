@@ -1015,7 +1015,7 @@ public final class JsBean {
      * @param method The name of the method. What its promises settle with is dropped.
      * @param arguments The arguments. A JavaScript object is refused by every loop but its own.
      * @return A stage that completes when the method has finished on every object, with the first failure if one
-     *     failed. For a caller that is no event loop it has finished
+     *     failed. For a caller that is no event loop it has finished.
      */
     public CompletableFuture<@Nullable Void> callOnEveryObjectAsync(String method, Object[] arguments) {
         if (boundGroup == null) {
