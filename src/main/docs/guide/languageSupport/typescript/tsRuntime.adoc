@@ -26,7 +26,8 @@ An event loop defines these web APIs:
 * `TextEncoderStream` and `TextDecoderStream`, for UTF-8
 * `crypto.getRandomValues` and `crypto.randomUUID`, from Java's `SecureRandom`
 * `crypto.subtle`, computed by the providers of the JDK: `digest` with SHA-1, SHA-256, SHA-384 and SHA-512; HMAC with `generateKey`, `importKey`, `exportKey`, `sign` and `verify`; AES-GCM and AES-CBC with `generateKey`, `importKey`, `exportKey`, `encrypt` and `decrypt`; PBKDF2 and HKDF with `importKey`, `deriveBits` and `deriveKey`. Keys are imported and exported in the `raw` and `jwk` formats. Keys of RSA and of elliptic curves, AES-CTR, AES-KW, `wrapKey` and `unwrapKey` are not written, and a tag of AES-GCM has 96 bits or more: asking for what is not written is a `NotSupportedError` that names it
-* `console`, `process`, `self`, `navigator.userAgent` and `reportError`, described below
+* `self`, the global object; `navigator.userAgent`, which is `Micronaut (GraalJS)`; and `reportError`, which hands an error to the handler of uncaught errors of the event loop
+* `console` and `process`, described below
 
 Assume that a web API that is not in this list is absent.
 

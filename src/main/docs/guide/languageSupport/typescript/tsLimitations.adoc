@@ -39,7 +39,7 @@ TypeScript support is under development. This is what an application cannot do t
 * The streams of the web have no stream of bytes whose reader fills a buffer of the caller, and there is no `CompressionStream`.
 * Everything `console` logs has one logger, `micronaut.typescript.console`, whichever module logs it.
 * What one event loop assigns to `process.env`, another does not see.
-* The modules of Node.js are imported through paths that Windows does not take: `node:events` cannot be imported there.
+* The modules of Node.js cannot be imported on Windows: the run time names them by paths that Windows does not take.
 * A static method that a thread which is no event loop calls is refused where several applications in one JVM run TypeScript: nothing says which of them is meant.
 * Of two overloads of a Java method that each take a function of as many parameters, the declarations offer neither, as `HttpApplication.run(args, routes)`. A class that implements the interface is accepted.
 * A Java exception that passed through TypeScript has a suppressed exception named "Attached Guest Language Frames", which the engine adds.
