@@ -8,6 +8,7 @@ plugins {
     id "io.micronaut.build.internal.dependency-updates"
     id "io.micronaut.build.internal.version-catalog-updates"
     id "io.micronaut.build.internal.convention-quality"
+    id "io.micronaut.build.internal.typescript-tools"
     alias(libs.plugins.managed.kotlin.jvm) apply false
     alias(libs.plugins.managed.kotlin.allopen) apply false
     alias(libs.plugins.managed.kotlin.kapt) apply false
@@ -201,16 +202,19 @@ tasks.matching { it.name == "pythonCheck" }.configureEach {
     dependsOn pythonTestProjects.collect { "${it}:check" }
 }
 // Tests that compile TypeScript are skipped without a compiler: they run in the TypeScript CI workflow, which runs
-// `typescriptCheck` with the compiler and the npm packages of .github/typescript
+// `typescriptCheck -Pmicronaut.typescript.provision`. With that property `provisionTypeScriptTools` installs the
+// compiler and the npm packages that .github/typescript/package-lock.json pins. -Pmicronaut.typescript.tsc and
+// -Pmicronaut.typescript.node-modules name ones that are installed already. The projects get both from the
+// convention-typescript plugin.
 def requireTypeScriptTools = tasks.register("requireTypeScriptTools") {
-    description = "Fails when no TypeScript compiler is named, which would skip the TypeScript tests."
-    def tools = ["micronaut.typescript.tsc", "micronaut.typescript.node-modules"].collectEntries {
-        [(it): providers.gradleProperty(it)]
-    }
+    description = "Fails when no TypeScript compiler is named or provisioned, which would skip the TypeScript tests."
+    def tools = ["micronaut.typescript.tsc": typescriptTools.tsc, "micronaut.typescript.node-modules": typescriptTools.nodeModules]
+    typescriptTools.usedBy(it)
     doLast {
         tools.each { name, path ->
             if (!path.isPresent() || !new File(path.get()).exists()) {
-                throw new GradleException("-P$name names nothing that exists: the TypeScript tests would be skipped")
+                throw new GradleException("-P$name names nothing that exists, and -Pmicronaut.typescript.provision " +
+                        "installed nothing: the TypeScript tests would be skipped")
             }
         }
     }

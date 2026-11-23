@@ -1,6 +1,7 @@
 name: TypeScript CI
 # Runs the tests that compile TypeScript with the compiler and the npm packages pinned, by checksum, in
-# .github/typescript/package-lock.json. The Java CI has no TypeScript compiler, so those tests are skipped there.
+# .github/typescript/package-lock.json. Gradle installs them: neither Node nor npm is used. The Java CI has no
+# TypeScript compiler, so those tests are skipped there.
 # Like python-static-compilation.yml, this file is not synced from micronaut-project-template.
 on:
   pull_request:
@@ -20,15 +21,33 @@ concurrency:
   cancel-in-progress: true
 jobs:
   build:
+    name: build (${{ matrix.os }})
     if: github.repository == 'micronaut-projects/micronaut-core' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    strategy:
+      # every platform reports its own tests
+      fail-fast: false
+      matrix:
+        # One line for each platform. The build installs the packages of the lock that are for the machine it runs
+        # on, so a platform needs no more here than its line. It does need its compiler in the lock: the package
+        # @typescript/typescript-<os>-<cpu> among the optionalDependencies of .github/typescript/package.json, and
+        # pinned by package-lock.json.
+        os:
+          - ubuntu-latest      # linux-x64
+          - macos-latest       # darwin-arm64
+          # - ubuntu-24.04-arm # linux-arm64: the lock does not pin @typescript/typescript-linux-arm64 yet
+          # - windows-latest   # win32-x64: the lock does not pin @typescript/typescript-win32-x64 yet
+    defaults:
+      run:
+        shell: bash
     env:
       # like the pull request builds of gradle.yml, only read the remote build cache
       ORG_GRADLE_PROJECT_cachePush: false
     steps:
       # https://github.com/actions/virtual-environments/issues/709
       - name: Remove system JDKs
+        if: runner.os == 'Linux'
         run: |
           sudo rm -rf /usr/lib/jvm/*
           unset JAVA_HOME
@@ -51,22 +70,19 @@ jobs:
             ${{ (github.event_name == 'push' && secrets.GRADLE_ENTERPRISE_ACCESS_KEY) ||
                 (github.event_name != 'push' && (secrets.DEVELOCITY_PULL_REQUEST_ACCESS_KEY || secrets.GRADLE_ENTERPRISE_ACCESS_KEY)) ||
                 '' }}
-      - name: "📦 Install the TypeScript compiler and the packages of the tests"
-        # npm refuses a package whose checksum is not the one of the lock file
-        run: npm ci --ignore-scripts --no-audit --no-fund --prefix .github/typescript
+      - name: "🧪 Test the build logic that installs the TypeScript compiler"
+        run: ./gradlew -p buildSrc test --no-daemon
       - name: "🟦 Run the TypeScript tests"
         env:
           GH_TOKEN_PUBLIC_REPOS_READONLY: ${{ secrets.GH_TOKEN_PUBLIC_REPOS_READONLY }}
           GH_USERNAME: ${{ secrets.GH_USERNAME }}
-        run: |
-          ./gradlew typescriptCheck \
-            -Pmicronaut.typescript.tsc="$PWD/.github/typescript/node_modules/@typescript/typescript-linux-x64/lib/tsc" \
-            -Pmicronaut.typescript.node-modules="$PWD/.github/typescript/node_modules" \
-            --no-daemon --continue
+        # -Pmicronaut.typescript.provision has provisionTypeScriptTools download the compiler and the npm packages
+        # that the lock pins for this platform. It refuses a package whose checksum is not the one of the lock.
+        run: ./gradlew typescriptCheck -Pmicronaut.typescript.provision --no-daemon --continue
       - name: "📊 Publish Test Report"
         if: always()
         uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6
         with:
-          check_name: "TypeScript CI / Test Report"
+          check_name: "TypeScript CI / Test Report (${{ matrix.os }})"
           report_paths: '**/build/test-results/test/TEST-*.xml'
           check_retries: 'true'
