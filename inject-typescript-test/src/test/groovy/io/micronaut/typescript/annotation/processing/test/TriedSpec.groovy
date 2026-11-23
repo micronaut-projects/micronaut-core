@@ -541,4 +541,35 @@ export class Flaky {
         cleanup:
         context?.close()
     }
+
+    void "an annotation mapper of the build, and a visitor that registers a bean (BL130)"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Shelf, Shelved } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import { Named, Singleton } from "java:jakarta.inject";
+
+@Shelved({ value: "books" })
+export class Books {
+    describe(): string {
+        return "books";
+    }
+}
+
+@Singleton
+export class Reader {
+    constructor(@Named("books") private readonly books: Books, private readonly shelf: Shelf) {
+    }
+
+    read(): string {
+        return `${this.books.describe()} on ${this.shelf.describe()}`;
+    }
+}
+''')
+
+        expect:
+        getBean(context, "app.Reader").read() == "books on a shelf a visitor registered"
+
+        cleanup:
+        context.close()
+    }
 }

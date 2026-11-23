@@ -25,6 +25,7 @@ import io.micronaut.inject.ast.annotation.ElementAnnotationMetadata;
 import io.micronaut.inject.ast.annotation.MutableAnnotationMetadataDelegate;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.ast.ArrayableClassElement;
+import io.micronaut.inject.ast.beans.BeanElementBuilder;
 import io.micronaut.core.naming.NameUtils;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.ConstructorElement;
@@ -336,6 +337,11 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
             }
         }
         return List.copyOf(declared.values());
+    }
+
+    @Override
+    public BeanElementBuilder addAssociatedBean(ClassElement type) {
+        return environment.java().addAssociatedBean(this, type);
     }
 
     /**
