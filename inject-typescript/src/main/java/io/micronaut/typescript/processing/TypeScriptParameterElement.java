@@ -53,12 +53,12 @@ final class TypeScriptParameterElement extends AbstractTypeScriptElement impleme
 
     @Override
     public ClassElement getType() {
-        return javaType != null ? javaType : environment.resolve(parameter.type(), method.variables(), false);
+        return javaType != null ? javaType : environment.resolve(parameter.type(), method.declaredVariables(), false);
     }
 
     @Override
     public ClassElement getGenericType() {
-        return getType();
+        return javaType != null ? javaType : environment.resolve(parameter.type(), method.variables(), false);
     }
 
     @Override

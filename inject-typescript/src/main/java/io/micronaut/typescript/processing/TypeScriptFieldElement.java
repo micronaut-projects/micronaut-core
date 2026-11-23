@@ -77,12 +77,13 @@ final class TypeScriptFieldElement extends AbstractTypeScriptElement implements 
 
     @Override
     public ClassElement getType() {
-        return environment.resolve(member.field().type(), variables(), false);
+        // the field of the Java type is compiled once, and keeps the variables of its type
+        return environment.resolve(member.field().type(), environment.classElement(member.owner()).getTypeArguments(), false);
     }
 
     @Override
     public ClassElement getGenericType() {
-        return getType();
+        return environment.resolve(member.field().type(), variables(), false);
     }
 
     @Override

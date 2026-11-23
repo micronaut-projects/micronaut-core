@@ -102,12 +102,12 @@ final class TypeScriptPropertyElement extends AbstractTypeScriptElement implemen
 
     @Override
     public ClassElement getType() {
-        return field.getType();
+        return field.getGenericType();
     }
 
     @Override
     public ClassElement getGenericType() {
-        return field.getType();
+        return field.getGenericType();
     }
 
     @Override

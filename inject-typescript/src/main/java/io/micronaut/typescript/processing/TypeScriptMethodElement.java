@@ -85,6 +85,21 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
         return scope;
     }
 
+    /**
+     * @return What the type variables of the signature stand for in the method of the Java type, which is compiled once
+     *     and keeps them: a class that says what they are has the method as it was declared
+     */
+    final Map<String, ClassElement> declaredVariables() {
+        if (member.constructor()) {
+            return variables();
+        }
+        Map<String, ClassElement> scope = new LinkedHashMap<>(environment.classElement(member.owner()).getTypeArguments());
+        for (TypeScriptGenericPlaceholderElement variable : getDeclaredTypeVariables()) {
+            scope.put(variable.getVariableName(), variable);
+        }
+        return scope;
+    }
+
     @Override
     public List<TypeScriptGenericPlaceholderElement> getDeclaredTypeVariables() {
         List<TypeScriptGenericPlaceholderElement> declared = typeVariables;
@@ -130,10 +145,14 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
 
     @Override
     public ClassElement getReturnType() {
+        return returnType(declaredVariables());
+    }
+
+    private ClassElement returnType(Map<String, ClassElement> scope) {
         if (isAwaited()) {
             return PrimitiveElement.VOID;
         }
-        ClassElement written = environment.resolve(member.method().returnType(), variables(), false);
+        ClassElement written = environment.resolve(member.method().returnType(), scope, false);
         JavaMethod implemented = javaBinding();
         if (implemented == null) {
             return written;
@@ -229,7 +248,7 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
 
     @Override
     public ClassElement getGenericReturnType() {
-        return getReturnType();
+        return returnType(variables());
     }
 
     /**

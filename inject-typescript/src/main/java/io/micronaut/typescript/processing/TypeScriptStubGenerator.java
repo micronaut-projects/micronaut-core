@@ -1092,7 +1092,7 @@ final class TypeScriptStubGenerator {
             TypeScriptClassElement declaringElement = declaring.equals(element.getNativeType()) ? element : environment.classElement(declaring);
             for (Field field : declaring.fields()) {
                 if (environment.isInjected(field)) {
-                    ClassElement type = new TypeScriptFieldElement(environment, new FieldMember(declaring, field), declaringElement, element).getType();
+                    ClassElement type = new TypeScriptFieldElement(environment, new FieldMember(declaring, field), declaringElement, element).getGenericType();
                     fields.remove(field.name());
                     fields.put(field.name(), new InjectedField(declaring, field.name(), TypeScriptStubs.javaFieldName(field), type, field.type().copyPlan()));
                 }
@@ -1289,7 +1289,7 @@ final class TypeScriptStubGenerator {
                 boolean hidden = !TypeScriptStubs.isProperty(field);
                 Field typed = hidden ? new Field(field.name(), field.type().asNullable(), false, field.readonly(), false, field.reassigned(), field.parameter(), field.annotations())
                     : field;
-                ClassElement propertyType = new TypeScriptFieldElement(environment, new FieldMember(declaring, typed), declaringElement, element).getType();
+                ClassElement propertyType = new TypeScriptFieldElement(environment, new FieldMember(declaring, typed), declaringElement, element).getGenericType();
                 if (!hidden || isKept(propertyType, 0)) {
                     properties.put(field.name(), new DataProperty(declaring, field, propertyType, TypeScriptStubs.javaFieldName(field), hidden));
                 }
@@ -1332,7 +1332,7 @@ final class TypeScriptStubGenerator {
             }
             if (field.name().startsWith("#")) {
                 lost.put(field.name(), "nothing outside the class reads a private name");
-            } else if (!isKept(new TypeScriptFieldElement(environment, new FieldMember(declaring, field), element, element).getType(), 0)) {
+            } else if (!isKept(new TypeScriptFieldElement(environment, new FieldMember(declaring, field), element, element).getGenericType(), 0)) {
                 lost.put(field.name(), "it holds what is neither a value nor data");
             }
         }

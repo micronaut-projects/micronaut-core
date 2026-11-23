@@ -444,6 +444,89 @@ export class StatusController extends GenericController<string> {
         definitions['$StatusController$Definition'].executableMethods[0].returnType.type == String
     }
 
+    void "what a generic superclass declares is called, injected and advised in the class that says what its variables are"() {
+        given:
+        ApplicationContext context = buildContext('''
+import { Around, InterceptorBean } from "java:io.micronaut.aop";
+import type { MethodInterceptor, MethodInvocationContext } from "java:io.micronaut.aop";
+import { Executable } from "java:io.micronaut.context.annotation";
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Inject, Singleton } from "java:jakarta.inject";
+import type { int } from "micronaut";
+import { annotation } from "micronaut";
+
+export const Exclaimed = annotation(Around);
+
+@Singleton
+@InterceptorBean(Exclaimed)
+export class ExclaimedInterceptor implements MethodInterceptor.Required<any, any> {
+    intercept(context: MethodInvocationContext<any, any>): any {
+        return context.proceed() + "!";
+    }
+}
+
+@Singleton
+export class Engine {
+    start(): string {
+        return "started";
+    }
+}
+
+export abstract class Base<T, V> {
+    @Inject injected!: T;
+    protected given: T | null = null;
+
+    @Inject
+    give(given: T): void {
+        this.given = given;
+    }
+
+    @Executable
+    save(value: V): V {
+        return value;
+    }
+}
+
+@Singleton
+export class Sub extends Base<Engine, int> {
+    read(): string {
+        return `${this.injected.start()} ${this.injected === this.given}`;
+    }
+}
+
+@Singleton
+@Exclaimed
+export class Advised extends Base<Engine, string> {
+}
+
+@Introspected
+export class Page<T> {
+    title: T | null = null;
+}
+
+@Introspected
+export class Names extends Page<string> {
+}
+''')
+        def sub = getBean(context, "app.Sub")
+        def definition = getBeanDefinition(context, "app.Sub")
+        def title = getIntrospection(context, "app.Names").getRequiredProperty("title", String)
+        def names = context.classLoader.loadClass("app.Names").newInstance()
+
+        when:
+        title.set(names, "Dune")
+
+        then:
+        definition.executableMethods.find { it.methodName == "save" }.invoke(sub, 3) == 3
+        sub.injected.start() == "started"
+        sub.read() == "started true"
+        getBean(context, "app.Advised").save("a") == "a!"
+        title.get(names) == "Dune"
+
+        cleanup:
+        context.close()
+    }
+
     void "the type arguments of a supertype: #description"() {
         given:
         BeanDefinition<?> definition = buildBeanDefinition("app", "Test", '''
