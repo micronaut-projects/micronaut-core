@@ -408,8 +408,21 @@ public final class JsConversions {
         if (value.hasArrayElements()) {
             return copyElements(value, new ArrayList<>(), ANY);
         }
-        if (value.hasHashEntries() || JsEventLoop.isObject(value) && isPlain(value)) {
+        if (value.hasHashEntries()) {
             return mapOf(ANY, ANY).convert(value);
+        }
+        if (JsEventLoop.isObject(value)) {
+            if (value.hasIterator() && isSet(value)) {
+                return copyElements(value, new LinkedHashSet<>(), ANY);
+            }
+            // what an async generator returns is a publisher where the declared type does not say so either
+            Object publisher = JsEventLoop.publisher(value);
+            if (publisher != null) {
+                return publisher;
+            }
+            if (isPlain(value)) {
+                return mapOf(ANY, ANY).convert(value);
+            }
         }
         return value.as(Object.class);
     }
@@ -430,6 +443,11 @@ public final class JsConversions {
             return false;
         }
         return value.hasArrayElements() || value.hasHashEntries() || isPlain(value);
+    }
+
+    private static boolean isSet(Value value) {
+        Value meta = value.getMetaObject();
+        return meta != null && "Set".equals(meta.getMetaSimpleName());
     }
 
     // An object written as a literal or built up by assignment, and not an object of a class: its values are all it is

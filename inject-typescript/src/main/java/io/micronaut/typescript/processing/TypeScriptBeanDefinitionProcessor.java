@@ -19,6 +19,7 @@ import io.micronaut.annotation.processing.AbstractInjectAnnotationProcessor;
 import io.micronaut.context.annotation.ClassImport;
 import io.micronaut.context.annotation.Mixin;
 import io.micronaut.context.visitor.VisitorUtils;
+import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.core.annotation.Generated;
@@ -53,6 +54,7 @@ import io.micronaut.typescript.typings.JavaApiTypings;
 import org.jspecify.annotations.Nullable;
 
 import javax.annotation.processing.RoundEnvironment;
+import javax.lang.model.SourceVersion;
 import javax.lang.model.element.TypeElement;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -193,6 +195,11 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         if (current == null) {
             current = new TypeScriptProcessingEnvironment(javaVisitorContext, modules, library, extensions);
             environment = current;
+            if (!current.conflicts().isEmpty()) {
+                processed = true;
+                current.conflicts().forEach(message -> javaVisitorContext.fail(message, null));
+                return false;
+            }
             List<String> missing = current.missingJavaTypes();
             if (!missing.isEmpty()) {
                 // nothing can be written against types that are not there, and the Java compiler would only say so
@@ -213,6 +220,12 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             return false;
         }
         processed = true;
+        List<String> invalidDecorators = current.metadataBuilder().invalidDecorators(current::position);
+        if (!invalidDecorators.isEmpty()) {
+            // the metadata of the declarations cannot be read
+            invalidDecorators.forEach(message -> javaVisitorContext.fail(message, null));
+            return false;
+        }
         TypeScriptVisitorContext visitorContext = current.visitorContext();
         for (TypeScriptClassElement classElement : current.classElements()) {
             if (classElement.isData()) {
@@ -266,6 +279,15 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
                 visitorContext.fail("The class [" + classElement.getName() + "] is a bean, but its module does not export it, so it cannot be created. Declare it with export", classElement);
             }
             checkRepeated(classElement, type, current, visitorContext);
+            for (Method method : type.methods()) {
+                if (SourceVersion.isKeyword(method.name()) && !method.annotations().isEmpty()) {
+                    visitorContext.fail("The method [" + method.name() + "] of the class [" + classElement.getName() + "] has annotations, and Java has no method of that name: "
+                        + "it is a word of the language. Give it another name", classElement);
+                }
+            }
+            if (bean && !classElement.isData()) {
+                checkCalledAtCreation(classElement, type, visitorContext);
+            }
             reportShapeOnly(classElement, type, current, visitorContext);
             reportUnbound(classElement, type, current, visitorContext);
             if (stateMessages) {
@@ -666,7 +688,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         Set<String> properties = new LinkedHashSet<>();
         for (PropertyElement property : classElement.getBeanProperties()) {
             properties.add(property.getName());
-            if (holdsObject(property.getType(), 0)) {
+            if (holdsObject(property.getGenericType(), 0)) {
                 visitorContext.fail("The objects of [" + classElement.getName() + "] are data, which is copied as it passes between Java and TypeScript, but the property ["
                     + property.getName() + "] holds an object of a class that is not data, which cannot be copied. Mark that class @Introspected, or keep the object out of the data", classElement);
             }
@@ -762,6 +784,23 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             }
         } catch (IOException e) {
             visitorContext.fail("Failed to write the beans a visitor registered: " + e.getMessage(), null);
+        }
+    }
+
+    // Micronaut calls an injected method, and one that runs after injection, before the bean has event loops: every loop
+    // makes the call later, so there is nothing to return
+    private static void checkCalledAtCreation(TypeScriptClassElement classElement, Type type, TypeScriptVisitorContext visitorContext) {
+        for (Method method : type.methods()) {
+            boolean afterInjection = TypeScriptProcessingEnvironment.isAfterInjection(method);
+            boolean injected = method.annotations().stream().anyMatch(annotation -> annotation.name().equals(AnnotationUtil.INJECT));
+            String returned = method.returnType().name();
+            if (method.isStatic() || method.isAbstract() || !injected && !afterInjection || returned.equals("void")
+                || !injected && returned.equals("java.util.concurrent.CompletionStage")) {
+                continue;
+            }
+            classElement.getEnclosedElement(ElementQuery.ALL_METHODS.onlyDeclared().named(method.name())).ifPresent(declared ->
+                visitorContext.fail("The method [" + method.name() + "] of the class [" + classElement.getName() + "] is called by Micronaut as it creates the bean, when no event loop has "
+                    + "an object of the class that could return something. Declare it to return void" + (injected ? "" : " or Promise<void>"), declared));
         }
     }
 

@@ -285,6 +285,11 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
                     return true;
                 }
             }
+            // any is an Object, and a result that overrides one has to be an object too
+            if (position == RETURN_TYPE && declared.methods().stream().anyMatch(method -> method.name().equals(getName()) && !method.isStatic()
+                && method.parameters().size() == member.method().parameters().size() && method.returnType().name().equals(Object.class.getName()))) {
+                return true;
+            }
             for (Field field : declared.fields()) {
                 // an accessor of a property that a subclass declares again
                 if (field.type().typeVariable() && getName().equals((position == RETURN_TYPE ? TypeScriptPropertyElement.getter(field) : TypeScriptPropertyElement.setter(field)).name())) {

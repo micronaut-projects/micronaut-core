@@ -51,6 +51,7 @@ import org.jspecify.annotations.Nullable;
 import javax.lang.model.SourceVersion;
 import javax.lang.model.element.Modifier;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -296,7 +297,9 @@ final class TypeScriptStubGenerator {
             Set<String> bridged = new HashSet<>();
             for (MethodElement method : javaBase.getEnclosedElements(ElementQuery.ALL_METHODS)) {
                 if (method.isStatic() || method.isAbstract() || !(method.isPublic() || method.isProtected()) || SourceVersion.isKeyword(method.getName())
-                    || method.getDeclaringType().getName().equals(Object.class.getName())) {
+                    || method.getDeclaringType().getName().equals(Object.class.getName())
+                    // a name with a $ is a placeholder to what writes the Java source, and is left to Java
+                    || method.getName().indexOf('$') >= 0) {
                     continue;
                 }
                 javaMethods.add(method.getName());
@@ -657,6 +660,9 @@ final class TypeScriptStubGenerator {
                     // it. The one stands for each of them that the class has to implement: the Java type implements
                     // every one, and each calls the method of the class with the arguments it was given.
                     MethodElement implemented = written.javaMethod();
+                    // what is written already: a generic interface and a plain one may come to the same method
+                    Set<List<String>> writtenSignatures = new HashSet<>();
+                    writtenSignatures.add(erased(Arrays.stream(method.getParameters()).map(ParameterElement::getType).toList()));
                     for (JavaMethod overload : element.javaMethods(method.getName())) {
                         MethodElement javaMethod = overload.method();
                         if (!javaMethod.isAbstract() || implemented != null && erasedSignature(javaMethod).equals(erasedSignature(implemented))) {
@@ -666,6 +672,9 @@ final class TypeScriptStubGenerator {
                         List<ClassElement> parameterTypes = new ArrayList<>();
                         for (ParameterElement parameter : javaMethod.getParameters()) {
                             parameterTypes.add(overload.bound(parameter.getGenericType()));
+                        }
+                        if (!writtenSignatures.add(erased(parameterTypes))) {
+                            continue;
                         }
                         ExpressionDef converts;
                         if (isCopied(resultType(returnType))) {
@@ -1760,6 +1769,11 @@ final class TypeScriptStubGenerator {
 
     // The arguments as JavaScript is given them. An object that is data is copied by the run time wherever it is an
     // argument itself; a list, a map or an optional that holds data is marked, so that it is copied with what it holds
+    // The types of parameters as Java tells one method from another by them
+    private static List<String> erased(List<ClassElement> types) {
+        return types.stream().map(type -> type.getName() + type.getArrayDimensions()).toList();
+    }
+
     private static List<ExpressionDef> given(MethodElement method, List<? extends ExpressionDef> parameters) {
         ParameterElement[] declared = method.getParameters();
         List<ClassElement> types = new ArrayList<>(parameters.size());

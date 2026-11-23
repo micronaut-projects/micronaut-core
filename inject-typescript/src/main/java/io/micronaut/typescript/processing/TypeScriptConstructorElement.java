@@ -52,6 +52,11 @@ final class TypeScriptConstructorElement extends TypeScriptMethodElement impleme
     }
 
     @Override
+    public ClassElement getGenericReturnType() {
+        return declaringType;
+    }
+
+    @Override
     public ExecutableElement element() {
         return environment.stubs().constructor(member.owner(), member.method().parameters().size());
     }

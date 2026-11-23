@@ -255,7 +255,7 @@ final class TypeScriptGenericPlaceholderElement implements GenericPlaceholderEle
 
     @Override
     public ClassElement withArrayDimensions(int dimensions) {
-        return new TypeScriptGenericPlaceholderElement(environment, parameter, declaringElement, variables, dimensions);
+        return new TypeScriptGenericPlaceholderElement(environment, parameter, declaringElement, variables, dimensions, insideOwnBound, annotationMetadata);
     }
 
     @Override
