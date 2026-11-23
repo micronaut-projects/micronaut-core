@@ -504,7 +504,13 @@ public final class TypeScriptCompiler implements AutoCloseable {
         JsonNode emitted = client.request("emit", session);
         JsonNode skipped = TscResponse.optional(emitted, "emitSkipped");
         if (skipped != null && skipped.getBooleanValue()) {
-            throw new TypeScriptCompilationException(List.of("The compiler emitted no JavaScript for " + project));
+            // what keeps it from writing the declarations, as a protected member of a class that a function returns
+            List<String> errors = new ArrayList<>();
+            JsonNode diagnostics = TscResponse.optional(emitted, "diagnostics");
+            if (diagnostics != null) {
+                diagnostics.values().forEach(diagnostic -> errors.add(describe(diagnostic)));
+            }
+            throw new TypeScriptCompilationException(errors.isEmpty() ? List.of("The compiler emitted no JavaScript for " + project) : errors);
         }
         Map<String, String> javaScript = new LinkedHashMap<>();
         for (String path : sources.keySet()) {

@@ -447,19 +447,20 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
             }
         }
         List<T> all = new ArrayList<>(written);
-        Set<String> seen = new HashSet<>();
+        Map<String, MethodElement> inherited = new LinkedHashMap<>();
         for (ClassElement javaType : javaTypes) {
             for (Element member : javaType.getEnclosedElements((ElementQuery<Element>) query)) {
                 Set<String> byWritten = member instanceof MethodElement named ? overridden.get(named.getName()) : null;
                 if (member instanceof MethodElement method && !method.isStatic() && !method.isPrivate()
-                    && (byWritten == null || !method.isAbstract() && !byWritten.contains(signature(method))) && seen.add(signature(method))) {
-                    all.add((T) ownedByThis(method));
+                    && (byWritten == null || !method.isAbstract() && !byWritten.contains(signature(method)))) {
+                    inherited.merge(signature(method), method, TypeScriptClassElement::moreSpecific);
                 } else if (member instanceof FieldElement field && !field.isStatic() && !javaType.isInterface()) {
                     // a field of the Java class the class extends, which Micronaut injects where it is marked so
                     all.add((T) field);
                 }
             }
         }
+        inherited.values().forEach(method -> all.add((T) ownedByThis(method)));
         return all;
     }
 
@@ -469,16 +470,23 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
      *     once. A TypeScript method of the name implements or overrides them.
      */
     List<JavaMethod> javaMethods(String name) {
-        List<JavaMethod> named = new ArrayList<>();
-        Set<String> seen = new HashSet<>();
+        Map<String, JavaMethod> named = new LinkedHashMap<>();
         for (ClassElement javaType : javaSupertypes()) {
             for (MethodElement method : javaType.getEnclosedElements(ElementQuery.ALL_METHODS.named(name))) {
-                if (!method.isStatic() && !method.isPrivate() && seen.add(signature(method))) {
-                    named.add(new JavaMethod(method, typeArguments(javaType, method)));
+                if (!method.isStatic() && !method.isPrivate()) {
+                    named.merge(signature(method), new JavaMethod(method, typeArguments(javaType, method)),
+                        (first, second) -> moreSpecific(first.method(), second.method()) == first.method() ? first : second);
                 }
             }
         }
-        return named;
+        return new ArrayList<>(named.values());
+    }
+
+    // Two Java interfaces may declare one method with different results: what implements both returns the narrower
+    private static MethodElement moreSpecific(MethodElement first, MethodElement second) {
+        ClassElement result = first.getReturnType();
+        ClassElement other = second.getReturnType();
+        return !other.getName().equals(result.getName()) && other.isAssignable(result) ? second : first;
     }
 
     /**

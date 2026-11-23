@@ -155,28 +155,20 @@ public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListen
     private static JsEventLoopGroup running(String what, String module, String exportName) {
         JsRuntime only = null;
         int running = 0;
-        JsRuntime ended = null;
-        int ending = 0;
         for (JsRuntime runtime : RUNNING) {
             if (runtime.group.current() != null) {
                 return runtime.group;
             }
-            if (runtime.context instanceof DefaultBeanContext context && context.isStoppingOrStopped()) {
-                // an application that stops, or one whose start failed, which nothing closes
-                ended = runtime;
-                ending++;
-            } else {
-                only = runtime;
-                running++;
+            if (!runtime.context.isRunning() && runtime.context instanceof DefaultBeanContext context && context.isStoppingOrStopped()) {
+                // the start of the application failed, and nothing closes it
+                continue;
             }
+            only = runtime;
+            running++;
         }
         if (only != null && running == 1) {
             return only.group;
         }
-        if (ended != null && running == 0 && ending == 1) {
-            return ended.group;
-        }
-        running = running == 0 ? ending : running;
         throw new IllegalStateException(what + " of the TypeScript class [" + exportName + "] of [" + module + "] cannot run: "
             + (running == 0 ? "no application that has beans written in TypeScript is running"
             : running + " applications in this JVM run TypeScript, and the calling thread is an event loop of none of them. "

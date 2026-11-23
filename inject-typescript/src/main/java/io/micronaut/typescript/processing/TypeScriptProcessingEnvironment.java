@@ -80,6 +80,7 @@ final class TypeScriptProcessingEnvironment {
     private static final String PARAMETER = "io.micronaut.context.annotation.Parameter";
     private static final String FACTORY = "io.micronaut.context.annotation.Factory";
     private static final String BEAN = "io.micronaut.context.annotation.Bean";
+    private static final String PRE_DESTROY = "jakarta.annotation.PreDestroy";
     // injected last by a class that has injected fields: see addInjectionHooks
     private static final Method INJECTION_HOOK = new Method(INJECTION_HOOK_NAME, false, false, List.of(), List.of(), TypeReference.VOID,
         List.of(new Annotation("jakarta.inject.Inject", Map.of())));
@@ -109,6 +110,8 @@ final class TypeScriptProcessingEnvironment {
 
     private final JavaVisitorContext java;
     private final Map<String, Type> types = new LinkedHashMap<>();
+    // the methods @Bean names to run before destruction, by their names, with the types they are named for
+    private @Nullable Map<String, Set<String>> namedBeforeDestruction;
     private final Map<String, String> modulePaths = new HashMap<>();
     // how many arguments the constructor of a class passes to super(), by the name of the class
     private final Map<String, List<SuperArgument>> superArguments = new HashMap<>();
@@ -604,6 +607,57 @@ final class TypeScriptProcessingEnvironment {
      */
     static boolean isAfterInjection(Method method) {
         return method.annotations().stream().anyMatch(annotation -> annotation.name().equals(POST_CONSTRUCT));
+    }
+
+    /**
+     * @param typeName The class that declares the method
+     * @param method A method
+     * @return Whether it runs before a bean is destroyed: it is marked so, or @Bean names it, on the class or on a
+     *     method of a factory that makes an object of it
+     */
+    boolean isBeforeDestruction(String typeName, Method method) {
+        if (method.isStatic()) {
+            return false;
+        }
+        if (method.annotations().stream().anyMatch(annotation -> annotation.name().equals(PRE_DESTROY))) {
+            return true;
+        }
+        Map<String, Set<String>> named = namedBeforeDestruction;
+        if (named == null) {
+            named = new HashMap<>();
+            for (Type type : types.values()) {
+                addNamedBeforeDestruction(type.annotations(), type.qualifiedName(), named);
+                for (Method maker : type.methods()) {
+                    addNamedBeforeDestruction(maker.annotations(), maker.returnType().name(), named);
+                }
+            }
+            namedBeforeDestruction = named;
+        }
+        Set<String> declared = named.get(method.name());
+        return declared != null && method.parameters().isEmpty()
+            && declared.stream().anyMatch(target -> extendsType(target, typeName) || extendsType(typeName, target));
+    }
+
+    private static void addNamedBeforeDestruction(List<Annotation> annotations, String typeName, Map<String, Set<String>> named) {
+        for (Annotation annotation : annotations) {
+            if (annotation.name().equals(BEAN) && annotation.members().get("preDestroy") instanceof String method && !method.isEmpty()) {
+                named.computeIfAbsent(method, ignored -> new HashSet<>()).add(typeName);
+            }
+        }
+    }
+
+    // Whether a TypeScript type is another one, or extends or implements it
+    private boolean extendsType(String name, String other) {
+        if (name.equals(other)) {
+            return true;
+        }
+        Type type = types.get(name);
+        if (type == null) {
+            return false;
+        }
+        TypeReference superclass = type.superclass();
+        return superclass != null && extendsType(superclass.name(), other)
+            || type.interfaces().stream().anyMatch(implemented -> extendsType(implemented.name(), other));
     }
 
     /**

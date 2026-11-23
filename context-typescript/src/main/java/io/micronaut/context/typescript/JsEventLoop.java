@@ -242,6 +242,11 @@ public final class JsEventLoop implements AutoCloseable {
             has(ignored, key) {
                 return Reflect.has(current(), key);
             },
+            // what the engine looks at before Java calls a method by its name
+            getOwnPropertyDescriptor(ignored, key) {
+                const target = current();
+                return Reflect.has(target, key) ? { value: this.get(ignored, key), writable: true, enumerable: Object.hasOwn(target, key), configurable: true } : undefined;
+            },
             getPrototypeOf() {
                 return Reflect.getPrototypeOf(current());
             },
