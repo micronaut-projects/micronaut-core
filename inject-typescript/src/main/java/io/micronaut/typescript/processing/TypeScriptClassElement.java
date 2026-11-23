@@ -20,6 +20,7 @@ import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.AnnotationMetadataDelegate;
 import io.micronaut.inject.annotation.AnnotationMetadataHierarchy;
 import io.micronaut.inject.annotation.MutableAnnotationMetadata;
+import io.micronaut.inject.ast.PackageElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.annotation.ElementAnnotationMetadata;
 import io.micronaut.inject.ast.annotation.MutableAnnotationMetadataDelegate;
@@ -50,7 +51,13 @@ import io.micronaut.typescript.processing.TypeScriptFieldElement.FieldMember;
 import io.micronaut.typescript.processing.TypeScriptMethodElement.Member;
 import org.jspecify.annotations.Nullable;
 
+import javax.lang.model.SourceVersion;
+import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.TypeElement;
+import javax.lang.model.type.DeclaredType;
+import javax.lang.model.type.TypeMirror;
+import javax.lang.model.type.TypeVariable;
+import javax.lang.model.type.WildcardType;
 import java.lang.annotation.Annotation;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -112,6 +119,12 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
     @Override
     public String getPackageName() {
         return type.packageName();
+    }
+
+    // The package as Java has it, with the annotations of its package-info
+    @Override
+    public PackageElement getPackage() {
+        return environment.java().getClassElement(getName()).map(ClassElement::getPackage).orElseGet(() -> PackageElement.of(getPackageName()));
     }
 
     @Override
@@ -389,7 +402,13 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
 
     @Override
     public <T extends Element> List<T> getEnclosedElements(ElementQuery<T> query) {
-        return withJavaMethods(members.getEnclosedElements(this, query), query);
+        List<T> elements = withJavaMethods(members.getEnclosedElements(this, query), query);
+        if (!environment.areAddedMembersHidden()) {
+            return elements;
+        }
+        List<T> written = new ArrayList<>(elements);
+        written.removeIf(element -> element instanceof TypeScriptMethodElement method && TypeScriptProcessingEnvironment.isInjectionHook(method.getNativeType()));
+        return written;
     }
 
     /**
@@ -699,6 +718,10 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
                     // a method of Object is Object's: an interface needs none, and none may declare a final one (BL131)
                     if (isInterface ? TypeScriptProcessingEnvironment.isObjectMethod(method.name(), method.parameters().size())
                         : TypeScriptProcessingEnvironment.clashesWithObject(method)) {
+                        continue;
+                    }
+                    if (SourceVersion.isKeyword(method.name())) {
+                        // no Java type can declare it
                         continue;
                     }
                     if (method.isProtected() && !overridesJavaMethod(classNode, method)) {

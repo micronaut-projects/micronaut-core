@@ -81,17 +81,27 @@ final class TypeScriptElementAnnotationMetadataFactory extends AbstractElementAn
     protected AbstractAnnotationMetadataBuilder.CachedAnnotationMetadata lookupForParameter(ParameterElement parameterElement) {
         MethodElement methodElement = parameterElement.getMethodElement();
         Element parameter = getNativeElement(parameterElement);
-        return metadataBuilder.lookupOrBuild(
-            new Key(List.of(getNativeElement(methodElement.getOwningType()), getNativeElement(methodElement), parameter)), parameter);
+        Element method = getNativeElement(methodElement);
+        Element owning = getNativeElement(methodElement.getOwningType());
+        Element declaring = getNativeElement(methodElement.getDeclaringType());
+        return metadataBuilder.lookupOrBuildForOwner(new Key(List.of(declaring, method, parameter)), new OwnerKey(List.of(owning, method, parameter)), parameter,
+            !owning.equals(declaring));
     }
 
     @Override
     protected AbstractAnnotationMetadataBuilder.CachedAnnotationMetadata lookupForField(FieldElement fieldElement, boolean propertyComponent) {
         Element field = getNativeElement(fieldElement);
-        return metadataBuilder.lookupOrBuild(new Key(List.of(getNativeElement(fieldElement.getOwningType()), field)), field);
+        Element owning = getNativeElement(fieldElement.getOwningType());
+        Element declaring = getNativeElement(fieldElement.getDeclaringType());
+        return metadataBuilder.lookupOrBuildForOwner(new Key(List.of(declaring, field)), new OwnerKey(List.of(owning, field)), field,
+            propertyComponent || !owning.equals(declaring));
     }
 
     // The Java elements of a TypeScript declaration, from its class down to the declaration itself
     private record Key(List<Element> path) {
+    }
+
+    // The same of what a visitor changed through one class that inherits the declaration
+    private record OwnerKey(List<Element> path) {
     }
 }

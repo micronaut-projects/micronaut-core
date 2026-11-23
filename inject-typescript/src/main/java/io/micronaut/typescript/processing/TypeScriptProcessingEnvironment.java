@@ -129,6 +129,7 @@ final class TypeScriptProcessingEnvironment {
     private final TypeScriptAnnotationMetadataBuilder metadataBuilder;
     private final TypeScriptElementAnnotationMetadataFactory metadataFactory;
     private final TypeScriptVisitorContext visitorContext;
+    private boolean addedMembersHidden;
 
     /**
      * @param java The context of the Java compilation
@@ -176,13 +177,13 @@ final class TypeScriptProcessingEnvironment {
         // A shape has a Java type from the moment a signature names it. One that the sources compiled before declare
         // and that only these sources name has none yet, so it is written with the types of these sources.
         compiledBefore.removeIf(name -> (shapes.contains(name) || unions.contains(name)) && java.getElements().getTypeElement(name) == null);
-        addInjectionHooks();
         // a type whose Java type is not where it should be is left to the Java compiler to miss, where it is named
         this.stubs = new TypeScriptStubs(java.getElements(), types, this::isData, this::isInjected, this::isInjection, this::isConfiguration, this::isDataMethod,
             type -> hasJavaType(type) && (!compiledBefore.contains(type.qualifiedName()) || java.getElements().getTypeElement(type.qualifiedName()) != null));
         this.metadataBuilder = new TypeScriptAnnotationMetadataBuilder(java, stubs, extensions);
         this.metadataFactory = new TypeScriptElementAnnotationMetadataFactory(false, metadataBuilder, java.getElementAnnotationMetadataFactory());
         this.visitorContext = new TypeScriptVisitorContext(this);
+        addInjectionHooks();
     }
 
     JavaVisitorContext java() {
@@ -760,6 +761,20 @@ final class TypeScriptProcessingEnvironment {
     }
 
     /**
+     * Says whether the elements of the classes leave out the members the build adds to them, such as the method that
+     * learns of injected fields. A visitor is handed what the source declares; a bean definition has both.
+     *
+     * @param hidden Whether the members are left out from now on
+     */
+    void hideAddedMembers(boolean hidden) {
+        addedMembersHidden = hidden;
+    }
+
+    boolean areAddedMembersHidden() {
+        return addedMembersHidden;
+    }
+
+    /**
      * @param annotation A decorator
      * @return Whether it says how a field or a parameter is injected: it marks it to be injected, to be given a
      *     value of the configuration or the name a bean is bound for, or it is a qualifier
@@ -781,6 +796,10 @@ final class TypeScriptProcessingEnvironment {
             Type declared = types.get(name);
             if (declared != null ? hasStereotype(declared.annotations(), stereotypes, seen)
                 : java.getClassElement(name).filter(type -> stereotypes.stream().anyMatch(type::hasStereotype)).isPresent()) {
+                return true;
+            }
+            // an annotation a mapper of the build adds, as it adds @Introspected to an @Entity
+            if (hasStereotype(metadataBuilder.mapped(annotation), stereotypes, seen)) {
                 return true;
             }
         }

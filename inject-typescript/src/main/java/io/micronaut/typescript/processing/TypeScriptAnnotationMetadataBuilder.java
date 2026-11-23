@@ -18,6 +18,7 @@ package io.micronaut.typescript.processing;
 import io.micronaut.annotation.processing.JavaAnnotationMetadataBuilder;
 import io.micronaut.annotation.processing.visitor.JavaVisitorContext;
 import io.micronaut.core.annotation.AnnotationUtil;
+import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.annotation.AnnotationMapper;
 import io.micronaut.inject.annotation.AnnotationRemapper;
@@ -45,11 +46,13 @@ final class TypeScriptAnnotationMetadataBuilder extends JavaAnnotationMetadataBu
     private final TypeScriptStubs stubs;
     private final TypeScriptProcessingExtensions extensions;
     private final DecoratorMirrors mirrors;
+    private final JavaVisitorContext visitorContext;
     private final Map<Element, List<AnnotationMirror>> annotations = new HashMap<>();
 
     TypeScriptAnnotationMetadataBuilder(JavaVisitorContext java, TypeScriptStubs stubs, TypeScriptProcessingExtensions extensions) {
         super(java.getElements(), java.getMessager(), java.getModelUtils(), java.getNativeElementsHelper(), java);
         this.stubs = stubs;
+        this.visitorContext = java;
         this.extensions = extensions;
         this.mirrors = new DecoratorMirrors(java.getElements(), java.getTypes());
     }
@@ -69,6 +72,36 @@ final class TypeScriptAnnotationMetadataBuilder extends JavaAnnotationMetadataBu
     @Override
     protected List<AnnotationRemapper> getAnnotationRemappers(String packageName) {
         return with(super.getAnnotationRemappers(packageName), extensions.remappers(packageName));
+    }
+
+    /**
+     * What the mappers of the build add to a declaration that carries a decorator. It is asked before the Java types
+     * are written, so a mapper is given the members that are plain values and no others.
+     *
+     * @param decorator A decorator of a Java annotation
+     * @return The annotations it is mapped to, by their names alone
+     */
+    List<Annotation> mapped(Annotation decorator) {
+        List<AnnotationMapper<java.lang.annotation.Annotation>> mappers = getAnnotationMappers(decorator.name());
+        if (mappers == null || mappers.isEmpty()) {
+            return List.of();
+        }
+        Map<CharSequence, Object> members = new HashMap<>();
+        decorator.members().forEach((name, value) -> {
+            if (value instanceof String || value instanceof Number || value instanceof Boolean) {
+                members.put(name, value);
+            }
+        });
+        List<Annotation> added = new ArrayList<>();
+        for (AnnotationMapper<java.lang.annotation.Annotation> mapper : mappers) {
+            try {
+                mapper.map(new AnnotationValue<>(decorator.name(), members), visitorContext).forEach(value -> added.add(new Annotation(value.getAnnotationName(), Map.of())));
+            } catch (RuntimeException e) {
+                // it needs a member of another kind: it is asked again once the Java types are there
+                continue;
+            }
+        }
+        return added;
     }
 
     private static <T> List<T> with(@Nullable List<T> registered, List<T> added) {
