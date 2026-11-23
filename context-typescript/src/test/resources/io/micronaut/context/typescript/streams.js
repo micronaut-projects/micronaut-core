@@ -161,7 +161,13 @@ export class Streams {
         endedWriter.write("only").catch(() => undefined);
         const terminated = await collect(ended.readable);
         const afterEnd = await settled(endedWriter.write("more"));
-        return JSON.stringify({ piped, identity, chained, before, read, after, brokenWrite, brokenRead: await brokenRead, terminated, afterEnd, tag: String(pair) });
+
+        // an abort lets go of a write that waits for the reading side, and fails that side
+        const stuck = new TransformStream();
+        const stuckWriter = stuck.writable.getWriter();
+        const stuckWrite = settled(stuckWriter.write("never read"));
+        const aborted = [await settled(stuckWriter.abort("stop")), await stuckWrite, await settled(stuck.readable.getReader().read())];
+        return JSON.stringify({ piped, identity, chained, before, read, after, brokenWrite, brokenRead: await brokenRead, terminated, afterEnd, aborted, tag: String(pair) });
     }
 
     async text() {

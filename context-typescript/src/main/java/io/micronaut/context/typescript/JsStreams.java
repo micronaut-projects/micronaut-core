@@ -449,6 +449,11 @@ final class JsStreams {
                     this.#writable = new WritableStream({
                         start(sink) {
                             pair.sink = sink;
+                            // a write that waits for the reading side is let go of where the stream is aborted
+                            sink.signal.addEventListener("abort", () => {
+                                pair.failed ??= { reason: sink.signal.reason };
+                                pair.release();
+                            }, { once: true });
                             return transformer.start?.(controller);
                         },
                         async write(chunk) {
