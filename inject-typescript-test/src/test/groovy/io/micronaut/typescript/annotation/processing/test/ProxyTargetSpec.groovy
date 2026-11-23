@@ -21,6 +21,7 @@ import io.micronaut.context.ApplicationContextBuilder
 import io.micronaut.context.BeanResolutionCustomizer
 import io.micronaut.core.type.Argument
 import io.micronaut.inject.BeanDefinition
+import io.micronaut.inject.ProxyBeanDefinition
 import io.micronaut.inject.qualifiers.Qualifiers
 import io.micronaut.runtime.context.scope.refresh.RefreshEvent
 import io.micronaut.typescript.annotation.processing.test.fixture.Recorder
@@ -436,6 +437,136 @@ export class Channel {
         false | true
         true  | false
         true  | true
+    }
+
+    private static final String SHOUTING = IMPORTS + '''
+import { Named } from "java:jakarta.inject";
+
+export const Shouting = annotation(Around({ proxyTarget: true }));
+
+@Singleton
+@InterceptorBean(Shouting)
+export class ShoutingInterceptor implements MethodInterceptor.Required<any, any> {
+    intercept(context: MethodInvocationContext<any, any>): any {
+        return ("" + context.proceed()).toUpperCase();
+    }
+}
+
+export interface Greeter {
+    greet(name: string): string;
+}
+'''
+
+    void "a proxy of a target that is exposed as its interface alone is created, and is found from the definition of the target"() {
+        given:
+        ApplicationContext context = buildContext(SHOUTING + '''
+@Singleton
+@Bean({ typed: Greeter })
+@Shouting
+export class DefaultGreeter implements Greeter {
+    greet(name: string): string {
+        return "hello " + name;
+    }
+}
+''')
+        Class<?> greeter = type(context, "Greeter")
+        BeanDefinition proxy = context.getBeanDefinition(greeter)
+        BeanDefinition target = context.findProxyTargetBeanDefinition(proxy).get()
+
+        expect:
+        proxy instanceof ProxyBeanDefinition
+        target.exposedTypes == [greeter] as Set
+        context.findProxyBeanDefinition(target).get().is(proxy)
+
+        and:
+        context.getBean(greeter).greet("world") == "HELLO WORLD"
+        context.getBeansOfType(type(context, "DefaultGreeter")).isEmpty()
+
+        cleanup:
+        context.close()
+    }
+
+    void "proxies of qualified targets that are exposed as their interface alone are created"() {
+        given:
+        ApplicationContext context = buildContext(SHOUTING + '''
+@Singleton
+@Named("english")
+@Bean({ typed: Greeter })
+@Shouting
+export class EnglishGreeter implements Greeter {
+    greet(name: string): string {
+        return "hello " + name;
+    }
+}
+
+@Singleton
+@Named("french")
+@Bean({ typed: Greeter })
+@Shouting
+export class FrenchGreeter implements Greeter {
+    greet(name: string): string {
+        return "bonjour " + name;
+    }
+}
+''')
+        Class<?> greeter = type(context, "Greeter")
+
+        expect:
+        context.getBean(greeter, Qualifiers.byName("english")).greet("world") == "HELLO WORLD"
+        context.getBean(greeter, Qualifiers.byName("french")).greet("world") == "BONJOUR WORLD"
+        context.getBeansOfType(greeter)*.greet("world") as Set == ["HELLO WORLD", "BONJOUR WORLD"] as Set
+
+        cleanup:
+        context.close()
+    }
+
+    void "proxies of targets of one class that are exposed as their interfaces alone are told apart by their type arguments"() {
+        given:
+        ApplicationContext context = buildContext(SHOUTING + '''
+export interface Counter {
+    count(): string;
+}
+
+export class Box<T> implements Greeter, Counter {
+    value: T | null = null;
+
+    greet(name: string): string {
+        return "hello " + name + " from " + this.value;
+    }
+
+    count(): string {
+        return "count " + this.value;
+    }
+}
+
+@Factory
+export class BoxFactory {
+    @Singleton
+    @Bean({ typed: Greeter })
+    @Shouting
+    stringBox(): Box<string> {
+        const box = new Box<string>();
+        box.value = "text";
+        return box;
+    }
+
+    @Singleton
+    @Bean({ typed: Counter })
+    @Shouting
+    integerBox(): Box<int> {
+        const box = new Box<int>();
+        box.value = 42;
+        return box;
+    }
+}
+''')
+
+        expect:
+        context.getBean(type(context, "Greeter")).greet("world") == "HELLO WORLD FROM TEXT"
+        context.getBean(type(context, "Counter")).count() == "COUNT 42"
+
+        cleanup:
+        context.close()
     }
 
     void "a lazy proxy of what a factory made as null is the one the context is customized to resolve"() {
