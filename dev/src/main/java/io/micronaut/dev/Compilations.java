@@ -79,6 +79,28 @@ final class Compilations {
     }
 
     /**
+     * What a compilation of a language compiles against: the compile classpath, and for TypeScript the class outputs of
+     * the other languages too. The TypeScript sources are compiled after those, against their classes, as a build
+     * compiles them, and into an output of their own: one they share with another language is among the entries,
+     * which the TypeScript compiler refuses.
+     */
+    static List<Path> compileClasspath(DevManifest manifest, SourceKind kind) {
+        if (kind != SourceKind.TYPESCRIPT) {
+            return manifest.compileClasspath();
+        }
+        List<Path> classpath = new ArrayList<>(manifest.compileClasspath());
+        for (SourceKind other : SourceKind.values()) {
+            if (other != kind && !manifest.sourceRoots(other).isEmpty()) {
+                Path output = manifest.classOutput(other);
+                if (!classpath.contains(output)) {
+                    classpath.add(output);
+                }
+            }
+        }
+        return classpath;
+    }
+
+    /**
      * The options of a compilation of a language: its own, then those of each language it compiles jointly,
      * since one compiler run compiles them all. A language's options are kept whole, a flag with its value,
      * and are not repeated when they are the same as the owner's.
@@ -199,7 +221,7 @@ final class Compilations {
             if (!missing.contains(kind)) {
                 continue;
             }
-            CompilationRequest request = new CompilationRequest(kind, compilationRoots(manifest, kind, jointOwners), Set.of(), Set.of(), true, manifest.compileClasspath(),
+            CompilationRequest request = new CompilationRequest(kind, compilationRoots(manifest, kind, jointOwners), Set.of(), Set.of(), true, compileClasspath(manifest, kind),
                 manifest.processorPath(), manifest.classOutput(kind), manifest.generatedSources(kind), compileOptions(manifest, kind, jointOwners)).asFull().withIncrementalMode(manifest.incrementalMode(kind)).withSiblingOutput(manifest.siblingOutput());
             CompilationResult result = entry.getValue().compile(request);
             if (!result.isSuccess()) {
@@ -241,7 +263,7 @@ final class Compilations {
             }
             SourceChanges change = sources.getOrDefault(kind, SourceChanges.NONE);
             CompilationRequest request = new CompilationRequest(kind, compilationRoots(target, kind, joint), change.changed(), change.deleted(),
-                full || !target.isIncremental(), target.compileClasspath(), target.processorPath(),
+                full || !target.isIncremental(), compileClasspath(target, kind), target.processorPath(),
                 target.classOutput(kind), target.generatedSources(kind), compileOptions(target, kind, joint)).withIncrementalMode(target.incrementalMode(kind)).withSiblingOutput(target.siblingOutput());
             if (!seed.isEmpty()) {
                 request = request.withAffectedClasses(seed);
@@ -278,7 +300,7 @@ final class Compilations {
                     continue;
                 }
                 knownToKind.addAll(fresh);
-                CompilationRequest request = new CompilationRequest(kind, compilationRoots(target, kind, joint), Set.of(), Set.of(), false, target.compileClasspath(),
+                CompilationRequest request = new CompilationRequest(kind, compilationRoots(target, kind, joint), Set.of(), Set.of(), false, compileClasspath(target, kind),
                     target.processorPath(), target.classOutput(kind), target.generatedSources(kind), compileOptions(target, kind, joint)).withAffectedClasses(fresh).withIncrementalMode(target.incrementalMode(kind)).withSiblingOutput(target.siblingOutput());
                 CompilationResult result = compile(entry.getValue(), request);
                 if (!result.isSuccess()) {

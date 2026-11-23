@@ -43,9 +43,12 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -53,6 +56,8 @@ import java.util.Map;
 
 import java.util.ServiceLoader;
 import java.util.Set;
+import java.util.TreeSet;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -122,6 +127,7 @@ public final class TypeScriptCompile {
     private final List<String> options;
     private @Nullable Path nodeModules;
     private @Nullable String name;
+    private @Nullable Session session;
 
     /**
      * @param tsc The executable of the TypeScript compiler
@@ -172,6 +178,20 @@ public final class TypeScriptCompile {
             throw new IllegalArgumentException("Not the name of a package: " + name);
         }
         this.name = name;
+        return this;
+    }
+
+    /**
+     * Has the compilations of a session share the process of the TypeScript compiler, which otherwise each
+     * compilation starts and ends, and the declarations of the Java API, which otherwise each compilation writes.
+     * What runs many compilations in one JVM, as a development mode does for every edit, keeps a session and closes
+     * it when it is done.
+     *
+     * @param session The session, which is used by one thread at a time
+     * @return This compilation
+     */
+    public TypeScriptCompile session(Session session) {
+        this.session = session;
         return this;
     }
 
@@ -229,6 +249,19 @@ public final class TypeScriptCompile {
      * @return Whether the sources compiled
      */
     public boolean run(PrintStream messages) {
+        return run((Consumer<String>) messages::println);
+    }
+
+    /**
+     * Compiles the sources.
+     *
+     * @param messages Receives the errors and warnings, each as one text that may have several lines. An error of
+     *     the TypeScript compiler starts with the file and the place, as {@code /project/src/app/books.ts(3,5): },
+     *     and what the Java compiler and the processors report with {@code error: } or {@code warning: }, where a
+     *     processor names a source and its line as {@code app/books.ts:3: }.
+     * @return Whether the sources compiled
+     */
+    public boolean run(Consumer<String> messages) {
         try {
             Map<String, String> sources = sources(sourceDirectories);
             Path packages = nodeModules;
@@ -236,7 +269,7 @@ public final class TypeScriptCompile {
                 // a test file written against Vitest imports the package, which the compiler has nowhere to find
                 List<String> tests = sources.keySet().stream().filter(TypeScriptCompile::isVitestFile).toList();
                 if (!tests.isEmpty()) {
-                    messages.println("warning: " + tests.size() + " test file(s) written against Vitest are not compiled, since no node_modules directory is named: " + tests);
+                    messages.accept("warning: " + tests.size() + " test file(s) written against Vitest are not compiled, since no node_modules directory is named: " + tests);
                     sources.keySet().removeAll(tests);
                 }
             }
@@ -246,7 +279,7 @@ public final class TypeScriptCompile {
             // the sources that were compiled before: what is kept of them beside the classes of the class path
             List<String> warnings = new ArrayList<>();
             Library before = compiledBefore(classpath, warnings);
-            warnings.forEach(warning -> messages.println("warning: " + warning));
+            warnings.forEach(warning -> messages.accept("warning: " + warning));
             Map<String, String> library = before.declarations();
             // a source of the same path as one that was kept is the one being compiled
             for (String path : sources.keySet()) {
@@ -256,8 +289,11 @@ public final class TypeScriptCompile {
                 }
             }
             Path project = Files.createDirectories(work).toRealPath();
-            // the configuration of the project is the one this release writes
-            Files.deleteIfExists(project.resolve("tsconfig.json"));
+            Session kept = session;
+            // the configuration of the project is the one this release writes, which a compiler that is kept has read
+            if (kept == null || !kept.serves(tsc, project, before.names())) {
+                Files.deleteIfExists(project.resolve("tsconfig.json"));
+            }
             // the compiler looks for a package in the node_modules directory of the project it compiles
             Path link = project.resolve("node_modules");
             Files.deleteIfExists(link);
@@ -273,18 +309,23 @@ public final class TypeScriptCompile {
                 JavaApiTypings.writeTestModule(declarations);
                 String version = vitestVersion(packages.resolve("vitest"));
                 if (version != null && !version.startsWith(VITEST_MAJOR + ".")) {
-                    messages.println("warning: the test files are run with Vitest " + version + ", and the run time is written for version " + VITEST_MAJOR
+                    messages.accept("warning: the test files are run with Vitest " + version + ", and the run time is written for version " + VITEST_MAJOR
                         + ": it uses two internals of Vitest, its runner and the state of a worker, which another version may have changed");
                 }
             }
             // what an editor is given to check the sources as this compilation does, before it may fail
             TypeScriptCompiler.writeEditorConfiguration(project, sourceDirectories, library, before.names());
             TypeScriptCompiler.Result compiled;
-            try (TypeScriptCompiler compiler = TypeScriptCompiler.start(tsc, project, before.names())) {
+            TypeScriptCompiler compiler = kept == null ? TypeScriptCompiler.start(tsc, project, before.names()) : kept.compiler(tsc, project, before.names());
+            try {
                 compiled = compiler.compile(sources, library, before.model());
             } catch (TypeScriptCompilationException e) {
-                e.getErrors().forEach(error -> messages.println(located(error, project, sourceDirectories)));
+                e.getErrors().forEach(error -> messages.accept(located(error, project, sourceDirectories)));
                 return false;
+            } finally {
+                if (kept == null) {
+                    compiler.close();
+                }
             }
             if (!process(compiled, functionTypes, messages)) {
                 return false;
@@ -504,25 +545,66 @@ public final class TypeScriptCompile {
     // includes them
     private Map<String, JavaApiTypings.FunctionType> declareJavaApi(Path project, Collection<String> sources) throws IOException {
         // of the JDK, the types the sources import and a few that every application meets
-        List<byte[]> jdk = List.copyOf(JavaApiTypings.jdkTypes(sources, JDK_CLASSES).values());
+        Map<String, byte[]> jdkTypes = JavaApiTypings.jdkTypes(sources, JDK_CLASSES);
+        List<byte[]> jdk = List.copyOf(jdkTypes.values());
         // a prefix selects the package it names and the ones below it, and a package a source imports is selected
         // whether it is named or not (BL28)
         Set<String> imported = JavaApiTypings.importedPackages(sources);
         Predicate<String> selected = name -> imported.contains(name)
             || packages.stream().anyMatch(prefix -> (name + ".").startsWith(prefix.endsWith(".") ? prefix : prefix + "."));
         List<Path> present = classpath.stream().filter(Files::exists).toList();
+        Path directory = project.resolve(".micronaut/types");
+        // Reading the class path takes longer than the rest of a compilation. The compilations of a session read it
+        // once for as long as it stays the same, and the sources import the same packages and types of the JDK.
+        Session kept = session;
+        String read = kept == null ? "" : declaredFrom(present, imported, jdkTypes.keySet());
+        if (kept != null && Files.isRegularFile(directory.resolve("micronaut.d.ts"))) {
+            Map<String, JavaApiTypings.FunctionType> functions = kept.declared(project, read);
+            if (functions != null) {
+                return functions;
+            }
+        }
         JavaApiTypings.Result declared = JavaApiTypings.generate(present, jdk, selected, Map.of());
-        declared.writeTo(project.resolve(".micronaut/types"));
+        declared.writeTo(directory);
+        if (kept != null) {
+            kept.declared(project, read, declared.functions());
+        }
         // the functional interfaces these declare a function for, which the run time is told of
         return declared.functions();
     }
 
+    // What the declarations of the Java API are written from, as a digest: the packages and the types of the JDK
+    // that are declared, each jar by its size and time, and the classes of each directory
+    private String declaredFrom(List<Path> present, Set<String> imported, Set<String> jdkTypes) throws IOException {
+        MessageDigest digest;
+        try {
+            digest = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+        digest.update((packages + "\n" + imported + "\n" + new TreeSet<>(jdkTypes) + "\n").getBytes(StandardCharsets.UTF_8));
+        for (Path entry : present) {
+            digest.update((entry + "\n").getBytes(StandardCharsets.UTF_8));
+            if (Files.isDirectory(entry)) {
+                try (Stream<Path> files = Files.walk(entry)) {
+                    for (Path file : files.filter(candidate -> candidate.toString().endsWith(".class")).sorted().toList()) {
+                        digest.update((entry.relativize(file) + "\n").getBytes(StandardCharsets.UTF_8));
+                        digest.update(Files.readAllBytes(file));
+                    }
+                }
+            } else {
+                digest.update((Files.size(entry) + " " + Files.getLastModifiedTime(entry).toMillis() + "\n").getBytes(StandardCharsets.UTF_8));
+            }
+        }
+        return HexFormat.of().formatHex(digest.digest());
+    }
+
     // Runs the Java compiler on nothing but a source to start on, with the processors of the class path and the one
     // that writes the Java types of the TypeScript sources
-    private boolean process(TypeScriptCompiler.Result compiled, Map<String, JavaApiTypings.FunctionType> functionTypes, PrintStream messages) throws IOException {
+    private boolean process(TypeScriptCompiler.Result compiled, Map<String, JavaApiTypings.FunctionType> functionTypes, Consumer<String> messages) throws IOException {
         JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
         if (compiler == null) {
-            messages.println("The TypeScript sources are compiled with the Java compiler, which this Java runtime does not have");
+            messages.accept("The TypeScript sources are compiled with the Java compiler, which this Java runtime does not have");
             return false;
         }
         Files.createDirectories(output);
@@ -547,7 +629,7 @@ public final class TypeScriptCompile {
         for (Diagnostic<? extends JavaFileObject> diagnostic : diagnostics.getDiagnostics()) {
             if (diagnostic.getKind() == Diagnostic.Kind.ERROR || diagnostic.getKind() == Diagnostic.Kind.WARNING
                 || diagnostic.getKind() == Diagnostic.Kind.MANDATORY_WARNING) {
-                messages.println(diagnostic.getKind().name().toLowerCase(Locale.ENGLISH) + ": " + diagnostic.getMessage(Locale.ENGLISH));
+                messages.accept(diagnostic.getKind().name().toLowerCase(Locale.ENGLISH) + ": " + diagnostic.getMessage(Locale.ENGLISH));
             }
         }
         // the class of the source the compiler started on is not part of what was compiled
@@ -663,6 +745,67 @@ public final class TypeScriptCompile {
      * @param names The path of a source without its ending, by the name of a package it is imported by
      */
     record Library(Map<String, String> declarations, Map<String, TypeScriptModel.Module> model, Map<String, String> names) {
+    }
+
+    /**
+     * The compilations of one JVM that share the process of the TypeScript compiler: one process for each project
+     * directory, which serves every compilation of that directory until the session is closed. Each compilation
+     * sends the sources it compiles, so the process keeps nothing that a later compilation would read out of date.
+     * The declarations of the Java API of a project directory are kept too, and written again where the class path
+     * changed or the sources import other packages or other types of the JDK.
+     */
+    public static final class Session implements AutoCloseable {
+
+        private final Map<Path, Running> compilers = new LinkedHashMap<>();
+        private final Map<Path, Declared> declarations = new LinkedHashMap<>();
+
+        // Whether the compiler kept for a project was started for this executable and these names, which the
+        // configuration of the project is written for
+        synchronized boolean serves(Path tsc, Path project, Map<String, String> names) {
+            Running running = compilers.get(project);
+            return running != null && running.tsc().equals(tsc) && running.names().equals(names);
+        }
+
+        synchronized TypeScriptCompiler compiler(Path tsc, Path project, Map<String, String> names) {
+            Running running = compilers.get(project);
+            if (running != null && serves(tsc, project, names)) {
+                return running.compiler();
+            }
+            if (running != null) {
+                compilers.remove(project);
+                running.compiler().close();
+            }
+            TypeScriptCompiler started = TypeScriptCompiler.start(tsc, project, names);
+            compilers.put(project, new Running(tsc, Map.copyOf(names), started));
+            return started;
+        }
+
+        // The functional interfaces the declarations of the Java API of a project offer a function for, where the
+        // declarations were written from what the digest stands for; null where they were written from anything else
+        synchronized @Nullable Map<String, JavaApiTypings.FunctionType> declared(Path project, String read) {
+            Declared declared = declarations.get(project);
+            return declared != null && declared.read().equals(read) ? declared.functions() : null;
+        }
+
+        synchronized void declared(Path project, String read, Map<String, JavaApiTypings.FunctionType> functions) {
+            declarations.put(project, new Declared(read, functions));
+        }
+
+        /**
+         * Ends the processes of the compiler.
+         */
+        @Override
+        public synchronized void close() {
+            compilers.values().forEach(running -> running.compiler().close());
+            compilers.clear();
+            declarations.clear();
+        }
+
+        private record Running(Path tsc, Map<String, String> names, TypeScriptCompiler compiler) {
+        }
+
+        private record Declared(String read, Map<String, JavaApiTypings.FunctionType> functions) {
+        }
     }
 
     // The one Java source of a compilation

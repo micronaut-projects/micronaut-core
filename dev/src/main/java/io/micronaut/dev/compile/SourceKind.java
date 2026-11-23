@@ -45,7 +45,11 @@ public enum SourceKind {
     /**
      * Python sources.
      */
-    PYTHON("py");
+    PYTHON("py"),
+    /**
+     * TypeScript sources: the modules, the files of declarations, {@code .d.ts}, and the test files.
+     */
+    TYPESCRIPT("ts");
 
     private final Set<String> extensions;
 

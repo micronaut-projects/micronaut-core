@@ -107,7 +107,8 @@ def typescriptTestProjects = [
         ":micronaut-context-typescript",
         ":micronaut-context-typescript-vitest",
         ":micronaut-http-browser-client",
-        ":test-suite-typescript"
+        ":test-suite-typescript",
+        ":test-suite-dev-typescript"
 ]
 
 if (System.getenv("SONAR_TOKEN") != null) {
