@@ -176,6 +176,7 @@ final class TypeScriptProcessingEnvironment {
         // A shape has a Java type from the moment a signature names it. One that the sources compiled before declare
         // and that only these sources name has none yet, so it is written with the types of these sources.
         compiledBefore.removeIf(name -> (shapes.contains(name) || unions.contains(name)) && java.getElements().getTypeElement(name) == null);
+        TypeScriptOverrides.apply(types, BOXED);
         addInjectionHooks();
         // a type whose Java type is not where it should be is left to the Java compiler to miss, where it is named
         this.stubs = new TypeScriptStubs(java.getElements(), types, this::isData, this::isInjected, this::isInjection, this::isConfiguration, this::isDataMethod,
