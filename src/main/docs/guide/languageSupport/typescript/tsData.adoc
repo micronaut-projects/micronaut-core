@@ -29,9 +29,14 @@ What a parameter of such a constructor starts as, `size: int = 8`, is the value 
 
 A `readonly` field that is not a property of the constructor has no setter, so nothing is bound to it, and the build says so.
 
-A field marked `@ConfigurationBuilder` holds a builder that is data itself, a class marked `@Introspected`. Micronaut calls its `with` methods on the Java copy as it binds the configuration; each runs in JavaScript, and what it assigns is read back into the copy. The field starts as `new EngineImplBuilder()`, which Java creates too: a field that starts as an object of a data class created with nothing starts as one in Java.
+A field marked `@ConfigurationBuilder` holds a builder. It is one of two things:
 
-Java also binds the configuration to an interface of getters, which Micronaut implements. Its TypeScript form is an abstract class with `@ConfigurationProperties`, no fields and no constructor, whose getters the framework provides. The build writes it as a Java interface, and nothing of it runs in JavaScript:
+* A class of the application that is data itself, marked `@Introspected`. Micronaut calls the methods that have one of the `prefixes` on the Java copy as it binds the configuration; each runs in JavaScript, and what it assigns is read back into the copy. Without `prefixes` the properties of the class are bound. The field starts as `new EngineImplBuilder()`, which Java creates too: a field that starts as an object of a data class created with nothing starts as one in Java.
+* A builder of Java. The field starts as what Java can create as well: `new Engine.Builder()`, or a call of a static method without arguments, `Engine.builder()`.
+
+The field is public and not `readonly`, and its type is the class of the builder.
+
+Java also binds the configuration to an interface of getters, which Micronaut implements. Its TypeScript form is an abstract class with `@ConfigurationProperties` or `@EachProperty`, no fields and no constructor, whose getters the framework provides. The build writes it as a Java interface, and nothing of it runs in JavaScript:
 
 snippet::docs.data.getters.engine[tags="getters", indent=0, language="typescript"]
 

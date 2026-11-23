@@ -53,6 +53,7 @@ import org.jspecify.annotations.Nullable;
 import javax.lang.model.element.TypeElement;
 import java.lang.annotation.Annotation;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -281,6 +282,10 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
                 : environment.isConfigurationInterface(type) ? getterProperties() : List.of();
             properties = all;
         }
+        if (isData() && arrayDimensions == 0 && !Arrays.equals(query.getWritePrefixes(), new String[] {AccessorsStyle.DEFAULT_WRITE_PREFIX})
+            && !hasAnnotation(AccessorsStyle.class)) {
+            all = writerProperties(query);
+        }
         Set<String> includes = query.getIncludes();
         Set<String> excludes = query.getExcludes();
         if (includes.isEmpty() && excludes.isEmpty()) {
@@ -295,15 +300,30 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
         return selected;
     }
 
+    // The properties of a builder, which the methods with one of the prefixes of the query are given the values of
+    private List<PropertyElement> writerProperties(PropertyElementQuery query) {
+        Map<String, PropertyElement> writers = new LinkedHashMap<>();
+        for (MethodElement method : getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance())) {
+            int parameters = method.getParameters().length;
+            if (method instanceof TypeScriptMethodElement written && environment.isDataMethod(written.member().owner(), written.member().method())
+                && NameUtils.isWriterName(method.getName(), query.getWritePrefixes())
+                && (parameters == 1 || parameters == 0 && query.isAllowSetterWithZeroArgs() || parameters > 1 && query.isAllowSetterWithMultipleArgs())) {
+                String name = NameUtils.getPropertyNameForSetter(method.getName(), query.getWritePrefixes());
+                writers.putIfAbsent(name, new TypeScriptAccessorPropertyElement(environment, written, true, name));
+            }
+        }
+        return List.copyOf(writers.values());
+    }
+
     // The properties of an interface the configuration is bound to: its getters
     private List<PropertyElement> getterProperties() {
         List<PropertyElement> getters = new ArrayList<>();
         String[] styled = stringValues(AccessorsStyle.class, "readPrefixes");
         String[] prefixes = styled.length == 0 ? new String[] {"get", "is"} : styled;
         for (Method method : type.methods()) {
-            if (TypeScriptGetterPropertyElement.isGetter(method, prefixes)) {
-                getters.add(new TypeScriptGetterPropertyElement(environment,
-                    new TypeScriptMethodElement(environment, new TypeScriptMethodElement.Member(type, method, false), this, this),
+            if (TypeScriptAccessorPropertyElement.isGetter(method, prefixes)) {
+                getters.add(new TypeScriptAccessorPropertyElement(environment,
+                    new TypeScriptMethodElement(environment, new TypeScriptMethodElement.Member(type, method, false), this, this), false,
                     NameUtils.getPropertyNameForGetter(method.name(), prefixes)));
             }
         }
@@ -331,8 +351,8 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
                 // an accessor that says how JSON names it is a property that is read and not written (BL94)
                 if (method.property() != null && !method.isStatic() && method.parameters().isEmpty()
                     && method.annotations().stream().anyMatch(annotation -> annotation.name().equals(JSON_PROPERTY))) {
-                    declared.putIfAbsent(method.property(), new TypeScriptGetterPropertyElement(environment,
-                        new TypeScriptMethodElement(environment, new TypeScriptMethodElement.Member(current, method, false), declaring, this), method.property()));
+                    declared.putIfAbsent(method.property(), new TypeScriptAccessorPropertyElement(environment,
+                        new TypeScriptMethodElement(environment, new TypeScriptMethodElement.Member(current, method, false), declaring, this), false, method.property()));
                 }
             }
         }

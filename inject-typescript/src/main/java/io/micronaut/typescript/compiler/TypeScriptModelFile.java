@@ -28,6 +28,7 @@ import io.micronaut.typescript.compiler.TypeScriptModel.JavaImport;
 import io.micronaut.typescript.compiler.TypeScriptModel.Method;
 import io.micronaut.typescript.compiler.TypeScriptModel.Module;
 import io.micronaut.typescript.compiler.TypeScriptModel.Parameter;
+import io.micronaut.typescript.compiler.TypeScriptModel.StaticCall;
 import io.micronaut.typescript.compiler.TypeScriptModel.SuperArgument;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
 import io.micronaut.typescript.compiler.TypeScriptModel.TypeKind;
@@ -272,6 +273,12 @@ public final class TypeScriptModelFile {
                 map.put("constant", constant.constant());
                 yield map;
             }
+            case StaticCall call -> {
+                Map<String, Object> map = new LinkedHashMap<>();
+                map.put("call", call.type());
+                map.put("method", call.method());
+                yield map;
+            }
             case Annotation annotation -> {
                 Map<String, Object> map = new LinkedHashMap<>();
                 map.put("annotation", annotation.name());
@@ -297,6 +304,9 @@ public final class TypeScriptModelFile {
         }
         if (map.containsKey("enum")) {
             return new EnumValue(text(map, "enum"), text(map, "constant"));
+        }
+        if (map.containsKey("call")) {
+            return new StaticCall(text(map, "call"), text(map, "method"));
         }
         Map.Entry<?, ?> tagged = map.entrySet().iterator().next();
         String value = String.valueOf(tagged.getValue());

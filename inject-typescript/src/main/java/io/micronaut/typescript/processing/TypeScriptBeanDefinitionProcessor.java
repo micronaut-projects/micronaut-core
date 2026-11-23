@@ -80,6 +80,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     public static final String LOOP_STATE_MESSAGES = "micronaut.typescript.loop.state.messages";
 
     private static final String INTROSPECTED = "io.micronaut.core.annotation.Introspected";
+    private static final String CONFIGURATION_BUILDER = "io.micronaut.context.annotation.ConfigurationBuilder";
     private static final String SERDEABLE = "io.micronaut.serde.annotation.Serdeable";
     private static final String LOOP_LOCAL = "io.micronaut.context.typescript.LoopLocal";
     private static final String ONE_OBJECT = "io.micronaut.context.typescript.OneObject";
@@ -599,6 +600,10 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
                 visitorContext.warn("The field [" + field.name() + "] of [" + classElement.getName() + "] is readonly, so the configuration is not bound to it. "
                     + "Declare it as a parameter of the constructor, which is given the configuration, or leave out readonly", classElement);
             }
+            if (!field.isPublic() && field.annotations().stream().anyMatch(annotation -> annotation.name().equals(CONFIGURATION_BUILDER))) {
+                visitorContext.fail("The field [" + field.name() + "] of [" + classElement.getName() + "] is a builder the configuration is bound to, but it is private or protected, "
+                    + "so Java cannot reach it. Declare it public", classElement);
+            }
         }
     }
 
@@ -631,6 +636,11 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             visitorContext.fail("The objects of [" + classElement.getName() + "] are data, which is copied into a new object of the class as it is handed to TypeScript, "
                 + "but its module does not export the class. Declare it with export", classElement);
             return;
+        }
+        TypeReference superclass = type.superclass();
+        if (superclass != null && !current.types().containsKey(superclass.name()) && !current.isException(type) && current.findJavaType(superclass.name()).isPresent()) {
+            visitorContext.fail("The objects of [" + classElement.getName() + "] are data, which is copied as it passes between Java and TypeScript, but the class extends the Java class ["
+                + superclass.name() + "], whose state no copy keeps. Declare the properties in the class", classElement);
         }
         Set<String> properties = new LinkedHashSet<>();
         for (PropertyElement property : classElement.getBeanProperties()) {

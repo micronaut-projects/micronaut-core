@@ -26,6 +26,7 @@ import io.micronaut.typescript.compiler.TypeScriptModel.JavaImport;
 import io.micronaut.typescript.compiler.TypeScriptModel.Method;
 import io.micronaut.typescript.compiler.TypeScriptModel.Module;
 import io.micronaut.typescript.compiler.TypeScriptModel.Parameter;
+import io.micronaut.typescript.compiler.TypeScriptModel.StaticCall;
 import io.micronaut.typescript.compiler.TypeScriptModel.SuperArgument;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
 import io.micronaut.typescript.compiler.TypeScriptModel.TypeKind;
@@ -214,7 +215,7 @@ final class TypeScriptModelExtractor {
             case "NewExpression" -> {
                 int parent = file.parent(node);
                 if ((file.is(parent, "PropertyDeclaration") || file.is(parent, "Parameter")) && file.list(node, "arguments").isEmpty()) {
-                    lookup(file, file.child(node, "expression"), false);
+                    lookupType(file, file.child(node, "expression"));
                 }
             }
             // An interface named where a Java annotation takes a class, @Replaces(Engine), is no value to the
@@ -233,6 +234,9 @@ final class TypeScriptModelExtractor {
                 if (file.is(callee, "Identifier") && (ANNOTATION_FUNCTION.equals(file.text(callee)) || ANNOTATED_FUNCTION.equals(file.text(callee))
                     || JAVA_INTERFACE_FUNCTION.equals(file.text(callee)))) {
                     decorator = true;
+                } else if (file.is(file.parent(node), "PropertyDeclaration") && file.is(callee, "PropertyAccessExpression") && file.list(node, "arguments").isEmpty()) {
+                    // the type whose static method a field starts as the result of, a builder of Java
+                    lookupType(file, file.child(callee, "expression"));
                 }
             }
             case "Identifier" -> {
@@ -294,6 +298,11 @@ final class TypeScriptModelExtractor {
         if (value) {
             valueHandles.add(handle);
         }
+    }
+
+    // A type named in an expression, where one that another declares is the last name of it
+    private void lookupType(TscSourceFile file, int node) {
+        lookup(file, file.is(node, "PropertyAccessExpression") ? file.child(node, "name") : node, false);
     }
 
     private void resolve() {
@@ -1107,9 +1116,20 @@ final class TypeScriptModelExtractor {
                 case "NewExpression" -> {
                     // an object of a class created with nothing, which Java can create too where the class is data
                     int created = file.child(initializer, "expression");
-                    String type = file.list(initializer, "arguments").isEmpty() && file.is(created, "Identifier") ? typeName(created) : null;
+                    String type = file.list(initializer, "arguments").isEmpty() && (file.is(created, "Identifier") || file.is(created, "PropertyAccessExpression"))
+                        ? typeName(created) : null;
                     if (type != null) {
                         values.put(name, new ClassValue(type));
+                    }
+                }
+                case "CallExpression" -> {
+                    // what a static method of a Java type returns, which Java can call too
+                    int callee = file.child(initializer, "expression");
+                    Resolved owner = file.is(callee, "PropertyAccessExpression") && file.list(initializer, "arguments").isEmpty()
+                        ? resolved(file.child(callee, "expression")) : null;
+                    String method = file.text(file.child(callee, "name"));
+                    if (owner != null && method != null && file.is(declaration, "PropertyDeclaration") && owner.qualifiedName().startsWith(JAVA_MODULE)) {
+                        values.put(name, new StaticCall(javaName(owner.qualifiedName()), method));
                     }
                 }
                 default -> {

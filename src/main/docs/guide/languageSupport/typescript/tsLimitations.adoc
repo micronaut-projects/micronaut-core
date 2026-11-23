@@ -18,7 +18,7 @@ TypeScript support is under development. This is what an application cannot do t
 * A Java method that takes a member of an `enum` by a type variable, or as an `Object`, is given the string or the number.
 * What a promise or a publisher of a Java object gives, where that object hands out data, hands out the Java beans.
 * The JavaScript of an npm package is run as it is: where it catches the exception of an error class of TypeScript that a Java method threw, it catches the Java exception.
-* A class marked `@ConfigurationBuilder` in a configuration class is data, and is not set through a setter. A field of a configuration class whose type is another configuration class is bound as one property: take that class through the constructor.
+* A field marked `@ConfigurationBuilder` in a configuration class holds a class that is data, or a builder of Java that is created without arguments. A builder is not set through a setter. A field of a configuration class whose type is another configuration class is bound as one property: take that class through the constructor.
 * An evaluated expression calls the methods of a TypeScript bean and does not read its properties: `#{!this.isPaused()}`.
 * The operators of Reactor are not declared: a `Mono` or `Flux` that a Java method returns is a publisher, read with `for await`, so the Reactor context of <<reactorContextPropagation, Reactor context propagation>> is not written from TypeScript.
 
