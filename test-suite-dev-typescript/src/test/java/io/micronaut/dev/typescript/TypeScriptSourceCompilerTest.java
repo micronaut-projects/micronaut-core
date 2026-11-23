@@ -222,6 +222,30 @@ class TypeScriptSourceCompilerTest {
     }
 
     @Test
+    void aTestFileWrittenAgainstVitestIsLeftOutWithAWarningWhereNoNpmPackagesAreNamed() throws Exception {
+        assumeTrue(System.getProperty("micronaut.typescript.node-modules") == null, "a directory of npm packages is named");
+        TypeScriptFixture fixture = TypeScriptFixture.create(project);
+        fixture.compileJava();
+        fixture.writeTypeScript("app/hello.test.ts", """
+            import { expect, test } from "vitest";
+
+            test("adds", () => {
+                expect(1 + 1).toBe(2);
+            });
+            """);
+
+        CompilationResult compiled = compiler.compile(fixture.request(Set.of(), Set.of()).asFull());
+
+        assertEquals(CompilationResult.Status.SUCCESS, compiled.status(), compiled.diagnostics().toString());
+        assertEquals(List.of(), compiled.errors());
+        CompileDiagnostic warning = compiled.diagnostics().getFirst();
+        assertEquals(CompileDiagnostic.Severity.WARNING, warning.severity());
+        assertTrue(warning.message().contains("app/hello.test.ts"), warning.toString());
+        assertFalse(Files.exists(fixture.module("app/hello.test.ts")));
+        assertTrue(Files.exists(fixture.module("app/hello.ts")));
+    }
+
+    @Test
     void theDeclarationsOfTheJavaApiAreWrittenAgainWhenASourceImportsMoreOfIt() throws Exception {
         TypeScriptFixture fixture = TypeScriptFixture.create(project);
         fixture.compileJava();
