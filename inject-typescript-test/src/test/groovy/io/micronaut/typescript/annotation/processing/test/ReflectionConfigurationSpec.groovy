@@ -19,7 +19,11 @@ import io.micronaut.core.annotation.AnnotationValue
 import io.micronaut.core.annotation.AnnotationValueProvider
 import io.micronaut.core.annotation.ReflectionConfig
 import io.micronaut.core.annotation.TypeHint.AccessType
+import io.micronaut.core.beans.BeanIntrospection
 import io.micronaut.core.graal.GraalReflectionConfigurer
+import io.micronaut.inject.ast.ClassElement
+import io.micronaut.inject.ast.ElementQuery
+import io.micronaut.inject.beans.visitor.IntrospectionReflectionConfig
 
 import java.lang.reflect.Constructor
 import java.lang.reflect.Field
@@ -34,6 +38,7 @@ class ReflectionConfigurationSpec extends AbstractTypeScriptTypeElementSpec {
 import { Introspected, ReflectionConfig, ReflectiveAccess, TypeHint } from "java:io.micronaut.core.annotation";
 import { Inject, Singleton } from "java:jakarta.inject";
 import { annotation } from "micronaut";
+import type { int } from "micronaut";
 '''
 
     private GraalReflectionConfigurer configurer(String name, String source) {
@@ -55,6 +60,81 @@ export class Test {
 
         then:
         thrown(ClassNotFoundException)
+    }
+
+    void "the introspection of data reads no member by reflection, and so configures none: #what"() {
+        given:
+        ClassLoader classLoader = buildTypeScriptClassLoader("app", IMPORTS + """
+export class Parent {
+    private inherited = "";
+
+    getInherited(): string {
+        return this.inherited;
+    }
+}
+
+$decorator
+export class Child extends Parent {
+    private code = "";
+    open: int = 0;
+
+    getCode(): string {
+        return this.code;
+    }
+}
+""")
+        BeanIntrospection introspection = (BeanIntrospection) classLoader.loadClass('app.$Child$Introspection').newInstance()
+
+        expect: "the private fields stay in JavaScript, and data cannot extend a Java class, which could have some"
+        introspection.propertyNames.toList() == ["open"]
+        introspection.beanProperties.collectMany { it.members }.isEmpty() != decorator.contains("members")
+        introspection.beanProperties.collectMany { it.members }.findAll { it.reflectionRequired }.isEmpty()
+
+        when:
+        classLoader.loadClass('app.$Child$Introspection' + GraalReflectionConfigurer.CLASS_SUFFIX)
+
+        then:
+        thrown(ClassNotFoundException)
+
+        where:
+        what                           | decorator
+        "public fields"                | "@Introspected"
+        "fields of any visibility"     | "@Introspected({ accessKind: Introspected.AccessKind.FIELD, visibility: Introspected.Visibility.ANY })"
+        "with the members of each one" | "@Introspected({ members: true })"
+    }
+
+    void "a parameter type is named the way Class.forName loads it"() {
+        given:
+        java('''
+package beside;
+
+public interface Taker {
+    void take(String plain, String[] names, int[][] grid);
+}
+''')
+        def names = { String method ->
+            buildClassElement("app", '''
+import type { Taker } from "java:beside";
+import type { int } from "micronaut";
+
+export class Arrays implements Taker {
+    take(plain: string, names: string[], grid: int[][]): void {
+    }
+
+    own(plain: string, names: string[], grid: int[][]): void {
+    }
+}
+''', "Arrays") { ClassElement type ->
+                type.getEnclosedElement(ElementQuery.ALL_METHODS.named(method)).get().parameters
+                    .collect { IntrospectionReflectionConfig.binaryName(it.type) }
+            }
+        }
+
+        expect: "an array of TypeScript is an array of Java where the method is one of a Java interface"
+        names("take") == ["java.lang.String", "[Ljava.lang.String;", "[[I"]
+
+        and: "and a list anywhere else"
+        names("own") == ["java.lang.String", "java.util.List", "java.util.List"]
     }
 
     void "a type hint names classes and the names of types"() {

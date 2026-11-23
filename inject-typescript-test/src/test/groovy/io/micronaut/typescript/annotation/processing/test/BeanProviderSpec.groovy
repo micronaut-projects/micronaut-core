@@ -27,6 +27,8 @@ import io.micronaut.inject.qualifiers.Qualifiers
 import io.micronaut.typescript.annotation.processing.test.fixture.Recorder
 import spock.lang.PendingFeature
 
+import java.util.concurrent.TimeUnit
+
 /**
  * Providers of beans that a TypeScript class is given, and beans that live for an injection alone.
  */
@@ -367,6 +369,246 @@ export class Test {
         expect:
         calls.countBy { it } == ["used": 2, "connection closed": 2, "other closed": 2, "resource destroyed": 1]
         calls.lastIndexOf("used") < calls.indexOf("connection closed")
+
+        cleanup:
+        context.close()
+    }
+
+    private static final String PER_CREATION = '''
+import type { BeanProvider } from "java:io.micronaut.context";
+import { Factory, InjectScope, Prototype } from "java:io.micronaut.context.annotation";
+import type { BeanCreatedEvent, BeanCreatedEventListener, BeanPreDestroyEvent, BeanPreDestroyEventListener } from "java:io.micronaut.context.event";
+import { Inject, Singleton } from "java:jakarta.inject";
+import type { Recorder } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Prototype
+export class A {
+}
+
+@Prototype
+export class C {
+}
+
+@Singleton
+export class ADestroyed implements BeanPreDestroyEventListener<A> {
+    constructor(private readonly recorder: Recorder) {
+    }
+
+    onPreDestroy(event: BeanPreDestroyEvent<A>): A {
+        this.recorder.record("A destroyed");
+        return event.getBean();
+    }
+}
+
+@Singleton
+export class CDestroyed implements BeanPreDestroyEventListener<C> {
+    constructor(private readonly recorder: Recorder) {
+    }
+
+    onPreDestroy(event: BeanPreDestroyEvent<C>): C {
+        this.recorder.record("C destroyed");
+        return event.getBean();
+    }
+}
+'''
+
+    private List<String> recorded() {
+        return recorder.recorded().collect { it.replaceAll(/ on .*/, "") }
+    }
+
+    void "finishing a nested creation does not destroy what the outer creation was injected with for the injection alone"() {
+        given:
+        ApplicationContext context = buildContext(PER_CREATION + '''
+@Prototype
+export class B {
+    constructor(@InjectScope c: C) {
+    }
+}
+
+@Prototype
+export class X {
+    constructor(@InjectScope a: A, b: B) {
+    }
+
+    @Inject
+    init(@InjectScope methodA: A, b: B): void {
+    }
+}
+
+@Singleton
+export class BCreated implements BeanCreatedEventListener<B> {
+    constructor(private readonly recorder: Recorder) {
+    }
+
+    onCreated(event: BeanCreatedEvent<B>): B {
+        this.recorder.record("B created");
+        return event.getBean();
+    }
+}
+
+@Singleton
+export class XCreated implements BeanCreatedEventListener<X> {
+    constructor(private readonly recorder: Recorder) {
+    }
+
+    onCreated(event: BeanCreatedEvent<X>): X {
+        this.recorder.record("X created");
+        return event.getBean();
+    }
+}
+''')
+
+        when:
+        getBean(context, "app.X")
+
+        then: "what each B was given goes when that B is made, and what X was given when X is"
+        recorded() == ["C destroyed", "B created", "C destroyed", "B created", "A destroyed", "A destroyed", "X created"]
+
+        cleanup:
+        context.close()
+    }
+
+    void "what the method of a factory is given for the injection alone is alive while the method runs, also after a nested creation"() {
+        given:
+        ApplicationContext context = buildContext(PER_CREATION + '''
+export class Inner {
+}
+
+export class Outer {
+}
+
+@Factory
+export class Makers {
+    constructor(private readonly recorder: Recorder) {
+    }
+
+    @Prototype
+    inner(@InjectScope c: C): Inner {
+        this.recorder.record("inner made");
+        return new Inner();
+    }
+
+    @Prototype
+    outer(@InjectScope a: A, inner: Inner): Outer {
+        this.recorder.record("outer made");
+        return new Outer();
+    }
+}
+''')
+
+        when:
+        getBean(context, "app.Outer")
+
+        then:
+        recorded() == ["inner made", "C destroyed", "outer made", "A destroyed"]
+
+        cleanup:
+        context.close()
+    }
+
+    void "a creation on another thread does not destroy what a creation in progress was injected with for the injection alone"() {
+        given:
+        java('''
+package gates;
+
+import jakarta.inject.Singleton;
+import java.util.concurrent.CountDownLatch;
+
+@Singleton
+public class Gate {
+    public final CountDownLatch entered = new CountDownLatch(1);
+    public final CountDownLatch release = new CountDownLatch(1);
+}
+''', '''
+package gates;
+
+import io.micronaut.context.annotation.Bean;
+import java.util.concurrent.TimeUnit;
+
+@Bean
+public class Blocker {
+    public Blocker(Gate gate) throws InterruptedException {
+        gate.entered.countDown();
+        gate.release.await(10, TimeUnit.SECONDS);
+    }
+}
+''')
+        ApplicationContext context = buildContext(PER_CREATION + '''
+import type { Blocker } from "java:gates";
+
+@Prototype
+export class Slow {
+    constructor(@InjectScope a: A, blocker: Blocker) {
+    }
+}
+
+@Prototype
+export class Fast {
+    constructor(@InjectScope a: A) {
+    }
+}
+''')
+        def gate = getBean(context, "gates.Gate")
+        def slow = null
+        Thread thread = Thread.start { slow = getBean(context, "app.Slow") }
+
+        when: "another bean that is injected the same way is created while the slow creation waits"
+        assert gate.entered.await(10, TimeUnit.SECONDS)
+        getBean(context, "app.Fast")
+
+        then: "its own is destroyed, and the one of the slow creation is not"
+        recorded() == ["A destroyed"]
+
+        when:
+        gate.release.countDown()
+        thread.join(10_000)
+
+        then:
+        slow != null
+        recorded() == ["A destroyed", "A destroyed"]
+
+        cleanup:
+        gate?.release?.countDown()
+        context.close()
+    }
+
+    void "a creation that fails destroys what it was injected with for the injection alone, and leaves that of the outer creation alive"() {
+        given:
+        ApplicationContext context = buildContext(PER_CREATION + '''
+export class Failing {
+}
+
+export class Outer {
+}
+
+@Factory
+export class Makers {
+    constructor(private readonly recorder: Recorder) {
+    }
+
+    @Prototype
+    failing(@InjectScope a: A): Failing {
+        throw new Error("failed");
+    }
+
+    @Prototype
+    outer(@InjectScope a: A, failing: BeanProvider<Failing>): Outer {
+        try {
+            failing.get();
+        } catch (e) {
+            this.recorder.record("failed");
+        }
+        this.recorder.record("outer made");
+        return new Outer();
+    }
+}
+''')
+
+        when:
+        getBean(context, "app.Outer")
+
+        then:
+        recorded() == ["A destroyed", "failed", "outer made", "A destroyed"]
 
         cleanup:
         context.close()
