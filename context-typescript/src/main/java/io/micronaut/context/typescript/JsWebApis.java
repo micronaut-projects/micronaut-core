@@ -20,7 +20,8 @@ import io.micronaut.core.annotation.Internal;
 /**
  * The web APIs an event loop defines because GraalJS, an engine without a browser around it, does not: events, the
  * signal that tells of an abort, the clock of {@code performance}, and the encoder and decoder of text as UTF-8,
- * which is how TypeScript makes bytes of a string. Packages written for any JavaScript run time
+ * which is how TypeScript makes bytes of a string, and the random values of {@code crypto}, which packages that make
+ * identifiers ask for. Packages written for any JavaScript run time
  * expect them as they load; an assertion library announces its plugins with events, and a test runner tells a test
  * of its timeout through a signal.
  *
@@ -33,11 +34,12 @@ final class JsWebApis {
 
     /**
      * A function that defines the APIs on the global object. It takes what returns the milliseconds since the
-     * context was created, with fractions, what gives the bytes of a text in UTF-8, what reads such bytes, and what tells
-     * whether a value is an object of the host, which has no structured clone.
+     * context was created, with fractions, what gives the bytes of a text in UTF-8, what reads such bytes, what tells
+     * whether a value is an object of the host, which has no structured clone, and what gives a number of bytes from a
+     * generator of random numbers fit for cryptography.
      */
     static final String SOURCE = """
-        (function (elapsed, encode, decode, foreign) {
+        (function (elapsed, encode, decode, foreign, random) {
             if (typeof globalThis.DOMException === "undefined") {
                 globalThis.DOMException = class DOMException extends Error {
                     constructor(message = "", name = "Error") {
@@ -347,6 +349,33 @@ final class JsWebApis {
                         throw uncloneable("A transfer");
                     }
                     return clone(value, new Map());
+                };
+            }
+
+            // The random values of the Web Crypto API, as a browser has them; crypto.subtle, which signs and encrypts,
+            // is left out, so a package that needs it sees that it is missing
+            if (typeof globalThis.crypto === "undefined") {
+                const INTEGERS = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, BigInt64Array, BigUint64Array];
+                const fill = (length) => Uint8Array.from(random(length));
+                globalThis.crypto = {
+                    getRandomValues(array) {
+                        if (!INTEGERS.some((type) => array instanceof type)) {
+                            throw new DOMException("Only an array of integers is filled with random values", "TypeMismatchError");
+                        }
+                        if (array.byteLength > 65536) {
+                            throw new DOMException("At most 65536 bytes are filled at a time, not " + array.byteLength, "QuotaExceededError");
+                        }
+                        new Uint8Array(array.buffer, array.byteOffset, array.byteLength).set(fill(array.byteLength));
+                        return array;
+                    },
+                    randomUUID() {
+                        const bytes = fill(16);
+                        // version 4, of random bits, and the variant of RFC 9562
+                        bytes[6] = (bytes[6] & 0x0f) | 0x40;
+                        bytes[8] = (bytes[8] & 0x3f) | 0x80;
+                        const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+                        return hex.slice(0, 8) + "-" + hex.slice(8, 12) + "-" + hex.slice(12, 16) + "-" + hex.slice(16, 20) + "-" + hex.slice(20);
+                    }
                 };
             }
 

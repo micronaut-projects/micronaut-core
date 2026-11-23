@@ -33,6 +33,7 @@ import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -507,11 +508,18 @@ public final class JsEventLoop implements AutoCloseable {
             return null;
         }));
         long created = System.nanoTime();
+        // one generator for each context, used on the loop's thread
+        SecureRandom random = new SecureRandom();
         target.eval("js", JsWebApis.SOURCE).executeVoid(
             (ProxyExecutable) arguments -> (System.nanoTime() - created) / 1_000_000d,
             (ProxyExecutable) arguments -> arguments[0].asString().getBytes(StandardCharsets.UTF_8),
             (ProxyExecutable) arguments -> new String(arguments[0].isHostObject() && arguments[0].asHostObject() instanceof byte[] given ? given : toBytes(arguments[0]), StandardCharsets.UTF_8),
-            (ProxyExecutable) arguments -> arguments[0].isHostObject() || arguments[0].isProxyObject());
+            (ProxyExecutable) arguments -> arguments[0].isHostObject() || arguments[0].isProxyObject(),
+            (ProxyExecutable) arguments -> {
+                byte[] bytes = new byte[arguments[0].asInt()];
+                random.nextBytes(bytes);
+                return bytes;
+            });
         target.eval("js", JsUrls.SOURCE).executeVoid(
             (ProxyExecutable) arguments -> java.net.IDN.toASCII(arguments[0].asString(), java.net.IDN.ALLOW_UNASSIGNED));
     }

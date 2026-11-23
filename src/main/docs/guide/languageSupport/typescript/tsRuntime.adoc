@@ -18,8 +18,9 @@ An event loop defines these web APIs:
 * `btoa` and `atob`, for Base64 of a string whose characters are bytes
 * `structuredClone`, without `transfer`; a function, a symbol or an object of Java cannot be cloned
 * `URL` and `URLSearchParams`, as the URL standard has them; a host of another script is made ASCII by `java.net.IDN`, whose mapping is that of IDNA2003
+* `crypto.getRandomValues` and `crypto.randomUUID`, from Java's `SecureRandom`; `crypto.subtle` is absent
 
-Assume that a web API that is not in this list is absent. `fetch` and `crypto`, for example, are.
+Assume that a web API that is not in this list is absent. `fetch` and `crypto.subtle`, for example, are.
 
 == Configuration
 

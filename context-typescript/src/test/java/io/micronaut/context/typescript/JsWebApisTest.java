@@ -226,6 +226,37 @@ class JsWebApisTest {
                         transfer: refused(() => structuredClone(new ArrayBuffer(1), { transfer: [new ArrayBuffer(1)] }))
                     });
                 }
+
+                randoms() {
+                    const refused = (run) => {
+                        try {
+                            run();
+                            return "accepted";
+                        } catch (e) {
+                            return e.name + " " + (e instanceof DOMException);
+                        }
+                    };
+                    const bytes = new Uint8Array(4096);
+                    const same = crypto.getRandomValues(bytes) === bytes;
+                    // a view of part of a buffer is filled where it is, and nothing around it
+                    const buffer = new ArrayBuffer(16);
+                    const words = new Uint32Array(buffer, 4, 2);
+                    crypto.getRandomValues(words);
+                    const outside = new Uint8Array(buffer);
+                    const big = crypto.getRandomValues(new BigInt64Array(2));
+                    const uuids = new Set(Array.from({ length: 100 }, () => crypto.randomUUID()));
+                    return JSON.stringify({
+                        same,
+                        spread: new Set(bytes).size > 200,
+                        around: outside.slice(0, 4).every((b) => b === 0) && outside.slice(12).every((b) => b === 0) && words.some((w) => w !== 0),
+                        big: typeof big[0],
+                        uuid: [...uuids].every((uuid) => /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(uuid)) && uuids.size,
+                        floats: refused(() => crypto.getRandomValues(new Float64Array(1))),
+                        plain: refused(() => crypto.getRandomValues([1, 2])),
+                        large: refused(() => crypto.getRandomValues(new Uint8Array(65537))),
+                        subtle: typeof crypto.subtle
+                    });
+                }
             }
             """);
         group = JsEventLoopGroup.create(engine, netty, modules, JsEventLoop.hostAccess(List.of()), null);
@@ -306,6 +337,13 @@ class JsWebApisTest {
             + "\"opaque\":\"someone@example.com\",\"params\":[\"a=1&a=3+4&b=%E2%82%AC\",[\"1\",\"3 4\"],\"€\",3,[\"a\",\"a\",\"b\"]],"
             + "\"json\":\"{\\\"at\\\":\\\"https://a/b\\\"}\",\"relative\":\"TypeError\",\"port\":\"TypeError\",\"checks\":[true,null]}",
             bean.call("urls", STRING));
+    }
+
+    @Test
+    void randomValuesAndIdentifiersAreMadeAsABrowserMakesThem() {
+        assertEquals("{\"same\":true,\"spread\":true,\"around\":true,\"big\":\"bigint\",\"uuid\":100,"
+            + "\"floats\":\"TypeMismatchError true\",\"plain\":\"TypeMismatchError true\",\"large\":\"QuotaExceededError true\",\"subtle\":\"undefined\"}",
+            bean.call("randoms", STRING));
     }
 
     @Test
