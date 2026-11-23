@@ -16,6 +16,7 @@
 package io.micronaut.typescript.processing;
 
 import io.micronaut.annotation.processing.AbstractInjectAnnotationProcessor;
+import io.micronaut.context.visitor.VisitorUtils;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.core.annotation.Generated;
 import io.micronaut.core.annotation.Vetoed;
@@ -54,6 +55,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.io.StringWriter;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -217,8 +219,20 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         }
         // The visitors see every class before a bean definition is written, as they do for a Java source: what one
         // adds to an element is part of the definition, and the beans it registers are written with the others
-        GuestTypeElementVisitors.load(getClass().getClassLoader(), visitorContext).with(extensions.visitors()).visit(current.classElements(), visitorContext);
+        GuestTypeElementVisitors visitors = GuestTypeElementVisitors.load(getClass().getClassLoader(), visitorContext).with(extensions.visitors());
+        visitors.start(visitorContext);
+        // a visitor may change an annotation as it starts, so no class is read before that
+        Collection<ClassElement> imported = importedClasses(current, visitorContext);
+        List<ClassElement> visited = new ArrayList<>(current.classElements());
+        visited.addAll(imported);
+        visitors.visitClasses(visited, visitorContext, element -> { });
+        visitors.finishRound(visitorContext);
+        visitors.finishCompilation(visitorContext);
+        visitors.finish(visitorContext, visitor -> true);
         writeAssociatedBeans(visitorContext);
+        for (ClassElement classElement : imported) {
+            process(classElement, javaVisitorContext);
+        }
         boolean stateMessages = !"false".equalsIgnoreCase(visitorContext.getOptions().get(LOOP_STATE_MESSAGES));
         for (TypeScriptClassElement classElement : current.classElements()) {
             if (classElements != null) {
@@ -684,6 +698,19 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         return false;
     }
 
+    // The classes of Java that the sources have processed as their own, with @ClassImport
+    private static Collection<ClassElement> importedClasses(TypeScriptProcessingEnvironment current, TypeScriptVisitorContext visitorContext) {
+        Map<String, ClassElement> imported = new LinkedHashMap<>();
+        for (TypeScriptClassElement classElement : current.classElements()) {
+            for (ClassElement element : VisitorUtils.collectImportedElements(classElement, visitorContext)) {
+                if (!(element instanceof TypeScriptClassElement)) {
+                    imported.putIfAbsent(element.getName(), element);
+                }
+            }
+        }
+        return imported.values();
+    }
+
     // The beans a visitor registered beside the classes it visited
     private void writeAssociatedBeans(TypeScriptVisitorContext visitorContext) {
         List<AbstractBeanDefinitionBuilder> builders = javaVisitorContext.getBeanElementBuilders();
@@ -702,7 +729,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     }
 
     /** Writes the bean definitions of a class, and says whether it had any. */
-    private boolean process(ClassElement classElement, TypeScriptVisitorContext visitorContext) {
+    private boolean process(ClassElement classElement, VisitorContext visitorContext) {
         if (classElement.hasAnnotation(Generated.class) || classElement.hasAnnotation(Vetoed.class)) {
             return false;
         }
@@ -723,7 +750,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         return bean;
     }
 
-    private void write(OutputObjectDef output, TypeScriptVisitorContext visitorContext) {
+    private void write(OutputObjectDef output, VisitorContext visitorContext) {
         ObjectDef objectDef = output.objectDef();
         io.micronaut.inject.ast.Element[] originatingElements = output.originatingElements().getOriginatingElements();
         Class<?> serviceClass = output.serviceClass();

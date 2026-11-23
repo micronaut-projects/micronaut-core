@@ -35,7 +35,9 @@ import org.jspecify.annotations.Nullable;
 import javax.tools.Diagnostic;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -107,6 +109,24 @@ public final class TypeScriptVisitorContext implements VisitorContext {
         // itself. The interface a listener method is adapted to is asked for that way, once for every method, and
         // each adds the method it adapts.
         return declared != null ? Optional.of(declared) : java.getClassElement(name, annotationMetadataFactory);
+    }
+
+    @Override
+    public ClassElement[] getClassElements(String aPackage, String... stereotypes) {
+        List<ClassElement> elements = new ArrayList<>();
+        List<String> wanted = List.of(stereotypes);
+        for (TypeScriptClassElement element : environment.classElements()) {
+            if (element.getPackageName().equals(aPackage) && (wanted.contains("*") || wanted.stream().anyMatch(element::hasStereotype))) {
+                elements.add(element);
+            }
+        }
+        for (ClassElement element : java.getClassElements(aPackage, stereotypes)) {
+            // not the Java type that stands for a type of the sources
+            if (environment.findClassElement(element.getName()) == null) {
+                elements.add(element);
+            }
+        }
+        return elements.toArray(ClassElement.ZERO_CLASS_ELEMENTS);
     }
 
     @Override
