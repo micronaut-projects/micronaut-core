@@ -346,6 +346,14 @@ public final class TypeScriptModel {
      * @param constant The constant
      */
     public record EnumValue(String type, String constant) {
+
+        /**
+         * @return The name the constant has in the Java enum of an enum of TypeScript, where two members are not the
+         *     same constant: the member {@code ExtraLarge} is {@code EXTRA_LARGE}. Null if it has none.
+         */
+        public @Nullable String javaConstant() {
+            return TypeScriptModelExtractor.constantName(constant);
+        }
     }
 
     /**

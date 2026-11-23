@@ -143,6 +143,9 @@ declare module "micronaut" {
     type SoleAnnotationValue<M> = M extends { value?: infer V }
         ? ([Exclude<RequiredAnnotationMembers<M>, "value">] extends [never] ? Exclude<V, undefined> : never) : never;
 
+    /** An annotation declared in TypeScript with its members, as a decorator and as the value of a member whose type is the annotation. */
+    export type AppliedAnnotation<M> = AnnotationDecorator & DeclaredAnnotation<M>;
+
     /**
      * An annotation declared in TypeScript. It is applied by its name where no member is required, and called with
      * its members otherwise, as an annotation of the Java API is. Where it requires no member but `value`, it is
@@ -150,8 +153,8 @@ declare module "micronaut" {
      * method takes or returns one: `getAnnotationType() { return Cylinders; }`.
      */
     export type DeclaredAnnotation<M> =
-        ([RequiredAnnotationMembers<M>] extends [never] ? AnnotationDecorator & (() => AnnotationDecorator) : unknown)
-        & ((members: M | SoleAnnotationValue<M>) => AnnotationDecorator)
+        ([RequiredAnnotationMembers<M>] extends [never] ? AnnotationDecorator & (() => AppliedAnnotation<M>) : unknown)
+        & ((members: M | SoleAnnotationValue<M>) => AppliedAnnotation<M>)
         & JavaClass;
 
     /**

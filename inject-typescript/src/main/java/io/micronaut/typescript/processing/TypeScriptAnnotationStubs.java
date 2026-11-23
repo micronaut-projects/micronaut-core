@@ -36,6 +36,8 @@ import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 
 /**
  * Writes annotations in Java: the annotation type that stands for an annotation declared in TypeScript, and a
@@ -139,17 +141,21 @@ final class TypeScriptAnnotationStubs {
     }
 
     private ExpressionDef defaultValue(Object value, TypeReference reference, TypeDef memberType) {
-        if (memberType instanceof TypeDef.Array arrayType) {
+        if (memberType instanceof TypeDef.Array) {
             TypeReference component = reference.arguments().get(0);
             List<?> items = value instanceof List<?> list ? list : List.of(value);
             Object[] converted = new Object[items.size()];
             for (int i = 0; i < converted.length; i++) {
-                converted[i] = memberValue(items.get(i), component.name());
+                converted[i] = new SourceText(sourceText(items.get(i), component.name()));
             }
-            // an annotation default is written as an array initializer, which is how an array constant is rendered
-            return new ExpressionDef.Constant(arrayType, converted);
+            // An annotation default is written as an array initializer, which is how an array constant is rendered. The
+            // items are written by their own type, which Sourcegen knows for strings and numbers only.
+            return new ExpressionDef.Constant(TypeDef.OBJECT.array(), converted);
         }
         Object converted = memberValue(value, reference.name());
+        if (converted instanceof AnnotationDef) {
+            return new ExpressionDef.Constant(memberType, new SourceText(sourceText(value, reference.name())));
+        }
         if (converted instanceof ExpressionDef expression) {
             return expression;
         }
@@ -164,17 +170,25 @@ final class TypeScriptAnnotationStubs {
         AnnotationDef.AnnotationDefBuilder builder = AnnotationDef.builder(ClassTypeDef.of(annotation.name()));
         annotation.members().forEach((member, value) -> {
             String memberTypeName = memberTypeName(annotation.name(), member);
-            if (value instanceof List<?> list) {
+            if (value instanceof List<?> list && list.isEmpty()) {
+                // Sourcegen writes a member for each item of a list, and none for no item
+                builder.addMember(member, new SourceText("{}"));
+            } else if (value instanceof List<?> list) {
                 List<Object> values = new ArrayList<>();
                 for (Object item : list) {
-                    values.add(memberValue(item, memberTypeName));
+                    values.add(written(memberValue(item, memberTypeName)));
                 }
                 builder.addMember(member, values);
             } else {
-                builder.addMember(member, memberValue(value, memberTypeName));
+                builder.addMember(member, written(memberValue(value, memberTypeName)));
             }
         });
         return builder.build();
+    }
+
+    // Sourcegen writes a long in an annotation as an int, which a large one is not
+    private static Object written(Object value) {
+        return value instanceof Long number ? new SourceText(number + "L") : value;
     }
 
     /** The value of an annotation member as sourcegen writes it, converted to the type the member declares. */
@@ -188,11 +202,37 @@ final class TypeScriptAnnotationStubs {
                 case "byte" -> (Object) number.byteValue();
                 default -> number instanceof Double && memberTypeName == null ? (Object) number : (Object) number.intValue();
             };
+            case ClassValue type when isAnnotation(type, memberTypeName) -> annotation(new Annotation(type.name(), Map.of()));
             case ClassValue type -> ClassTypeDef.of(type.name());
-            case EnumValue constant -> ClassTypeDef.of(constant.type()).getStaticField(constant.constant(), ClassTypeDef.of(constant.type()));
+            case EnumValue constant -> ClassTypeDef.of(constant.type()).getStaticField(enumConstant(constant), ClassTypeDef.of(constant.type()));
             case Annotation nested -> annotation(nested);
             default -> value;
         };
+    }
+
+    // an annotation without members, written by its name alone as it is on a declaration
+    private static boolean isAnnotation(ClassValue type, @Nullable String memberTypeName) {
+        return memberTypeName != null && type.name().equals(memberTypeName.replace('$', '.'));
+    }
+
+    /** The value of an annotation member as it is written in Java. */
+    private String sourceText(Object value, @Nullable String memberTypeName) {
+        return switch (value) {
+            case List<?> list -> list.stream().map(item -> sourceText(item, memberTypeName)).collect(Collectors.joining(", ", "{", "}"));
+            case ClassValue type -> isAnnotation(type, memberTypeName) ? "@" + type.name() : type.name() + ".class";
+            case EnumValue constant -> constant.type() + "." + enumConstant(constant);
+            case Annotation nested -> "@" + nested.name() + nested.members().entrySet().stream()
+                .map(member -> member.getKey() + " = " + sourceText(member.getValue(), memberTypeName(nested.name(), member.getKey())))
+                .collect(Collectors.joining(", ", "(", ")"));
+            default -> environment.java().getElements().getConstantExpression(memberValue(value, memberTypeName));
+        };
+    }
+
+    // a member of an enum of TypeScript, ExtraLarge, is the constant EXTRA_LARGE
+    private String enumConstant(EnumValue named) {
+        Type declared = environment.types().get(named.type());
+        String renamed = declared == null || declared.enumConstants().contains(named.constant()) ? null : named.javaConstant();
+        return renamed == null ? named.constant() : renamed;
     }
 
     /** The name of the type of a member of an annotation, or of its component if it is an array. */
@@ -214,5 +254,13 @@ final class TypeScriptAnnotationStubs {
                 return type.isArray() ? type.fromArray().getName() : type.getName();
             })
             .orElse(null);
+    }
+
+    /** What Sourcegen writes as it is. */
+    private record SourceText(String text) {
+        @Override
+        public String toString() {
+            return text;
+        }
     }
 }

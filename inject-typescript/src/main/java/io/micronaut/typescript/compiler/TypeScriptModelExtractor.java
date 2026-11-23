@@ -80,6 +80,7 @@ final class TypeScriptModelExtractor {
         Map.entry("long", "long"),
         Map.entry("bytes", "byte[]"),
         Map.entry("JavaClass", "java.lang.Class"),
+        Map.entry("JavaClassLiteral", "java.lang.Class"),
         Map.entry("JavaIterable", "java.lang.Iterable"),
         Map.entry("JavaCollection", "java.util.Collection"),
         Map.entry("JavaList", "java.util.List"),
