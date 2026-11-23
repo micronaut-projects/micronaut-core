@@ -635,7 +635,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         Set<String> properties = new LinkedHashSet<>();
         for (PropertyElement property : classElement.getBeanProperties()) {
             properties.add(property.getName());
-            if (holdsObject(property.getType(), 0)) {
+            if (holdsObject(property.getGenericType(), 0)) {
                 visitorContext.fail("The objects of [" + classElement.getName() + "] are data, which is copied as it passes between Java and TypeScript, but the property ["
                     + property.getName() + "] holds an object of a class that is not data, which cannot be copied. Mark that class @Introspected, or keep the object out of the data", classElement);
             }

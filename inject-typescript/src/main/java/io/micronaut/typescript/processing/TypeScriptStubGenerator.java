@@ -857,8 +857,11 @@ final class TypeScriptStubGenerator {
                     List<StatementDef> statements = new ArrayList<>();
                     for (DataProperty property : properties) {
                         if (!property.field().readonly()) {
-                            statements.add(aThis.field(property.javaName(), JavaSignatures.sourceSignatureType(property.type()))
-                                .assign(read(parameters.get(0), property.field().name(), property.type(), converters)));
+                            TypeDef fieldType = JavaSignatures.sourceSignatureType(property.type());
+                            ExpressionDef read = read(parameters.get(0), property.field().name(), property.type(), converters);
+                            // an object of the class reads itself, so a type variable of the class is in scope
+                            statements.add(aThis.field(property.javaName(), fieldType)
+                                .assign(property.type() instanceof GenericPlaceholderElement ? read.cast(fieldType) : read));
                         }
                     }
                     return StatementDef.multi(statements);
@@ -1088,7 +1091,7 @@ final class TypeScriptStubGenerator {
             TypeScriptClassElement declaringElement = declaring.equals(element.getNativeType()) ? element : environment.classElement(declaring);
             for (Field field : declaring.fields()) {
                 if (environment.isInjected(field)) {
-                    ClassElement type = new TypeScriptFieldElement(environment, new FieldMember(declaring, field), declaringElement, element).getType();
+                    ClassElement type = new TypeScriptFieldElement(environment, new FieldMember(declaring, field), declaringElement, element).getGenericType();
                     fields.remove(field.name());
                     fields.put(field.name(), new InjectedField(declaring, field.name(), TypeScriptStubs.javaFieldName(field), type, field.type().copyPlan()));
                 }
@@ -1285,7 +1288,7 @@ final class TypeScriptStubGenerator {
                 boolean hidden = !TypeScriptStubs.isProperty(field);
                 Field typed = hidden ? new Field(field.name(), field.type().asNullable(), false, field.readonly(), false, field.reassigned(), field.parameter(), field.annotations())
                     : field;
-                ClassElement propertyType = new TypeScriptFieldElement(environment, new FieldMember(declaring, typed), declaringElement, element).getType();
+                ClassElement propertyType = new TypeScriptFieldElement(environment, new FieldMember(declaring, typed), declaringElement, element).getGenericType();
                 if (!hidden || isKept(propertyType, 0)) {
                     properties.put(field.name(), new DataProperty(declaring, field, propertyType, TypeScriptStubs.javaFieldName(field), hidden));
                 }

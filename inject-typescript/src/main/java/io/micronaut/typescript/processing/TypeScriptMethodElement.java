@@ -49,6 +49,7 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
     private final MethodElementAnnotationsHelper helper;
     private ParameterElement @Nullable [] parameters;
     private @Nullable Map<String, ClassElement> variables;
+    private @Nullable Map<String, ClassElement> declaredVariables;
     private @Nullable List<TypeScriptGenericPlaceholderElement> typeVariables;
     private @Nullable Optional<JavaMethod> javaMethod;
 
@@ -81,6 +82,27 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
                 scope.put(variable.getVariableName(), variable);
             }
             variables = scope;
+        }
+        return scope;
+    }
+
+    /**
+     * @return What the type variables in scope of the signature stand for where the method is declared: those of the
+     *     declaring type stay variables. The erasure of the types is what Java calls the method by.
+     */
+    final Map<String, ClassElement> declaredVariables() {
+        Map<String, ClassElement> scope = declaredVariables;
+        if (scope == null) {
+            TypeScriptClassElement declaration = environment.classElement(member.owner());
+            if (owningType.getName().equals(declaration.getName()) && owningType.getTypeArguments().equals(declaration.getTypeArguments())) {
+                scope = variables();
+            } else {
+                scope = new LinkedHashMap<>(declaration.getTypeArguments());
+                for (TypeParameter parameter : member.method().typeParameters()) {
+                    scope.put(parameter.name(), new TypeScriptGenericPlaceholderElement(environment, parameter, this, this::declaredVariables, 0));
+                }
+            }
+            declaredVariables = scope;
         }
         return scope;
     }
@@ -130,11 +152,14 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
 
     @Override
     public ClassElement getReturnType() {
+        return returnType(declaredVariables(), javaBinding());
+    }
+
+    private ClassElement returnType(Map<String, ClassElement> scope, @Nullable JavaMethod implemented) {
         if (isAwaited()) {
             return PrimitiveElement.VOID;
         }
-        ClassElement written = environment.resolve(member.method().returnType(), variables(), false);
-        JavaMethod implemented = javaBinding();
+        ClassElement written = environment.resolve(member.method().returnType(), scope, false);
         if (implemented == null) {
             return written;
         }
@@ -187,6 +212,21 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
         return found.orElse(null);
     }
 
+    // The Java method with what the owning type says its type variables stand for: the type that declares this method
+    // may hand a variable of its own on to the Java type, which a type that extends it binds
+    private @Nullable JavaMethod ownedBinding() {
+        JavaMethod declared = javaBinding();
+        if (declared != null && owningType instanceof TypeScriptClassElement owner && !owner.getName().equals(declaringType.getName())) {
+            for (JavaMethod candidate : owner.javaMethods(getName())) {
+                if (candidate.method().getDeclaringType().getName().equals(declared.method().getDeclaringType().getName())
+                    && candidate.method().getDescription(false).equals(declared.method().getDescription(false))) {
+                    return candidate;
+                }
+            }
+        }
+        return declared;
+    }
+
     // How close the parameters of a Java method are to the ones the class wrote: the same type, a number where both
     // are numbers, a type the written one can be assigned to, or one of the two says nothing
     private int fit(JavaMethod candidate, List<Parameter> written) {
@@ -229,7 +269,7 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
 
     @Override
     public ClassElement getGenericReturnType() {
-        return getReturnType();
+        return returnType(variables(), ownedBinding());
     }
 
     /**
@@ -264,11 +304,13 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
                 declared.add(TypeScriptProcessingEnvironment.TEST_RUNTIME);
             }
             JavaMethod implemented = javaBinding();
+            JavaMethod owned = ownedBinding();
             ParameterElement[] javaParameters = implemented == null ? null : implemented.method().getParameters();
             resolved = new ParameterElement[declared.size()];
             for (int i = 0; i < resolved.length; i++) {
                 resolved[i] = new TypeScriptParameterElement(environment, this, declared.get(i), i,
-                    implemented == null || javaParameters == null ? null : implemented.bound(javaParameters[i].getGenericType()));
+                    implemented == null || javaParameters == null ? null : implemented.bound(javaParameters[i].getGenericType()),
+                    owned == null || javaParameters == null ? null : owned.bound(javaParameters[i].getGenericType()));
             }
             parameters = resolved;
         }

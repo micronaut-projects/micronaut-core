@@ -37,13 +37,17 @@ final class TypeScriptParameterElement extends AbstractTypeScriptElement impleme
     private final int index;
     // the type of the parameter of the Java method the method implements, which is what Java takes for an override
     private final @Nullable ClassElement javaType;
+    // and that type with what the owning type of the method says the type variables stand for
+    private final @Nullable ClassElement javaGenericType;
 
-    TypeScriptParameterElement(TypeScriptProcessingEnvironment environment, TypeScriptMethodElement method, Parameter parameter, int index, @Nullable ClassElement javaType) {
+    TypeScriptParameterElement(TypeScriptProcessingEnvironment environment, TypeScriptMethodElement method, Parameter parameter, int index,
+                               @Nullable ClassElement javaType, @Nullable ClassElement javaGenericType) {
         super(environment);
         this.method = method;
         this.parameter = parameter;
         this.index = index;
         this.javaType = javaType;
+        this.javaGenericType = javaGenericType;
     }
 
     @Override
@@ -53,12 +57,12 @@ final class TypeScriptParameterElement extends AbstractTypeScriptElement impleme
 
     @Override
     public ClassElement getType() {
-        return javaType != null ? javaType : environment.resolve(parameter.type(), method.variables(), false);
+        return javaType != null ? javaType : environment.resolve(parameter.type(), method.declaredVariables(), false);
     }
 
     @Override
     public ClassElement getGenericType() {
-        return getType();
+        return javaGenericType != null ? javaGenericType : environment.resolve(parameter.type(), method.variables(), false);
     }
 
     @Override
@@ -85,7 +89,7 @@ final class TypeScriptParameterElement extends AbstractTypeScriptElement impleme
 
     @Override
     protected TypeScriptParameterElement copyThis() {
-        return new TypeScriptParameterElement(environment, method, parameter, index, javaType);
+        return new TypeScriptParameterElement(environment, method, parameter, index, javaType, javaGenericType);
     }
 
     @Override
