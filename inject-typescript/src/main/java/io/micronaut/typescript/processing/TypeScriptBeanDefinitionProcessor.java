@@ -723,7 +723,8 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         try (OutputStream outputStream = visitorContext.visitClass(objectDef.getName(), originatingElements)) {
             outputStream.write(ByteCodeWriterUtils.writeByteCode(objectDef, visitorContext));
         } catch (IOException e) {
-            visitorContext.fail("Failed to write the bean definition " + objectDef.getName() + ": " + e.getMessage(), null);
+            visitorContext.fail("Failed to write the bean definition " + objectDef.getName() + ": " + e.getMessage(),
+                originatingElements.length == 0 ? null : originatingElements[0]);
         }
     }
 }

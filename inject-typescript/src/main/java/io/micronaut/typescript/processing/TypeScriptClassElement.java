@@ -441,7 +441,7 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
         ElementQuery.Result<T> result = query.result();
         Class<T> elementType = result.getElementType();
         if (result.isOnlyDeclared() || elementType != MethodElement.class && elementType != MemberElement.class && elementType != FieldElement.class
-            || !type.isClass() || isData() || arrayDimensions > 0) {
+            || !type.isClass() && type.kind() != TypeKind.INTERFACE || isData() || arrayDimensions > 0) {
             return written;
         }
         List<ClassElement> javaTypes = javaSupertypes();
