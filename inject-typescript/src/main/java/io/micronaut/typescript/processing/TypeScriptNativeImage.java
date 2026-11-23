@@ -82,7 +82,8 @@ final class TypeScriptNativeImage {
     // what JavaScript has as a value of its own and never as a Java object
     private static final Set<String> VALUES = Set.of("java.lang.String", "java.lang.Boolean", "java.lang.Byte", "java.lang.Short", "java.lang.Integer",
         "java.lang.Long", "java.lang.Float", "java.lang.Double", "java.lang.Character", "java.lang.Void", "java.lang.Number");
-    // what the Java types of the TypeScript classes name of the run time, which JavaScript is not handed
+    // what a signature names of the run time, as the Java types of the TypeScript classes do: JavaScript is not handed
+    // it, unless a source imports it
     private static final List<String> RUN_TIME = List.of("io.micronaut.context.typescript.", "io.micronaut.context.polyglot.", "org.graalvm.polyglot.");
     private static final String CONSTRUCTOR = "<init>";
 
@@ -247,7 +248,10 @@ final class TypeScriptNativeImage {
         switch (type.getKind()) {
             case DECLARED -> {
                 DeclaredType declared = (DeclaredType) type;
-                enqueue((TypeElement) declared.asElement());
+                TypeElement named = (TypeElement) declared.asElement();
+                if (RUN_TIME.stream().noneMatch(named.getQualifiedName().toString()::startsWith)) {
+                    enqueue(named);
+                }
                 declared.getTypeArguments().forEach(this::mention);
             }
             case ARRAY -> mention(((ArrayType) type).getComponentType());
@@ -275,7 +279,7 @@ final class TypeScriptNativeImage {
 
     private void enqueue(TypeElement type) {
         String name = elements.getBinaryName(type).toString();
-        if (!VALUES.contains(name) && RUN_TIME.stream().noneMatch(name::startsWith) && !written.contains(type.getQualifiedName().toString()) && seen.add(name)) {
+        if (!VALUES.contains(name) && !written.contains(type.getQualifiedName().toString()) && seen.add(name)) {
             pending.add(type);
         }
     }
