@@ -1,0 +1,31 @@
+import io.micronaut.build.internal.typescript.TypeScriptExtension
+import io.micronaut.build.internal.typescript.TypeScriptTools
+
+// A project that compiles TypeScript, in its build or in its tests. The compiler is a native executable and no
+// dependency of Maven: -Pmicronaut.typescript.tsc names it and -Pmicronaut.typescript.node-modules the npm packages
+// of the tests, or -Pmicronaut.typescript.provision has the build install the ones that
+// .github/typescript/package-lock.json pins. With none of these, what needs the compiler is skipped.
+def tools = TypeScriptTools.of(project)
+
+// What compiles the TypeScript sources and reads npm packages: the compiler this repository builds, and a JSON
+// mapper, which the compiler takes from the class path of the build that runs it.
+configurations.create(TypeScriptExtension.COMPILER_CONFIGURATION) {
+    canBeConsumed = false
+}
+dependencies {
+    typescriptCompiler(project(":micronaut-inject-typescript"))
+    typescriptCompiler("io.micronaut.serde:micronaut-serde-jackson:${libs.versions.micronaut.serde.get()}")
+}
+
+extensions.create("typescript", TypeScriptExtension, project, tools)
+
+tasks.withType(Test).configureEach {
+    // The tests that compile TypeScript skip themselves where these are not set
+    if (tools.tsc.isPresent()) {
+        systemProperty("micronaut.typescript.tsc", tools.tsc.get())
+    }
+    if (tools.nodeModules.isPresent()) {
+        systemProperty("micronaut.typescript.node-modules", tools.nodeModules.get())
+    }
+    tools.usedBy(it)
+}

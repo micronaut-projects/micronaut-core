@@ -16,4 +16,25 @@ dependencies {
     implementation libs.sonatype.scan
     implementation libs.gradle.errorprone
     implementation libs.gradle.errorprone.no.reflection
+
+    testImplementation libs.junit.jupiter
+    testImplementation gradleTestKit()
+    testRuntimeOnly libs.junit.platform.launcher
+}
+
+// The build logic that installs the TypeScript tools has tests. Gradle does not run them when it builds buildSrc:
+// ./gradlew -p buildSrc test
+tasks.withType(Test).configureEach {
+    useJUnitPlatform()
+    def lock = file("../.github/typescript/package-lock.json")
+    inputs.file(lock).withPropertyName("typeScriptLock").withPathSensitivity(PathSensitivity.NONE)
+    systemProperty("micronaut.typescript.test.lock", lock.path)
+    systemProperty("micronaut.typescript.test.testkit", layout.buildDirectory.dir("testkit").get().asFile.path)
+    // -Pmicronaut.typescript.test.compiler-tarball names a tarball of the TypeScript compiler as the registry serves
+    // it. The tests that check it against the lock and unpack it are skipped without it: no test downloads.
+    def tarball = providers.gradleProperty("micronaut.typescript.test.compiler-tarball")
+    if (tarball.isPresent()) {
+        inputs.file(tarball.get()).withPropertyName("typeScriptCompilerTarball").withPathSensitivity(PathSensitivity.NONE)
+        systemProperty("micronaut.typescript.test.compiler-tarball", tarball.get())
+    }
 }

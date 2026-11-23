@@ -1,5 +1,6 @@
 plugins {
     id("io.micronaut.build.internal.convention-test-library")
+    id("io.micronaut.build.internal.convention-typescript")
 }
 
 // The embedded TypeScript compiler of micronaut-dev, and the development runtime reloading an application written
@@ -24,13 +25,9 @@ dependencies {
 }
 
 // The tests compile TypeScript, so they run only where the executable of the TypeScript compiler is named
-val tsc = providers.gradleProperty("micronaut.typescript.tsc")
-    .orElse(providers.environmentVariable("MICRONAUT_TYPESCRIPT_TSC"))
+val tsc = typescript.tsc
 
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
     onlyIf { tsc.isPresent }
-    if (tsc.isPresent) {
-        systemProperty("micronaut.typescript.tsc", tsc.get())
-    }
 }

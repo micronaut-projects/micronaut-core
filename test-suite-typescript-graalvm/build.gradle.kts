@@ -3,6 +3,7 @@ import org.graalvm.buildtools.gradle.dsl.GraalVMReachabilityMetadataRepositoryEx
 
 plugins {
     id("io.micronaut.build.internal.convention-test-library")
+    id("io.micronaut.build.internal.convention-typescript")
 }
 
 description = "Test suite for an application written in TypeScript in a native image"
@@ -14,15 +15,8 @@ description = "Test suite for an application written in TypeScript in a native i
 // (.github/workflows/typescript.yml) does, with the property. See README.md.
 val nativeTests = providers.gradleProperty("typescriptNativeTests").map { it.toBoolean() }.getOrElse(false)
 
-// What compiles the TypeScript sources: the compiler this repository builds, as in test-suite-typescript.
-val typescriptCompiler: Configuration by configurations.creating {
-    isCanBeConsumed = false
-}
-
 dependencies {
-    typescriptCompiler(projects.micronautInjectTypescript)
-    // the compiler reads JSON with the mapper it finds: the build that runs it supplies one
-    typescriptCompiler("io.micronaut.serde:micronaut-serde-jackson:${libs.versions.micronaut.serde.get()}")
+    // what compiles the TypeScript sources, beside the compiler and the JSON mapper the convention names:
     // the visitors of validation, for the validated body
     typescriptCompiler(platform(libs.test.boms.micronaut.validation))
     typescriptCompiler(libs.micronaut.validation.processor) {
@@ -45,41 +39,12 @@ dependencies {
     testRuntimeOnly(libs.junit.jupiter.engine)
 }
 
-// The sources are compiled only where the executable of the TypeScript compiler is named
-val tsc = providers.gradleProperty("micronaut.typescript.tsc")
-    .orElse(providers.environmentVariable("MICRONAUT_TYPESCRIPT_TSC"))
-
-val main: SourceSet = sourceSets.main.get()
-val tsSources = layout.projectDirectory.dir("src/main/typescript")
-val tsClasses = layout.buildDirectory.dir("classes/typescript/main")
-val tsWork = layout.buildDirectory.dir("typescript/main")
-val against = main.compileClasspath + files(main.java.classesDirectory)
-val compileTypeScript = tasks.register<JavaExec>("compileTypeScript") {
-    description = "Compiles the TypeScript sources of the application."
-    onlyIf { tsc.isPresent }
-    dependsOn(main.compileJavaTaskName)
-    classpath = typescriptCompiler + against
-    mainClass.set("io.micronaut.typescript.tool.TypeScriptCompile")
-    inputs.dir(tsSources).withPropertyName("typeScriptSources").withPathSensitivity(PathSensitivity.RELATIVE)
-    inputs.files(against).withPropertyName("typeScriptClasspath").withNormalizer(ClasspathNormalizer::class)
-    outputs.dir(tsClasses).withPropertyName("typeScriptClasses")
-    outputs.dir(tsWork).withPropertyName("typeScriptWork")
-    argumentProviders.add(CommandLineArgumentProvider {
-        listOf(
-            "--tsc", tsc.get(),
-            "--sources", tsSources.asFile.path,
-            "--classpath", against.asPath,
-            "--output", tsClasses.get().asFile.path,
-            "--work", tsWork.get().asFile.path
-        )
-    })
-    doFirst {
-        // a class that is no longer written must not stay behind
-        delete(tsClasses)
-    }
+// The TypeScript sources are among the classes of the application: the image is built from the same class path the
+// JVM runs. They are compiled only where there is a compiler.
+typescript {
+    compileSourceSets()
 }
-// among the classes of the application: the image is built from the same class path the JVM runs
-(main.output.classesDirs as ConfigurableFileCollection).from(files(tsClasses).builtBy(compileTypeScript))
+val tsc = typescript.tsc
 
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()

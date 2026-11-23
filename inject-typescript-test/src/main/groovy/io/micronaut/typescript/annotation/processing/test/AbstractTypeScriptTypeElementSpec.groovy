@@ -59,7 +59,8 @@ import java.nio.file.Path
  * standing for the TypeScript ones and then the bean definitions. The specifications need
  * the compiler executable, named by the system property {@code micronaut.typescript.tsc}.</p>
  */
-@Requires({ System.getProperty("micronaut.typescript.tsc") })
+// inherited: the specifications that extend this one are skipped without a compiler
+@Requires(value = { System.getProperty("micronaut.typescript.tsc") }, inherited = true)
 abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec {
 
     /**
