@@ -428,7 +428,7 @@ class JsWebApisTest {
     @Test
     void randomValuesAndIdentifiersAreMadeAsABrowserMakesThem() {
         assertEquals("{\"same\":true,\"spread\":true,\"around\":true,\"big\":\"bigint\",\"uuid\":100,"
-            + "\"floats\":\"TypeMismatchError true\",\"plain\":\"TypeMismatchError true\",\"large\":\"QuotaExceededError true\",\"subtle\":\"undefined\"}",
+            + "\"floats\":\"TypeMismatchError true\",\"plain\":\"TypeMismatchError true\",\"large\":\"QuotaExceededError true\",\"subtle\":\"object\"}",
             bean.call("randoms", STRING));
     }
 

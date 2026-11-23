@@ -540,6 +540,7 @@ public final class JsEventLoop implements AutoCloseable {
             (ProxyExecutable) arguments -> arguments[0].asString().getBytes(StandardCharsets.UTF_8),
             (ProxyExecutable) arguments -> new String(toBytes(arguments[0]), StandardCharsets.UTF_8));
         target.eval("js", JsStreams.SOURCE).executeVoid();
+        target.eval("js", JsCrypto.SOURCE).executeVoid((ProxyExecutable) JsCrypto::call);
     }
 
     // The client that sends what this loop fetches, where the application has one
@@ -706,7 +707,7 @@ public final class JsEventLoop implements AutoCloseable {
         return JsConversions.isCopiedUntyped(value) ? ObjectPlan.COPY : ObjectPlan.NONE;
     }
 
-    private static byte[] toBytes(Value array) {
+    static byte[] toBytes(Value array) {
         byte[] bytes = new byte[Math.toIntExact(array.getArraySize())];
         for (int i = 0; i < bytes.length; i++) {
             Value element = array.getArrayElement(i);
