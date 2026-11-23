@@ -388,7 +388,12 @@ final class TypeScriptProcessingEnvironment {
         }
         Deque<String> named = new ArrayDeque<>();
         for (Type type : types.values()) {
-            if (candidates.containsKey(type.qualifiedName()) || type.isAnnotation()) {
+            if (candidates.containsKey(type.qualifiedName())) {
+                continue;
+            }
+            if (type.isAnnotation()) {
+                // a member of a union that has a name is of the Java enum, as a member of an enum is
+                type.methods().forEach(member -> names(member.returnType(), named));
                 continue;
             }
             Method constructor = type.constructor();

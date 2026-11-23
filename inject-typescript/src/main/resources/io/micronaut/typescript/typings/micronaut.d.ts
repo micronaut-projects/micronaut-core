@@ -139,6 +139,15 @@ declare module "micronaut" {
 
     type RequiredAnnotationMembers<M> = { [K in keyof M]-?: {} extends Pick<M, K> ? never : K }[keyof M];
 
+    // What a member is given: another annotation is declared by its type, typeof Audit, and given as it is applied
+    type AnnotationMember<V> = 0 extends 1 & V ? V
+        : undefined extends V ? AnnotationMember<Exclude<V, undefined>> | undefined
+        : [V] extends [Function] ? Function
+        : [V] extends [readonly (infer E)[]] ? ([E] extends [Function] ? Function[] : V)
+        : V;
+
+    type AnnotationMembers<M> = { [K in keyof M]: AnnotationMember<M[K]> };
+
     // The type of the member named value, where an annotation has one and requires no other member
     type SoleAnnotationValue<M> = M extends { value?: infer V }
         ? ([Exclude<RequiredAnnotationMembers<M>, "value">] extends [never] ? Exclude<V, undefined> : never) : never;
@@ -151,7 +160,7 @@ declare module "micronaut" {
      */
     export type DeclaredAnnotation<M> =
         ([RequiredAnnotationMembers<M>] extends [never] ? AnnotationDecorator & (() => AnnotationDecorator) : unknown)
-        & ((members: M | SoleAnnotationValue<M>) => AnnotationDecorator)
+        & ((members: AnnotationMembers<M> | SoleAnnotationValue<AnnotationMembers<M>>) => AnnotationDecorator)
         & JavaClass;
 
     /**

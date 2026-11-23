@@ -39,6 +39,7 @@ import javax.lang.model.util.Types;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -135,6 +136,12 @@ final class DecoratorMirrors {
                     return enclosed;
                 }
             }
+            // a member of a union of string literals, fast or very-slow, is a constant of Java, FAST or VERY_SLOW
+            for (Element enclosed : element.getEnclosedElements()) {
+                if (value instanceof String text && enclosed.getKind() == ElementKind.ENUM_CONSTANT && lettersOf(enclosed.getSimpleName().toString()).equals(lettersOf(text))) {
+                    return enclosed;
+                }
+            }
             return null;
         }
         if (element.getKind() == ElementKind.ANNOTATION_TYPE) {
@@ -149,6 +156,10 @@ final class DecoratorMirrors {
             return null;
         }
         return name.equals(String.class.getName()) && value instanceof String ? value : null;
+    }
+
+    private static String lettersOf(String name) {
+        return name.replaceAll("[^A-Za-z0-9]", "").toUpperCase(Locale.ROOT);
     }
 
     private record Mirror(DeclaredType type, Map<ExecutableElement, AnnotationValue> values) implements AnnotationMirror {
