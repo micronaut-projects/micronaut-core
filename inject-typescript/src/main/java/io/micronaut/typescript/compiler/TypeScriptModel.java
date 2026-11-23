@@ -317,8 +317,20 @@ public final class TypeScriptModel {
      * @param name The name
      * @param type The type
      * @param annotations The decorators that are Java annotations
+     * @param rest Whether it takes the arguments that are left, as {@code ...names} does, and is a list to Java
      */
-    public record Parameter(String name, TypeReference type, List<Annotation> annotations) {
+    public record Parameter(String name, TypeReference type, List<Annotation> annotations, boolean rest) {
+
+        /**
+         * A parameter that is given one argument.
+         *
+         * @param name The name
+         * @param type The type
+         * @param annotations The decorators that are Java annotations
+         */
+        public Parameter(String name, TypeReference type, List<Annotation> annotations) {
+            this(name, type, annotations, false);
+        }
     }
 
     /**

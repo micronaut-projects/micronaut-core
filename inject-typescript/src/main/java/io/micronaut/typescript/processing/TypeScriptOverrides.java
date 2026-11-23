@@ -155,7 +155,7 @@ final class TypeScriptOverrides {
             }
             Parameter own = method.parameters().get(i);
             boolean same = isSame(own.type(), declared.type()) || !isKnown(declared.type(), variables);
-            parameters.add(same ? own : new Parameter(own.name(), declared.type(), own.annotations()));
+            parameters.add(same ? own : new Parameter(own.name(), declared.type(), own.annotations(), own.rest()));
         }
         TypeReference own = method.returnType();
         TypeReference declared = overridden.returnType();

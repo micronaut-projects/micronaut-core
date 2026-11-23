@@ -191,6 +191,7 @@ public final class TypeScriptModelFile {
             written.put("name", parameter.name());
             written.put("type", reference(parameter.type()));
             put(written, "annotations", list(parameter.annotations(), TypeScriptModelFile::value));
+            flag(written, "rest", parameter.rest());
             return written;
         }));
         map.put("returns", reference(method.returnType()));
@@ -205,7 +206,7 @@ public final class TypeScriptModelFile {
         return new Method(text(map, "name"), flag(map, "static"), flag(map, "abstract"), read(map.get("typeParameters"), TypeScriptModelFile::typeParameter),
             read(map.get("parameters"), parameter -> {
                 Map<?, ?> read = (Map<?, ?>) parameter;
-                return new Parameter(text(read, "name"), reference(read.get("type")), read(read.get("annotations"), value -> (Annotation) readValue(value)));
+                return new Parameter(text(read, "name"), reference(read.get("type")), read(read.get("annotations"), value -> (Annotation) readValue(value)), flag(read, "rest"));
             }), reference(map.get("returns")), read(map.get("annotations"), value -> (Annotation) readValue(value)), flag(map, "protected"),
             (String) map.get("property"), map.get("thrown") instanceof List<?> thrown ? thrown.stream().map(String::valueOf).toList() : List.of());
     }
