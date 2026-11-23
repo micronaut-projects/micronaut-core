@@ -75,6 +75,13 @@ public final class VitestRun {
      */
     public static final String UPDATE_PROPERTY = "micronaut.typescript.vitest.update";
 
+    /**
+     * The system property that selects tests by their names, as {@code vitest -t} does: a regular expression that is
+     * looked for in the names of the suites of a test and its own, with spaces between them. The other tests of a file
+     * are skipped.
+     */
+    public static final String NAME_PROPERTY = "micronaut.typescript.vitest.name";
+
     private static final Logger LOG = LoggerFactory.getLogger(VitestRun.class);
     private static final String DRIVER_MODULE = "/micronaut-vitest/driver.js";
     private static final String DRIVER = "Driver";
@@ -195,9 +202,10 @@ public final class VitestRun {
         JsEventLoop loop = runtime.group().next();
         ProxyExecutable beans = arguments -> bean(context, loop, arguments[0]);
         ProxyObject store = snapshotStore(snapshots, update);
+        String name = System.getProperty(NAME_PROPERTY);
         return loop.submit(() -> {
             Value driver = loop.exported(DRIVER_MODULE, DRIVER);
-            return loop.toCompletableFuture(driver.invokeMember("run", ProxyArray.fromList(new ArrayList<Object>(modules)), beans, store, events), read);
+            return loop.toCompletableFuture(driver.invokeMember("run", ProxyArray.fromList(new ArrayList<Object>(modules)), beans, store, events, name), read);
         }).thenCompose(Function.identity());
     }
 

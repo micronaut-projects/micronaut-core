@@ -160,6 +160,8 @@ tasks.withType<Test>().configureEach {
     val testSources = layout.projectDirectory.dir("src/test/typescript")
     systemProperty("micronaut.typescript.vitest.snapshots", testSources.asFile.path)
     inputs.files(fileTree(testSources) { include("**/__snapshots__/**") }).withPropertyName("vitestSnapshots").withPathSensitivity(PathSensitivity.RELATIVE)
+    // -Pmicronaut.typescript.vitest.name selects tests of the files written against Vitest by their names
+    providers.gradleProperty("micronaut.typescript.vitest.name").orNull?.let { systemProperty("micronaut.typescript.vitest.name", it) }
     providers.gradleProperty("micronaut.typescript.vitest.update").orNull?.let { systemProperty("micronaut.typescript.vitest.update", it) }
     filter {
         // test files that fail on purpose are run by a test that checks how they fail

@@ -56,8 +56,8 @@ const snapshotEnvironment = {
 
 export class Driver {
     // events, where Java gives them, is told of the tests of the files once they are collected, and of each test as it
-    // ends, so that JUnit ends a test when Vitest does
-    static async run(files, beans, snapshots, events) {
+    // ends, so that JUnit ends a test when Vitest does. name selects tests, as -t does on the command line of Vitest.
+    static async run(files, beans, snapshots, events, name) {
         // what `inject` of micronaut/test asks, a module the test files import
         globalThis.__micronautTestBeans = beans;
         snapshotFiles.clear();
@@ -65,6 +65,7 @@ export class Driver {
         snapshotStore = snapshots ?? null;
         const config = {
             ...configuration(),
+            testNamePattern: name ? new RegExp(name) : undefined,
             snapshotOptions: { updateSnapshot: snapshotStore?.update ?? "new", expand: false, snapshotEnvironment },
             expect: {},
             fakeTimers: {},

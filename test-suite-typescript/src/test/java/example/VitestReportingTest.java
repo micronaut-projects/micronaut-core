@@ -16,6 +16,7 @@
 package example;
 
 import io.micronaut.context.typescript.vitest.VitestFailure;
+import io.micronaut.context.typescript.vitest.VitestRun;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.platform.engine.TestExecutionResult;
@@ -84,6 +85,19 @@ class VitestReportingTest {
         Duration waited = Duration.between(waitsStarted.getTimestamp(), waitsFinished.getTimestamp());
         assertTrue(waited.toMillis() >= 250, waited.toString());
         assertTrue(!followsStarted.getTimestamp().isBefore(waitsFinished.getTimestamp()));
+    }
+
+    @Test
+    void testsOfAFileAreSelectedByTheirNames() {
+        System.setProperty(VitestRun.NAME_PROPERTY, "^fol+ows$");
+        try {
+            Events tests = run("example.timing_test");
+
+            tests.assertStatistics(statistics -> statistics.succeeded(1).aborted(1));
+            event(tests.succeeded(), "follows");
+        } finally {
+            System.clearProperty(VitestRun.NAME_PROPERTY);
+        }
     }
 
     private static Event event(Events events, String name) {
