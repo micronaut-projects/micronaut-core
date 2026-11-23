@@ -133,6 +133,17 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
         if (isAwaited()) {
             return PrimitiveElement.VOID;
         }
+        return environment.typeOf(returnType(), typeUseName());
+    }
+
+    /**
+     * @return What the type the method returns is known by, among the types visitors annotate
+     */
+    final String typeUseName() {
+        return owningType.getName() + ' ' + declaringType.getName() + '#' + getName() + '/' + member.method().parameters().size();
+    }
+
+    private ClassElement returnType() {
         ClassElement written = environment.resolve(member.method().returnType(), variables(), false);
         JavaMethod implemented = javaBinding();
         if (implemented == null) {

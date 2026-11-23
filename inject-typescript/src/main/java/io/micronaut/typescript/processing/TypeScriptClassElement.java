@@ -78,6 +78,9 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
     private final int arrayDimensions;
     // the annotations of one use of the type, as of the class that may be null inside Promise<Book | null>
     private @Nullable ElementAnnotationMetadata typeUse;
+    // the member whose type this is, and the type as the sources declare it
+    private @Nullable String usedBy;
+    private @Nullable TypeScriptClassElement declared;
     private final Members members = new Members();
     private @Nullable List<TypeScriptGenericPlaceholderElement> placeholders;
     private @Nullable Map<String, ClassElement> typeArguments;
@@ -542,18 +545,54 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
     ClassElement withTypeUse(ElementAnnotationMetadata annotations) {
         TypeScriptClassElement copy = copyThis();
         copy.typeUse = annotations;
+        copy.declared = declared == null ? this : declared;
         return copy;
+    }
+
+    /**
+     * The type as a member has it. What a visitor annotates it with is kept for the member, and is not put on the
+     * class.
+     *
+     * @param member The member
+     * @return The type of the member
+     */
+    TypeScriptClassElement usedBy(String member) {
+        TypeScriptClassElement copy = copyThis();
+        copy.presetAnnotationMetadata = presetAnnotationMetadata;
+        copy.typeUse = typeUse;
+        copy.usedBy = member;
+        copy.declared = declared == null ? this : declared;
+        return copy;
+    }
+
+    @Override
+    public ClassElement getType() {
+        return declared == null ? this : declared;
+    }
+
+    private @Nullable ElementAnnotationMetadata typeUse() {
+        return typeUse != null || usedBy == null ? typeUse : environment.typeUse(usedBy);
     }
 
     @Override
     public AnnotationMetadata getAnnotationMetadata() {
         AnnotationMetadata own = super.getAnnotationMetadata();
-        return typeUse == null ? own : new AnnotationMetadataHierarchy(true, own, typeUse);
+        ElementAnnotationMetadata use = typeUse();
+        return use == null ? own : new AnnotationMetadataHierarchy(true, own, use);
     }
 
     @Override
     public MutableAnnotationMetadataDelegate<AnnotationMetadata> getTypeAnnotationMetadata() {
-        return typeUse == null ? ArrayableClassElement.super.getTypeAnnotationMetadata() : typeUse;
+        ElementAnnotationMetadata use = typeUse();
+        return use == null ? ArrayableClassElement.super.getTypeAnnotationMetadata() : use;
+    }
+
+    @Override
+    protected MutableAnnotationMetadataDelegate<?> getAnnotationMetadataToWrite() {
+        if (typeUse != null) {
+            return typeUse;
+        }
+        return usedBy == null ? super.getAnnotationMetadataToWrite() : environment.writableTypeUse(usedBy);
     }
 
     @Override

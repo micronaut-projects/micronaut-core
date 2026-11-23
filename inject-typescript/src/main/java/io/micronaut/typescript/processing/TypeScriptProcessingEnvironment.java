@@ -23,6 +23,7 @@ import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.EnumElement;
 import io.micronaut.inject.ast.GenericPlaceholderElement;
 import io.micronaut.inject.ast.PrimitiveElement;
+import io.micronaut.inject.ast.annotation.ElementAnnotationMetadata;
 import io.micronaut.typescript.compiler.TypeScriptDocumentation;
 import io.micronaut.typescript.compiler.TypeScriptModel.Annotation;
 import io.micronaut.typescript.compiler.TypeScriptModel.Field;
@@ -125,6 +126,8 @@ final class TypeScriptProcessingEnvironment {
     private final Set<String> unions = new HashSet<>();
     // the types of sources that were compiled before, whose Java types are on the class path
     private final Set<String> compiledBefore = new HashSet<>();
+    // what visitors annotated the type of a member with, by the member
+    private final Map<String, ElementAnnotationMetadata> typeUses = new HashMap<>();
     private final TypeScriptStubs stubs;
     private final TypeScriptAnnotationMetadataBuilder metadataBuilder;
     private final TypeScriptElementAnnotationMetadataFactory metadataFactory;
@@ -895,6 +898,37 @@ final class TypeScriptProcessingEnvironment {
             return element.withTypeArguments(bound);
         }
         return element.withTypeArguments(arguments);
+    }
+
+    /**
+     * The type of a member, as that member uses it: what a visitor annotates it with is kept for the member and not
+     * put on the class.
+     *
+     * @param type The type
+     * @param member The member
+     * @return The type of that use
+     */
+    ClassElement typeOf(ClassElement type, String member) {
+        if (type instanceof TypeScriptClassElement declared) {
+            return declared.usedBy(member);
+        }
+        return type instanceof TypeScriptGenericPlaceholderElement variable ? variable.usedBy(member) : type;
+    }
+
+    /**
+     * @param member A member
+     * @return What the type of the member was annotated with, or null if nothing annotated it
+     */
+    @Nullable ElementAnnotationMetadata typeUse(String member) {
+        return typeUses.get(member);
+    }
+
+    /**
+     * @param member A member
+     * @return What the type of the member is annotated with, to add to
+     */
+    ElementAnnotationMetadata writableTypeUse(String member) {
+        return typeUses.computeIfAbsent(member, ignored -> java.getElementAnnotationMetadataFactory().buildMutable(new MutableAnnotationMetadata()));
     }
 
     private ClassElement nullableUse(ClassElement type) {
