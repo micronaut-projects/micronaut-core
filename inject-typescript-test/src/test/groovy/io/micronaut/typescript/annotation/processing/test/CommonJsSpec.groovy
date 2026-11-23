@@ -83,6 +83,50 @@ export class Main {
             '"self":true,"implicit":"sloppy","fs":"MODULE_NOT_FOUND","again":true,"shared2":"shared","top":"top","same":true}'
     }
 
+    void "a package in the CommonJS format requires the modules of Node.js the run time has"() {
+        given: "a package written for Node.js before classes, and one that brings a package of the name of a module of Node.js"
+        write("tools/package.json", '{"name": "tools", "main": "index.js", "dependencies": {"old": "1"}}')
+        write("tools/index.js", '''\
+var EventEmitter = require("events");
+var util = require("node:util");
+var path = require("path");
+var assert = require("assert");
+var Buffer = require("buffer").Buffer;
+function Ticker() { EventEmitter.call(this); }
+util.inherits(Ticker, EventEmitter);
+exports.run = function () {
+    var seen = [];
+    var ticker = new Ticker();
+    ticker.on("tick", function (count) { seen.push(util.format("tick %d", count)); });
+    ticker.emit("tick", 1);
+    assert.strictEqual(seen.length, 1);
+    seen.push(path.join("a", "..", "b.txt"), Buffer.from("hi").toString("hex"), ticker instanceof EventEmitter.EventEmitter);
+    try { require("fs"); } catch (e) { seen.push(e.code + " " + e.message); }
+    seen.push(process.env.NODE_ENV, typeof process.cwd);
+    return seen;
+};
+''')
+        write("old/package.json", '{"name": "old", "main": "index.js", "dependencies": {"util": "1"}}')
+        write("old/index.js", 'exports.version = require("util").version;')
+        write("util/package.json", '{"name": "util", "main": "index.js"}')
+        write("util/index.js", 'exports.version = "the package";')
+
+        expect: "the modules of the run time, the same to a module that imports them, and the package where one is installed"
+        call('''
+import tools from "tools";
+import old from "old";
+import { EventEmitter } from "node:events";
+
+export class Main {
+    run() {
+        return JSON.stringify({ seen: tools.run(), same: EventEmitter === EventEmitter.EventEmitter, old: old.version });
+    }
+}
+''') == '{"seen":["tick 1","b.txt","6869",true,"MODULE_NOT_FOUND Cannot find module \'fs\', required by /node_modules/tools/index.js: it is no package the build was ' +
+            'given, and of the modules of Node.js only events, buffer, path, util and assert are there","' + (System.getenv("NODE_ENV") ?: "production") +
+            '","function"],"same":true,"old":"the package"}'
+    }
+
     private String call(String main) {
         Path classes = directory.resolve("classes")
         NpmPackages packages = NpmPackages.read(directory.resolve("node_modules"), ["tools", "old"])

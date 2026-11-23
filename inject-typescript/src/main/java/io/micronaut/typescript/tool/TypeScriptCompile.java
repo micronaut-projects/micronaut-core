@@ -23,6 +23,7 @@ import io.micronaut.typescript.compiler.TypeScriptModelFile;
 
 import io.micronaut.typescript.processing.TypeScriptBeanDefinitionProcessor;
 import io.micronaut.typescript.typings.JavaApiTypings;
+import io.micronaut.typescript.typings.NodeTypings;
 import org.jspecify.annotations.Nullable;
 
 import javax.annotation.processing.Processor;
@@ -262,6 +263,8 @@ public final class TypeScriptCompile {
             Path link = project.resolve("node_modules");
             Files.deleteIfExists(link);
             Path declarations = project.resolve(".micronaut/types");
+            // sources that import nothing from Java have no declarations of Java, and the directory is still included
+            Files.createDirectories(declarations);
             Files.deleteIfExists(declarations.resolve("micronaut-test.d.ts"));
             if (packages != null) {
                 Files.createSymbolicLink(link, packages.toRealPath());
@@ -269,6 +272,8 @@ public final class TypeScriptCompile {
             List<String> texts = new ArrayList<>(sources.values());
             texts.addAll(library.values());
             Map<String, JavaApiTypings.FunctionType> functionTypes = declareJavaApi(project, texts);
+            // and what the run time has of Node.js, unless the project has declarations of Node.js of its own
+            NodeTypings.writeTo(declarations, packages);
             if (packages != null && Files.isDirectory(packages.resolve("vitest"))) {
                 JavaApiTypings.writeTestModule(declarations);
                 String version = vitestVersion(packages.resolve("vitest"));

@@ -42,6 +42,7 @@ import io.micronaut.typescript.processing.TypeScriptProcessingExtensions
 import io.micronaut.annotation.processing.test.JavaParser
 import javax.annotation.processing.Processor
 import io.micronaut.typescript.typings.JavaApiTypings
+import io.micronaut.typescript.typings.NodeTypings
 import spock.lang.Requires
 
 import javax.tools.Diagnostic
@@ -160,6 +161,8 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
                     JavaApiTypings.writeTestModule(project.resolve(".micronaut/types"))
                 }
             }
+            // what the run time has of Node.js
+            NodeTypings.writeTo(project.resolve(".micronaut/types"), nodeModules ? Path.of(nodeModules) : null)
             compiler = TypeScriptCompiler.start(Path.of(System.getProperty("micronaut.typescript.tsc")), project)
             Runtime.runtime.addShutdownHook(new Thread({ compiler.close() }))
         }
