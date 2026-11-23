@@ -202,6 +202,84 @@ export class Test {
         definition.constructor.arguments[1].annotationMetadata.getDefaultValue("app.OwnAnn", "value", String).get() == "default"
     }
 
+    void "an empty default of a member that takes annotations is no array of their type: #what"() {
+        given: "annotations of the shape of those that document the responses of an operation"
+        java(*["Content", "Header", "Link", "Extension"].collect { """
+package apiresponses;
+
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+
+@Retention(RetentionPolicy.RUNTIME)
+public @interface Fake$it {
+    String name() default "";
+}
+""" }, '''
+package apiresponses;
+
+import java.lang.annotation.Repeatable;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+
+@Retention(RetentionPolicy.RUNTIME)
+@Repeatable(FakeApiResponses.class)
+public @interface FakeApiResponse {
+    String responseCode() default "";
+    String description() default "";
+    FakeContent[] content() default {};
+    FakeHeader[] headers() default {};
+    FakeLink[] links() default {};
+    FakeExtension[] extensions() default {};
+}
+''', '''
+package apiresponses;
+
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+
+@Retention(RetentionPolicy.RUNTIME)
+public @interface FakeApiResponses {
+    FakeApiResponse[] value() default {};
+    FakeExtension[] extensions() default {};
+}
+''')
+        def definition = buildBeanDefinition("app", "HelloController", """
+import { FakeApiResponse, FakeApiResponses } from "java:apiresponses";
+import { Executable } from "java:io.micronaut.context.annotation";
+import { Singleton } from "java:jakarta.inject";
+
+@Singleton
+export class HelloController {
+    @Executable
+    $decorators
+    hello(): string {
+        return "hello";
+    }
+}
+""")
+        AnnotationMetadata metadata = definition.getRequiredMethod("hello").annotationMetadata
+        Map<CharSequence, Object> responseDefaults = metadata.getDefaultValues("apiresponses.FakeApiResponse")
+        Map<CharSequence, Object> containerDefaults = metadata.getDefaultValues("apiresponses.FakeApiResponses")
+        def type = { String name -> definition.getClass().classLoader.loadClass("apiresponses.Fake" + name) }
+
+        expect: "a definition that named the type would not load where the type is on the class path of the build alone"
+        metadata.getAnnotationValuesByName("apiresponses.FakeApiResponse")*.stringValue("responseCode")*.get() == codes
+        responseDefaults["content"] != null && responseDefaults["content"].getClass().componentType != type("Content")
+        responseDefaults["headers"] != null && responseDefaults["headers"].getClass().componentType != type("Header")
+        responseDefaults["links"] != null && responseDefaults["links"].getClass().componentType != type("Link")
+        responseDefaults["extensions"] != null && responseDefaults["extensions"].getClass().componentType != type("Extension")
+
+        and: "those of the container, where the method has one"
+        codes.size() == 1 || containerDefaults["extensions"] != null
+        codes.size() == 1 || containerDefaults["extensions"].getClass().componentType != type("Extension")
+
+        where:
+        what                        | codes          | decorators
+        "the container written out" | ["200", "202"] | '@FakeApiResponses([FakeApiResponse({ responseCode: "200", description: "Says hello" }), FakeApiResponse({ responseCode: "202", description: "Accepted" })])'
+        "the decorator twice"       | ["200", "202"] | '@FakeApiResponse({ responseCode: "200", description: "Says hello" })\n    @FakeApiResponse({ responseCode: "202", description: "Accepted" })'
+        "the decorator once"        | ["200"]        | '@FakeApiResponse({ responseCode: "200", description: "Says hello" })'
+    }
+
     void "the annotations a visitor nests in an annotation it adds are completed: #declared"() {
         given:
         AnnotationValue<?> added = null

@@ -14,9 +14,9 @@ spec that is in no entry, for an entry whose answer does not exist, and where th
 
 | Corpus | Specs | Features | covered | partial | candidate | by-reference | not-applicable | unsupported |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Java | 438 | 2307 | 301 | 24 | 0 | 0 | 102 | 11 |
-| Groovy | 157 | 748 | 13 | 0 | 0 | 135 | 9 | 0 |
-| Kotlin | 84 | 428 | 7 | 0 | 0 | 59 | 18 | 0 |
+| Java | 439 | 2321 | 302 | 24 | 0 | 0 | 102 | 11 |
+| Groovy | 158 | 752 | 13 | 0 | 0 | 136 | 9 | 0 |
+| Kotlin | 86 | 434 | 8 | 0 | 0 | 60 | 18 | 0 |
 | Python | 198 | 1023 | 125 | 10 | 0 | 0 | 53 | 10 |
 
 ## What is TypeScript's own
@@ -78,6 +78,7 @@ work, the spec says so: `pending` marks a feature that asserts what Java does.
 - `inject-java/src/test/groovy/io/micronaut/annotation/NullMarkedArrayScopeSpec.groovy` (3, P0) - not-applicable. JSpecify @NullMarked scopes and arrays; TypeScript is always strict about null.
 - `inject-java/src/test/groovy/io/micronaut/annotation/NullabilityAnnotationsSpec.groovy` (2, P0) - not-applicable. Third-party @Nullable annotations mapped. Counterpart T 
 - `inject-java/src/test/groovy/io/micronaut/annotation/NullabilityFutureAnnotationsSpec.groovy` (1, P0) - not-applicable. JSpecify annotations on type arguments. Counterpart (T 
+- `inject-java/src/test/groovy/io/micronaut/annotation/implicitrepeat/ImplicitRepeatableContainerSpec.groovy` (14, P0) - covered: ImplicitContainerSpec. Feature for feature, with decorators of Java annotations whose nested `List` a remapper recognizes; the three containers a remapper supplies are one feature, "a declared container keeps the stereotypes it is supplied with, as itself and as a stereotype". The constraints and their containers are declared with `annotation()`.
 - `inject-java/src/test/groovy/io/micronaut/annotation/mapping/AddsRepeatableAnnotationSpec.groovy` (1, P0) - covered: AnnotationMappingSpec. "a visitor collects repeated decorators of the class and of a field", where the field is injected: a field that is not has no element.
 - `inject-java/src/test/groovy/io/micronaut/annotation/mapping/AddsUnseenInnerRepeatableAnnotationSpec.groovy` (1, P0) - covered: AnnotationMappingSpec. "a visitor adds a repeatable annotation the compilation has not seen", with one another type declares.
 - `inject-java/src/test/groovy/io/micronaut/annotation/mapping/AddsUnseenRepeatableAnnotationSpec.groovy` (1, P0) - covered: AnnotationMappingSpec. "a visitor adds a repeatable annotation the compilation has not seen".
@@ -513,6 +514,7 @@ work, the spec says so: `pending` marks a feature that asserts what Java does.
 - `inject-groovy/src/test/groovy/io/micronaut/inject/annotation/AnnotationMetadataWriterSpec.groovy` (18, P0) - by-reference: inject-java/src/test/groovy/io/micronaut/inject/annotation/AnnotationMetadataWriterSpec.groovy. Same-name mirror of the Java spec.
 - `inject-groovy/src/test/groovy/io/micronaut/inject/annotation/GroovyAnnotationInheritanceSpec.groovy` (14, P0) - by-reference: inject-java/src/test/groovy/io/micronaut/inject/annotation/AnnotationInheritanceSpec.groovy. Restates AnnotationInheritanceSpec feature for feature.
 - `inject-groovy/src/test/groovy/io/micronaut/inject/annotation/GroovyMappedStereotypesSpec.groovy` (1, P0) - by-reference: inject-java/src/test/groovy/io/micronaut/inject/annotation/AnnotationMapperSpec.groovy. An annotation mapper adds stereotypes; same scenario as the Java spec, written for a Groovy regression.
+- `inject-groovy/src/test/groovy/io/micronaut/inject/annotation/ImplicitRepeatableContainerSpec.groovy` (4, P0) - by-reference: inject-java/src/test/groovy/io/micronaut/annotation/implicitrepeat/ImplicitRepeatableContainerSpec.groovy. Same-name mirror of the Java spec. Its annotations are declared by the source: "a container that TypeScript declares is recognized by its marker, its occurrences are remapped and give their stereotypes" of ImplicitContainerSpec.
 - `inject-groovy/src/test/groovy/io/micronaut/inject/annotation/NestedAnnotationValueDefaultsSpec.groovy` (1, P0) - by-reference: inject-java/src/test/groovy/io/micronaut/inject/annotation/NestedAnnotationValueDefaultsSpec.groovy. Same-name mirror of the Java spec.
 - `inject-groovy/src/test/groovy/io/micronaut/inject/annotation/RemapperStereotypesSpec.groovy` (1, P0) - by-reference: inject-java/src/test/groovy/io/micronaut/inject/annotation/RemapperStereotypesSpec.groovy. Same-name mirror of the Java spec.
 - `inject-groovy/src/test/groovy/io/micronaut/inject/annotation/RemoveAnnotationSpec.groovy` (1, P0) - by-reference: inject-java/src/test/groovy/io/micronaut/inject/annotation/RemoveAnnotationSpec.groovy. Same-name mirror of the Java spec.
@@ -668,8 +670,10 @@ work, the spec says so: `pending` marks a feature that asserts what Java does.
 - `inject-kotlin/src/test/groovy/io/micronaut/kotlin/processing/annotations/AnnotatePropertySpec.groovy` (2, P0) - by-reference: inject-java/src/test/groovy/io/micronaut/annotation/AnnotatePropertySpec.groovy. Same-name mirror of the Java spec.
 - `inject-kotlin/src/test/groovy/io/micronaut/kotlin/processing/annotations/AnnotationBuilderRegistrationSpec.groovy` (3, P0) - by-reference: inject-java-test/src/test/groovy/io/micronaut/inject/annotation/AnnotationBuildersSpec.groovy. Same scenario as the visitor-registers-a-builder features of the Java spec.
 - `inject-kotlin/src/test/groovy/io/micronaut/kotlin/processing/annotations/AnnotationMemberDefaultsSpec.groovy` (5, P0) - by-reference: inject-java/src/test/groovy/io/micronaut/inject/annotation/AnnotationMemberDefaultsSpec.groovy. Same-name mirror of the Java spec.
+- `inject-kotlin/src/test/groovy/io/micronaut/kotlin/processing/annotations/ApiResponsesContainerDefaultsSpec.groovy` (2, P0) - covered: AnnotationDefaultSpec. "an empty default of a member that takes annotations is no array of their type", with the container written out, the decorator twice and the decorator once.
 - `inject-kotlin/src/test/groovy/io/micronaut/kotlin/processing/annotations/DeclaredAnnotationValuesByNameSpec.groovy` (2, P0) - by-reference: inject-java/src/test/groovy/io/micronaut/inject/annotation/repeatable/DeclaredAnnotationValuesByNameSpec.groovy. Same-name mirror of the Java spec.
 - `inject-kotlin/src/test/groovy/io/micronaut/kotlin/processing/annotations/EmptyArrayMemberSpec.groovy` (5, P0) - covered: AnnotationMemberKindSpec. The component types with and without an element, for a Java annotation and for one that annotation() declares. A declared annotation could take no class of TypeScript, no other annotation and no member of an enum written as PascalCase; fixed.
+- `inject-kotlin/src/test/groovy/io/micronaut/kotlin/processing/annotations/ImplicitRepeatableContainerSpec.groovy` (4, P0) - by-reference: inject-java/src/test/groovy/io/micronaut/annotation/implicitrepeat/ImplicitRepeatableContainerSpec.groovy. Same-name mirror of the Java spec. Its annotations are declared by the source: "a container that TypeScript declares is recognized by its marker, its occurrences are remapped and give their stereotypes" of ImplicitContainerSpec.
 - `inject-kotlin/src/test/groovy/io/micronaut/kotlin/processing/annotations/InheritedPropertyAnnotationMutationSpec.groovy` (1, P0) - by-reference: inject-java/src/test/groovy/io/micronaut/visitors/InheritedPropertyAnnotationMutationSpec.groovy. Same-name mirror of the Java spec.
 - `inject-kotlin/src/test/groovy/io/micronaut/kotlin/processing/annotations/JvmNameOverloadMutationSpec.groovy` (1, P0) - not-applicable. Overloads told apart by @JvmName. TypeScript overload signatures share one implementation; no counterpart.
 - `inject-kotlin/src/test/groovy/io/micronaut/kotlin/processing/annotations/NestedAnnotationDefaultsSpec.groovy` (1, P0) - not-applicable. How KSP names a nested annotation class. TypeScript counterpart: defaults of an annotation declared by a members class.
