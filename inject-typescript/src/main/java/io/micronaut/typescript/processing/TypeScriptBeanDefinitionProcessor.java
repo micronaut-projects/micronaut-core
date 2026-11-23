@@ -216,7 +216,13 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         }
         // The visitors see every class before a bean definition is written, as they do for a Java source: what one
         // adds to an element is part of the definition, and the beans it registers are written with the others
-        GuestTypeElementVisitors.load(getClass().getClassLoader(), visitorContext).with(extensions.visitors()).visit(current.classElements(), visitorContext);
+        try {
+            GuestTypeElementVisitors.load(getClass().getClassLoader(), visitorContext).with(extensions.visitors()).visit(current.classElements(), visitorContext);
+        } catch (ProcessingException e) {
+            // how a visitor says what is wrong with an element
+            visitorContext.fail(String.valueOf(e.getMessage()), e.getElement());
+            return false;
+        }
         writeAssociatedBeans(visitorContext);
         boolean stateMessages = !"false".equalsIgnoreCase(visitorContext.getOptions().get(LOOP_STATE_MESSAGES));
         for (TypeScriptClassElement classElement : current.classElements()) {
