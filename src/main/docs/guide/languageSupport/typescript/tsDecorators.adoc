@@ -97,6 +97,8 @@ snippet::docs.decorators.cylinders[tags="annotation", indent=0, language="typesc
 
 Where a member needs a default value or an annotation of its own, the members are declared by a class and the class is handed to `annotation`. A member may be a string, a number, a boolean, an enum, a class, which is a `JavaClassLiteral`, another annotation, which is `typeof` its constant, or an array of those.
 
+A member that takes a class is declared as `JavaClassOf` of the `micronaut` module, one that takes another annotation by the type of that annotation, `typeof Audit`, and one that takes a constant as an `enum` or as a union of string literals that has a name.
+
 An annotation that may be written more than once is declared with `@Repeatable` on the class of its members, which names the container. The container declares its member as a list of the annotation, by the type of its constant:
 
 snippet::docs.decorators.audits[tags="repeatable", indent=0, language="typescript"]

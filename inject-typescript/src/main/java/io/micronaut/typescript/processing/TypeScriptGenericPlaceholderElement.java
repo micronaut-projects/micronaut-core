@@ -36,6 +36,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -230,6 +231,11 @@ final class TypeScriptGenericPlaceholderElement implements GenericPlaceholderEle
     @Override
     public Map<String, ClassElement> getTypeArguments() {
         return insideOwnBound || parameter.bound() == null ? Map.of() : bound().getTypeArguments();
+    }
+
+    @Override
+    public @Nullable ClassElement foldBoundGenericTypes(Function<ClassElement, @Nullable ClassElement> fold) {
+        return fold.apply(this);
     }
 
     @Override

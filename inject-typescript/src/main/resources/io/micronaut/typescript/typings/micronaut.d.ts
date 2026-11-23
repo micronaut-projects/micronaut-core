@@ -148,7 +148,8 @@ declare module "micronaut" {
 
     // What is written for a member: an annotation where the member is an annotation, and for a class also the
     // declaration of a Java type or a class of the application
-    type AnnotationMember<V> = V extends JavaClass & ((...args: any[]) => unknown) ? AnnotationDecorator
+    type AnnotationMember<V> = 0 extends 1 & V ? V
+        : V extends (...args: any[]) => unknown ? AnnotationDecorator
         : V extends JavaClass ? JavaClassLiteral
         : V extends readonly (infer E)[] ? AnnotationMember<E>[]
         : V;

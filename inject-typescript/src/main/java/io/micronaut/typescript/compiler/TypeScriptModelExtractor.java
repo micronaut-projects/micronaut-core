@@ -80,6 +80,7 @@ final class TypeScriptModelExtractor {
         Map.entry("long", "long"),
         Map.entry("bytes", "byte[]"),
         Map.entry("JavaClass", "java.lang.Class"),
+        Map.entry("JavaClassOf", "java.lang.Class"),
         Map.entry("JavaClassLiteral", "java.lang.Class"),
         Map.entry("JavaIterable", "java.lang.Iterable"),
         Map.entry("JavaCollection", "java.util.Collection"),
@@ -1411,7 +1412,7 @@ final class TypeScriptModelExtractor {
                 if (file.child(parameter, "questionToken") != 0) {
                     type = type.asNullable();
                 }
-                parameters.add(new Parameter(text != null ? text : "arg" + parameters.size(), type, annotations(parameter)));
+                parameters.add(new Parameter(text != null ? text : "arg" + parameters.size(), type, annotations(parameter), file.child(parameter, "dotDotDotToken") != 0));
             }
             int returnNode = file.child(member, "type");
             boolean isConstructor = name.equals("constructor");
@@ -1765,7 +1766,9 @@ final class TypeScriptModelExtractor {
                     String type = typeName(file.child(node, "expression"));
                     String constant = file.text(file.child(node, "name"));
                     if (type != null && constant != null) {
-                        return new EnumValue(type, constant);
+                        // a member of an enum of the sources is the constant of Java that is named after it
+                        String named = owner != null && (owner.flags() & SYMBOL_ENUM) != 0 && !owner.qualifiedName().startsWith(JAVA_MODULE) ? constantName(constant) : null;
+                        return new EnumValue(type, named == null ? constant : named);
                     }
                 }
                 case "Identifier" -> {

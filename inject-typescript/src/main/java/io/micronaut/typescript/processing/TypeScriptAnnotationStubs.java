@@ -204,6 +204,7 @@ final class TypeScriptAnnotationStubs {
             };
             case ClassValue type when isAnnotation(type, memberTypeName) -> annotation(new Annotation(type.name(), Map.of()));
             case ClassValue type -> ClassTypeDef.of(type.name());
+            case String text -> unionConstant(text, memberTypeName);
             case EnumValue constant -> ClassTypeDef.of(constant.type()).getStaticField(enumConstant(constant), ClassTypeDef.of(constant.type()));
             case Annotation nested -> annotation(nested);
             default -> value;
@@ -233,6 +234,19 @@ final class TypeScriptAnnotationStubs {
         Type declared = environment.types().get(named.type());
         String renamed = declared == null || declared.enumConstants().contains(named.constant()) ? null : named.javaConstant();
         return renamed == null ? named.constant() : renamed;
+    }
+
+    // A string, or the constant of Java where the member is of a union of string literals that has a name
+    private Object unionConstant(String text, @Nullable String memberTypeName) {
+        Type union = memberTypeName == null ? null : environment.types().get(memberTypeName);
+        if (union != null && union.isEnum()) {
+            for (String constant : union.enumConstants()) {
+                if (text.equals(TypeScriptEnumStubs.value(union, constant))) {
+                    return ClassTypeDef.of(union.qualifiedName()).getStaticField(constant, ClassTypeDef.of(union.qualifiedName()));
+                }
+            }
+        }
+        return text;
     }
 
     /** The name of the type of a member of an annotation, or of its component if it is an array. */

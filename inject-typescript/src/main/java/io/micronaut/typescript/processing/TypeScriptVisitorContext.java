@@ -35,7 +35,10 @@ import org.jspecify.annotations.Nullable;
 import javax.tools.Diagnostic;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -109,10 +112,19 @@ public final class TypeScriptVisitorContext implements VisitorContext {
         return declared != null ? Optional.of(declared) : java.getClassElement(name, annotationMetadataFactory);
     }
 
-    // The classes of a package that are compiled already: those the sources declare are visited in any case
     @Override
     public ClassElement[] getClassElements(String aPackage, String... stereotypes) {
-        return java.getClassElements(aPackage, stereotypes);
+        // The Java type that stands for a TypeScript one carries no annotation: the element of the source has them
+        boolean all = List.of(stereotypes).equals(List.of("*"));
+        List<ClassElement> found = new ArrayList<>();
+        for (ClassElement element : java.getClassElements(aPackage, "*")) {
+            ClassElement declared = environment.findClassElement(element.getName());
+            ClassElement selected = declared != null ? declared : element;
+            if (all || Arrays.stream(stereotypes).anyMatch(selected::hasStereotype)) {
+                found.add(selected);
+            }
+        }
+        return found.toArray(ClassElement.ZERO_CLASS_ELEMENTS);
     }
 
     @Override

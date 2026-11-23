@@ -23,6 +23,7 @@ import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PrimitiveElement;
 import io.micronaut.inject.ast.annotation.MethodElementAnnotationsHelper;
+import io.micronaut.inject.ast.beans.BeanElementBuilder;
 import io.micronaut.inject.ast.annotation.MutableAnnotationMetadataDelegate;
 import io.micronaut.typescript.compiler.TypeScriptModel;
 import io.micronaut.typescript.compiler.TypeScriptModel.Field;
@@ -475,6 +476,21 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
     @Override
     public MethodElement withAnnotationMetadata(AnnotationMetadata annotationMetadata) {
         return (MethodElement) copyWith(annotationMetadata);
+    }
+
+    @Override
+    public BeanElementBuilder addAssociatedBean(ClassElement type) {
+        return environment.java().addAssociatedBean(this, type);
+    }
+
+    /**
+     * @param method A method
+     * @return Whether its last parameter takes the rest of the arguments of a call. Java has a list of them, or the array
+     *     of a Java method that the method implements.
+     */
+    static boolean hasRest(MethodElement method) {
+        return method.getNativeType() instanceof Method declared && !declared.parameters().isEmpty()
+            && declared.parameters().get(declared.parameters().size() - 1).rest();
     }
 
     @Override

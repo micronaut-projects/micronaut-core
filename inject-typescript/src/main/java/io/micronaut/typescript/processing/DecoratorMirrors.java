@@ -39,6 +39,7 @@ import javax.lang.model.util.Types;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -133,7 +134,18 @@ final class DecoratorMirrors {
             Element named = constant == null ? null : enumConstant(element, constant);
             // a member of an enum of TypeScript, ExtraLarge, is the constant EXTRA_LARGE
             String renamed = named == null && value instanceof EnumValue member ? member.javaConstant() : null;
-            return renamed == null ? named : enumConstant(element, renamed);
+            if (renamed != null) {
+                return enumConstant(element, renamed);
+            }
+            // a member of a union of string literals, fast or very-slow, is a constant of Java, FAST or VERY_SLOW
+            if (named == null && value instanceof String text) {
+                for (Element enclosed : element.getEnclosedElements()) {
+                    if (enclosed.getKind() == ElementKind.ENUM_CONSTANT && lettersOf(enclosed.getSimpleName().toString()).equals(lettersOf(text))) {
+                        return enclosed;
+                    }
+                }
+            }
+            return named;
         }
         if (element.getKind() == ElementKind.ANNOTATION_TYPE) {
             if (value instanceof ClassValue named && named.name().equals(((TypeElement) element).getQualifiedName().toString())) {
@@ -160,6 +172,10 @@ final class DecoratorMirrors {
             }
         }
         return null;
+    }
+
+    private static String lettersOf(String name) {
+        return name.replaceAll("[^A-Za-z0-9]", "").toUpperCase(Locale.ROOT);
     }
 
     private record Mirror(DeclaredType type, Map<ExecutableElement, AnnotationValue> values) implements AnnotationMirror {

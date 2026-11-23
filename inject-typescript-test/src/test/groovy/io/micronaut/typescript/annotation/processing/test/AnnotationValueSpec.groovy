@@ -39,7 +39,6 @@ import io.micronaut.typescript.compiler.TypeScriptCompilationException
 import jakarta.validation.Constraint
 import jakarta.validation.constraints.Digits
 import jakarta.validation.constraints.NotNull
-import spock.lang.PendingFeature
 
 import static io.micronaut.core.annotation.AnnotationMetadata.VALUE_MEMBER
 
@@ -450,7 +449,6 @@ export class Test {
         definition.getAnnotation("app.Holder").getAnnotation("property").get().values == [name: "two"]
     }
 
-    @PendingFeature(reason = "Where an annotation of Java that declares types is called, its declaration gives a decorator without those types, which is not of the type of the annotation", exceptions = [TypeScriptCompilationException])
     void "an annotation of TypeScript takes an annotation of Java that declares types of its own"() {
         given:
         def definition = buildBeanDefinition("app", "Test", '''
