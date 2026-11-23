@@ -75,7 +75,12 @@ import java.util.Set;
 @Internal
 final class TypeScriptStubGenerator {
 
-    private static final String RUNTIME_PACKAGE = "io.micronaut.context.typescript.";
+    static final String RUNTIME_PACKAGE = "io.micronaut.context.typescript.";
+    static final Set<String> SCALARS = Set.of("java.lang.String", "java.lang.Integer", "java.lang.Long", "java.lang.Double", "java.lang.Float",
+        "java.lang.Short", "java.lang.Byte", "java.lang.Boolean", "java.lang.Character", "java.lang.Void", "java.math.BigInteger");
+    static final String COMPLETION_STAGE = "java.util.concurrent.CompletionStage";
+    static final String COMPLETABLE_FUTURE = "java.util.concurrent.CompletableFuture";
+    static final String PUBLISHER = "org.reactivestreams.Publisher";
     private static final String TEST_INSTANCE = "org.junit.jupiter.api.TestInstance";
     private static final ClassTypeDef JS_BEAN = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBean");
     private static final ClassTypeDef JS_INJECTED_FIELDS = ClassTypeDef.of(RUNTIME_PACKAGE + "JsInjectedFields");
@@ -104,8 +109,6 @@ final class TypeScriptStubGenerator {
     // the accessors of a polyglot value the run time has under the same name, answering for no value too
     private static final Set<String> NULL_SAFE_ACCESSORS = Set.of("asInt", "asLong", "asFloat", "asBoolean", "asDouble");
     private static final String CONVERTER_FIELD = "micronautConverter";
-    private static final Set<String> SCALARS = Set.of("java.lang.String", "java.lang.Integer", "java.lang.Long", "java.lang.Double", "java.lang.Float",
-        "java.lang.Short", "java.lang.Byte", "java.lang.Boolean", "java.lang.Character", "java.lang.Void", "java.math.BigInteger");
     private static final String BEAN = "micronautJsBean";
     private static final Set<String> CONTAINERS = Set.of("java.util.List", "java.util.Collection", "java.util.Set", "java.util.Map", "java.util.Optional",
         "java.lang.Iterable");
@@ -118,18 +121,12 @@ final class TypeScriptStubGenerator {
     private static final String FIXED_ARITY = "#";
     private static final TypeDef.Array OBJECT_ARRAY = TypeDef.OBJECT.array();
     private static final ClassTypeDef CLASS = ClassTypeDef.of(Class.class);
-    private static final String COMPLETION_STAGE = "java.util.concurrent.CompletionStage";
-    private static final String COMPLETABLE_FUTURE = "java.util.concurrent.CompletableFuture";
-    private static final String PUBLISHER = "org.reactivestreams.Publisher";
     private static final String EVERY_LOOP = RUNTIME_PACKAGE + "EveryLoop";
     private static final String ONE_OBJECT = RUNTIME_PACKAGE + "OneObject";
     private static final ClassTypeDef JS_BLOCKING_CALLS = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBlockingCalls");
-    private static final ClassTypeDef JS_BLOCKING_METHODS = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBlockingMethods");
-    private static final ClassTypeDef JS_BLOCKING_BUILDER = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBlockingMethods.Builder");
     private static final String BLOCKING_FIELD = "micronautBlocking";
     private static final String ARGUMENT_FIELD = "micronautArgument";
     private static final ClassTypeDef JS_PROVIDED_CALLS = ClassTypeDef.of(RUNTIME_PACKAGE + "JsProvidedCalls");
-    private static final int MAX_RESULT_VIEWS = 32;
     private static final TypeDef ARGUMENT_LIST = TypeDef.parameterized(java.util.List.class, TypeDef.wildcard());
     private static final ClassTypeDef MARKER = ClassTypeDef.of(RUNTIME_PACKAGE + "JsConstruction");
 
@@ -338,19 +335,19 @@ final class TypeScriptStubGenerator {
             }
         }
         // The blocking methods of the Java objects the class is given, numbered across the class
-        List<BlockingCall> blockingCalls = new ArrayList<>();
+        List<TypeScriptResultViews.BlockingCall> blockingCalls = new ArrayList<>();
         // and the types those methods return whose objects hand out data in turn, each with its methods
-        List<ResultView> resultViews = new ArrayList<>();
+        List<TypeScriptResultViews.ResultView> resultViews = new ArrayList<>();
         // The fields Micronaut injects, of the class and of the classes it extends. The Java type has a field for each
         // that it declares, which Micronaut sets as it sets the field of a Java class. The JavaScript object of an
         // event loop is assigned what the fields hold when the loop creates it.
         List<InjectedField> injectedFields = injectedFields(element);
-        Map<InjectedField, List<BlockingCall>> fieldViews = new LinkedHashMap<>();
+        Map<InjectedField, List<TypeScriptResultViews.BlockingCall>> fieldViews = new LinkedHashMap<>();
         for (InjectedField field : injectedFields) {
             if (field.declaring().equals(element.getNativeType())) {
                 builder.addField(FieldDef.builder(field.javaName(), JavaSignatures.sourceSignatureType(field.type())).addModifiers(Modifier.PUBLIC).build());
             }
-            List<BlockingCall> calls = isContainer(field.type()) ? List.of() : viewCalls(field.type(), field.javaName(), blockingCalls, resultViews);
+            List<TypeScriptResultViews.BlockingCall> calls = isContainer(field.type()) ? List.of() : TypeScriptResultViews.viewCalls(field.type(), field.javaName(), blockingCalls, resultViews);
             if (!calls.isEmpty()) {
                 fieldViews.put(field, calls);
                 viewedTypes.addAll(JavaObjectMethods.withSupertypes(field.type()));
@@ -364,9 +361,9 @@ final class TypeScriptStubGenerator {
                     List<ExpressionDef> named = new ArrayList<>();
                     for (InjectedField field : injectedFields) {
                         ExpressionDef value = aThis.field(field.javaName(), JavaSignatures.sourceSignatureType(field.type()));
-                        List<BlockingCall> calls = fieldViews.get(field);
+                        List<TypeScriptResultViews.BlockingCall> calls = fieldViews.get(field);
                         named.add(ExpressionDef.constant(field.name()));
-                        named.add(calls != null ? view(value, aThis, calls) : field.plan() != null || holdsObjects(field.type()) ? copied(value, field.plan()) : value);
+                        named.add(calls != null ? TypeScriptResultViews.view(value, aThis, calls) : field.plan() != null || holdsObjects(field.type()) ? copied(value, field.plan()) : value);
                     }
                     return OBJECT_ARRAY.instantiate(named).returning();
                 }));
@@ -380,10 +377,10 @@ final class TypeScriptStubGenerator {
             // the constructor of a test takes the run time last, which the TypeScript constructor is not given
             int injected = test ? constructorParameters.length - 1 : constructorParameters.length;
             // by the position of the parameter: the field that keeps the Java object, and its blocking methods
-            Map<Integer, List<BlockingCall>> blocking = new LinkedHashMap<>();
+            Map<Integer, List<TypeScriptResultViews.BlockingCall>> blocking = new LinkedHashMap<>();
             for (int i = 0; i < injected; i++) {
-                List<BlockingCall> calls = isContainer(constructorParameters[i].getType()) ? List.of()
-                    : viewCalls(constructorParameters[i].getType(), BLOCKING_FIELD + i, blockingCalls, resultViews);
+                List<TypeScriptResultViews.BlockingCall> calls = isContainer(constructorParameters[i].getType()) ? List.of()
+                    : TypeScriptResultViews.viewCalls(constructorParameters[i].getType(), BLOCKING_FIELD + i, blockingCalls, resultViews);
                 if (!calls.isEmpty()) {
                     blocking.put(i, calls);
                     viewedTypes.addAll(JavaObjectMethods.withSupertypes(constructorParameters[i].getType()));
@@ -412,7 +409,7 @@ final class TypeScriptStubGenerator {
                 blocking.forEach((position, calls) -> {
                     ExpressionDef dependency = parameters.get(position);
                     statements.add(aThis.field(calls.get(0).field(), calls.get(0).fieldType()).assign(dependency));
-                    dependencies.set(position, view(dependency, aThis, calls));
+                    dependencies.set(position, TypeScriptResultViews.view(dependency, aThis, calls));
                 });
                 // JUnit creates the object of a test, so it is bound here to the event loops no context will give it
                 ExpressionDef bean = test
@@ -468,7 +465,7 @@ final class TypeScriptStubGenerator {
                 .addThrows(ClassTypeDef.of(Exception.class))
                 .build((aThis, parameters) -> {
                     List<StatementDef> statements = new ArrayList<>();
-                    for (BlockingCall call : blockingCalls) {
+                    for (TypeScriptResultViews.BlockingCall call : blockingCalls) {
                         List<ExpressionDef> arguments = new ArrayList<>();
                         ParameterElement[] methodParameters = call.method().getParameters();
                         for (int i = 0; i < methodParameters.length; i++) {
@@ -542,14 +539,14 @@ final class TypeScriptStubGenerator {
         if (!resultViews.isEmpty()) {
             // What a method returned, with the methods of the type the method declares: TypeScript is given a view
             // of the object, so that the data it hands out is converted as the data the bean itself hands out is
-            builder.addMethod(MethodDef.builder("blockingView").addModifiers(Modifier.PUBLIC).returns(JS_BLOCKING_METHODS)
+            builder.addMethod(MethodDef.builder("blockingView").addModifiers(Modifier.PUBLIC).returns(TypeScriptResultViews.JS_BLOCKING_METHODS)
                 .addParameter("view", TypeDef.primitive("int"))
                 .addParameter("target", TypeDef.OBJECT)
                 .build((aThis, parameters) -> {
                     List<StatementDef> statements = new ArrayList<>();
                     for (int i = 0; i < resultViews.size(); i++) {
                         statements.add(parameters.get(0).compare(ExpressionDef.ComparisonOperation.OpType.EQUAL_TO, ExpressionDef.constant(i))
-                            .doIf(view(parameters.get(1), aThis, resultViews.get(i).calls()).returning()));
+                            .doIf(TypeScriptResultViews.view(parameters.get(1), aThis, resultViews.get(i).calls()).returning()));
                     }
                     statements.add(ClassTypeDef.of(IllegalArgumentException.class).instantiate(ExpressionDef.constant("Not a view of " + element.getName())).doThrow());
                     return StatementDef.multi(statements);
@@ -1151,97 +1148,12 @@ final class TypeScriptStubGenerator {
     // Whether a type only holds other values: a collection, a map, an optional or an array. JavaScript is given it
     // as it is, or as a copy that holds the objects JavaScript has for what it holds, and never as a view whose
     // methods are called in Java: a list is an array to TypeScript.
-    private static boolean isContainer(ClassElement type) {
+    static boolean isContainer(ClassElement type) {
         return type.isArray() || CONTAINERS.contains(type.getName());
     }
 
     private static boolean holdsObjects(ClassElement type) {
         return isContainer(type) && mentionsData(type, 0);
-    }
-
-    // The methods of a Java object that JavaScript calls through a view of it: the blocking ones, which the view
-    // answers with a promise, and those that are given or return data. They are added to the calls of the class,
-    // which numbers them. The field is the one of the generated type that keeps the object.
-    private static List<BlockingCall> viewCalls(ClassElement dependency, String field, List<BlockingCall> blockingCalls, List<ResultView> views) {
-        List<BlockingCall> calls = new ArrayList<>();
-        List<MethodElement> blockingMethods = JavaObjectMethods.blocking(dependency);
-        for (MethodElement method : blockingMethods) {
-            calls.add(new BlockingCall(blockingCalls.size() + calls.size(), field, JavaSignatures.sourceSignatureType(dependency), method, false, -1, false));
-        }
-        // A method marked as giving one result returns a publisher whose type does not say so: it is called through
-        // the generated type as well, so that TypeScript is handed what it can await
-        List<MethodElement> singleMethods = new ArrayList<>(JavaObjectMethods.single(dependency));
-        // A method that is given or returns data is called through the generated type too, on the loop: the
-        // build knows the types a generic method only declares as type variables, so a JavaScript object
-        // arrives as the Java type of its class and what is returned goes back as a JavaScript object
-        for (MethodElement method : dataMethods(dependency)) {
-            if (!blockingMethods.contains(method)) {
-                calls.add(new BlockingCall(blockingCalls.size() + calls.size(), field, JavaSignatures.sourceSignatureType(dependency), method, true, -1,
-                    singleMethods.remove(method)));
-            }
-        }
-        for (MethodElement method : singleMethods) {
-            if (!blockingMethods.contains(method)) {
-                calls.add(new BlockingCall(blockingCalls.size() + calls.size(), field, JavaSignatures.sourceSignatureType(dependency), method, true, -1, true));
-            }
-        }
-        blockingCalls.addAll(calls);
-        // A method may return a Java object that hands out data in turn, as a repository returns a page. The type
-        // the method declares names the data class, so its methods are numbered too, and TypeScript is given a
-        // view of what was returned. The number of a call is its place among the calls of the class.
-        for (int i = 0; i < calls.size(); i++) {
-            BlockingCall call = calls.get(i);
-            int view = resultView(call.method().getGenericReturnType(), blockingCalls, views);
-            if (view >= 0) {
-                BlockingCall viewed = new BlockingCall(call.number(), call.field(), call.fieldType(), call.method(), call.direct(), view, call.single());
-                calls.set(i, viewed);
-                blockingCalls.set(call.number(), viewed);
-            }
-        }
-        // A bean that a method returns by a type variable of its own, as getBean(Vehicle): the engine calls it, and
-        // the view hands TypeScript the object of its loop. Such a name has no number.
-        Set<String> called = calls.stream().map(call -> call.method().getName()).collect(java.util.stream.Collectors.toSet());
-        JavaObjectMethods.returningObjects(dependency, TypeScriptStubGenerator::isContainer, called).forEach(method ->
-            calls.add(new BlockingCall(-1, field, JavaSignatures.sourceSignatureType(dependency), method, true, -1, false)));
-        return calls;
-    }
-
-    // The number of the view of what a method returns, or -1 where TypeScript is handed the value as it is: data and
-    // what holds it are converted, and an object of a type that names no data class hands none out
-    private static int resultView(ClassElement returned, List<BlockingCall> blockingCalls, List<ResultView> views) {
-        String name = returned.getName();
-        if (returned instanceof TypeScriptClassElement || returned instanceof GenericPlaceholderElement || returned.isPrimitive() || returned.isArray()
-            || isContainer(returned) || SCALARS.contains(name) || name.equals(Object.class.getName())
-            || name.equals(COMPLETION_STAGE) || name.equals(COMPLETABLE_FUTURE) || name.equals(PUBLISHER) || !mentionsData(returned, 0)) {
-            return -1;
-        }
-        String signature = signature(returned, 0);
-        for (int i = 0; i < views.size(); i++) {
-            if (views.get(i).signature().equals(signature)) {
-                // also while its methods are still being numbered: a type whose method returns the type again
-                return i;
-            }
-        }
-        if (views.size() >= MAX_RESULT_VIEWS
-            || JavaObjectMethods.blocking(returned).isEmpty() && dataMethods(returned).isEmpty() && JavaObjectMethods.single(returned).isEmpty()) {
-            return -1;
-        }
-        ResultView view = new ResultView(signature, new ArrayList<>());
-        views.add(view);
-        view.calls().addAll(viewCalls(returned, "", blockingCalls, views));
-        return views.indexOf(view);
-    }
-
-    private static String signature(ClassElement type, int depth) {
-        StringBuilder text = new StringBuilder(type.getName());
-        if (depth < 8 && !type.getTypeArguments().isEmpty()) {
-            text.append('<');
-            for (ClassElement argument : type.getTypeArguments().values()) {
-                text.append(signature(argument, depth + 1)).append(',');
-            }
-            text.append('>');
-        }
-        return text.toString();
     }
 
     // Whether a method the framework implements is given what the engine would hand over as a view of a JavaScript
@@ -1254,34 +1166,6 @@ final class TypeScriptStubGenerator {
             }
         }
         return false;
-    }
-
-    // What JavaScript is given for a Java object: a view of it whose blocking methods return promises, and whose
-    // methods that take or return data have it converted
-    private static ExpressionDef view(ExpressionDef dependency, ExpressionDef holder, List<BlockingCall> calls) {
-        // the generated type calls the methods that have a number, and is not asked where a view has none of them
-        ExpressionDef view = calls.stream().anyMatch(call -> call.number() >= 0) ? JS_BLOCKING_METHODS.invokeStatic("of", JS_BLOCKING_BUILDER, dependency, holder)
-            : JS_BLOCKING_METHODS.invokeStatic("of", JS_BLOCKING_BUILDER, dependency);
-        for (BlockingCall call : calls) {
-            if (call.number() < 0) {
-                view = view.invoke("returning", JS_BLOCKING_BUILDER, ExpressionDef.constant(call.method().getName()));
-                continue;
-            }
-            List<ExpressionDef> description = new ArrayList<>();
-            description.add(ExpressionDef.constant(call.method().getName()));
-            description.add(ExpressionDef.constant(call.number()));
-            for (ParameterElement parameter : call.method().getParameters()) {
-                description.add(classLiteral(parameter.getGenericType()));
-            }
-            view = view.invoke(call.direct() ? "direct" : "method", JS_BLOCKING_BUILDER, description);
-            if (call.view() >= 0) {
-                view = view.invoke("viewed", JS_BLOCKING_BUILDER, ExpressionDef.constant(call.number()), ExpressionDef.constant(call.view()));
-            }
-            if (call.single()) {
-                view = view.invoke("single", JS_BLOCKING_BUILDER, ExpressionDef.constant(call.number()));
-            }
-        }
-        return view.invoke("build", JS_BLOCKING_METHODS);
     }
 
     // The properties of a data class, those of the first class of its chain first. They are read from the fields as
@@ -1817,7 +1701,7 @@ final class TypeScriptStubGenerator {
 
     // Whether a value of the type is, or holds, what JavaScript has an object of its own for: data, which is copied,
     // and an object of a class or an interface of the application, which stands for a JavaScript object
-    private static boolean mentionsData(ClassElement type, int depth) {
+    static boolean mentionsData(ClassElement type, int depth) {
         if (type instanceof TypeScriptClassElement declared) {
             // a constant of an enum is the value of the member there, so what holds one is copied as well
             return declared.isData() || depth > 0;
@@ -1837,7 +1721,7 @@ final class TypeScriptStubGenerator {
         return generic.getFirstTypeArgument().orElseGet(() -> ClassElement.of(Object.class));
     }
 
-    private static ExpressionDef classLiteral(ClassElement type) {
+    static ExpressionDef classLiteral(ClassElement type) {
         return new ExpressionDef.Constant(CLASS, literalType(type));
     }
 
@@ -1860,7 +1744,7 @@ final class TypeScriptStubGenerator {
      * The methods of a Java type that are given data or return it, with the type arguments the type is named with:
      * a parameter or a result that is an object of a data class, or holds one.
      */
-    private static List<MethodElement> dataMethods(ClassElement type) {
+    static List<MethodElement> dataMethods(ClassElement type) {
         if (type instanceof TypeScriptClassElement || type instanceof GenericPlaceholderElement || type.isPrimitive() || type.isArray()) {
             return List.of();
         }
@@ -1966,31 +1850,6 @@ final class TypeScriptStubGenerator {
             }
         }
         return TypeDef.variable(placeholder.getVariableName(), bounds);
-    }
-
-    /**
-     * One blocking method of a Java object a constructor is given.
-     *
-     * @param number The number the generated type knows the method by
-     * @param field The field of the generated type that keeps the Java object
-     * @param fieldType The type of the field
-     * @param method The method
-     * @param direct Whether the method runs on the event loop, because it does not block and is only called through
-     *     the generated type for the data it is given or returns
-     * @param view The number of the view TypeScript is given of what the method returns, or -1 where it is handed
-     *     the value
-     * @param single Whether the method returns a publisher that is marked as giving one result
-     */
-    private record BlockingCall(int number, String field, TypeDef fieldType, MethodElement method, boolean direct, int view, boolean single) {
-    }
-
-    /**
-     * A type that a method of a Java object returns, whose objects hand out data in turn.
-     *
-     * @param signature The type with its type arguments, which tells it from the same type with others
-     * @param calls The methods of the type that TypeScript calls through a view of the object
-     */
-    private record ResultView(String signature, List<BlockingCall> calls) {
     }
 
     /**
