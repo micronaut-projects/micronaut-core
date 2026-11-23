@@ -446,7 +446,6 @@ export class Test {
         buildBeanDefinitions("app", ADVISED_FACTORY)['$Test$Method0$Definition$Intercepted$Definition'].exposedTypes*.simpleName == ["X"]
     }
 
-    @PendingFeature(reason = "An event loop asks the context for the object the method made by the class it returns, which the bean does not expose")
     void "a bean of a factory method with advice that exposes an interface alone is called"() {
         given:
         ApplicationContext context = buildContext(ADVISED_FACTORY)

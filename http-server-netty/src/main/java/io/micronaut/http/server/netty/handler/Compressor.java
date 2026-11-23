@@ -114,16 +114,23 @@ public final class Compressor {
             // already encoded
             return null;
         }
-        // check the request accepts a compression we can do before inspecting the content type
         if (!request.headers().contains(HttpHeaderNames.ACCEPT_ENCODING)) {
             // without the header there is nothing to iterate
+            return null;
+        }
+        // The default strategy compares the length with its threshold before it looks at any header,
+        // so it goes first: a body below the threshold, as most responses of an API are, is then
+        // turned down without parsing what the request accepts.
+        boolean defaultStrategy = strategy instanceof DefaultHttpCompressionStrategy;
+        if (defaultStrategy && !((DefaultHttpCompressionStrategy) strategy).shouldCompress(response, contentLength)) {
             return null;
         }
         Algorithm encoding = determineEncoding(request.headers().valueStringIterator(HttpHeaderNames.ACCEPT_ENCODING));
         if (encoding == null) {
             return null;
         }
-        if (strategy instanceof DefaultHttpCompressionStrategy def ? !def.shouldCompress(response, contentLength) : !strategy.shouldCompress(response)) {
+        // a custom strategy may do more work, so it is asked only once the request accepts a compression we can do
+        if (!defaultStrategy && !strategy.shouldCompress(response)) {
             return null;
         }
         response.headers().add(HttpHeaderNames.CONTENT_ENCODING, encoding.contentEncoding);
@@ -135,6 +142,7 @@ public final class Compressor {
             case DEFLATE -> () -> zlibCodecFactory.newZlibEncoder(ZlibWrapper.ZLIB, deflateOptions.compressionLevel(), deflateOptions.windowBits(), deflateOptions.memLevel());
         };
         OneShot oneShot = switch (encoding) {
+            case BR -> zlibCodecFactory::compressBrotli;
             case GZIP -> (body, allocator) -> zlibCodecFactory.compressZlib(ZlibWrapper.GZIP, gzipOptions.compressionLevel(), gzipOptions.windowBits(), gzipOptions.memLevel(), body, allocator);
             case DEFLATE -> (body, allocator) -> zlibCodecFactory.compressZlib(ZlibWrapper.ZLIB, deflateOptions.compressionLevel(), deflateOptions.windowBits(), deflateOptions.memLevel(), body, allocator);
             default -> null;
@@ -164,6 +172,40 @@ public final class Compressor {
     @Nullable
     Algorithm determineEncoding(Iterator<String> acceptEncodingValues) {
         return determineEncoding(acceptEncodingValues, available);
+    }
+
+    /**
+     * Parse a weight without throwing for malformed input: an exception per malformed entry makes
+     * a long header expensive to examine.
+     *
+     * @param header The header
+     * @param start  The start of the weight, inclusive
+     * @param end    The end of the weight, exclusive
+     * @return The weight, or {@code 0} (ignore the encoding) if it is malformed
+     */
+    private static float parseWeight(String header, int start, int end) {
+        while (start < end && Character.isWhitespace(header.charAt(start))) {
+            start++;
+        }
+        while (end > start && Character.isWhitespace(header.charAt(end - 1))) {
+            end--;
+        }
+        boolean digits = false;
+        boolean dot = false;
+        for (int i = start; i < end; i++) {
+            char c = header.charAt(i);
+            if (c >= '0' && c <= '9') {
+                digits = true;
+            } else if (c == '.' && !dot) {
+                dot = true;
+            } else {
+                return 0.0f;
+            }
+        }
+        if (!digits) {
+            return 0.0f;
+        }
+        return Float.parseFloat(header.substring(start, end));
     }
 
     /**
@@ -197,12 +239,7 @@ public final class Compressor {
                 float q = 1.0f;
                 int equalsPos = header.indexOf('=', start, end);
                 if (equalsPos != -1) {
-                    try {
-                        q = Float.parseFloat(header.substring(equalsPos + 1, end));
-                    } catch (NumberFormatException e) {
-                        // Ignore encoding
-                        q = 0.0f;
-                    }
+                    q = parseWeight(header, equalsPos + 1, end);
                 }
                 if (header.indexOf("*", start, end) != -1) {
                     starQ = q;
@@ -292,6 +329,13 @@ public final class Compressor {
             this.oneShot = oneShot;
         }
 
+        /**
+         * @return {@code true} if the encoder has been created
+         */
+        boolean isEncoderCreated() {
+            return compressionChannel != null;
+        }
+
         private EmbeddedChannel channel() {
             EmbeddedChannel channel = compressionChannel;
             if (channel == null) {
@@ -317,19 +361,11 @@ public final class Compressor {
                 pushed = true;
             } else {
                 pushed = true;
-                EmbeddedChannel channel;
-                boolean ready = false;
-                try {
+                try (OwnedBuffer owned = new OwnedBuffer(data)) {
+                    // if creating the encoder fails, nothing else takes the piece
                     streamHeld();
-                    channel = channel();
-                    ready = true;
-                } finally {
-                    if (!ready) {
-                        // creating the encoder failed, so nothing else takes the piece
-                        data.release();
-                    }
+                    channel().writeOutbound(owned.take());
                 }
-                channel.writeOutbound(data);
             }
         }
 
@@ -350,35 +386,19 @@ public final class Compressor {
             ByteBuf body = held;
             if (body != null) {
                 held = null;
-                ByteBuf result;
-                boolean compressedOnce = false;
-                try {
-                    result = Objects.requireNonNull(oneShot).compress(body, ctx.alloc());
-                    compressedOnce = true;
-                } finally {
-                    if (!compressedOnce) {
-                        body.release();
-                        finished = true;
-                    }
-                }
-                if (result != null) {
-                    body.release();
-                    compressed = result;
+                try (OwnedBuffer owned = new OwnedBuffer(body)) {
+                    // until the body reaches the encoder, a failure ends the session
                     finished = true;
-                    return;
-                }
-                EmbeddedChannel channel;
-                boolean ready = false;
-                try {
-                    channel = channel();
-                    ready = true;
-                } finally {
-                    if (!ready) {
-                        body.release();
-                        finished = true;
+                    ByteBuf result = Objects.requireNonNull(oneShot).compress(body, ctx.alloc());
+                    if (result != null) {
+                        // the one-shot result replaces the body, which the owner releases
+                        compressed = result;
+                        return;
                     }
+                    EmbeddedChannel channel = channel();
+                    finished = false;
+                    channel.writeOutbound(owned.take());
                 }
-                channel.writeOutbound(body);
             }
             channel().finish();
             finished = true;

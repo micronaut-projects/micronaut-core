@@ -40,6 +40,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.time.Duration;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -131,6 +132,14 @@ public class NettyHttpServerConfiguration extends HttpServerConfiguration {
      */
     @SuppressWarnings("WeakerAccess")
     public static final boolean DEFAULT_KEEP_ALIVE_ON_SERVER_ERROR = true;
+
+    /**
+     * The default time in seconds a connection may take to send the PROXY protocol header.
+     *
+     * @since 5.3.0
+     */
+    @SuppressWarnings("WeakerAccess")
+    public static final int DEFAULT_PROXY_PROTOCOL_TIMEOUT_SECONDS = 10;
 
     /**
      * The default value for eager parsing.
@@ -234,6 +243,8 @@ public class NettyHttpServerConfiguration extends HttpServerConfiguration {
     private boolean eagerParsing = DEFAULT_EAGER_PARSING;
     private int jsonBufferMaxComponents = DEFAULT_JSON_BUFFER_MAX_COMPONENTS;
     private boolean legacyMultiplexHandlers = false;
+    private boolean proxyProtocol = false;
+    private Duration proxyProtocolTimeout = Duration.ofSeconds(DEFAULT_PROXY_PROTOCOL_TIMEOUT_SECONDS);
     private int formMaxFields = DEFAULT_FORM_MAX_FIELDS;
     private long fieldMaxBufferedBytes = Long.MAX_VALUE;
     private long fieldMaxBytes = Long.MAX_VALUE;
@@ -241,6 +252,8 @@ public class NettyHttpServerConfiguration extends HttpServerConfiguration {
     private long formMaxBytes = Long.MAX_VALUE;
     private boolean requestDecompressionEnabled = true;
     private Set<DecoderQuirk> formDecoderQuirks = Collections.emptySet();
+    private boolean formLenientPercentDecoding = false;
+    private Set<DecoderQuirk> effectiveFormDecoderQuirks = effectiveFormDecoderQuirks(formDecoderQuirks, formLenientPercentDecoding);
 
     /**
      * Default empty constructor.
@@ -872,6 +885,69 @@ public class NettyHttpServerConfiguration extends HttpServerConfiguration {
     }
 
     /**
+     * Whether the listeners that the server creates from {@code micronaut.server.port} and
+     * {@code micronaut.server.ssl.port} expect the PROXY protocol (version 1 or 2) header at the
+     * start of each connection. Off by default. It does not apply to explicitly configured
+     * {@link #getListeners() listeners}, which have
+     * {@link NettyListenerConfiguration#isProxyProtocol() their own setting}, nor to the listeners
+     * of additional exposed ports, e.g. the management port.
+     *
+     * <p>When enabled, a connection that does not start with a valid header is closed. The
+     * client address that the header carries is the client address of the requests of the
+     * connection: the {@code HttpClientAddressResolver} (and so the {@code remoteAddress} route
+     * condition) and the access log use it, and it is the
+     * {@code HttpClientAddressResolver.PROXY_PROTOCOL_CLIENT_ADDRESS} request attribute.
+     * {@code HttpRequest#getRemoteAddress()} and the {@code peerAddress} route condition stay
+     * the peer of the connection, the load balancer. Enable it only if every connection comes
+     * from a trusted load balancer that sends the header, since the header is not
+     * authenticated.</p>
+     *
+     * @return Whether the implicit listeners expect the PROXY protocol header
+     * @since 5.3.0
+     */
+    public boolean isProxyProtocol() {
+        return proxyProtocol;
+    }
+
+    /**
+     * Whether the listeners that the server creates from {@code micronaut.server.port} and
+     * {@code micronaut.server.ssl.port} expect the PROXY protocol (version 1 or 2) header at the
+     * start of each connection. Off by default. See {@link #isProxyProtocol()}.
+     *
+     * @param proxyProtocol Whether the implicit listeners expect the PROXY protocol header
+     * @since 5.3.0
+     */
+    public void setProxyProtocol(boolean proxyProtocol) {
+        this.proxyProtocol = proxyProtocol;
+    }
+
+    /**
+     * How long a connection of a listener with the PROXY protocol enabled may take to send the
+     * complete PROXY protocol header before it is closed. Default value
+     * ({@value #DEFAULT_PROXY_PROTOCOL_TIMEOUT_SECONDS} seconds). Zero or a negative duration
+     * disables the timeout.
+     *
+     * @return The timeout
+     * @since 5.3.0
+     */
+    public Duration getProxyProtocolTimeout() {
+        return proxyProtocolTimeout;
+    }
+
+    /**
+     * How long a connection of a listener with the PROXY protocol enabled may take to send the
+     * complete PROXY protocol header before it is closed. Default value
+     * ({@value #DEFAULT_PROXY_PROTOCOL_TIMEOUT_SECONDS} seconds). Zero or a negative duration
+     * disables the timeout.
+     *
+     * @param proxyProtocolTimeout The timeout
+     * @since 5.3.0
+     */
+    public void setProxyProtocolTimeout(Duration proxyProtocolTimeout) {
+        this.proxyProtocolTimeout = Objects.requireNonNull(proxyProtocolTimeout, "proxyProtocolTimeout");
+    }
+
+    /**
      * The maximum number of form fields permitted in a request.
      *
      * @return The maximum number of form fields
@@ -1005,6 +1081,55 @@ public class NettyHttpServerConfiguration extends HttpServerConfiguration {
     @Experimental
     public void setFormDecoderQuirks(Set<DecoderQuirk> formDecoderQuirks) {
         this.formDecoderQuirks = formDecoderQuirks;
+        this.effectiveFormDecoderQuirks = effectiveFormDecoderQuirks(formDecoderQuirks, formLenientPercentDecoding);
+    }
+
+    /**
+     * Whether URL-encoded forms accept malformed percent escapes, e.g. {@code %2} or {@code %GG},
+     * and decode them leniently, as before 5.3. By default a malformed escape is refused and the
+     * request is answered with a 400. Default {@code false}.
+     *
+     * @return Whether malformed percent escapes are decoded leniently
+     * @since 5.3.0
+     */
+    public boolean isFormLenientPercentDecoding() {
+        return formLenientPercentDecoding;
+    }
+
+    /**
+     * Whether URL-encoded forms accept malformed percent escapes, e.g. {@code %2} or {@code %GG},
+     * and decode them leniently, as before 5.3. By default a malformed escape is refused and the
+     * request is answered with a 400. Default {@code false}.
+     *
+     * @param formLenientPercentDecoding Whether malformed percent escapes are decoded leniently
+     * @since 5.3.0
+     */
+    public void setFormLenientPercentDecoding(boolean formLenientPercentDecoding) {
+        this.formLenientPercentDecoding = formLenientPercentDecoding;
+        this.effectiveFormDecoderQuirks = effectiveFormDecoderQuirks(formDecoderQuirks, formLenientPercentDecoding);
+    }
+
+    /**
+     * The quirks the form decoder runs with: the {@link #getFormDecoderQuirks() configured ones},
+     * plus the quirks that refuse malformed percent escapes unless
+     * {@link #isFormLenientPercentDecoding() lenient percent decoding} is enabled.
+     *
+     * @return The effective decoder quirks
+     * @since 5.3.0
+     */
+    @Internal
+    public Set<DecoderQuirk> getEffectiveFormDecoderQuirks() {
+        return effectiveFormDecoderQuirks;
+    }
+
+    private static Set<DecoderQuirk> effectiveFormDecoderQuirks(Set<DecoderQuirk> configured, boolean lenientPercentDecoding) {
+        if (lenientPercentDecoding) {
+            return configured;
+        }
+        Set<DecoderQuirk> quirks = new HashSet<>(configured);
+        quirks.add(DecoderQuirk.REFUSE_NON_HEX_PERCENT_DECODE);
+        quirks.add(DecoderQuirk.REFUSE_SHORT_PERCENT_DECODE);
+        return Collections.unmodifiableSet(quirks);
     }
 
     /**
@@ -1724,6 +1849,7 @@ public class NettyHttpServerConfiguration extends HttpServerConfiguration {
         private Integer acceptedFd = null;
         private boolean bind = true;
         private boolean serverSocket = true;
+        private boolean proxyProtocol = false;
 
         /**
          * Constructor.
@@ -2064,6 +2190,40 @@ public class NettyHttpServerConfiguration extends HttpServerConfiguration {
          */
         public void setAcceptedFd(Integer acceptedFd) {
             this.acceptedFd = acceptedFd;
+        }
+
+        /**
+         * Whether this listener expects the PROXY protocol (version 1 or 2) header at the start
+         * of each connection, as sent by e.g. HAProxy or an AWS Network Load Balancer. Off by
+         * default. Supported for {@link Family#TCP} and {@link Family#UNIX} listeners, with or
+         * without TLS. Not supported for {@link Family#QUIC}.
+         *
+         * <p>When enabled, a connection that does not start with a valid header is closed. The
+         * client address that the header carries is the client address of the requests of the
+         * connection: the {@code HttpClientAddressResolver} (and so the {@code remoteAddress}
+         * route condition) and the access log use it, and it is the
+         * {@code HttpClientAddressResolver.PROXY_PROTOCOL_CLIENT_ADDRESS} request attribute.
+         * {@code HttpRequest#getRemoteAddress()} and the {@code peerAddress} route condition
+         * stay the peer of the connection, the load balancer. Enable it only if every connection
+         * to this listener comes from a trusted load balancer that sends the header, since the
+         * header is not authenticated.</p>
+         *
+         * @return Whether this listener expects the PROXY protocol header
+         * @since 5.3.0
+         */
+        public boolean isProxyProtocol() {
+            return proxyProtocol;
+        }
+
+        /**
+         * Whether this listener expects the PROXY protocol (version 1 or 2) header at the start
+         * of each connection. See {@link #isProxyProtocol()}.
+         *
+         * @param proxyProtocol Whether this listener expects the PROXY protocol header
+         * @since 5.3.0
+         */
+        public void setProxyProtocol(boolean proxyProtocol) {
+            this.proxyProtocol = proxyProtocol;
         }
 
         /**

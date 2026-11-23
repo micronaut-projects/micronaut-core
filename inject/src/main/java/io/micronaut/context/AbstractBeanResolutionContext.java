@@ -17,11 +17,10 @@ package io.micronaut.context;
 
 import io.micronaut.context.annotation.Factory;
 import io.micronaut.context.env.CachedEnvironment;
-import io.micronaut.context.annotation.InjectScope;
 import io.micronaut.context.env.ConfigurationPath;
 import io.micronaut.context.exceptions.CircularDependencyException;
 import io.micronaut.context.exceptions.DependencyInjectionException;
-import io.micronaut.context.scope.CustomScope;
+import io.micronaut.context.scope.CreatedBean;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
@@ -36,6 +35,7 @@ import io.micronaut.core.type.Argument;
 import io.micronaut.core.type.TypeInformation;
 import io.micronaut.core.type.TypeInformation.TypeFormat;
 import io.micronaut.core.util.AnsiColour;
+import io.micronaut.core.util.ArgumentUtils;
 import io.micronaut.core.util.ObjectUtils;
 import io.micronaut.core.value.PropertyResolver;
 import io.micronaut.inject.*;
@@ -364,6 +364,8 @@ public abstract class AbstractBeanResolutionContext implements BeanResolutionCon
      */
     private int emptyParentDependents;
     @Nullable
+    private List<CreatedBean<?>> injectScopedBeans;
+    @Nullable
     private BeanRegistration<?> dependentFactory;
     @Nullable
     private final PropertyResolver propertyResolver;
@@ -566,15 +568,34 @@ public abstract class AbstractBeanResolutionContext implements BeanResolutionCon
 
     @Override
     public <T> BeanRegistration<T> getBeanRegistration(BeanDefinition<? extends T> definition, Argument<T> beanType) {
-        return context.getBeanRegistration(this, definition, beanType);
+        return context.getBeanRegistration(this, definition, beanType, null);
+    }
+
+    @Override
+    public <T> BeanRegistration<T> getQualifiedBeanRegistration(BeanDefinition<? extends T> definition, Argument<T> beanType,
+                                                                Qualifier<T> qualifier) {
+        ArgumentUtils.requireNonNull("qualifier", qualifier);
+        return context.getBeanRegistration(this, definition, beanType, qualifier);
     }
 
     @Override
     public <T> BeanRegistration<T> getBeanRegistration(BeanDefinition<? extends T> definition, Argument<T> beanType,
                                                        Segment<?, ?> lookupPoint) {
+        return getBeanRegistrationAt(definition, beanType, null, lookupPoint);
+    }
+
+    @Override
+    public <T> BeanRegistration<T> getQualifiedBeanRegistration(BeanDefinition<? extends T> definition, Argument<T> beanType,
+                                                                Qualifier<T> qualifier, Segment<?, ?> lookupPoint) {
+        ArgumentUtils.requireNonNull("qualifier", qualifier);
+        return getBeanRegistrationAt(definition, beanType, qualifier, lookupPoint);
+    }
+
+    private <T> BeanRegistration<T> getBeanRegistrationAt(BeanDefinition<? extends T> definition, Argument<T> beanType,
+                                                          @Nullable Qualifier<T> qualifier, Segment<?, ?> lookupPoint) {
         path.push(lookupPoint);
         try {
-            return context.getBeanRegistration(this, definition, beanType);
+            return context.getBeanRegistration(this, definition, beanType, qualifier);
         } finally {
             path.pop();
         }
@@ -582,12 +603,20 @@ public abstract class AbstractBeanResolutionContext implements BeanResolutionCon
 
     @Override
     public <T> T getBean(BeanDefinition<? extends T> definition, Argument<T> beanType) {
-        T bean = getBeanRegistration(definition, beanType).getBean();
+        return traceResolved(beanType, null, getBeanRegistration(definition, beanType).getBean());
+    }
+
+    @Override
+    public <T> T getQualifiedBean(BeanDefinition<? extends T> definition, Argument<T> beanType, Qualifier<T> qualifier) {
+        return traceResolved(beanType, qualifier, getQualifiedBeanRegistration(definition, beanType, qualifier).getBean());
+    }
+
+    private <T> T traceResolved(Argument<T> beanType, @Nullable Qualifier<T> qualifier, T bean) {
         if (tracer != null) {
             tracer.traceBeanResolved(
                 traced(),
                 beanType,
-                null,
+                qualifier,
                 bean
             );
         }
@@ -920,11 +949,51 @@ public abstract class AbstractBeanResolutionContext implements BeanResolutionCon
 
     @Override
     public void destroyInjectScopedBeans() {
-        final CustomScope<?> injectScope = context.getCustomScopeRegistry()
-            .findScope(InjectScope.class.getName())
-            .orElse(null);
-        if (injectScope instanceof LifeCycle<?> cycle) {
-            cycle.stop();
+        List<CreatedBean<?>> beans = injectScopedBeans;
+        if (beans != null) {
+            injectScopedBeans = null;
+            for (CreatedBean<?> bean : beans) {
+                DefaultCustomScopeRegistry.destroyInjectScopedBean(context, bean);
+            }
+        }
+    }
+
+    /**
+     * Keeps a bean the inject scope created for the creation in progress, to be destroyed when that creation calls
+     * {@link #destroyInjectScopedBeans()}.
+     *
+     * @param createdBean The created bean
+     */
+    final void addInjectScopedBean(CreatedBean<?> createdBean) {
+        if (injectScopedBeans == null) {
+            injectScopedBeans = new ArrayList<>(2);
+        }
+        injectScopedBeans.add(createdBean);
+    }
+
+    /**
+     * Starts the inject scope of a creation. A creation nested in another one, which shares this context, keeps its
+     * own inject scoped beans apart from those of the outer creation.
+     *
+     * @return The inject scoped beans of the outer creation, to pass to {@link #endInjectScope(List)}
+     */
+    final @Nullable List<CreatedBean<?>> beginInjectScope() {
+        List<CreatedBean<?>> outer = injectScopedBeans;
+        injectScopedBeans = null;
+        return outer;
+    }
+
+    /**
+     * Ends the inject scope of a creation. The beans the creation did not destroy, such as those of a creation that
+     * failed, are destroyed, and the beans of the outer creation are restored.
+     *
+     * @param outer The inject scoped beans of the outer creation, as returned by {@link #beginInjectScope()}
+     */
+    final void endInjectScope(@Nullable List<CreatedBean<?>> outer) {
+        try {
+            destroyInjectScopedBeans();
+        } finally {
+            injectScopedBeans = outer;
         }
     }
 

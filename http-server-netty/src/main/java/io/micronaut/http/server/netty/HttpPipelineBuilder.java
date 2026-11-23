@@ -24,8 +24,10 @@ import io.micronaut.http.netty.channel.ChannelPipelineCustomizer;
 import io.micronaut.http.server.netty.configuration.NettyHttpServerConfiguration;
 import io.micronaut.http.server.netty.handler.Compressor;
 import io.micronaut.http.server.netty.handler.Http2ConnectionWindow;
+import io.micronaut.http.server.netty.handler.Http2LegacyIdleHandler;
 import io.micronaut.http.server.netty.handler.Http2ServerHandler;
 import io.micronaut.http.server.netty.handler.PipeliningServerHandler;
+import io.micronaut.http.server.netty.handler.ProxyProtocolHandler;
 import io.micronaut.http.server.netty.handler.RequestHandler;
 import io.micronaut.http.server.netty.handler.accesslog.Http2AccessLogManager;
 import io.micronaut.http.server.netty.handler.accesslog.HttpAccessLogHandler;
@@ -45,12 +47,19 @@ import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOutboundHandler;
 import io.netty.channel.ChannelPipeline;
 import io.netty.channel.SimpleChannelInboundHandler;
+import io.netty.handler.codec.DecoderResult;
+import io.netty.handler.codec.TooLongFrameException;
+import io.netty.handler.codec.http.DefaultFullHttpRequest;
+import io.netty.handler.codec.http.EmptyHttpHeaders;
 import io.netty.handler.codec.http.FullHttpRequest;
 import io.netty.handler.codec.http.HttpDecoderConfig;
+import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpMessage;
 import io.netty.handler.codec.http.HttpObjectAggregator;
+import io.netty.handler.codec.http.HttpRequest;
 import io.netty.handler.codec.http.HttpServerCodec;
 import io.netty.handler.codec.http.HttpServerUpgradeHandler;
+import io.netty.handler.codec.http.HttpUtil;
 import io.netty.handler.codec.http2.CleartextHttp2ServerUpgradeHandler;
 import io.netty.handler.codec.http2.Http2CodecUtil;
 import io.netty.handler.codec.http2.Http2ConnectionHandler;
@@ -77,6 +86,8 @@ import io.netty.handler.ssl.ApplicationProtocolNames;
 import io.netty.handler.ssl.ApplicationProtocolNegotiationHandler;
 import io.netty.handler.ssl.SslHandler;
 import io.netty.handler.ssl.SslHandshakeCompletionEvent;
+import io.netty.handler.timeout.IdleState;
+import io.netty.handler.timeout.IdleStateEvent;
 import io.netty.util.AsciiString;
 import io.netty.util.AttributeKey;
 import io.netty.util.ReferenceCountUtil;
@@ -254,6 +265,13 @@ final class HttpPipelineBuilder {
         }
     }
 
+    /**
+     * Holds the place of the TLS handler of a PROXY protocol connection until the header is read.
+     * It never sees data: the PROXY protocol handler replaces it before passing any on.
+     */
+    private static final class SslPlaceholder extends ChannelInboundHandlerAdapter {
+    }
+
     final class ConnectionPipeline implements GracefulShutdownCapable {
         final Channel channel;
         private final ChannelPipeline pipeline;
@@ -263,6 +281,8 @@ final class HttpPipelineBuilder {
 
         private final NettyServerCustomizer connectionCustomizer;
 
+        private final boolean proxyProtocol;
+
         @Nullable
         private volatile GracefulShutdownCapable specificGracefulShutdown;
 
@@ -271,7 +291,17 @@ final class HttpPipelineBuilder {
          * @param contextHolder The SSL context holder, or null if not using SSL
          */
         ConnectionPipeline(Channel channel, @Nullable SslContextHolder contextHolder) {
+            this(channel, contextHolder, false);
+        }
+
+        /**
+         * @param channel The channel of this connection
+         * @param contextHolder The SSL context holder, or null if not using SSL
+         * @param proxyProtocol Whether the connection starts with a PROXY protocol header
+         */
+        ConnectionPipeline(Channel channel, @Nullable SslContextHolder contextHolder, boolean proxyProtocol) {
             this.channel = channel;
+            this.proxyProtocol = proxyProtocol;
             this.pipeline = channel.pipeline();
             this.sslHandler = contextHolder == null ? null : new SslHandlerHolder(contextHolder);
             this.connectionCustomizer = serverCustomizer.specializeForChannel(channel, NettyServerCustomizer.ChannelRole.CONNECTION);
@@ -439,9 +469,41 @@ final class HttpPipelineBuilder {
         void insertOuterTcpHandlers() {
             insertPcapLoggingHandler(channel, "encapsulated");
 
-            if (sslHandler != null) {
-                pipeline.addLast(ChannelPipelineCustomizer.HANDLER_SSL, sslHandler.makeNormal(channel.alloc()));
-                sslHandler.contextHolder.release();
+            SslHandlerHolder ssl = sslHandler;
+            if (proxyProtocol) {
+                // The PROXY protocol header precedes everything else on the connection, the TLS
+                // handshake included. Both handlers remove themselves once it is read. The TLS
+                // handler starts its handshake timeout when it is added, so it only replaces its
+                // placeholder once the header is read: waiting for the header must not use up the
+                // handshake timeout.
+                Duration timeout = server.getServerConfiguration().getProxyProtocolTimeout();
+                long timeoutMillis = timeout.isNegative() ? 0 : timeout.toMillis();
+                if (ssl == null) {
+                    ProxyProtocolHandler.insert(pipeline, timeoutMillis);
+                } else {
+                    AtomicBoolean contextTaken = new AtomicBoolean();
+                    // a connection that closes before the header is read never uses the context
+                    channel.closeFuture().addListener((ChannelFutureListener) f -> {
+                        if (contextTaken.compareAndSet(false, true)) {
+                            ssl.contextHolder.release();
+                        }
+                    });
+                    ProxyProtocolHandler.insert(pipeline, timeoutMillis, ctx -> {
+                        if (contextTaken.compareAndSet(false, true)) {
+                            // replace runs handlerAdded of the TLS handler, which starts its
+                            // handshake timeout now
+                            ctx.pipeline().replace(ChannelPipelineCustomizer.HANDLER_SSL, ChannelPipelineCustomizer.HANDLER_SSL, ssl.makeNormal(channel.alloc()));
+                            ssl.contextHolder.release();
+                        }
+                    });
+                    // Customizers run before the header is read and may use the TLS handler's
+                    // name as an insertion point, so a placeholder holds its place until then.
+                    pipeline.addLast(ChannelPipelineCustomizer.HANDLER_SSL, new SslPlaceholder());
+                    insertPcapLoggingHandler(channel, "ssl-decapsulated");
+                }
+            } else if (ssl != null) {
+                pipeline.addLast(ChannelPipelineCustomizer.HANDLER_SSL, ssl.makeNormal(channel.alloc()));
+                ssl.contextHolder.release();
 
                 insertPcapLoggingHandler(channel, "ssl-decapsulated");
             }
@@ -497,7 +559,9 @@ final class HttpPipelineBuilder {
                 pipeline.addLast(ChannelPipelineCustomizer.HANDLER_HTTP2_CONNECTION, http2FrameCodec);
                 specificGracefulShutdown = new Http2GracefulShutdown(pipeline.lastContext(), http2FrameCodec);
                 pipeline.addLast(createHttp2ConnectionWindow(http2FrameCodec));
+                pipeline.addLast(new Http2LegacyIdleHandler(http2FrameCodec));
                 pipeline.addLast(makeHttp2Handler());
+                pipeline.addLast(IdleCloseHandler.INSTANCE);
             } else {
                 Http2ConnectionHandler http2ServerHandler = createHttp2ServerHandler(true);
                 pipeline.addLast(ChannelPipelineCustomizer.HANDLER_HTTP2_CONNECTION, http2ServerHandler);
@@ -639,7 +703,7 @@ final class HttpPipelineBuilder {
                     if (frameCodec == null || multiplexHandler == null) {
                         return new Http2ServerUpgradeCodecImpl(connectionHandler);
                     } else {
-                        return new Http2ServerUpgradeCodecImpl(frameCodec, createHttp2ConnectionWindow(frameCodec), multiplexHandler);
+                        return new Http2ServerUpgradeCodecImpl(frameCodec, createHttp2ConnectionWindow(frameCodec), new Http2LegacyIdleHandler(frameCodec), multiplexHandler, IdleCloseHandler.INSTANCE);
                     }
                 } else {
                     return null;
@@ -651,11 +715,17 @@ final class HttpPipelineBuilder {
                     sourceCodec,
                     upgradeCodecFactory,
                     server.getServerConfiguration().getMaxH2cUpgradeRequestSize()
-            );
+            ) {
+                @Override
+                protected boolean shouldHandleUpgradeRequest(HttpRequest req) {
+                    // a head the decoder rejected is answered by the HTTP/1 fallback
+                    return !req.decoderResult().isFailure() && super.shouldHandleUpgradeRequest(req);
+                }
+            };
             ChannelHandler priorKnowledgeHandler = frameCodec == null ? connectionHandler : new ChannelInitializer<>() {
                 @Override
                 protected void initChannel(Channel ch) {
-                    ch.pipeline().addLast(connectionHandler, createHttp2ConnectionWindow(frameCodec), multiplexHandler);
+                    ch.pipeline().addLast(connectionHandler, createHttp2ConnectionWindow(frameCodec), new Http2LegacyIdleHandler(frameCodec), multiplexHandler, IdleCloseHandler.INSTANCE);
                 }
             };
             final CleartextHttp2ServerUpgradeHandler cleartextHttp2ServerUpgradeHandler =
@@ -665,6 +735,11 @@ final class HttpPipelineBuilder {
             pipeline.addLast(fallbackHandlerName, new SimpleChannelInboundHandler<HttpMessage>() {
                 @Override
                 public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
+                    if (evt instanceof IdleStateEvent idle && idle.state() == IdleState.ALL_IDLE) {
+                        // no request head yet, and no handler behind us that would close
+                        ctx.close();
+                        return;
+                    }
                     if (evt instanceof CleartextHttp2ServerUpgradeHandler.PriorKnowledgeUpgradeEvent) {
                         // the client spoke HTTP/2 straight away, so this fallback is not needed.
                         // The connection handler is already in the pipeline, but the rest of the
@@ -814,6 +889,7 @@ final class HttpPipelineBuilder {
 
         private void insertHttp3FrameHandlers() {
             pipeline.addLast(ChannelPipelineCustomizer.HANDLER_HTTP_DECODER, new Http3FrameToHttpObjectCodec(true, server.getServerConfiguration().isValidateHeaders()));
+            pipeline.addLast(new Http3RequestStreamLifecycleHandler());
 
             insertHttp2DownstreamHandlers();
         }
@@ -850,7 +926,7 @@ final class HttpPipelineBuilder {
             Optional<NettyServerWebSocketUpgradeHandler> webSocketUpgradeHandler = embeddedServices.getWebSocketUpgradeHandler(server);
             if (server.getServerConfiguration().getServerType() != NettyHttpServerConfiguration.HttpServerType.STREAMED) {
                 pipeline.addLast(ChannelPipelineCustomizer.HANDLER_HTTP_AGGREGATOR,
-                    new HttpObjectAggregator(
+                    new ClosingHttpObjectAggregator(
                         (int) server.getServerConfiguration().getMaxRequestSize(),
                         server.getServerConfiguration().isCloseOnExpectationFailed()
                     )
@@ -986,6 +1062,66 @@ final class HttpPipelineBuilder {
                 return ctx.close();
             }
             return controlStream.writeAndFlush(new DefaultHttp3GoAwayFrame(maxStreamId.get() + 4));
+        }
+    }
+
+    /**
+     * Closes the connection when it has been idle for the configured idle timeout. Used where no
+     * request handler that would act on the {@link IdleStateEvent} is on the connection channel.
+     */
+    @ChannelHandler.Sharable
+    private static final class IdleCloseHandler extends ChannelInboundHandlerAdapter {
+        static final IdleCloseHandler INSTANCE = new IdleCloseHandler();
+
+        @Override
+        public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
+            if (evt instanceof IdleStateEvent idle && idle.state() == IdleState.ALL_IDLE) {
+                ctx.close();
+                return;
+            }
+            super.userEventTriggered(ctx, evt);
+        }
+    }
+
+    /**
+     * {@link HttpObjectAggregator} for the non-streaming server types. An oversized request is
+     * passed on as a request with a failed decoder result, so that {@link PipeliningServerHandler}
+     * answers it with a 413 in order, after the responses to earlier pipelined requests, and
+     * closes the connection, also when it expects a 100 Continue. The 417 for an unsupported expectation is written by the aggregator
+     * itself, so the connection is closed after it.
+     */
+    private static final class ClosingHttpObjectAggregator extends HttpObjectAggregator {
+        ClosingHttpObjectAggregator(int maxContentLength, boolean closeOnExpectationFailed) {
+            super(maxContentLength, closeOnExpectationFailed);
+        }
+
+        @Override
+        protected @Nullable Object newContinueResponse(HttpMessage start, int maxContentLength, ChannelPipeline pipeline) {
+            if (HttpUtil.is100ContinueExpected(start) && HttpUtil.getContentLength(start, -1L) > maxContentLength) {
+                // no early 413: the oversized request is answered in order by handleOversizedMessage
+                return null;
+            }
+            return super.newContinueResponse(start, maxContentLength, pipeline);
+        }
+
+        @Override
+        protected boolean closeAfterContinueResponse(Object msg) {
+            return ignoreContentAfterContinueResponse(msg);
+        }
+
+        @Override
+        protected void handleOversizedMessage(ChannelHandlerContext ctx, HttpMessage oversized) throws Exception {
+            if (oversized instanceof HttpRequest request) {
+                // the rest of the body is discarded by the aggregator
+                DefaultFullHttpRequest failed = new DefaultFullHttpRequest(
+                    request.protocolVersion(), request.method(), request.uri(), Unpooled.EMPTY_BUFFER,
+                    request.headers().copy(), EmptyHttpHeaders.INSTANCE);
+                failed.headers().remove(HttpHeaderNames.EXPECT);
+                failed.setDecoderResult(DecoderResult.failure(new TooLongFrameException("Request body exceeds " + maxContentLength() + " bytes")));
+                ctx.fireChannelRead(failed);
+            } else {
+                super.handleOversizedMessage(ctx, oversized);
+            }
         }
     }
 }
