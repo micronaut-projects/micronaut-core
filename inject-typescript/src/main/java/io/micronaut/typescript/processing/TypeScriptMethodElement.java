@@ -22,6 +22,7 @@ import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PrimitiveElement;
 import io.micronaut.inject.ast.annotation.MethodElementAnnotationsHelper;
+import io.micronaut.inject.ast.beans.BeanElementBuilder;
 import io.micronaut.inject.ast.annotation.MutableAnnotationMetadataDelegate;
 import io.micronaut.typescript.compiler.TypeScriptModel.Method;
 import io.micronaut.typescript.compiler.TypeScriptModel.Parameter;
@@ -317,6 +318,11 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
     @Override
     public MethodElement withAnnotationMetadata(AnnotationMetadata annotationMetadata) {
         return (MethodElement) copyWith(annotationMetadata);
+    }
+
+    @Override
+    public BeanElementBuilder addAssociatedBean(ClassElement type) {
+        return environment.java().addAssociatedBean(this, type);
     }
 
     @Override
