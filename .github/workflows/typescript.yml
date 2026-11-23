@@ -70,3 +70,55 @@ jobs:
           check_name: "TypeScript CI / Test Report"
           report_paths: '**/build/test-results/test/TEST-*.xml'
           check_retries: 'true'
+  # The native image of an application written in TypeScript. test-suite-typescript-graalvm has a nativeTest task
+  # only with the typescriptNativeTests property, so the GraalVM workflows do not build this image a second time.
+  native:
+    if: github.repository == 'micronaut-projects/micronaut-core' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      ORG_GRADLE_PROJECT_cachePush: false
+      NATIVE_IMAGE_OPTIONS: "-H:+ReportExceptionStackTraces"
+    steps:
+      - name: Remove system JDKs
+        run: |
+          sudo rm -rf /usr/lib/jvm/*
+          unset JAVA_HOME
+          export PATH=$(echo "$PATH" | tr ':' '\n' | grep -v '/usr/lib/jvm' | paste -sd:)
+      - name: "📥 Checkout repository"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - name: "🔧 Setup GraalVM CE"
+        uses: graalvm/setup-graalvm@f70bc8032f90a104502824a54bcb94b6f01715bc # v1
+        with:
+          distribution: 'graalvm'
+          java-version: '25'
+          version: '25.5'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          native-image-job-reports: true
+      - name: "🔧 Setup Gradle"
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+        with:
+          develocity-access-key: >-
+            ${{ (github.event_name == 'push' && secrets.GRADLE_ENTERPRISE_ACCESS_KEY) ||
+                (github.event_name != 'push' && (secrets.DEVELOCITY_PULL_REQUEST_ACCESS_KEY || secrets.GRADLE_ENTERPRISE_ACCESS_KEY)) ||
+                '' }}
+      - name: "📦 Install the TypeScript compiler"
+        # npm refuses a package whose checksum is not the one of the lock file
+        run: npm ci --ignore-scripts --no-audit --no-fund --prefix .github/typescript
+      - name: "🟦 Run the TypeScript tests in a native image"
+        env:
+          GH_TOKEN_PUBLIC_REPOS_READONLY: ${{ secrets.GH_TOKEN_PUBLIC_REPOS_READONLY }}
+          GH_USERNAME: ${{ secrets.GH_USERNAME }}
+        run: |
+          ./gradlew :test-suite-typescript-graalvm:nativeTest -PtypescriptNativeTests=true \
+            -Pmicronaut.typescript.tsc="$PWD/.github/typescript/node_modules/@typescript/typescript-linux-x64/lib/tsc" \
+            --no-daemon --continue
+      - name: "📊 Publish Test Report"
+        if: always()
+        uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6
+        with:
+          check_name: "TypeScript CI / Native Test Report"
+          report_paths: 'test-suite-typescript-graalvm/build/test-results/test-native/TEST-*.xml'
+          check_retries: 'true'

@@ -109,8 +109,10 @@ if (nativeTests) {
                 // metadata that context-typescript carries and that the TypeScript compilation writes.
             }
             named("main") {
-                // the application alone, for measurements: nativeCompile
+                // the application alone, for measurements: nativeCompile. The module is a library to Gradle, whose
+                // image would be a shared library
                 mainClass.set("io.micronaut.context.typescript.TypeScriptApplication")
+                sharedLibrary.set(false)
             }
         }
     }
