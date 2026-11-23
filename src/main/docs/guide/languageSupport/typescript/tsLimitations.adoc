@@ -16,6 +16,10 @@ TypeScript support is under development. This is what an application cannot do t
 * A method of a TypeScript class with the name of one the Java class it extends writes cannot call that other method on itself, whatever its parameters: JavaScript has one method of a name.
 * `@AccessorsStyle`, `accessKind` and `includeInjected` of `@Introspected` change nothing for a data class: its properties are its public fields.
 * A Java method that takes a member of an `enum` by a type variable, or as an `Object`, is given the string or the number.
+* What a promise or a publisher of a Java object gives, where that object hands out data, hands out the Java beans.
+* The JavaScript of an npm package is run as it is: where it catches the exception of an error class of TypeScript that a Java method threw, it catches the Java exception.
+* A class marked `@ConfigurationBuilder` in a configuration class is data, and is not set through a setter. A field of a configuration class whose type is another configuration class is bound as one property: take that class through the constructor.
+* An evaluated expression calls the methods of a TypeScript bean and does not read its properties: `#{!this.isPaused()}`.
 * The operators of Reactor are not declared: a `Mono` or `Flux` that a Java method returns is a publisher, read with `for await`, so the Reactor context of <<reactorContextPropagation, Reactor context propagation>> is not written from TypeScript.
 
 == Run time
@@ -28,6 +32,9 @@ TypeScript support is under development. This is what an application cannot do t
 * The state of a bean is per event loop unless the class is marked `@OneObject`, whose calls from other loops wait for its loop. See <<tsEventLoops, Event Loops and State>>.
 * The propagated context of a call is gone after the first `await` of the method or function that was called.
 * A bean that extends a Java class has one object, on one event loop: a call from another loop waits for it.
+* A retried method that is not `async` sleeps on its event loop between the attempts, and so does `RetryOperations.execute`. An `async` method does not.
+* A worker context that `@ExecuteOn` runs in is not closed while the application runs. An executor has four at most unless `micronaut.typescript.workers` says otherwise.
+* A bean initialized listener cannot call a method of the bean that returns a value, as the bean has no event loops yet.
 * A tracer of bean resolution and its provider are written in Java (<<beanResolutionTracers, Custom Bean Resolution Tracers>>).
 * Advice around a constructor, and around the methods Micronaut calls as it creates a bean, runs before the bean has event loops: an interceptor written in TypeScript cannot call the bean that `proceed()` made or that `getTarget()` gives (<<lifecycleAdvice, Bean Life Cycle Advice>>).
 
