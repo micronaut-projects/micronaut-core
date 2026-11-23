@@ -17,6 +17,7 @@ package io.micronaut.typescript.processing;
 
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.inject.annotation.AnnotationMetadataHierarchy;
 import io.micronaut.inject.ast.ArrayableClassElement;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
@@ -80,9 +81,14 @@ final class TypeScriptGenericPlaceholderElement implements GenericPlaceholderEle
         return resolved;
     }
 
+    // A variable has the annotations of its bound, as a type variable of Java has
     @Override
     public AnnotationMetadata getAnnotationMetadata() {
-        return annotationMetadata;
+        if (insideOwnBound || parameter.bound() == null) {
+            return annotationMetadata;
+        }
+        AnnotationMetadata ofBound = bound().getAnnotationMetadata();
+        return annotationMetadata.isEmpty() ? ofBound : new AnnotationMetadataHierarchy(true, ofBound, annotationMetadata);
     }
 
     // A visitor asks for the type of a property with the annotations of the property, whatever the type is
@@ -157,7 +163,7 @@ final class TypeScriptGenericPlaceholderElement implements GenericPlaceholderEle
 
     @Override
     public ClassElement withArrayDimensions(int dimensions) {
-        return new TypeScriptGenericPlaceholderElement(environment, parameter, declaringElement, variables, dimensions);
+        return new TypeScriptGenericPlaceholderElement(environment, parameter, declaringElement, variables, dimensions, insideOwnBound, annotationMetadata);
     }
 
     @Override
