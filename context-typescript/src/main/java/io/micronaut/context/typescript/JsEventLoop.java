@@ -358,6 +358,7 @@ public final class JsEventLoop implements AutoCloseable {
     private final Value arrayFactory;
     private final Value objectFactory;
     private final Value mapFactory;
+    private final Value setFactory;
     // the classes the generated types create objects of, by the module and the name they are exported with
     private final Map<String, Value> exported = new HashMap<>();
     // the one copy the loop has of each shared object, of a class the configuration is bound to, by the Java object
@@ -416,6 +417,7 @@ public final class JsEventLoop implements AutoCloseable {
         this.arrayFactory = context.eval("js", "() => []");
         this.objectFactory = context.eval("js", "() => ({})");
         this.mapFactory = context.eval("js", "() => new Map()");
+        this.setFactory = context.eval("js", "() => new Set()");
         Value installed = context.eval("js", JAVA_INTEROP).execute(
             ProxyArray.fromArray(new Object(), (Runnable) () -> { }),
             (ProxyExecutable) arguments -> isAwaitable(arguments[0]),
@@ -1027,6 +1029,13 @@ public final class JsEventLoop implements AutoCloseable {
      */
     public Value newMap() {
         return mapFactory.execute();
+    }
+
+    /**
+     * @return A new, empty {@code Set} of JavaScript. To be called on the loop's thread.
+     */
+    public Value newSet() {
+        return setFactory.execute();
     }
 
     /**

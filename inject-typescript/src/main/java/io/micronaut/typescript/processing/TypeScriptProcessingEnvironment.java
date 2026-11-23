@@ -104,7 +104,8 @@ final class TypeScriptProcessingEnvironment {
     );
 
     private static final String BYTES = "byte[]";
-    private static final String CONFIGURATION_PROPERTIES = "io.micronaut.context.annotation.ConfigurationProperties";
+    // what the configuration is bound to an interface of getters by
+    private static final Set<String> CONFIGURATION_INTERFACES = Set.of("io.micronaut.context.annotation.ConfigurationProperties", "io.micronaut.context.annotation.EachProperty");
 
     private final JavaVisitorContext java;
     private final Map<String, Type> types = new LinkedHashMap<>();
@@ -351,7 +352,7 @@ final class TypeScriptProcessingEnvironment {
 
     /**
      * Whether a class is the TypeScript form of an interface the configuration is bound to: an abstract class marked
-     * with {@code @ConfigurationProperties} that has no fields, no superclass and no constructor that takes anything,
+     * with {@code @ConfigurationProperties} or {@code @EachProperty} that has no fields, no superclass and no constructor that takes anything,
      * and only methods the framework provides. Micronaut implements such a type when it is an interface, which is
      * what the build writes for it, and the class is never created.
      *
@@ -363,7 +364,7 @@ final class TypeScriptProcessingEnvironment {
             || type.constructor() != null && !type.constructor().parameters().isEmpty()) {
             return false;
         }
-        return type.annotations().stream().anyMatch(annotation -> annotation.name().equals(CONFIGURATION_PROPERTIES))
+        return type.annotations().stream().anyMatch(annotation -> CONFIGURATION_INTERFACES.contains(annotation.name()))
             && type.methods().stream().allMatch(method -> !method.isStatic() && method.isAbstract());
     }
 

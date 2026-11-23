@@ -110,7 +110,7 @@ final class TypeScriptModelExtractor {
     // the Java class the generated type of a TypeScript class that extends Error extends
     private static final String JS_ERROR = "io.micronaut.context.typescript.JsError";
     // the types of JavaScript that are a map with keys of any type, and not an object used as one
-    private static final Set<String> KEYED_TYPES = Set.of("Map", "ReadonlyMap");
+    private static final Set<String> KEYED_TYPES = Set.of("Map", "ReadonlyMap", "Set", "ReadonlySet");
     private static final Map<String, String> GLOBAL_TYPES = Map.ofEntries(
         Map.entry("Array", "java.util.List"),
         Map.entry("ReadonlyArray", "java.util.List"),

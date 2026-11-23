@@ -520,8 +520,8 @@ public final class JsConversions {
      * @param loop The loop
      * @param value A Java value
      * @param plan What the build knows of the declared type: {@code M} for a {@code Map} of JavaScript, {@code R}
-     *     for an object used as a map, {@code L} for a list and {@code O} for a value that may be absent, each
-     *     followed by the plan of what it holds in parentheses, and a dot for anything else
+     *     for an object used as a map, {@code L} for a list, {@code S} for a {@code Set} of JavaScript and {@code O} for a value
+     *     that may be absent, each followed by the plan of what it holds in parentheses, and a dot for anything else
      * @return The copy
      */
     public static @Nullable Object copyToJs(JsEventLoop loop, @Nullable Object value, String plan) {
@@ -550,6 +550,13 @@ public final class JsConversions {
                 object.putMember(memberName(entry.getKey()), copyToJs(loop, entry.getValue(), held));
             }
             return object;
+        }
+        if (value instanceof Collection<?> collection && plan.kind() == 'S') {
+            Value copy = loop.newSet();
+            for (Object element : collection) {
+                copy.invokeMember("add", copyToJs(loop, element, held));
+            }
+            return copy;
         }
         if (value instanceof Collection<?> collection && plan.kind() == 'L') {
             Value array = loop.newArray();
