@@ -89,7 +89,7 @@ export interface Canvas {
         expect: "the text of the comment, with its tags as Javadoc writes them"
         read.type == "Serves books.\n@since 1.0"
         read.typeDescription == "Serves books."
-        read.show == "Finds a book.\n\n@param id The number of the book\n@param {string} language - What it is written in\n@return The book, or nothing\n@deprecated Use the other one"
+        read.show == "Finds a book.\n\n@param id The number of the book\n@param language What it is written in\n@return The book, or nothing\n@deprecated Use the other one"
         read.showDescription == "Finds a book."
 
         and: "a parameter has what its tag says, without the type and the hyphen some write"
@@ -148,5 +148,31 @@ export enum Genre {
         read.type == "What a book is about."
         read.members == [FICTION: "Made up.", HISTORY: "True, or meant to be.\n@since 1.1", POETRY: null]
         read.described == "True, or meant to be."
+    }
+
+    void "the tags of TSDoc are those of Javadoc (BL66)"() {
+        expect:
+        buildClassElement("app", '''\
+import { Introspected } from "java:io.micronaut.core.annotation";
+
+/**
+ * A shelf of {@link Book | books}, sorted by {@link Book.title}, see {@linkcode Shelf.find}.
+ * {@link https://example.com/shelves | The page} or {@link https://example.com}, and {@linkplain Book the book}.
+ *
+ * @typeParam T - What it holds
+ * @param {string} [name=main] - The name
+ * @returns {T} What was found
+ */
+@Introspected
+export class Shelf<T> {
+    items: T[] = [];
+}
+''', "Shelf") { it.documentation.orElse(null) } == '''\
+A shelf of {@link Book books}, sorted by {@link Book#title}, see {@link Shelf#find}.
+<a href="https://example.com/shelves">The page</a> or <a href="https://example.com">https://example.com</a>, and {@linkplain Book the book}.
+
+@param <T> What it holds
+@param name The name
+@return What was found'''
     }
 }

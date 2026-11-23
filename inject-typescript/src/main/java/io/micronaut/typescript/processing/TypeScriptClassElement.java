@@ -15,6 +15,7 @@
  */
 package io.micronaut.typescript.processing;
 
+import io.micronaut.core.annotation.AccessorsStyle;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.AnnotationMetadataDelegate;
 import io.micronaut.inject.annotation.AnnotationMetadataHierarchy;
@@ -24,6 +25,7 @@ import io.micronaut.inject.ast.annotation.ElementAnnotationMetadata;
 import io.micronaut.inject.ast.annotation.MutableAnnotationMetadataDelegate;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.ast.ArrayableClassElement;
+import io.micronaut.core.naming.NameUtils;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.ConstructorElement;
 import io.micronaut.inject.ast.Element;
@@ -294,10 +296,13 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
     // The properties of an interface the configuration is bound to: its getters
     private List<PropertyElement> getterProperties() {
         List<PropertyElement> getters = new ArrayList<>();
+        String[] styled = stringValues(AccessorsStyle.class, "readPrefixes");
+        String[] prefixes = styled.length == 0 ? new String[] {"get", "is"} : styled;
         for (Method method : type.methods()) {
-            if (TypeScriptGetterPropertyElement.isGetter(method)) {
+            if (TypeScriptGetterPropertyElement.isGetter(method, prefixes)) {
                 getters.add(new TypeScriptGetterPropertyElement(environment,
-                    new TypeScriptMethodElement(environment, new TypeScriptMethodElement.Member(type, method, false), this, this)));
+                    new TypeScriptMethodElement(environment, new TypeScriptMethodElement.Member(type, method, false), this, this),
+                    NameUtils.getPropertyNameForGetter(method.name(), prefixes)));
             }
         }
         return getters;

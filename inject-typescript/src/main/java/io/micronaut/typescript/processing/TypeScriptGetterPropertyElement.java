@@ -41,20 +41,21 @@ final class TypeScriptGetterPropertyElement extends AbstractTypeScriptElement im
     private final String name;
     private final PropertyElementAnnotationMetadata annotationMetadata;
 
-    TypeScriptGetterPropertyElement(TypeScriptProcessingEnvironment environment, TypeScriptMethodElement readMethod) {
+    TypeScriptGetterPropertyElement(TypeScriptProcessingEnvironment environment, TypeScriptMethodElement readMethod, String name) {
         super(environment);
         this.readMethod = readMethod;
-        this.name = NameUtils.getPropertyNameForGetter(readMethod.getName());
+        this.name = name;
         this.annotationMetadata = new PropertyElementAnnotationMetadata(this, readMethod, null, null, null, null, false);
     }
 
     /**
      * @param method A method of a class
+     * @param prefixes What the names of getters start with
      * @return Whether it reads a property: a getter that takes nothing and returns something
      */
-    static boolean isGetter(Method method) {
+    static boolean isGetter(Method method, String[] prefixes) {
         return !method.isStatic() && method.parameters().isEmpty() && !method.returnType().name().equals("void")
-            && NameUtils.isReaderName(method.name(), new String[] {"get", "is"});
+            && NameUtils.isReaderName(method.name(), prefixes);
     }
 
     @Override
@@ -134,7 +135,7 @@ final class TypeScriptGetterPropertyElement extends AbstractTypeScriptElement im
 
     @Override
     protected TypeScriptGetterPropertyElement copyThis() {
-        return new TypeScriptGetterPropertyElement(environment, readMethod);
+        return new TypeScriptGetterPropertyElement(environment, readMethod, name);
     }
 
     @Override

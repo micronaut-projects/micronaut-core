@@ -453,4 +453,58 @@ export class Maker {
         cleanup:
         context.close()
     }
+
+    void "the routes of a TypeScript controller are validated"() {
+        when:
+        buildContext('''\
+import { Controller, Get } from "java:io.micronaut.http.annotation";
+
+@Controller("/books")
+export class BookController {
+    @Get("/{title}")
+    find(name: string): string {
+        return name;
+    }
+}
+''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("title")
+        e.message.contains("no corresponding method argument")
+    }
+
+    void "a prefix for the getters of a configuration written as an abstract class"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { ConfigurationProperties } from "java:io.micronaut.context.annotation";
+import { AccessorsStyle } from "java:io.micronaut.core.annotation";
+import { Singleton } from "java:jakarta.inject";
+import { provided } from "micronaut";
+
+@ConfigurationProperties("host")
+@AccessorsStyle({ readPrefixes: ["read"] })
+export abstract class HostConfiguration {
+    readName(): string {
+        return provided();
+    }
+}
+
+@Singleton
+export class Host {
+    constructor(private readonly configuration: HostConfiguration) {
+    }
+
+    describe(): string {
+        return this.configuration.readName();
+    }
+}
+''', ["host.name": "example"], true)
+
+        expect:
+        getBean(context, "app.Host").describe() == "example"
+
+        cleanup:
+        context.close()
+    }
 }

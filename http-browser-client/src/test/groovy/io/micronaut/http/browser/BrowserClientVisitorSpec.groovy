@@ -471,6 +471,40 @@ export interface Cover {
 ''')
     }
 
+    void "an option names controllers of libraries whose routes are in the client"() {
+        when: "a controller on the class path, by its name, beside one that is compiled"
+        String client = client(LOANS, ["-A" + BrowserClientVisitor.INCLUDE_OPTION + "=" + LibraryController.name])
+
+        then:
+        client.contains("export const loan = {")
+        client.contains('''\
+/** The routes of LibraryController. */
+export const library = {
+    /** GET /library/{title} */
+    find(title: string, options?: CallOptions): Promise<string> {
+''')
+
+        when: "and by its package"
+        client = this.client(LOANS, ["-A" + BrowserClientVisitor.INCLUDE_OPTION + "=" + LibraryController.package.name + ".*"])
+
+        then:
+        client.contains("export const library = {")
+    }
+
+    private static final String LOANS = '''
+package books;
+
+import io.micronaut.http.annotation.*;
+
+@Controller("/loans")
+class LoanController {
+    @Get("/{id}")
+    String find(String id) {
+        return id;
+    }
+}
+'''
+
     void "an option says how the application names properties in JSON"() {
         when:
         String client = client('''

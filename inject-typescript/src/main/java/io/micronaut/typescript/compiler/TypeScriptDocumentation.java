@@ -30,15 +30,20 @@ import java.util.regex.Pattern;
 @Internal
 public final class TypeScriptDocumentation {
 
-    private static final Pattern RETURNS = Pattern.compile("(?m)^@returns\\b");
+    private static final Pattern RETURNS = Pattern.compile("(?m)^@returns\\b(?:[ \\t]*\\{[^}\\n]*\\})?");
+    private static final Pattern PARAM = Pattern.compile("(?m)^@(?:param|arg|argument)[ \\t]+(?:\\{[^}\\n]*\\}[ \\t]+)?\\[?([\\w$]+)(?:=[^\\]\\n]*)?\\]?[ \\t]*(?:-[ \\t]*)?");
+    private static final Pattern TYPE_PARAM = Pattern.compile("(?m)^@(?:typeParam|template)[ \\t]+([\\w$]+)[ \\t]*(?:-[ \\t]*)?");
+    // {@link Books.find | the method}, {@linkcode Books} and {@link https://example.com the page}
+    private static final Pattern LINK = Pattern.compile("\\{@(link|linkcode|linkplain)[ \\t]+([^}\\s|]+)(?:[ \\t]*\\|[ \\t]*|[ \\t]+)?([^}]*)\\}");
 
     private TypeScriptDocumentation() {
     }
 
     /**
      * @param comment A documentation comment as it is written, from its opening to its closing marker
-     * @return The text of the comment: without the markers and without the asterisk each line starts with. The tag
-     *     {@code @returns} is given the name Javadoc has for it, {@code @return}, which is what those tools look for.
+     * @return The text of the comment: without the markers and without the asterisk each line starts with. The tags
+     *     are those of Javadoc, which is what those tools look for: {@code @return}, a {@code @param} without the type
+     *     and the hyphen some write, and a link to a member, {@code Books#find}. A link to a page is an anchor.
      */
     public static String clean(String comment) {
         String text = comment.strip();
@@ -59,7 +64,21 @@ public final class TypeScriptDocumentation {
             }
             cleaned.append(content.stripTrailing()).append('\n');
         }
-        return RETURNS.matcher(cleaned.toString().strip()).replaceAll("@return");
+        String tags = RETURNS.matcher(cleaned.toString().strip()).replaceAll("@return");
+        tags = TYPE_PARAM.matcher(PARAM.matcher(tags).replaceAll("@param $1 ")).replaceAll("@param <$1> ");
+        return LINK.matcher(tags).replaceAll(link -> Matcher.quoteReplacement(link(link.group(1), link.group(2), link.group(3).strip())));
+    }
+
+    private static String link(String tag, String target, String text) {
+        if (target.startsWith("http://") || target.startsWith("https://")) {
+            return "<a href=\"" + target + "\">" + (text.isEmpty() ? target : text) + "</a>";
+        }
+        // the last part of a name is a member where the part before it is a type
+        int dot = target.lastIndexOf('.');
+        int owner = target.lastIndexOf('.', dot - 1) + 1;
+        boolean member = dot > 0 && Character.isUpperCase(target.charAt(owner)) && Character.isLowerCase(target.charAt(dot + 1 < target.length() ? dot + 1 : dot));
+        String named = member ? target.substring(0, dot) + "#" + target.substring(dot + 1) : target;
+        return "{@" + (tag.equals("linkplain") ? tag : "link") + " " + named + (text.isEmpty() ? "" : " " + text) + "}";
     }
 
     /**

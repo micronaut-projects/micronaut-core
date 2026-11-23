@@ -74,3 +74,5 @@ snippet::example.ticker[tags="events,close", indent=0, source="main", language="
 <1> The route publishes events.
 <2> An item has to be an `Event`. Micronaut writes a plain string as it is, without the framing of an event, in Java as well.
 <3> An event can carry an object of a data class, and a name and an id.
+
+A browser opens six connections to a server over HTTP/1.1, and a stream keeps one for as long as it is open: with six streams open, the next request of the page waits for one of them to end. Over HTTP/2 the streams share a connection.

@@ -18,6 +18,7 @@ package io.micronaut.http.browser;
 import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.inject.ast.ClassElement;
+import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.visitor.TypeElementVisitor;
@@ -72,6 +73,12 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
     public static final String NAMING_OPTION = "micronaut.http.browser.client.naming";
 
     /**
+     * The option that names controllers of libraries whose routes are in the client beside those the build compiles:
+     * the names of classes, separated by commas, or of packages, as {@code com.example.shop.*}.
+     */
+    public static final String INCLUDE_OPTION = "micronaut.http.browser.client.include";
+
+    /**
      * Where the client is written in the output of the build.
      */
     public static final String RESOURCE = "META-INF/micronaut/http/browser-client.ts";
@@ -111,6 +118,7 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
     private final Set<String> reserved = reserved(runtime);
     private final ClientTypes types = new ClientTypes(reserved);
     private @Nullable Controller current;
+    private boolean included;
 
     @Override
     public VisitorKind getVisitorKind() {
@@ -124,7 +132,7 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
 
     @Override
     public Set<String> getSupportedOptions() {
-        return Set.of(DIRECTORY_OPTION, NAMING_OPTION);
+        return Set.of(DIRECTORY_OPTION, NAMING_OPTION, INCLUDE_OPTION);
     }
 
     @Override
@@ -165,6 +173,11 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
 
     @Override
     public void finish(VisitorContext context) {
+        if (!included) {
+            // a visitor is told of the end more than once
+            included = true;
+            include(context);
+        }
         if (controllers.values().stream().allMatch(controller -> controller.routes().isEmpty())) {
             return;
         }
@@ -184,6 +197,33 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
             context.fail("Failed to write the client for the browser: " + e.getMessage(), null);
         }
         controllers.clear();
+    }
+
+    // The routes of the controllers of libraries the build names
+    private void include(VisitorContext context) {
+        String names = context.getOptions().get(INCLUDE_OPTION);
+        if (names == null || names.isBlank()) {
+            return;
+        }
+        for (String name : names.split(",", -1)) {
+            String trimmed = name.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            List<ClassElement> found = trimmed.endsWith(".*")
+                ? List.of(context.getClassElements(trimmed.substring(0, trimmed.length() - 2), CONTROLLER))
+                : context.getClassElement(trimmed).map(List::of).orElse(List.of());
+            if (found.isEmpty()) {
+                context.warn("The client for the browser is to include the controllers of [" + trimmed + "], and there are none on the class path", null);
+            }
+            for (ClassElement controller : found) {
+                if (controllers.containsKey(controller.getName())) {
+                    continue;
+                }
+                visitClass(controller, context);
+                controller.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance().onlyAccessible()).forEach(method -> visitMethod(method, context));
+            }
+        }
     }
 
     // One function of the client: what it is given, what it asks for and what it returns

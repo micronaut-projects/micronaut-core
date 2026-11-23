@@ -48,7 +48,7 @@ class TypeScriptDocumentationTest {
               Indented text is kept.
 
             @param id The number of the book
-            @param {string} language - What it is
+            @param language What it is
               written in
             @param ids Several of them
             @return The book, or nothing""", TypeScriptDocumentation.clean(COMMENT));
