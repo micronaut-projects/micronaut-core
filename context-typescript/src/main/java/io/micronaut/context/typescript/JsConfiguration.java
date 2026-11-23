@@ -19,6 +19,8 @@ import io.micronaut.context.annotation.ConfigurationProperties;
 import io.micronaut.core.annotation.Experimental;
 import org.jspecify.annotations.Nullable;
 
+import java.time.Duration;
+
 /**
  * How the TypeScript of an application runs.
  */
@@ -36,6 +38,7 @@ public final class JsConfiguration {
     private int workers = 4;
     private @Nullable String inspect;
     private boolean inspectSuspend;
+    private @Nullable Duration blockedLoopWarning;
 
     /**
      * @return How many event loops run JavaScript when the application has no server whose event loops it shares
@@ -96,6 +99,26 @@ public final class JsConfiguration {
      */
     public void setWarmUp(boolean warmUp) {
         this.warmUp = warmUp;
+    }
+
+    /**
+     * @return How long an event loop may take to come back before a warning is logged, or null where the environment
+     *     decides
+     */
+    public @Nullable Duration getBlockedLoopWarning() {
+        return blockedLoopWarning;
+    }
+
+    /**
+     * Sets how long an event loop may take to come back before a warning is logged with what its thread is doing:
+     * JavaScript that does not return, or a Java call it makes that blocks, holds up every request of the loop. By
+     * default a loop is watched in the {@code dev} environment alone, with a limit of two seconds. Zero switches the
+     * watch off. A watched loop is handed a task that does nothing twice in that time.
+     *
+     * @param blockedLoopWarning The limit, or zero for no watch
+     */
+    public void setBlockedLoopWarning(@Nullable Duration blockedLoopWarning) {
+        this.blockedLoopWarning = blockedLoopWarning;
     }
 
     /**

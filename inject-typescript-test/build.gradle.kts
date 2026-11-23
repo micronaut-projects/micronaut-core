@@ -76,6 +76,8 @@ val packageVitest = tasks.register<JavaExec>("packageVitest") {
 dependencies {
     npmPackager(projects.micronautInjectTypescript)
     npmPackager("io.micronaut.serde:micronaut-serde-jackson:${libs.versions.micronaut.serde.get()}")
+    // a specification reads what the run time logs
+    testImplementation(libs.logback.classic)
     // a debugger attaches to the JavaScript of an application through the inspector of GraalVM
     testRuntimeOnly("org.graalvm.polyglot:inspect:${libs.versions.managed.graal.get()}") {
         artifact {

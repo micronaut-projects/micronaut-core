@@ -41,6 +41,10 @@ micronaut:
 
 `event-loops` is the number of event loops, and of JavaScript contexts, when the application has no Netty server; with the server, TypeScript runs on the event loops of the server's worker group. `warm-up` creates the JavaScript object of every bean on every loop when the application starts, and not when a loop first calls the bean. `workers` is how many worker contexts each executor may have that a method is marked to run on with `@ExecuteOn`; see <<tsAsync, Promises and Blocking Calls>>.
 
+== A loop that is held up
+
+JavaScript that does not return, or a Java call it makes that blocks, holds up every request of its event loop. In the `dev` environment the run time watches the loops, and logs a warning with what the thread of a loop is doing when the loop has not come back for two seconds, and another when it is back. `micronaut.typescript.blocked-loop-warning` sets the limit in any environment, as `500ms`, and `0s` switches the watch off. A watched loop is handed a task that does nothing twice in that time, and a call costs what it cost.
+
 == Debugging
 
 A debugger that speaks the protocol of Chrome DevTools attaches to the JavaScript of an application where the configuration names a port and the inspector of GraalVM, `org.graalvm.polyglot:inspect`, is on the class path:

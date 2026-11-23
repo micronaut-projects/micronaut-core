@@ -15,11 +15,13 @@
  */
 package io.micronaut.context.typescript;
 
+import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.BeanContext;
 import io.micronaut.context.DefaultBeanContext;
 import io.micronaut.context.BeanProvider;
 import io.micronaut.context.annotation.Context;
 import io.micronaut.context.annotation.Requires;
+import io.micronaut.context.env.Environment;
 import io.micronaut.context.event.BeanPreDestroyEvent;
 import io.micronaut.context.event.BeanPreDestroyEventListener;
 import io.micronaut.context.polyglot.TargetTypeMapping;
@@ -29,7 +31,9 @@ import io.micronaut.scheduling.TaskExecutors;
 import jakarta.annotation.PreDestroy;
 import jakarta.inject.Named;
 import org.graalvm.polyglot.Engine;
+import org.jspecify.annotations.Nullable;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -48,11 +52,13 @@ import java.util.concurrent.ExecutorService;
 public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListener<JsBeanHolder> {
 
     // The applications of this JVM that run JavaScript. A static method has no bean to tell it which one it belongs to.
+    private static final Duration DEVELOPMENT_BLOCKED_LOOP_WARNING = Duration.ofSeconds(2);
     private static final List<JsRuntime> RUNNING = new CopyOnWriteArrayList<>();
 
     private final Engine engine;
     private final JsModuleFileSystem modules;
     private final JsEventLoopGroup group;
+    private final @Nullable JsBlockedLoopWatch blockedLoopWatch;
     private final BeanContext context;
 
     /**
@@ -115,7 +121,23 @@ public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListen
         this.group.workers(name -> beanContext.findBean(ExecutorService.class, Qualifiers.byName(name)).orElse(null), configuration.getWorkers());
         this.engine = created;
         this.modules = modules;
+        this.blockedLoopWatch = blockedLoopWatch(configuration, beanContext, group);
         RUNNING.add(this);
+    }
+
+    private static @Nullable JsBlockedLoopWatch blockedLoopWatch(JsConfiguration configuration, BeanContext beanContext, JsEventLoopGroup group) {
+        Duration limit = configuration.getBlockedLoopWarning();
+        if (limit == null && beanContext instanceof ApplicationContext application && application.getEnvironment().getActiveNames().contains(Environment.DEVELOPMENT)) {
+            limit = DEVELOPMENT_BLOCKED_LOOP_WARNING;
+        }
+        if (limit == null || limit.isZero() || limit.isNegative()) {
+            return null;
+        }
+        List<JsBlockedLoopWatch.Loop> watched = new ArrayList<>();
+        for (JsEventLoop loop : group.loops()) {
+            watched.add(new JsBlockedLoopWatch.Loop("#" + loop.index(), loop::execute));
+        }
+        return new JsBlockedLoopWatch(watched, limit);
     }
 
     private static Engine engine(JsConfiguration configuration, JsExceptions exceptions) {
@@ -241,6 +263,9 @@ public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListen
     @PreDestroy
     public void close() {
         RUNNING.remove(this);
+        if (blockedLoopWatch != null) {
+            blockedLoopWatch.close();
+        }
         group.close();
         engine.close();
     }
