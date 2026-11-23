@@ -51,13 +51,12 @@ A Java type that is not registered at all seems to have no members: a call of on
 
 The application of the `test-suite-typescript-graalvm` module of Micronaut Core has a controller, a bean and data classes written in TypeScript and a bean written in Java. On a 12-core Apple silicon machine with Oracle GraalVM 25:
 
-* The image is built in about four minutes, with a peak of 7 to 10 GiB of memory, and is 197 MiB. An image built with `GRAALVM_QUICK_BUILD=true` takes about two minutes and is 146 MiB.
+* The image is built in about four minutes, with a peak of 7 to 10 GiB of memory, and is 197 MiB. The image of its tests, built with `GRAALVM_QUICK_BUILD=true`, takes about two minutes and is 146 MiB.
 * The image answers its first request 63 ms after the process starts. The same application on the JVM answers after 1.9 s.
-* The process of the image uses 133 MiB of memory after a load test. The JVM uses 650 MiB.
+* The process of the image has about 130 MiB of resident memory after a load test. The JVM has about 640 MiB.
 * A route that returns a data class as JSON, from a controller and a bean written in TypeScript, serves 104,000 to 116,000 requests a second in the image, after a warm-up of 30 seconds. On the JVM with the Graal compiler it serves 126,000 to 135,000. The image is at 80% to 85% of the JVM, built without a profile and with the serial garbage collector.
 
 The numbers are from one machine that was doing other work at the time. They show the order of magnitude and no more.
-
 
 == What does not work
 
