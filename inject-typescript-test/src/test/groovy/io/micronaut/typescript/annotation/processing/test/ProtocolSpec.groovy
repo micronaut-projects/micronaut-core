@@ -88,6 +88,7 @@ export class ProtocolController {
 
     private static final Map<String, Object> TLS = [
         "micronaut.server.ssl.enabled"                             : true,
+        "micronaut.server.ssl.port"                                : -1,
         "micronaut.server.ssl.build-self-signed"                   : true,
         "micronaut.http.client.ssl.insecure-trust-all-certificates": true
     ]

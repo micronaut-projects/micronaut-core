@@ -79,12 +79,17 @@ final class TypeScriptFieldElement extends AbstractTypeScriptElement implements 
     // What Java reads and writes: the type as it is declared, whatever the owning type binds a type variable to
     @Override
     public ClassElement getType() {
-        return environment.resolveDeclared(member.field().type(), declaringType.declaredVariables(), redeclaresTypeVariable());
+        return environment.typeOf(environment.resolveDeclared(member.field().type(), declaringType.declaredVariables(), redeclaresTypeVariable()), typeUseName());
     }
 
     @Override
     public ClassElement getGenericType() {
-        return environment.resolveDeclared(member.field().type(), variables(), redeclaresTypeVariable());
+        return environment.typeOf(environment.resolveDeclared(member.field().type(), variables(), redeclaresTypeVariable()), typeUseName());
+    }
+
+    // What the type of the field is known by, among the types visitors annotate
+    private String typeUseName() {
+        return owningType.getName() + ' ' + declaringType.getName() + '#' + getName();
     }
 
     // Whether a class that the declaring class extends has the field with the type of a type variable: a primitive is

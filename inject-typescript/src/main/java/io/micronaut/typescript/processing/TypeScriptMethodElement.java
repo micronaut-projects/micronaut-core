@@ -173,7 +173,14 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
     // What Java calls: the type as it is declared, with the type variables of the declaring type as they are
     @Override
     public ClassElement getReturnType() {
-        return returnType(declaredVariables(), javaBinding());
+        return environment.typeOf(returnType(declaredVariables(), javaBinding()), typeUseName());
+    }
+
+    /**
+     * @return What the type the method returns is known by, among the types visitors annotate
+     */
+    final String typeUseName() {
+        return owningType.getName() + ' ' + declaringType.getName() + '#' + getName() + '/' + member.method().parameters().size();
     }
 
     private ClassElement returnType(Map<String, ClassElement> scope, @Nullable JavaMethod implemented) {
@@ -332,7 +339,7 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
 
     @Override
     public ClassElement getGenericReturnType() {
-        return returnType(variables(), ownedJavaBinding());
+        return environment.typeOf(returnType(variables(), ownedJavaBinding()), typeUseName());
     }
 
     /**

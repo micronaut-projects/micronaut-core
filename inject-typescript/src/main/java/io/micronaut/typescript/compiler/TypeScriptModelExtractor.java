@@ -80,6 +80,7 @@ final class TypeScriptModelExtractor {
         Map.entry("long", "long"),
         Map.entry("bytes", "byte[]"),
         Map.entry("JavaClass", "java.lang.Class"),
+        Map.entry("JavaClassLiteral", "java.lang.Class"),
         Map.entry("JavaIterable", "java.lang.Iterable"),
         Map.entry("JavaCollection", "java.util.Collection"),
         Map.entry("JavaList", "java.util.List"),
@@ -1750,9 +1751,11 @@ final class TypeScriptModelExtractor {
                     if (literal != null) {
                         return literal instanceof Number number && number.doubleValue() == Math.rint(number.doubleValue()) ? (Object) number.longValue() : literal;
                     }
-                    // a class that another declares, as MethodOrderer.OrderAnnotation
+                    // a class that another declares, as MethodOrderer.OrderAnnotation, or an annotation of Java that
+                    // one declares, as Mapper.Mapping, which is a function
                     Resolved declared = resolved(node);
-                    if (declared != null && (declared.flags() & SYMBOL_CLASS) != 0) {
+                    if (declared != null && ((declared.flags() & SYMBOL_CLASS) != 0
+                        || declared.qualifiedName().startsWith(JAVA_MODULE) && (declared.flags() & SYMBOL_JAVA_TYPE) != 0)) {
                         String nested = typeName(node);
                         if (nested != null) {
                             return new ClassValue(nested);

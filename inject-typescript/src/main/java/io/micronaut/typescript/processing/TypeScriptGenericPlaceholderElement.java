@@ -16,20 +16,27 @@
 package io.micronaut.typescript.processing;
 
 import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.core.annotation.AnnotationValue;
+import io.micronaut.core.annotation.AnnotationValueBuilder;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.annotation.AnnotationMetadataHierarchy;
 import io.micronaut.inject.ast.ArrayableClassElement;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.GenericPlaceholderElement;
+import io.micronaut.inject.ast.annotation.ElementAnnotationMetadata;
+import io.micronaut.inject.ast.annotation.MutableAnnotationMetadataDelegate;
 import io.micronaut.typescript.compiler.TypeScriptModel.TypeParameter;
 import io.micronaut.typescript.compiler.TypeScriptModel.TypeReference;
 import org.jspecify.annotations.Nullable;
 
+import java.lang.annotation.Annotation;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
@@ -47,6 +54,9 @@ final class TypeScriptGenericPlaceholderElement implements GenericPlaceholderEle
     // whether this stands for the variable inside its own bound, where it is followed no further
     private final boolean insideOwnBound;
     private final @Nullable AnnotationMetadata annotationMetadata;
+    // the member whose type this is, and the variable itself
+    private @Nullable String usedBy;
+    private @Nullable TypeScriptGenericPlaceholderElement declared;
     private @Nullable ClassElement bound;
 
     TypeScriptGenericPlaceholderElement(TypeScriptProcessingEnvironment environment, TypeParameter parameter, @Nullable Element declaringElement,
@@ -74,9 +84,9 @@ final class TypeScriptGenericPlaceholderElement implements GenericPlaceholderEle
     private ClassElement bound() {
         ClassElement resolved = bound;
         if (resolved == null) {
-            TypeReference declared = parameter.bound();
-            resolved = declared == null || insideOwnBound ? environment.resolve(TypeReference.OBJECT, Map.of(), true)
-                : environment.resolve(declared, variablesOfBound(), true);
+            TypeReference written = parameter.bound();
+            resolved = written == null || insideOwnBound ? environment.resolve(TypeReference.OBJECT, Map.of(), true)
+                : environment.resolve(written, variablesOfBound(), true);
             bound = resolved;
         }
         return resolved;
@@ -88,12 +98,6 @@ final class TypeScriptGenericPlaceholderElement implements GenericPlaceholderEle
         return scope;
     }
 
-    // What a visitor gave the use of the variable, and otherwise what its bound is annotated with
-    @Override
-    public AnnotationMetadata getAnnotationMetadata() {
-        return annotationMetadata != null ? annotationMetadata : bound().getAnnotationMetadata();
-    }
-
     /**
      * The variable as it is used in one place, with the annotations of that use.
      *
@@ -102,6 +106,76 @@ final class TypeScriptGenericPlaceholderElement implements GenericPlaceholderEle
      */
     ClassElement withTypeUse(AnnotationMetadata annotations) {
         return withAnnotationMetadata(parameter.bound() == null ? annotations : new AnnotationMetadataHierarchy(true, bound().getAnnotationMetadata(), annotations));
+    }
+
+    /**
+     * The variable as the type of a member. What a visitor annotates it with is kept for the member.
+     *
+     * @param member The member
+     * @return The type of the member
+     */
+    TypeScriptGenericPlaceholderElement usedBy(String member) {
+        TypeScriptGenericPlaceholderElement copy = new TypeScriptGenericPlaceholderElement(environment, parameter, declaringElement, variables, arrayDimensions,
+            insideOwnBound, annotationMetadata);
+        copy.usedBy = member;
+        copy.declared = declared == null ? this : declared;
+        return copy;
+    }
+
+    @Override
+    public ClassElement getType() {
+        return declared == null ? this : declared;
+    }
+
+    // What the use of the variable is annotated with, and otherwise what its bound is annotated with
+    @Override
+    public AnnotationMetadata getAnnotationMetadata() {
+        AnnotationMetadata own = annotationMetadata != null ? annotationMetadata : bound().getAnnotationMetadata();
+        ElementAnnotationMetadata use = usedBy == null ? null : environment.typeUse(usedBy);
+        return use == null ? own : new AnnotationMetadataHierarchy(true, own, use);
+    }
+
+    @Override
+    public MutableAnnotationMetadataDelegate<AnnotationMetadata> getTypeAnnotationMetadata() {
+        ElementAnnotationMetadata use = usedBy == null ? null : environment.typeUse(usedBy);
+        return use == null ? ArrayableClassElement.super.getTypeAnnotationMetadata() : use;
+    }
+
+    private ElementAnnotationMetadata annotationMetadataToWrite() {
+        if (usedBy == null) {
+            throw new UnsupportedOperationException("The type variable " + parameter.name() + " is annotated where a member uses it, and not where it is declared");
+        }
+        return environment.writableTypeUse(usedBy, null);
+    }
+
+    @Override
+    public <T extends Annotation> Element annotate(String annotationType, Consumer<AnnotationValueBuilder<T>> consumer) {
+        annotationMetadataToWrite().annotate(annotationType, consumer);
+        return this;
+    }
+
+    @Override
+    public <T extends Annotation> Element annotate(AnnotationValue<T> annotationValue) {
+        annotationMetadataToWrite().annotate(annotationValue);
+        return this;
+    }
+
+    @Override
+    public Element removeAnnotation(String annotationType) {
+        annotationMetadataToWrite().removeAnnotation(annotationType);
+        return this;
+    }
+
+    @Override
+    public <T extends Annotation> Element removeAnnotationIf(Predicate<AnnotationValue<T>> predicate) {
+        annotationMetadataToWrite().removeAnnotationIf(predicate);
+        return this;
+    }
+
+    @Override
+    public Element removeStereotype(String annotationType) {
+        annotationMetadataToWrite().removeStereotype(annotationType);
+        return this;
     }
 
     // A visitor asks for the type of a property with the annotations of the property, whatever the type is
@@ -151,8 +225,8 @@ final class TypeScriptGenericPlaceholderElement implements GenericPlaceholderEle
     }
 
     // The type arguments of the bound. A variable may be bounded by a type that names the variable again, as in
-    // T extends Comparable<T>: there it has no type arguments of its own, or a visitor that follows type arguments
-    // would never come to an end.
+    // T extends Comparable<T>: there it has no type arguments of its own, and its bound has none, or a visitor that
+    // follows either would never come to an end.
     @Override
     public Map<String, ClassElement> getTypeArguments() {
         return insideOwnBound || parameter.bound() == null ? Map.of() : bound().getTypeArguments();

@@ -57,12 +57,19 @@ final class TypeScriptParameterElement extends AbstractTypeScriptElement impleme
 
     @Override
     public ClassElement getType() {
-        return javaType != null ? javaType : environment.resolveDeclared(parameter.type(), method.declaredVariables(), method.implementsTypeVariable(index));
+        return environment.typeOf(javaType != null ? javaType : environment.resolveDeclared(parameter.type(), method.declaredVariables(), method.implementsTypeVariable(index)),
+            typeUseName());
     }
 
     @Override
     public ClassElement getGenericType() {
-        return ownedJavaType != null ? ownedJavaType : environment.resolveDeclared(parameter.type(), method.variables(), method.implementsTypeVariable(index));
+        return environment.typeOf(ownedJavaType != null ? ownedJavaType : environment.resolveDeclared(parameter.type(), method.variables(), method.implementsTypeVariable(index)),
+            typeUseName());
+    }
+
+    // What the type of the parameter is known by, among the types visitors annotate
+    private String typeUseName() {
+        return method.typeUseName() + ' ' + index;
     }
 
     @Override

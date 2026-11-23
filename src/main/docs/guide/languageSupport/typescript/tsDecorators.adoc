@@ -95,7 +95,7 @@ snippet::docs.decorators.cylinders[tags="annotation", indent=0, language="typesc
 <1> A stereotype without members.
 <2> Members, of which the optional one may be left out. An annotation that requires no member but `value` also takes the value alone: `@Cylinders(8)`.
 
-Where a member needs a default value or an annotation of its own, the members are declared by a class and the class is handed to `annotation`.
+Where a member needs a default value or an annotation of its own, the members are declared by a class and the class is handed to `annotation`. A member may be a string, a number, a boolean, an enum, a class, which is a `JavaClassLiteral`, another annotation, which is `typeof` its constant, or an array of those.
 
 An annotation that may be written more than once is declared with `@Repeatable` on the class of its members, which names the container. The container declares its member as a list of the annotation, by the type of its constant:
 

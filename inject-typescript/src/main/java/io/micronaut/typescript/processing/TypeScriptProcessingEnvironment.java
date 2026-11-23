@@ -23,6 +23,7 @@ import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.EnumElement;
 import io.micronaut.inject.ast.GenericPlaceholderElement;
 import io.micronaut.inject.ast.PrimitiveElement;
+import io.micronaut.inject.ast.annotation.ElementAnnotationMetadata;
 import io.micronaut.typescript.compiler.TypeScriptDocumentation;
 import io.micronaut.typescript.compiler.TypeScriptModel.Annotation;
 import io.micronaut.typescript.compiler.TypeScriptModel.Field;
@@ -125,6 +126,8 @@ final class TypeScriptProcessingEnvironment {
     private final Set<String> unions = new HashSet<>();
     // the types of sources that were compiled before, whose Java types are on the class path
     private final Set<String> compiledBefore = new HashSet<>();
+    // what visitors annotated the type of a member with, by the member
+    private final Map<String, ElementAnnotationMetadata> typeUses = new HashMap<>();
     private final TypeScriptStubs stubs;
     private final TypeScriptAnnotationMetadataBuilder metadataBuilder;
     private final TypeScriptElementAnnotationMetadataFactory metadataFactory;
@@ -799,7 +802,7 @@ final class TypeScriptProcessingEnvironment {
                 return true;
             }
             // an annotation a mapper of the build adds, as it adds @Introspected to an @Entity
-            if (hasStereotype(metadataBuilder.mapped(annotation), stereotypes, seen)) {
+            if (hasStereotype(metadataBuilder.mapped(annotation, declared), stereotypes, seen)) {
                 return true;
             }
         }
@@ -933,6 +936,39 @@ final class TypeScriptProcessingEnvironment {
         // the build asks whether a type of Java is an enum or a type variable by its class too
         return reference.typeVariable() || type instanceof EnumElement || type instanceof GenericPlaceholderElement ? type
             : new TypeUseClassElement(type, java.getElementAnnotationMetadataFactory().buildMutable(nullable()));
+    }
+
+    /**
+     * The type of a member, as that member uses it: what a visitor annotates it with is kept for the member and not
+     * put on the class.
+     *
+     * @param type The type
+     * @param member The member
+     * @return The type of that use
+     */
+    ClassElement typeOf(ClassElement type, String member) {
+        if (type instanceof TypeScriptClassElement declared) {
+            return declared.usedBy(member);
+        }
+        return type instanceof TypeScriptGenericPlaceholderElement variable ? variable.usedBy(member) : type;
+    }
+
+    /**
+     * @param member A member
+     * @return What the type of the member was annotated with, or null if nothing annotated it
+     */
+    @Nullable ElementAnnotationMetadata typeUse(String member) {
+        return typeUses.get(member);
+    }
+
+    /**
+     * @param member A member
+     * @param use What the type is annotated with where the member uses it, or null if with nothing
+     * @return What the type of the member is annotated with, to add to
+     */
+    ElementAnnotationMetadata writableTypeUse(String member, @Nullable ElementAnnotationMetadata use) {
+        return typeUses.computeIfAbsent(member,
+            ignored -> use != null ? use : java.getElementAnnotationMetadataFactory().buildMutable(new MutableAnnotationMetadata()));
     }
 
     private static MutableAnnotationMetadata nullable() {

@@ -130,14 +130,16 @@ final class DecoratorMirrors {
         Element element = type.asElement();
         if (element.getKind() == ElementKind.ENUM) {
             String constant = value instanceof EnumValue enumValue ? enumValue.constant() : value instanceof String text ? text : null;
-            for (Element enclosed : element.getEnclosedElements()) {
-                if (enclosed.getKind() == ElementKind.ENUM_CONSTANT && enclosed.getSimpleName().contentEquals(String.valueOf(constant))) {
-                    return enclosed;
-                }
-            }
-            return null;
+            Element named = constant == null ? null : enumConstant(element, constant);
+            // a member of an enum of TypeScript, ExtraLarge, is the constant EXTRA_LARGE
+            String renamed = named == null && value instanceof EnumValue member ? member.javaConstant() : null;
+            return renamed == null ? named : enumConstant(element, renamed);
         }
         if (element.getKind() == ElementKind.ANNOTATION_TYPE) {
+            if (value instanceof ClassValue named && named.name().equals(((TypeElement) element).getQualifiedName().toString())) {
+                // an annotation without members, written by its name alone as it is on a declaration
+                return mirror(new Annotation(named.name(), Map.of()));
+            }
             return value instanceof Annotation nested ? mirror(nested) : null;
         }
         String name = ((TypeElement) element).getQualifiedName().toString();
@@ -149,6 +151,15 @@ final class DecoratorMirrors {
             return null;
         }
         return name.equals(String.class.getName()) && value instanceof String ? value : null;
+    }
+
+    private static @Nullable Element enumConstant(Element type, String name) {
+        for (Element enclosed : type.getEnclosedElements()) {
+            if (enclosed.getKind() == ElementKind.ENUM_CONSTANT && enclosed.getSimpleName().contentEquals(name)) {
+                return enclosed;
+            }
+        }
+        return null;
     }
 
     private record Mirror(DeclaredType type, Map<ExecutableElement, AnnotationValue> values) implements AnnotationMirror {

@@ -25,11 +25,15 @@ import io.micronaut.inject.annotation.AnnotationRemapper;
 import io.micronaut.inject.annotation.AnnotationTransformer;
 import io.micronaut.inject.annotation.MutableAnnotationMetadata;
 import io.micronaut.typescript.compiler.TypeScriptModel.Annotation;
+import io.micronaut.typescript.compiler.TypeScriptModel.Type;
 
 import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.element.AnnotationMirror;
 import javax.lang.model.element.Element;
+import javax.lang.model.element.ExecutableElement;
+import javax.lang.model.element.TypeElement;
+import javax.lang.model.util.ElementFilter;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -79,29 +83,43 @@ final class TypeScriptAnnotationMetadataBuilder extends JavaAnnotationMetadataBu
      * are written, so a mapper is given the members that are plain values and no others.
      *
      * @param decorator A decorator of a Java annotation
+     * @param declared The annotation as a TypeScript source declares it, or null if it is of Java
      * @return The annotations it is mapped to, by their names alone
      */
-    List<Annotation> mapped(Annotation decorator) {
+    List<Annotation> mapped(Annotation decorator, @Nullable Type declared) {
         List<AnnotationMapper<java.lang.annotation.Annotation>> mappers = getAnnotationMappers(decorator.name());
         if (mappers == null || mappers.isEmpty()) {
             return List.of();
         }
         Map<CharSequence, Object> members = new HashMap<>();
-        decorator.members().forEach((name, value) -> {
-            if (value instanceof String || value instanceof Number || value instanceof Boolean) {
-                members.put(name, value);
+        decorator.members().forEach((name, value) -> addPlain(members, name, value));
+        Map<CharSequence, Object> defaults = new HashMap<>();
+        if (declared != null) {
+            declared.memberDefaults().forEach((name, value) -> addPlain(defaults, name, value));
+        } else {
+            TypeElement java = visitorContext.getElements().getTypeElement(decorator.name().replace('$', '.'));
+            for (ExecutableElement member : java == null ? List.<ExecutableElement>of() : ElementFilter.methodsIn(java.getEnclosedElements())) {
+                if (member.getDefaultValue() != null) {
+                    addPlain(defaults, member.getSimpleName().toString(), member.getDefaultValue().getValue());
+                }
             }
-        });
+        }
         List<Annotation> added = new ArrayList<>();
         for (AnnotationMapper<java.lang.annotation.Annotation> mapper : mappers) {
             try {
-                mapper.map(new AnnotationValue<>(decorator.name(), members), visitorContext).forEach(value -> added.add(new Annotation(value.getAnnotationName(), Map.of())));
+                mapper.map(new AnnotationValue<>(decorator.name(), members, defaults), visitorContext).forEach(value -> added.add(new Annotation(value.getAnnotationName(), Map.of())));
             } catch (RuntimeException e) {
                 // it needs a member of another kind: it is asked again once the Java types are there
                 continue;
             }
         }
         return added;
+    }
+
+    private static void addPlain(Map<CharSequence, Object> members, String name, Object value) {
+        if (value instanceof String || value instanceof Number || value instanceof Boolean) {
+            members.put(name, value);
+        }
     }
 
     private static <T> List<T> with(@Nullable List<T> registered, List<T> added) {

@@ -16,6 +16,7 @@
 package io.micronaut.typescript.processing;
 
 import io.micronaut.annotation.processing.AbstractInjectAnnotationProcessor;
+import io.micronaut.context.annotation.ClassImport;
 import io.micronaut.context.annotation.Mixin;
 import io.micronaut.context.visitor.VisitorUtils;
 import io.micronaut.core.annotation.AnnotationValue;
@@ -56,6 +57,7 @@ import javax.lang.model.element.TypeElement;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.io.StringWriter;
+import java.lang.annotation.Annotation;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -229,9 +231,9 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             visited.addAll(imported);
             GuestTypeElementVisitors.load(getClass().getClassLoader(), visitorContext).with(extensions.visitors()).visit(visited, visitorContext);
         } catch (ProcessingException e) {
-            String message = e.getMessage();
-            visitorContext.fail(message == null ? "Unknown error of a visitor" : message,
-                e.getElement() != null ? e.getElement() : null);
+            // how a visitor says what is wrong with an element
+            visitorContext.fail(String.valueOf(e.getMessage()), e.getElement());
+            return false;
         } finally {
             current.hideAddedMembers(false);
         }
@@ -700,7 +702,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     // A class marked @Mixin gives another class its annotations, before any visitor sees either
     private static void applyMixins(TypeScriptProcessingEnvironment current, TypeScriptVisitorContext visitorContext) {
         for (ClassElement mixin : current.classElements()) {
-            AnnotationValue<Mixin> annotation = mixin.getAnnotation(Mixin.class);
+            AnnotationValue<Mixin> annotation = isMarked(current, mixin, Mixin.class) ? mixin.getAnnotation(Mixin.class) : null;
             if (annotation == null) {
                 continue;
             }
@@ -717,10 +719,21 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         }
     }
 
+    // Whether a class has a decorator. The annotations of a class are not asked for before the visitors have seen them: a
+    // visitor may add to an annotation, which the classes that have it are read with
+    private static boolean isMarked(TypeScriptProcessingEnvironment current, ClassElement element, Class<? extends Annotation> annotation) {
+        Type type = current.types().get(element.getName());
+        return type != null && type.annotations().stream().anyMatch(decorator -> decorator.name().equals(annotation.getName())
+            || decorator.name().startsWith(annotation.getName() + '$'));
+    }
+
     // The classes the sources name in @ClassImport, each once and none that the sources declare
     private static void importedClasses(TypeScriptProcessingEnvironment current, TypeScriptVisitorContext visitorContext, List<ClassElement> imported) {
         Set<String> names = new HashSet<>(current.types().keySet());
         for (ClassElement importer : current.classElements()) {
+            if (!isMarked(current, importer, ClassImport.class)) {
+                continue;
+            }
             for (ClassElement importedClass : VisitorUtils.collectImportedElements(importer, visitorContext)) {
                 if (names.add(importedClass.getName())) {
                     imported.add(importedClass);
