@@ -999,6 +999,11 @@ public final class JsBean {
             // no loop was ever given the bean, so there is no object
             return;
         }
+        if (single && home != null) {
+            // the one object is told as it is called: an interceptor that proceeds to the method on another loop waits for it
+            call(method, NOTHING, arguments);
+            return;
+        }
         onEveryLoop(method, arguments, true);
     }
 
