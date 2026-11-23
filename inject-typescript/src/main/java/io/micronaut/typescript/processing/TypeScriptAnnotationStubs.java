@@ -256,7 +256,11 @@ final class TypeScriptAnnotationStubs {
             .orElse(null);
     }
 
-    /** What Sourcegen writes as it is. */
+    /**
+     * What Sourcegen writes as it is.
+     *
+     * @param text The text
+     */
     private record SourceText(String text) {
         @Override
         public String toString() {
