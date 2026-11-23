@@ -1,17 +1,10 @@
 plugins {
     id("io.micronaut.build.internal.convention-test-library")
-}
-
-// What compiles the TypeScript sources: the compiler this repository builds. A plugin of micronaut-build is to take
-// the place of the tasks below, as io.micronaut.build.internal.python does for Python.
-val typescriptCompiler: Configuration by configurations.creating {
-    isCanBeConsumed = false
+    id("io.micronaut.build.internal.convention-typescript")
 }
 
 dependencies {
-    typescriptCompiler(projects.micronautInjectTypescript)
-    // the compiler reads JSON with the mapper it finds: the build that runs it supplies one
-    typescriptCompiler("io.micronaut.serde:micronaut-serde-jackson:${libs.versions.micronaut.serde.get()}")
+    // what compiles the TypeScript sources, beside the compiler and the JSON mapper the convention names:
     // a visitor that writes a client for the browser from the routes of the controllers
     typescriptCompiler(projects.micronautHttpBrowserClient)
     // the visitors of validation, for the examples of the guide that validate, as the suites of the other languages have
@@ -57,28 +50,14 @@ dependencies {
     testRuntimeOnly(libs.junit.jupiter.engine)
 }
 
-// The sources are compiled only where the executable of the TypeScript compiler is named
-val tsc = providers.gradleProperty("micronaut.typescript.tsc")
-    .orElse(providers.environmentVariable("MICRONAUT_TYPESCRIPT_TSC"))
-
-// The test files written against Vitest need the vitest package: its declarations to compile, its modules to run.
-// -Pmicronaut.typescript.node-modules names a node_modules directory that has it. Without it those files are left
-// out, and the other tests run.
-val nodeModules = providers.gradleProperty("micronaut.typescript.node-modules")
-val npmModules = layout.buildDirectory.dir("npm-modules")
-val packageNpmModules = tasks.register<JavaExec>("packageNpmModules") {
-    description = "Writes the modules of the vitest package where the TypeScript run time finds them."
-    onlyIf { nodeModules.isPresent }
-    classpath = typescriptCompiler
-    mainClass.set("io.micronaut.typescript.tool.NpmPackages")
-    outputs.dir(npmModules)
-    argumentProviders.add(CommandLineArgumentProvider {
-        listOf(nodeModules.get(), npmModules.get().asFile.path, "vitest")
-    })
-}
-
-dependencies {
-    testRuntimeOnly(files(npmModules).builtBy(packageNpmModules))
+// Every source set has TypeScript sources in src/<name>/typescript, compiled after its Java classes into a directory
+// of its output, and only where a TypeScript compiler is named. A plugin of micronaut-build is to take the place of
+// the convention, as io.micronaut.build.internal.python does for Python.
+typescript {
+    compileSourceSets()
+    // The test files written against Vitest need the vitest package: its declarations to compile, its modules to
+    // run. Without a node_modules directory that has it those files are left out, and the other tests run.
+    npmModules("vitest")
 }
 
 // The tests that render a React page need a bundle of React and its components for the server, as a bundler writes
@@ -97,62 +76,11 @@ dependencies {
     testRuntimeOnly(files(reactResources).builtBy(copyReactBundle))
 }
 
-// Every source set has TypeScript sources in src/<name>/typescript. They are compiled after the Java classes of the
-// source set, into a directory of its output.
-sourceSets.all {
-    val sourceSet = this
-    val sources = layout.projectDirectory.dir("src/${sourceSet.name}/typescript")
-    val classes = layout.buildDirectory.dir("classes/typescript/${sourceSet.name}")
-    val work = layout.buildDirectory.dir("typescript/${sourceSet.name}")
-    // The tests import from the TypeScript sources of the application. What a later compilation needs of those is
-    // kept beside the classes of the application, where the compilation of the tests finds it. The tests are compiled
-    // against the jar of the application and not against its directories of classes, as an application is against
-    // the jar of a library.
-    val own = files(sourceSet.java.classesDirectory)
-    val against = if (sourceSet.name == SourceSet.MAIN_SOURCE_SET_NAME) {
-        sourceSet.compileClasspath + own
-    } else {
-        (sourceSet.compileClasspath - sourceSets[SourceSet.MAIN_SOURCE_SET_NAME].output) + files(provider { tasks.named("jar") }) + own
-    }
-    val compile = tasks.register<JavaExec>(sourceSet.getCompileTaskName("typeScript")) {
-        description = "Compiles the TypeScript sources of the ${sourceSet.name} source set."
-        onlyIf { tsc.isPresent }
-        dependsOn(sourceSet.compileJavaTaskName)
-        classpath = typescriptCompiler + against
-        mainClass.set("io.micronaut.typescript.tool.TypeScriptCompile")
-        // the snapshot files of Vitest are kept with the sources, and are no input of the compiler
-        inputs.files(fileTree(sources) { exclude("**/__snapshots__/**") }).withPropertyName("typeScriptSources").withPathSensitivity(PathSensitivity.RELATIVE)
-        inputs.files(against).withPropertyName("typeScriptClasspath").withNormalizer(ClasspathNormalizer::class)
-        inputs.property("typeScriptNodeModules", nodeModules.orElse(""))
-
-        outputs.dir(classes).withPropertyName("typeScriptClasses")
-        outputs.dir(work).withPropertyName("typeScriptWork")
-        argumentProviders.add(CommandLineArgumentProvider {
-            (if (nodeModules.isPresent) listOf("--node-modules", nodeModules.get()) else listOf()) + listOf(
-                "--tsc", tsc.get(),
-                "--sources", sources.asFile.path,
-                "--classpath", against.asPath,
-                "--output", classes.get().asFile.path,
-                "--work", work.get().asFile.path
-                // no packages are named: the Java API of Micronaut, Jakarta and the JDK is declared, and the packages the
-                // sources import (BL28)
-            )
-        })
-        doFirst {
-            // a class that is no longer written must not stay behind
-            delete(classes)
-        }
-    }
-    // among the classes of the source set, so that a test written in TypeScript is found as one written in Java is
-    (sourceSet.output.classesDirs as ConfigurableFileCollection).from(files(classes).builtBy(compile))
-}
-
 tasks.withType<Test>().configureEach {
     useJUnitPlatform {
         // tests that fail on purpose are run by a test that checks how they fail
         excludeTags("fails")
     }
-    onlyIf { tsc.isPresent }
     // -Pmicronaut.typescript.react-benchmark runs the comparison of where a React page is rendered
     if (providers.gradleProperty("micronaut.typescript.react-benchmark").isPresent) {
         systemProperty("micronaut.typescript.react-benchmark", "true")

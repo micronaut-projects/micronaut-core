@@ -1,5 +1,6 @@
 plugins {
     id("io.micronaut.build.internal.convention-library")
+    id("io.micronaut.build.internal.convention-typescript")
 }
 
 micronautBuild {
@@ -21,14 +22,4 @@ dependencies {
     // the annotations that name a property in JSON, which the visitor reads by their names
     testImplementation(libs.managed.jackson.annotations)
     testImplementation(libs.managed.jackson.databind)
-}
-
-tasks.withType<Test>().configureEach {
-    useJUnitPlatform()
-    // The specification that compiles a page against the written client needs the TypeScript compiler
-    val tsc = providers.gradleProperty("micronaut.typescript.tsc")
-        .orElse(providers.environmentVariable("MICRONAUT_TYPESCRIPT_TSC"))
-    if (tsc.isPresent) {
-        systemProperty("micronaut.typescript.tsc", tsc.get())
-    }
 }

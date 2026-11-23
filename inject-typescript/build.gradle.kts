@@ -1,5 +1,6 @@
 plugins {
     id("io.micronaut.build.internal.convention-library")
+    id("io.micronaut.build.internal.convention-typescript")
 }
 
 micronautBuild {
@@ -43,12 +44,6 @@ dependencies {
 
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
-    // The tests that talk to the compiler run only when its executable is named
-    val tsc = providers.gradleProperty("micronaut.typescript.tsc")
-        .orElse(providers.environmentVariable("MICRONAUT_TYPESCRIPT_TSC"))
-    if (tsc.isPresent) {
-        systemProperty("micronaut.typescript.tsc", tsc.get())
-    }
     testLogging {
         showStandardStreams = true
     }

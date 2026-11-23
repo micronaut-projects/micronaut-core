@@ -1,5 +1,6 @@
 plugins {
     id("io.micronaut.build.internal.convention-library")
+    id("io.micronaut.build.internal.convention-typescript")
 }
 
 micronautBuild {
@@ -53,32 +54,16 @@ dependencies {
     testImplementation(projects.micronautMessaging)
 }
 
-// -Pmicronaut.typescript.node-modules names a node_modules directory that has the vitest package. The specification
-// that runs tests with Vitest needs its modules where the run time finds modules, and its declarations where the
-// TypeScript compiler finds them.
-val nodeModules = providers.gradleProperty("micronaut.typescript.node-modules")
-val vitestModules = layout.buildDirectory.dir("vitest-modules")
-// What reads the packages: the tool of the compiler module, and a JSON mapper for the package descriptions
-val npmPackager: Configuration by configurations.creating {
-    isCanBeConsumed = false
-}
-val packageVitest = tasks.register<JavaExec>("packageVitest") {
-    description = "Writes the modules of the vitest package where the TypeScript run time finds them."
-    onlyIf { nodeModules.isPresent }
-    classpath = npmPackager
-    mainClass.set("io.micronaut.typescript.tool.NpmPackages")
-    outputs.dir(vitestModules)
-    argumentProviders.add(CommandLineArgumentProvider {
-        listOf(nodeModules.get(), vitestModules.get().asFile.path, "vitest")
-    })
+// The specification that runs tests with Vitest needs the modules of the vitest package where the run time finds
+// modules, and its declarations where the TypeScript compiler finds them: in the node_modules directory, which the
+// tests are told.
+typescript {
+    npmModules("vitest")
 }
 
 dependencies {
-    npmPackager(projects.micronautInjectTypescript)
-    npmPackager("io.micronaut.serde:micronaut-serde-jackson:${libs.versions.micronaut.serde.get()}")
     // runs test files with the vitest package, and brings the modules that start a run
     testImplementation(projects.micronautContextTypescriptVitest)
-    testRuntimeOnly(files(vitestModules).builtBy(packageVitest))
 }
 
 tasks {
@@ -89,20 +74,10 @@ tasks {
 
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
-    // The specifications compile TypeScript, so they run only when the compiler executable is named
-    val tsc = providers.gradleProperty("micronaut.typescript.tsc")
-        .orElse(providers.environmentVariable("MICRONAUT_TYPESCRIPT_TSC"))
-    if (tsc.isPresent) {
-        systemProperty("micronaut.typescript.tsc", tsc.get())
-    }
     // -Pmicronaut.typescript.maven names the mvn executable, for the specification that has Maven pack a library
     val maven = providers.gradleProperty("micronaut.typescript.maven")
     if (maven.isPresent) {
         systemProperty("micronaut.typescript.maven", maven.get())
-    }
-    if (nodeModules.isPresent) {
-        // the compiler resolves `vitest` in this directory, for the declarations of the package
-        systemProperty("micronaut.typescript.node-modules", nodeModules.get())
     }
 }
 
