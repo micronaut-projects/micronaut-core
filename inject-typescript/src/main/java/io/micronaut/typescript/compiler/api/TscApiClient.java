@@ -148,6 +148,42 @@ public final class TscApiClient implements AutoCloseable {
     }
 
     /**
+     * Asks a compiler executable which release it is, by running it with {@code --version}.
+     *
+     * @param executable The {@code tsc} executable
+     * @return The version, such as {@code 7.1.0-beta}
+     * @throws TscApiException If the executable cannot be run or does not say
+     */
+    public static String version(Path executable) {
+        Process process;
+        try {
+            process = new ProcessBuilder(executable.toString(), "--version").redirectErrorStream(true).start();
+        } catch (IOException e) {
+            throw new TscApiException(null, "Cannot start the TypeScript compiler at " + executable + ": " + e.getMessage(), e);
+        }
+        try (InputStream output = process.getInputStream()) {
+            process.getOutputStream().close();
+            String text = new String(output.readAllBytes(), StandardCharsets.UTF_8).strip();
+            if (!process.waitFor(30, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+            }
+            // "Version 7.1.0-beta"
+            String version = text.substring(text.lastIndexOf(' ') + 1);
+            if (version.isEmpty() || !Character.isDigit(version.charAt(0))) {
+                throw new TscApiException(null, "The executable at " + executable + " does not say which version of the TypeScript compiler it is: " + text, null);
+            }
+            return version;
+        } catch (IOException e) {
+            throw new TscApiException(null, "Cannot read the version of the TypeScript compiler at " + executable + ": " + e.getMessage(), e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new TscApiException(null, "Interrupted while asking the TypeScript compiler at " + executable + " for its version", e);
+        } finally {
+            process.destroyForcibly();
+        }
+    }
+
+    /**
      * Sends a request whose response is JSON.
      *
      * @param method The API method

@@ -37,6 +37,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -100,6 +101,13 @@ public final class TypeScriptCompiler implements AutoCloseable {
     // the declaration of an alias, as a source and as the declarations of one write it: type Name = and type Name<T> =
     private static final Pattern ALIAS = Pattern.compile("\\btype\\s+[\\w$]+\\s*[<=]");
 
+    /**
+     * The system property that lets a compiler of another release than {@link TscApiClient#COMPILER_VERSION} be tried.
+     */
+    public static final String ANY_VERSION_PROPERTY = "micronaut.typescript.compiler.any-version";
+    // the release of each executable that was asked
+    private static final Map<Path, String> VERSIONS = new ConcurrentHashMap<>();
+
     private final Path tsc;
     private final Path project;
     private final TscSyntax syntax = TscSyntax.forVersion(TscApiClient.COMPILER_VERSION);
@@ -109,7 +117,22 @@ public final class TypeScriptCompiler implements AutoCloseable {
     private TypeScriptCompiler(Path tsc, Path project) {
         this.tsc = tsc;
         this.project = project;
+        checkVersion(tsc);
         this.client = TscApiClient.start(tsc, project);
+    }
+
+    // The protocol of the API server belongs to one release of the compiler: another release is refused here, with
+    // its version, where it would otherwise fail in the middle of a compilation with a message about the protocol
+    private static void checkVersion(Path tsc) {
+        if (Boolean.getBoolean(ANY_VERSION_PROPERTY)) {
+            return;
+        }
+        String version = VERSIONS.computeIfAbsent(tsc.toAbsolutePath().normalize(), TscApiClient::version);
+        if (!version.equals(TscApiClient.COMPILER_VERSION)) {
+            throw new TscApiException(null, "The TypeScript compiler at " + tsc + " is version " + version + ", and this version of Micronaut works with "
+                + TscApiClient.COMPILER_VERSION + " alone: the protocol it drives the compiler by changes with each release. Install that release, or set the system property "
+                + ANY_VERSION_PROPERTY + " to try another", null);
+        }
     }
 
     /**
