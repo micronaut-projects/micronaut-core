@@ -15,6 +15,7 @@
  */
 package io.micronaut.typescript.processing;
 
+import io.micronaut.annotation.processing.visitor.ElementProvider;
 import io.micronaut.core.annotation.AccessorsStyle;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.AnnotationMetadataDelegate;
@@ -181,7 +182,10 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
         return declared;
     }
 
-    private Map<String, ClassElement> declaredVariables() {
+    /**
+     * @return The type variables of the class by their names, each a placeholder whatever this use of the class binds it to
+     */
+    final Map<String, ClassElement> declaredVariables() {
         Map<String, ClassElement> variables = new LinkedHashMap<>();
         for (GenericPlaceholderElement placeholder : getDeclaredGenericPlaceholders()) {
             variables.put(placeholder.getVariableName(), placeholder);
@@ -423,7 +427,7 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
         ElementQuery.Result<T> result = query.result();
         Class<T> elementType = result.getElementType();
         if (result.isOnlyDeclared() || elementType != MethodElement.class && elementType != MemberElement.class && elementType != FieldElement.class
-            || !type.isClass() || isData() || arrayDimensions > 0) {
+            || !(type.isClass() || isInterface()) || isData() || arrayDimensions > 0) {
             return written;
         }
         List<ClassElement> javaTypes = javaSupertypes();
@@ -595,6 +599,37 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
     record JavaMethod(MethodElement method, Map<String, ClassElement> typeArguments) {
 
         /**
+         * @return The indexes of the parameters whose type has a wildcard that is bounded by a type variable of the
+         *     class that declares the method, as in {@code Function<? super K, ? extends V>}, and
+         *     {@link TypeScriptMethodElement#RETURN_TYPE} for the return type. There is no element for such a wildcard once
+         *     the variable stands for something, so Java is given the type without its arguments.
+         */
+        Set<Integer> erasedParameters() {
+            Set<Integer> erased = new HashSet<>();
+            if (!typeArguments.isEmpty() && method.getNativeType() instanceof ElementProvider provider && provider.element() instanceof ExecutableElement executable) {
+                if (boundsWildcard(executable.getReturnType())) {
+                    erased.add(TypeScriptMethodElement.RETURN_TYPE);
+                }
+                for (int i = 0; i < executable.getParameters().size(); i++) {
+                    if (boundsWildcard(executable.getParameters().get(i).asType())) {
+                        erased.add(i);
+                    }
+                }
+            }
+            return erased;
+        }
+
+        private static boolean boundsWildcard(TypeMirror type) {
+            return type instanceof DeclaredType declared && declared.getTypeArguments().stream().anyMatch(argument -> argument instanceof WildcardType wildcard
+                ? namesClassVariable(wildcard.getSuperBound()) || namesClassVariable(wildcard.getExtendsBound()) : boundsWildcard(argument));
+        }
+
+        private static boolean namesClassVariable(@Nullable TypeMirror type) {
+            return type instanceof TypeVariable variable ? variable.asElement().getEnclosingElement() instanceof TypeElement
+                : type instanceof DeclaredType declared && declared.getTypeArguments().stream().anyMatch(JavaMethod::namesClassVariable);
+        }
+
+        /**
          * @param type A type of the signature of the method
          * @return The type with the type variables of the declaring type replaced by what they stand for. A type
          *     variable of the method itself stays one.
@@ -604,6 +639,10 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
         }
 
         private ClassElement bound(ClassElement type, int depth) {
+            if (type instanceof TypeScriptGenericPlaceholderElement) {
+                // what a type variable of Java stands for already: it has the name of another one only by chance
+                return type;
+            }
             if (type instanceof GenericPlaceholderElement placeholder) {
                 ClassElement argument = typeArguments.get(placeholder.getVariableName());
                 if (argument == null || method.getDeclaredTypeVariables().stream().anyMatch(own -> own.getVariableName().equals(placeholder.getVariableName()))) {

@@ -21,6 +21,7 @@ import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.FieldElement;
 import io.micronaut.typescript.compiler.TypeScriptModel.Field;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
+import io.micronaut.typescript.compiler.TypeScriptModel.TypeReference;
 
 import javax.lang.model.element.Element;
 import java.util.LinkedHashMap;
@@ -75,14 +76,29 @@ final class TypeScriptFieldElement extends AbstractTypeScriptElement implements 
         return member.field();
     }
 
+    // What Java reads and writes: the type as it is declared, whatever the owning type binds a type variable to
     @Override
     public ClassElement getType() {
-        return environment.resolve(member.field().type(), variables(), false);
+        return environment.resolveDeclared(member.field().type(), declaringType.declaredVariables(), redeclaresTypeVariable());
     }
 
     @Override
     public ClassElement getGenericType() {
-        return getType();
+        return environment.resolveDeclared(member.field().type(), variables(), redeclaresTypeVariable());
+    }
+
+    // Whether a class that the declaring class extends has the field with the type of a type variable: a primitive is
+    // an object here then, as it is there
+    private boolean redeclaresTypeVariable() {
+        Type current = member.owner();
+        for (int depth = 0; current != null && depth < 64; depth++) {
+            TypeReference superclass = current.superclass();
+            current = superclass == null ? null : environment.types().get(superclass.name());
+            if (current != null && current.fields().stream().anyMatch(field -> field.name().equals(getName()) && field.type().typeVariable())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override
@@ -115,6 +131,11 @@ final class TypeScriptFieldElement extends AbstractTypeScriptElement implements 
     @Override
     public boolean isProtected() {
         return environment.isData(member.owner());
+    }
+
+    @Override
+    public boolean isPrivate() {
+        return false;
     }
 
     @Override

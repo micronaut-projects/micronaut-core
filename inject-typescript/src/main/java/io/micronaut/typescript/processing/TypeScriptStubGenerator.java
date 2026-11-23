@@ -857,8 +857,11 @@ final class TypeScriptStubGenerator {
                     List<StatementDef> statements = new ArrayList<>();
                     for (DataProperty property : properties) {
                         if (!property.field().readonly()) {
-                            statements.add(aThis.field(property.javaName(), JavaSignatures.sourceSignatureType(property.type()))
-                                .assign(read(parameters.get(0), property.field().name(), property.type(), converters)));
+                            ExpressionDef value = read(parameters.get(0), property.field().name(), property.type(), converters);
+                            TypeDef fieldType = JavaSignatures.sourceSignatureType(property.type());
+                            // the type variables of the class are in scope here, where the cast to a bound is not enough
+                            statements.add(aThis.field(property.javaName(), fieldType)
+                                .assign(property.type() instanceof GenericPlaceholderElement ? value.cast(fieldType) : value));
                         }
                     }
                     return StatementDef.multi(statements);
@@ -1088,7 +1091,7 @@ final class TypeScriptStubGenerator {
             TypeScriptClassElement declaringElement = declaring.equals(element.getNativeType()) ? element : environment.classElement(declaring);
             for (Field field : declaring.fields()) {
                 if (environment.isInjected(field)) {
-                    ClassElement type = new TypeScriptFieldElement(environment, new FieldMember(declaring, field), declaringElement, element).getType();
+                    ClassElement type = new TypeScriptFieldElement(environment, new FieldMember(declaring, field), declaringElement, element).getGenericType();
                     fields.remove(field.name());
                     fields.put(field.name(), new InjectedField(declaring, field.name(), TypeScriptStubs.javaFieldName(field), type, field.type().copyPlan()));
                 }
@@ -1100,19 +1103,30 @@ final class TypeScriptStubGenerator {
     // Calls a method of the Java class the generated type extends, as the Java class implements it
     private static MethodDef superBridge(JavaMethod inherited) {
         MethodElement method = inherited.method();
-        TypeDef returns = JavaSignatures.sourceSignatureType(inherited.bound(method.getGenericReturnType()));
+        Set<Integer> erasedParameters = inherited.erasedParameters();
+        ClassElement returned = method.getGenericReturnType();
+        TypeDef returns = erasedParameters.contains(TypeScriptMethodElement.RETURN_TYPE) ? ClassTypeDef.of(returned.getName())
+            : JavaSignatures.sourceSignatureType(inherited.bound(returned));
         MethodDef.MethodDefBuilder definition = MethodDef.builder(SUPER_PREFIX + method.getName()).addModifiers(Modifier.PUBLIC).returns(returns);
         typeVariables(inherited).forEach(definition::addTypeVariable);
         ParameterElement[] declared = method.getParameters();
+        boolean erased = erasedParameters.stream().anyMatch(index -> index >= 0);
         for (int i = 0; i < declared.length; i++) {
-            definition.addParameter("argument" + i, JavaSignatures.sourceSignatureType(inherited.bound(declared[i].getGenericType())));
+            ClassElement parameterType = declared[i].getGenericType();
+            // a wildcard bounded by what the class passes as a type argument, as in Function<? super K, ? extends V>,
+            // has no element of its own: the parameter is the type without its arguments
+            definition.addParameter("argument" + i, erasedParameters.contains(i) ? ClassTypeDef.of(parameterType.getName()) : JavaSignatures.sourceSignatureType(inherited.bound(parameterType)));
         }
         for (ClassElement thrown : method.getThrownTypes()) {
             definition.addThrows(ClassTypeDef.of(thrown.getName()));
         }
         return definition.build((aThis, parameters) -> {
-            ExpressionDef.InvokeInstanceMethod call = aThis.superRef().invoke(method.getName(), returns, parameters);
-            return method.getReturnType().isVoid() ? call : call.returning();
+            ExpressionDef.InvokeInstanceMethod call = aThis.superRef().invoke(method.getName(), erased && !method.getReturnType().isVoid() ? TypeDef.OBJECT : returns, parameters);
+            if (method.getReturnType().isVoid()) {
+                return call;
+            }
+            // what a method returns that is given a type without its arguments is erased too
+            return (erased ? call.cast(returns) : call).returning();
         });
     }
 
@@ -1285,7 +1299,7 @@ final class TypeScriptStubGenerator {
                 boolean hidden = !TypeScriptStubs.isProperty(field);
                 Field typed = hidden ? new Field(field.name(), field.type().asNullable(), false, field.readonly(), false, field.reassigned(), field.parameter(), field.annotations())
                     : field;
-                ClassElement propertyType = new TypeScriptFieldElement(environment, new FieldMember(declaring, typed), declaringElement, element).getType();
+                ClassElement propertyType = new TypeScriptFieldElement(environment, new FieldMember(declaring, typed), declaringElement, element).getGenericType();
                 if (!hidden || isKept(propertyType, 0)) {
                     properties.put(field.name(), new DataProperty(declaring, field, propertyType, TypeScriptStubs.javaFieldName(field), hidden));
                 }
@@ -1328,7 +1342,7 @@ final class TypeScriptStubGenerator {
             }
             if (field.name().startsWith("#")) {
                 lost.put(field.name(), "nothing outside the class reads a private name");
-            } else if (!isKept(new TypeScriptFieldElement(environment, new FieldMember(declaring, field), element, element).getType(), 0)) {
+            } else if (!isKept(new TypeScriptFieldElement(environment, new FieldMember(declaring, field), element, element).getGenericType(), 0)) {
                 lost.put(field.name(), "it holds what is neither a value nor data");
             }
         }

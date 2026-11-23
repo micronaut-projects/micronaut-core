@@ -49,15 +49,26 @@ public final class TypeScriptModel {
      * @return The constructor, or null if no class of the chain declares one
      */
     public static @Nullable Method constructor(Type type, Map<String, Type> types) {
+        return constructorOwner(type, types).constructor();
+    }
+
+    /**
+     * The class that writes the constructor an object of a class is created by.
+     *
+     * @param type A class
+     * @param types The types of the application by their qualified name
+     * @return The class itself, or the nearest class it extends that writes one. The class itself if none does.
+     */
+    public static Type constructorOwner(Type type, Map<String, Type> types) {
         Type current = type;
         for (int depth = 0; current != null && depth < 64; depth++) {
             if (current.constructor() != null) {
-                return current.constructor();
+                return current;
             }
             TypeReference superclass = current.superclass();
             current = superclass == null ? null : types.get(superclass.name());
         }
-        return null;
+        return type;
     }
 
     /**

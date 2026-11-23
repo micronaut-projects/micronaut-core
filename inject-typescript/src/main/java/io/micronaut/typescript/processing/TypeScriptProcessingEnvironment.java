@@ -880,18 +880,7 @@ final class TypeScriptProcessingEnvironment {
         }
         List<ClassElement> arguments = new ArrayList<>(reference.arguments().size());
         for (TypeReference argument : reference.arguments()) {
-            ClassElement resolved = resolve(argument, variables, true);
-            // A Java type that may be null inside another, as the response of Promise<HttpResponse | null>, says
-            // so where it is used, which is where Micronaut reads it: Java writes it on the type argument. A
-            // TypeScript class or enum carries the mark itself, since the build asks what it is by its class.
-            boolean javaType = !argument.typeVariable() && !(resolved instanceof TypeScriptClassElement) && !(resolved instanceof EnumElement)
-                && !resolved.isPrimitive() && !resolved.isArray();
-            if (argument.nullable() && javaType) {
-                resolved = nullableUse(resolved);
-            } else if (argument.nullable() && !argument.typeVariable() && resolved instanceof TypeScriptClassElement typeScript && !typeScript.isArray()) {
-                resolved = typeScript.withTypeUse(java.getElementAnnotationMetadataFactory().buildMutable(nullable()));
-            }
-            arguments.add(resolved);
+            arguments.add(use(argument, resolve(argument, variables, true)));
         }
         TypeScriptClassElement declared = findClassElement(name);
         if (declared != null && !hasJavaType(declared.getNativeType())) {
@@ -916,8 +905,34 @@ final class TypeScriptProcessingEnvironment {
         return element.withTypeArguments(arguments);
     }
 
-    private ClassElement nullableUse(ClassElement type) {
-        return new TypeUseClassElement(type, java.getElementAnnotationMetadataFactory().buildMutable(nullable()));
+    /**
+     * Turns the type a member is declared with into an element, which says whether the type may be null.
+     *
+     * @param reference The type
+     * @param variables What the type variables in scope stand for
+     * @param boxed Whether a primitive has to be an object, as where the member stands for one of a type variable
+     * @return The element
+     */
+    ClassElement resolveDeclared(TypeReference reference, Map<String, ClassElement> variables, boolean boxed) {
+        return use(reference, resolve(reference, variables, boxed));
+    }
+
+    // A Java type that may be null, such as the response of Promise<HttpResponse | null>, says so where it is used,
+    // which is where Micronaut reads it: Java writes the annotation on the type. A TypeScript class or enum carries
+    // the mark itself, since the build asks what it is by its class, and so does a type variable.
+    private ClassElement use(TypeReference reference, ClassElement type) {
+        if (!reference.nullable() || type.isPrimitive() || type.isArray()) {
+            return type;
+        }
+        if (type instanceof TypeScriptGenericPlaceholderElement variable) {
+            return variable.withTypeUse(nullable());
+        }
+        if (type instanceof TypeScriptClassElement typeScript) {
+            return reference.typeVariable() ? type : typeScript.withTypeUse(java.getElementAnnotationMetadataFactory().buildMutable(nullable()));
+        }
+        // the build asks whether a type of Java is an enum or a type variable by its class too
+        return reference.typeVariable() || type instanceof EnumElement || type instanceof GenericPlaceholderElement ? type
+            : new TypeUseClassElement(type, java.getElementAnnotationMetadataFactory().buildMutable(nullable()));
     }
 
     private static MutableAnnotationMetadata nullable() {
