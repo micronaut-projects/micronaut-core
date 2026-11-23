@@ -1,0 +1,103 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.typescript.typings;
+
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.opentest4j.AssertionFailedError;
+
+import java.io.IOException;
+import java.net.URISyntaxException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * The types of packages that are not selected, which the types of those selected name (BL28).
+ */
+class LibraryTypesTest {
+
+    @Test
+    void aTypeOfAnotherPackageThatTheApiNamesIsDeclaredAndWhatItNamesInTurnIsNot() throws Exception {
+        JavaApiTypings.Result result = generate("io.micronaut.typescript.typings", NamesElsewhere.class);
+
+        String api = result.files().get("java/io.micronaut.typescript.typings.d.ts");
+        assertTrue(api.contains("import type { Outline } from \"java:io.micronaut.typescript.typings.elsewhere\";"), api);
+        assertTrue(api.contains("part(): Outline.Part;"), api);
+        String elsewhere = result.files().get("java/io.micronaut.typescript.typings.elsewhere.d.ts");
+        assertTrue(elsewhere.contains("class Outline {"), elsewhere);
+        assertTrue(elsewhere.contains("title(): string;"), elsewhere);
+        assertTrue(elsewhere.contains("next(): any;"), elsewhere);
+        assertFalse(elsewhere.contains("class NamedInTurn"), elsewhere);
+    }
+
+    @Test
+    void aTypeOfAnotherJarIsDeclaredToo() throws Exception {
+        JavaApiTypings.Result result = generate("org.junit.jupiter.api", Assertions.class, AssertionFailedError.class);
+
+        String api = result.files().get("java/org.junit.jupiter.api.d.ts");
+        assertTrue(api.contains("build(): AssertionFailedError;"), api);
+        assertTrue(result.files().get("java/org.opentest4j.d.ts").contains("class AssertionFailedError"), result.files().keySet().toString());
+        // of a package that is declared in part, what nothing names is not there to import
+        assertFalse(result.files().get("java/org.opentest4j.d.ts").contains("class TestAbortedException"), result.files().keySet().toString());
+        assertFalse(result.files().containsKey("java/org.junit.jupiter.api.io.d.ts"), result.files().keySet().toString());
+    }
+
+    @Test
+    void aJavaExceptionIsTheErrorOfJavaScriptWhereTheErrorOfJavaIsDeclaredBesideIt() throws IOException {
+        Map<String, byte[]> types = JavaApiTypings.jdkTypes(List.of("import { AssertionError } from \"java:java.lang\";"), List.of());
+        JavaApiTypings.Result result = JavaApiTypings.generate(List.of(), List.copyOf(types.values()), name -> name.startsWith("java."), Map.of());
+
+        String lang = result.files().get("java/java.lang.d.ts");
+        assertTrue(lang.contains("export class Error {"), lang);
+        assertTrue(lang.contains("export interface Throwable extends globalThis.Error {}"), lang);
+    }
+
+    @Test
+    void aPackageThatIsNoLongerDeclaredIsNotLeftBehind(@TempDir Path directory) throws Exception {
+        generate("io.micronaut.typescript.typings", NamesElsewhere.class).writeTo(directory);
+        Files.writeString(directory.resolve("other.d.ts"), "");
+        Path elsewhere = directory.resolve("java/io.micronaut.typescript.typings.elsewhere.d.ts");
+        assertTrue(Files.exists(elsewhere));
+
+        JavaApiTypings.generate(List.of(), List.of(), name -> true, Map.of()).writeTo(directory);
+
+        assertFalse(Files.exists(elsewhere));
+        assertEquals(List.of("micronaut.d.ts", "other.d.ts"), names(directory));
+    }
+
+    private static List<String> names(Path directory) throws IOException {
+        try (var files = Files.list(directory)) {
+            return files.filter(Files::isRegularFile).map(file -> file.getFileName().toString()).sorted().toList();
+        }
+    }
+
+    // The declarations of one package, with the class path entries that hold the given classes
+    private static JavaApiTypings.Result generate(String packageName, Class<?>... classes) throws IOException, URISyntaxException {
+        List<Path> classpath = new ArrayList<>();
+        for (Class<?> type : classes) {
+            classpath.add(Path.of(type.getProtectionDomain().getCodeSource().getLocation().toURI()));
+        }
+        return JavaApiTypings.generate(classpath, packageName::equals, Map.of());
+    }
+}

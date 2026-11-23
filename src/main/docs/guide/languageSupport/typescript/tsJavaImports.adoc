@@ -2,7 +2,7 @@ A Java type is imported from a module named after its package, with the prefix `
 
 snippet::docs.javaimports.imports[tags="imports", indent=0, language="typescript"]
 
-The build generates declarations for the Java API of the classpath, so the compiler checks calls of Java methods. It declares the packages of Micronaut and Jakarta, the types of the JDK that a source imports or the declared API names, and every package a source imports, so a library such as SLF4J needs nothing more than `import { LoggerFactory } from "java:org.slf4j"`. A type the declared API names from any other package is `any`. An editor is given them too (see <<tsEditors, Editors>> below). An annotation is declared as a decorator, a class with its constructors, methods and fields, generics and nullability included.
+The build generates declarations for the Java API of the classpath, so the compiler checks calls of Java methods. It declares the packages of Micronaut and Jakarta, the types of the JDK that a source imports or the declared API names, and every package a source imports, so a library such as SLF4J needs nothing more than `import { LoggerFactory } from "java:org.slf4j"`. Of any other package it declares the types the declared API names, so a method of Micronaut that returns a type of Netty is checked though no source imports Netty. What those types name in turn is `any`. An editor is given them too (see <<tsEditors, Editors>> below). An annotation is declared as a decorator, a class with its constructors, methods and fields, generics and nullability included.
 
 == Numbers
 

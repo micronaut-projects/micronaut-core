@@ -395,11 +395,15 @@ export function seconds(duration: Duration): number {
 '''], [], ["io.micronaut."])
         Path types = directory.resolve("logging/work/.micronaut/types/java")
 
-        then: "the packages imported are declared and the calls check, and a package below one imported is not declared"
+        then: "the packages imported are declared and the calls check"
         Files.readString(types.resolve("org.slf4j.d.ts")).contains("getLogger(arg0: string): Logger;")
         Files.readString(types.resolve("java.time.d.ts")).contains("class Duration")
-        !Files.exists(types.resolve("org.slf4j.event.d.ts"))
-        !Files.exists(types.resolve("jakarta.inject.d.ts"))
+
+        and: "of a package that no source imports, the types the declared API names are, and no others"
+        Files.readString(types.resolve("org.slf4j.event.d.ts")).contains("class Level")
+        !Files.readString(types.resolve("org.slf4j.event.d.ts")).contains("class SubstituteLoggingEvent")
+        !Files.exists(types.resolve("org.slf4j.helpers.d.ts"))
+        !Files.exists(types.resolve("jakarta.annotation.sql.d.ts"))
     }
 
     // Runs the compiler on the project of a tsconfig.json, writing nothing, and returns what it reports

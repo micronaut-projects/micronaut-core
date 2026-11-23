@@ -213,6 +213,8 @@ public final class JavaApiTypings {
     // the class files of the JDK read for what they declare, not to be declared themselves
     private final Map<String, Optional<ClassModel>> jdkModels = new HashMap<>();
     private @Nullable Set<String> helperSupertypes;
+    // The public types of packages that are not selected, by name, with the jar or the class file each is read from
+    private final TreeMap<String, Path> elsewhere = new TreeMap<>();
     private int members;
 
     private JavaApiTypings(Predicate<String> packages, Map<String, Map<String, String>> documentation) {
@@ -320,6 +322,7 @@ public final class JavaApiTypings {
             typings.read(entry);
         }
         classFiles.forEach(typings::accept);
+        typings.declareLibraryReferences();
         typings.declareJdkReferences();
         typings.declareJdkSuperclasses();
         return typings.write();
@@ -329,32 +332,7 @@ public final class JavaApiTypings {
     // declared too, so that what TypeScript calls on it is checked and not any (BL27). Only the types the API of the
     // class path names directly: what those name in turn stays any, since the JDK is too large to follow.
     private void declareJdkReferences() throws IOException {
-        Set<String> referenced = new TreeSet<>();
-        for (ClassModel model : List.copyOf(classes.values())) {
-            if (model.thisClass().asInternalName().startsWith("java/")) {
-                continue;
-            }
-            model.findAttribute(Attributes.signature()).ifPresent(signature -> {
-                ClassSignature classSignature = signature.asClassSignature();
-                collectJdkTypes(classSignature.superclassSignature(), referenced);
-                classSignature.superinterfaceSignatures().forEach(type -> collectJdkTypes(type, referenced));
-            });
-            for (MethodModel method : model.methods()) {
-                if (visible(method.flags().has(AccessFlag.PUBLIC), method.flags().has(AccessFlag.PROTECTED), method.flags().has(AccessFlag.SYNTHETIC))) {
-                    MethodSignature signature = method.findAttribute(Attributes.signature())
-                        .map(attribute -> attribute.asMethodSignature())
-                        .orElseGet(() -> MethodSignature.of(method.methodTypeSymbol()));
-                    collectJdkTypes(signature.result(), referenced);
-                    signature.arguments().forEach(argument -> collectJdkTypes(argument, referenced));
-                }
-            }
-            for (FieldModel field : model.fields()) {
-                if (visible(field.flags().has(AccessFlag.PUBLIC), field.flags().has(AccessFlag.PROTECTED), field.flags().has(AccessFlag.SYNTHETIC))) {
-                    collectJdkTypes(field.findAttribute(Attributes.signature()).map(attribute -> attribute.asTypeSignature())
-                        .orElseGet(() -> Signature.of(field.fieldTypeSymbol())), referenced);
-                }
-            }
-        }
+        Set<String> referenced = referencedTypes(name -> name.startsWith("java.") && !name.contains("$"));
         for (String name : referenced) {
             if (classes.containsKey(name) || SIMPLE_TYPES.containsKey(name) || HELPER_TYPES.containsKey(name) || JDK_FUNCTIONS.containsKey(name)
                 || JDK_ROOTS.contains(name.replace('.', '/')) || JDK_UNDECLARED.contains(name)) {
@@ -366,6 +344,80 @@ public final class JavaApiTypings {
                 }
             }
         }
+    }
+
+    // A type of a package that is not selected, which a member of the declared API names, is declared with the types
+    // nested in it, so that HttpRequest.getBody() of a Netty request is checked where no source imports Netty (BL28).
+    // As with the JDK only the types the selected packages name: what those name in turn stays any.
+    private void declareLibraryReferences() throws IOException {
+        Map<Path, Set<String>> byEntry = new HashMap<>();
+        for (String name : referencedTypes(name -> !name.startsWith("java."))) {
+            String outer = name.indexOf('$') < 0 ? name : name.substring(0, name.indexOf('$'));
+            if (classes.containsKey(outer) || HELPER_TYPES.containsKey(outer) || SIMPLE_TYPES.containsKey(outer)) {
+                continue;
+            }
+            if (elsewhere.containsKey(outer)) {
+                byEntry.computeIfAbsent(elsewhere.get(outer), ignored -> new TreeSet<>()).add(outer);
+                // a nested type is a class file of its own, which a directory keeps apart
+                elsewhere.subMap(outer + "$", outer + "$￿")
+                    .forEach((nested, entry) -> byEntry.computeIfAbsent(entry, ignored -> new TreeSet<>()).add(nested));
+            }
+        }
+        for (Map.Entry<Path, Set<String>> entry : byEntry.entrySet()) {
+            if (Files.isDirectory(entry.getKey()) || !entry.getKey().toString().endsWith(".jar")) {
+                // a class file of a directory, stored by itself
+                for (String name : entry.getValue()) {
+                    accept(Files.readAllBytes(elsewhere.get(name)), null, true);
+                }
+                continue;
+            }
+            try (JarFile jar = new JarFile(entry.getKey().toFile())) {
+                for (String name : entry.getValue()) {
+                    JarEntry classFile = jar.getJarEntry(name.replace('.', '/') + ".class");
+                    if (classFile != null) {
+                        try (InputStream stream = jar.getInputStream(classFile)) {
+                            accept(stream.readAllBytes(), null, true);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // The classes the public and protected members of the declared types name, and those they extend, that the given
+    // predicate accepts
+    private Set<String> referencedTypes(Predicate<String> accepted) {
+        Set<String> referenced = new TreeSet<>();
+        for (ClassModel model : List.copyOf(classes.values())) {
+            if (model.thisClass().asInternalName().startsWith("java/")) {
+                continue;
+            }
+            model.findAttribute(Attributes.signature()).ifPresent(signature -> {
+                ClassSignature classSignature = signature.asClassSignature();
+                collectTypes(classSignature.superclassSignature(), referenced, accepted);
+                classSignature.superinterfaceSignatures().forEach(type -> collectTypes(type, referenced, accepted));
+            });
+            if (model.findAttribute(Attributes.signature()).isEmpty()) {
+                model.superclass().ifPresent(superclass -> collectTypes(Signature.of(superclass.asSymbol()), referenced, accepted));
+                model.interfaces().forEach(type -> collectTypes(Signature.of(type.asSymbol()), referenced, accepted));
+            }
+            for (MethodModel method : model.methods()) {
+                if (visible(method.flags().has(AccessFlag.PUBLIC), method.flags().has(AccessFlag.PROTECTED), method.flags().has(AccessFlag.SYNTHETIC))) {
+                    MethodSignature signature = method.findAttribute(Attributes.signature())
+                        .map(attribute -> attribute.asMethodSignature())
+                        .orElseGet(() -> MethodSignature.of(method.methodTypeSymbol()));
+                    collectTypes(signature.result(), referenced, accepted);
+                    signature.arguments().forEach(argument -> collectTypes(argument, referenced, accepted));
+                }
+            }
+            for (FieldModel field : model.fields()) {
+                if (visible(field.flags().has(AccessFlag.PUBLIC), field.flags().has(AccessFlag.PROTECTED), field.flags().has(AccessFlag.SYNTHETIC))) {
+                    collectTypes(field.findAttribute(Attributes.signature()).map(attribute -> attribute.asTypeSignature())
+                        .orElseGet(() -> Signature.of(field.fieldTypeSymbol())), referenced, accepted);
+                }
+            }
+        }
+        return referenced;
     }
 
     // A class of the JDK as it is on the class path of the build, without declaring it
@@ -413,18 +465,18 @@ public final class JavaApiTypings {
         return (isPublic || isProtected) && !synthetic;
     }
 
-    private static void collectJdkTypes(Signature type, Set<String> names) {
+    private static void collectTypes(Signature type, Set<String> names, Predicate<String> accepted) {
         switch (type) {
-            case Signature.ArrayTypeSig array -> collectJdkTypes(array.componentSignature(), names);
+            case Signature.ArrayTypeSig array -> collectTypes(array.componentSignature(), names, accepted);
             case Signature.ClassTypeSig classType -> {
                 String name = binaryName(classType);
-                if (name.startsWith("java.") && !name.contains("$")) {
+                if (accepted.test(name)) {
                     names.add(name);
                 }
-                classType.outerType().ifPresent(outer -> collectJdkTypes(outer, names));
+                classType.outerType().ifPresent(outer -> collectTypes(outer, names, accepted));
                 for (Signature.TypeArg argument : classType.typeArgs()) {
                     if (argument instanceof Signature.TypeArg.Bounded bounded) {
-                        collectJdkTypes(bounded.boundType(), names);
+                        collectTypes(bounded.boundType(), names, accepted);
                     }
                 }
             }
@@ -467,7 +519,7 @@ public final class JavaApiTypings {
         if (Files.isDirectory(entry)) {
             try (Stream<Path> files = Files.walk(entry)) {
                 for (Path file : (Iterable<Path>) files.filter(f -> f.toString().endsWith(".class"))::iterator) {
-                    accept(Files.readAllBytes(file));
+                    accept(Files.readAllBytes(file), file, false);
                 }
             }
         } else if (entry.toString().endsWith(".jar") && Files.isRegularFile(entry)) {
@@ -475,7 +527,7 @@ public final class JavaApiTypings {
                 for (JarEntry jarEntry : (Iterable<JarEntry>) jar.stream()::iterator) {
                     if (jarEntry.getName().endsWith(".class") && !jarEntry.getName().startsWith("META-INF/")) {
                         try (InputStream stream = jar.getInputStream(jarEntry)) {
-                            accept(stream.readAllBytes());
+                            accept(stream.readAllBytes(), entry, false);
                         }
                     }
                 }
@@ -484,6 +536,11 @@ public final class JavaApiTypings {
     }
 
     private void accept(byte[] bytes) {
+        accept(bytes, null, false);
+    }
+
+    // A class of a package that is not selected is remembered where it was read from, unless it is named anyway
+    private void accept(byte[] bytes, @Nullable Path location, boolean named) {
         ClassModel model = ClassFile.of().parse(bytes);
         String name = model.thisClass().asInternalName().replace('/', '.');
         String simpleName = name.substring(name.lastIndexOf('.') + 1);
@@ -492,7 +549,13 @@ public final class JavaApiTypings {
             return;
         }
         String packageName = packageOf(name);
-        if (!packages.test(packageName) || (packageName + ".").contains(".internal.") || (packageName + ".").contains(".impl.")) {
+        if ((packageName + ".").contains(".internal.") || (packageName + ".").contains(".impl.")) {
+            return;
+        }
+        if (!named && !packages.test(packageName)) {
+            if (location != null) {
+                elsewhere.putIfAbsent(name, location);
+            }
             return;
         }
         for (String segment : simpleName.split("\\$")) {
@@ -705,6 +768,17 @@ public final class JavaApiTypings {
                 Path target = directory.resolve(file.getKey());
                 Files.createDirectories(target.getParent());
                 Files.writeString(target, file.getValue());
+            }
+            // a package that is no longer declared, an import of which has to be refused, left by a compilation before
+            Path declared = directory.resolve("java");
+            if (Files.isDirectory(declared)) {
+                try (Stream<Path> present = Files.list(declared)) {
+                    for (Path file : (Iterable<Path>) present.filter(f -> f.toString().endsWith(".d.ts"))::iterator) {
+                        if (!files.containsKey("java/" + file.getFileName())) {
+                            Files.delete(file);
+                        }
+                    }
+                }
             }
             writeModule(directory, "micronaut.d.ts");
         }
@@ -1214,7 +1288,7 @@ public final class JavaApiTypings {
             if (name.equals("java.lang.Throwable")) {
                 // a Java exception that TypeScript catches is an Error of JavaScript too, with its message, the name
                 // of its class and a stack: so the compiler knows of e.message where e is narrowed to a Java class
-                heritage.add("Error");
+                heritage.add("globalThis.Error");
             }
             if (!heritage.isEmpty()) {
                 // Heritage goes on an interface that merges with the class, which lets a class extend several types

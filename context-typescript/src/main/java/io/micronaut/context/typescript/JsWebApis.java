@@ -21,7 +21,8 @@ import io.micronaut.core.annotation.Internal;
  * The web APIs an event loop defines because GraalJS, an engine without a browser around it, does not: events, the
  * signal that tells of an abort, the clock of {@code performance}, and the encoder and decoder of text as UTF-8,
  * which is how TypeScript makes bytes of a string, and the random values of {@code crypto}, which packages that make
- * identifiers ask for. Packages written for any JavaScript run time
+ * identifiers ask for, and the headers of the Fetch standard, which a client of HTTP written for any run time builds
+ * its requests with. Packages written for any JavaScript run time
  * expect them as they load; an assertion library announces its plugins with events, and a test runner tells a test
  * of its timeout through a signal.
  *
@@ -350,6 +351,150 @@ final class JsWebApis {
                     }
                     return clone(value, new Map());
                 };
+            }
+
+            // The headers of the Fetch standard, which need no HTTP client: a list of names and values in the order they
+            // were added, a name compared without case, and the values of one name joined with a comma where it is
+            // read, but for set-cookie, whose values a comma would mangle. There is no guard, since nothing here makes
+            // a request or a response whose headers cannot change.
+            if (typeof globalThis.Headers === "undefined") {
+                const TOKEN = /^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$/;
+                const name = (value) => {
+                    const text = String(value);
+                    if (!TOKEN.test(text)) {
+                        throw new TypeError("Not a valid name of a header: " + text);
+                    }
+                    return text.toLowerCase();
+                };
+                const headerValue = (value) => {
+                    const text = String(value).replace(/^[\\t\\n\\r ]+|[\\t\\n\\r ]+$/g, "");
+                    if (/[\\0\\n\\r]/.test(text) || /[^\\u0000-\\u00ff]/.test(text)) {
+                        throw new TypeError("Not a valid value of a header: " + JSON.stringify(text));
+                    }
+                    return text;
+                };
+                let sorted;
+                class Headers {
+                    #list = [];
+
+                    static {
+                        // the names in order, each with its values joined, as they are iterated
+                        sorted = (headers) => {
+                            const names = [...new Set(headers.#list.map(([key]) => key))].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+                            const pairs = [];
+                            for (const key of names) {
+                                if (key === "set-cookie") {
+                                    headers.#list.filter(([other]) => other === key).forEach(([, value]) => pairs.push([key, value]));
+                                } else {
+                                    pairs.push([key, headers.get(key)]);
+                                }
+                            }
+                            return pairs;
+                        };
+                    }
+
+                    constructor(init = undefined) {
+                        if (init === undefined) {
+                            return;
+                        }
+                        if (typeof init !== "object" || init === null) {
+                            throw new TypeError("Headers are made from headers, pairs or an object, not " + init);
+                        }
+                        if (init instanceof Headers) {
+                            init.#list.forEach(([key, value]) => this.#list.push([key, value]));
+                        } else if (typeof init[Symbol.iterator] === "function") {
+                            for (const pair of init) {
+                                const entry = [...pair];
+                                if (entry.length !== 2) {
+                                    throw new TypeError("Each pair of Headers has a name and a value");
+                                }
+                                this.append(entry[0], entry[1]);
+                            }
+                        } else {
+                            for (const key of Object.keys(init)) {
+                                this.append(key, init[key]);
+                            }
+                        }
+                    }
+
+                    append(key, value) {
+                        this.#list.push([name(key), headerValue(value)]);
+                    }
+
+                    delete(key) {
+                        const lower = name(key);
+                        this.#list = this.#list.filter(([other]) => other !== lower);
+                    }
+
+                    get(key) {
+                        const lower = name(key);
+                        const values = this.#list.filter(([other]) => other === lower).map(([, value]) => value);
+                        return values.length === 0 ? null : values.join(", ");
+                    }
+
+                    getSetCookie() {
+                        return this.#list.filter(([key]) => key === "set-cookie").map(([, value]) => value);
+                    }
+
+                    has(key) {
+                        const lower = name(key);
+                        return this.#list.some(([other]) => other === lower);
+                    }
+
+                    set(key, value) {
+                        const lower = name(key);
+                        const normalized = headerValue(value);
+                        const first = this.#list.findIndex(([other]) => other === lower);
+                        if (first < 0) {
+                            this.#list.push([lower, normalized]);
+                        } else {
+                            this.#list[first] = [lower, normalized];
+                            this.#list = this.#list.filter(([other], index) => other !== lower || index === first);
+                        }
+                    }
+
+                    forEach(callback, thisArg = undefined) {
+                        for (let index = 0, pairs = sorted(this); index < pairs.length; pairs = sorted(this), index++) {
+                            callback.call(thisArg, pairs[index][1], pairs[index][0], this);
+                        }
+                    }
+
+                    *#pairs(select) {
+                        // as the standard has it, each step sees the headers as they are then
+                        for (let index = 0, pairs = sorted(this); index < pairs.length; pairs = sorted(this), index++) {
+                            yield select(pairs[index]);
+                        }
+                    }
+
+                    entries() {
+                        return iterator(this.#pairs((pair) => pair));
+                    }
+
+                    keys() {
+                        return iterator(this.#pairs(([key]) => key));
+                    }
+
+                    values() {
+                        return iterator(this.#pairs(([, value]) => value));
+                    }
+
+                    [Symbol.iterator]() {
+                        return this.entries();
+                    }
+
+                    get [Symbol.toStringTag]() {
+                        return "Headers";
+                    }
+                }
+                const HeadersIterator = Object.create(Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]())), {
+                    [Symbol.toStringTag]: { value: "Headers Iterator", configurable: true }
+                });
+                const iterator = (generator) => {
+                    const it = Object.create(HeadersIterator);
+                    it.next = () => generator.next();
+                    return it;
+                };
+                globalThis.Headers = Headers;
             }
 
             // The random values of the Web Crypto API, as a browser has them; crypto.subtle, which signs and encrypts,

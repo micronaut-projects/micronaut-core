@@ -155,7 +155,7 @@ public final class TypeScriptCompile {
      * {@code --classpath}, {@code --output} and {@code --work}, each followed by its value, lists in the form of a
      * class path. {@code --node-modules} takes the directory of the npm packages of the project. {@code --packages} takes
      * the prefixes of the Java packages to declare, separated by commas, beside the packages the sources import, which are
-     * declared whether named or not. An
+     * declared whether named or not. Of other packages the types that the API of those names are declared. An
      * argument that starts with {@code -A} is an option of the processors.
      *
      * @param args The arguments

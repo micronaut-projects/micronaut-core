@@ -227,6 +227,58 @@ class JsWebApisTest {
                     });
                 }
 
+                headers() {
+                    const refused = (run) => {
+                        try {
+                            run();
+                            return "accepted";
+                        } catch (e) {
+                            return e.name;
+                        }
+                    };
+                    const headers = new Headers({ "Content-Type": " text/plain\\t", "X-B": "1" });
+                    headers.append("x-b", "2");
+                    headers.append("Set-Cookie", "a=1");
+                    headers.append("set-cookie", "b=2");
+                    headers.append("Accept", "*/*");
+                    const order = [];
+                    headers.forEach((value, name, self) => order.push(name + "=" + value + " " + (self === headers)));
+                    const copy = new Headers(headers);
+                    copy.set("X-B", "3");
+                    copy.delete("accept");
+                    const pairs = new Headers([["a", "1"], ["A", "2"]]);
+                    const live = new Headers({ a: "1", c: "3" });
+                    const seen = [];
+                    for (const [name] of live) {
+                        seen.push(name);
+                        if (name === "a") {
+                            live.append("b", "2");
+                        }
+                    }
+                    return JSON.stringify({
+                        get: [headers.get("CONTENT-TYPE"), headers.get("x-b"), headers.get("set-cookie"), headers.get("none")],
+                        has: [headers.has("Accept"), headers.has("none")],
+                        cookies: headers.getSetCookie(),
+                        order,
+                        entries: [...headers],
+                        keys: [...headers.keys()],
+                        values: [...headers.values()],
+                        copy: [...copy],
+                        original: headers.get("x-b"),
+                        pairs: [...pairs],
+                        live: seen,
+                        tag: [Object.prototype.toString.call(headers), Object.prototype.toString.call(headers.entries())],
+                        empty: [...new Headers()].length,
+                        name: refused(() => headers.get("a b")),
+                        value: refused(() => headers.set("a", "x\\ny")),
+                        nul: refused(() => headers.append("a", "x\\0y")),
+                        wide: refused(() => headers.set("a", "€")),
+                        pair: refused(() => new Headers([["a"]])),
+                        none: refused(() => new Headers(null)),
+                        text: refused(() => new Headers("a: b"))
+                    });
+                }
+
                 randoms() {
                     const refused = (run) => {
                         try {
@@ -337,6 +389,19 @@ class JsWebApisTest {
             + "\"opaque\":\"someone@example.com\",\"params\":[\"a=1&a=3+4&b=%E2%82%AC\",[\"1\",\"3 4\"],\"€\",3,[\"a\",\"a\",\"b\"]],"
             + "\"json\":\"{\\\"at\\\":\\\"https://a/b\\\"}\",\"relative\":\"TypeError\",\"port\":\"TypeError\",\"checks\":[true,null]}",
             bean.call("urls", STRING));
+    }
+
+    @Test
+    void headersAreKeptAsTheFetchStandardKeepsThem() {
+        assertEquals("{\"get\":[\"text/plain\",\"1, 2\",\"a=1, b=2\",null],\"has\":[true,false],\"cookies\":[\"a=1\",\"b=2\"],"
+            + "\"order\":[\"accept=*/* true\",\"content-type=text/plain true\",\"set-cookie=a=1 true\",\"set-cookie=b=2 true\",\"x-b=1, 2 true\"],"
+            + "\"entries\":[[\"accept\",\"*/*\"],[\"content-type\",\"text/plain\"],[\"set-cookie\",\"a=1\"],[\"set-cookie\",\"b=2\"],[\"x-b\",\"1, 2\"]],"
+            + "\"keys\":[\"accept\",\"content-type\",\"set-cookie\",\"set-cookie\",\"x-b\"],\"values\":[\"*/*\",\"text/plain\",\"a=1\",\"b=2\",\"1, 2\"],"
+            + "\"copy\":[[\"content-type\",\"text/plain\"],[\"set-cookie\",\"a=1\"],[\"set-cookie\",\"b=2\"],[\"x-b\",\"3\"]],\"original\":\"1, 2\","
+            + "\"pairs\":[[\"a\",\"1, 2\"]],\"live\":[\"a\",\"b\",\"c\"],\"tag\":[\"[object Headers]\",\"[object Headers Iterator]\"],\"empty\":0,"
+            + "\"name\":\"TypeError\",\"value\":\"TypeError\",\"nul\":\"TypeError\",\"wide\":\"TypeError\",\"pair\":\"TypeError\",\"none\":\"TypeError\","
+            + "\"text\":\"TypeError\"}",
+            bean.call("headers", STRING));
     }
 
     @Test
