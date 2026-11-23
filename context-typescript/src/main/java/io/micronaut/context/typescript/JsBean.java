@@ -1003,18 +1003,28 @@ public final class JsBean {
     }
 
     /**
-     * Calls a method whose result arrives later on the object of every event loop that has created one.
+     * Calls a method whose result arrives later on the object of every event loop that has created one: one that runs
+     * before the bean is destroyed. Whoever destroys a bean takes nothing back, so the caller waits, where it is no
+     * event loop: what the method awaits would be lost with the loops of an application that stops.
      *
      * @param method The name of the method. What its promises settle with is dropped.
      * @param arguments The arguments. A JavaScript object is refused by every loop but its own.
      * @return A stage that completes when the method has finished on every object, with the first failure if one
-     *     failed. The caller never waits, whichever thread it is.
+     *     failed. For a caller that is no event loop it has finished
      */
     public CompletableFuture<@Nullable Void> callOnEveryObjectAsync(String method, Object[] arguments) {
         if (boundGroup == null) {
             return CompletableFuture.completedFuture(null);
         }
-        return onEveryLoopAsync(method, arguments, true);
+        CompletableFuture<@Nullable Void> finished = onEveryLoopAsync(method, arguments, true);
+        if (group().current() == null) {
+            try {
+                finished.join();
+            } catch (CompletionException e) {
+                throw rethrow(e);
+            }
+        }
+        return finished;
     }
 
     // On a loop's thread: the call, or nothing where only the loops that have an object are meant and this has none

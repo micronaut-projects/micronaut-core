@@ -121,7 +121,6 @@ final class TypeScriptStubGenerator {
     private static final String PUBLISHER = "org.reactivestreams.Publisher";
     private static final String EVERY_LOOP = RUNTIME_PACKAGE + "EveryLoop";
     private static final String ONE_OBJECT = RUNTIME_PACKAGE + "OneObject";
-    private static final String PRE_DESTROY = "jakarta.annotation.PreDestroy";
     private static final ClassTypeDef JS_BLOCKING_CALLS = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBlockingCalls");
     private static final ClassTypeDef JS_BLOCKING_METHODS = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBlockingMethods");
     private static final ClassTypeDef JS_BLOCKING_BUILDER = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBlockingMethods.Builder");
@@ -1713,9 +1712,9 @@ final class TypeScriptStubGenerator {
      * nothing. A bean has an object on every event loop, so each of them is told, and not the one a single call
      * would reach.
      */
-    private static boolean isBeforeDestruction(MethodElement method) {
+    private boolean isBeforeDestruction(MethodElement method) {
         if (!(method.getNativeType() instanceof io.micronaut.typescript.compiler.TypeScriptModel.Method declared)
-            || declared.annotations().stream().noneMatch(annotation -> annotation.name().equals(PRE_DESTROY))) {
+            || !environment.isBeforeDestruction(method.getDeclaringType().getName(), declared)) {
             return false;
         }
         ClassElement returnType = method.getReturnType();
