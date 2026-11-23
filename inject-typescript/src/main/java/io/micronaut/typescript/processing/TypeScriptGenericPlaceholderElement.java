@@ -70,14 +70,39 @@ final class TypeScriptGenericPlaceholderElement implements GenericPlaceholderEle
         this.insideOwnBound = insideOwnBound;
     }
 
+    // A number is an int, a long or a double to Java, so what is bounded by number may be any of them
+    private @Nullable TypeReference declaredBound() {
+        TypeReference declared = parameter.bound();
+        return declared != null && declared.name().equals("double") ? TypeReference.of(Number.class.getName()) : declared;
+    }
+
     private ClassElement bound() {
         ClassElement resolved = bound;
         if (resolved == null) {
-            TypeReference declared = parameter.bound();
-            resolved = environment.resolve(declared == null ? TypeReference.OBJECT : declared, variables.get(), true);
+            TypeReference declared = declaredBound();
+            resolved = declared == null ? environment.resolve(TypeReference.OBJECT, Map.of(), true)
+                : insideOwnBound ? erasure(declared) : environment.resolve(declared, insideBound(), true);
             bound = resolved;
         }
         return resolved;
+    }
+
+    // What the variables stand for inside the bound. The variable is followed no further there, also where it is
+    // reached through the bound of another, or whoever follows bounds would never come to an end.
+    private Map<String, ClassElement> insideBound() {
+        Map<String, ClassElement> scope = new LinkedHashMap<>();
+        variables.get().forEach((name, type) -> scope.put(name, type instanceof TypeScriptGenericPlaceholderElement other && !other.insideOwnBound
+            ? new TypeScriptGenericPlaceholderElement(environment, other.parameter, other.declaringElement, () -> scope, other.arrayDimensions, false, other.annotationMetadata) : type));
+        scope.put(parameter.name(), new TypeScriptGenericPlaceholderElement(environment, parameter, declaringElement, variables, 0, true));
+        return scope;
+    }
+
+    private ClassElement erasure(TypeReference declared) {
+        TypeReference erased = declared;
+        for (int depth = 0; erased.typeVariable() && depth < 64; depth++) {
+            erased = variables.get().get(erased.name()) instanceof TypeScriptGenericPlaceholderElement other && other.declaredBound() != null ? other.declaredBound() : TypeReference.OBJECT;
+        }
+        return environment.resolve(TypeReference.of(erased.typeVariable() ? Object.class.getName() : erased.name()), Map.of(), true);
     }
 
     @Override
@@ -94,6 +119,11 @@ final class TypeScriptGenericPlaceholderElement implements GenericPlaceholderEle
     @Override
     public List<? extends ClassElement> getBounds() {
         return List.of(bound());
+    }
+
+    @Override
+    public boolean isTypeVariable() {
+        return true;
     }
 
     @Override
@@ -131,13 +161,11 @@ final class TypeScriptGenericPlaceholderElement implements GenericPlaceholderEle
     // would never come to an end.
     @Override
     public Map<String, ClassElement> getTypeArguments() {
-        TypeReference declared = parameter.bound();
+        TypeReference declared = declaredBound();
         if (insideOwnBound || declared == null) {
             return Map.of();
         }
-        Map<String, ClassElement> scope = new LinkedHashMap<>(variables.get());
-        scope.put(parameter.name(), new TypeScriptGenericPlaceholderElement(environment, parameter, declaringElement, variables, 0, true));
-        return environment.resolve(declared, scope, true).getTypeArguments();
+        return bound().getTypeArguments();
     }
 
     @Override

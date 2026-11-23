@@ -679,7 +679,7 @@ final class TypeScriptStubGenerator {
                             converts = null;
                         }
                         builder.addMethod(javaSignature(overload).build((aThis, parameters) -> call(jsName(method), returnType,
-                            !javaMethod.getDeclaredTypeVariables().isEmpty(), array(isRest(method), given(parameterTypes, parameters)), aThis.field(BEAN, JS_BEAN), converts)));
+                            !javaMethod.getDeclaredTypeVariables().isEmpty(), array(TypeScriptExecutors.isRest(method), given(parameterTypes, parameters)), aThis.field(BEAN, JS_BEAN), converts)));
                     }
                 }
             }
@@ -859,8 +859,10 @@ final class TypeScriptStubGenerator {
                     List<StatementDef> statements = new ArrayList<>();
                     for (DataProperty property : properties) {
                         if (!property.field().readonly()) {
-                            statements.add(aThis.field(property.javaName(), JavaSignatures.sourceSignatureType(property.type()))
-                                .assign(read(parameters.get(0), property.field().name(), property.type(), converters)));
+                            TypeDef fieldType = JavaSignatures.sourceSignatureType(property.type());
+                            ExpressionDef assigned = read(parameters.get(0), property.field().name(), property.type(), converters);
+                            statements.add(aThis.field(property.javaName(), fieldType)
+                                .assign(property.type() instanceof GenericPlaceholderElement ? assigned.cast(fieldType) : assigned));
                         }
                     }
                     return StatementDef.multi(statements);
@@ -1743,17 +1745,12 @@ final class TypeScriptStubGenerator {
     }
 
     private static ExpressionDef arguments(MethodElement method, List<? extends ExpressionDef> parameters) {
-        boolean rest = isRest(method);
+        boolean rest = TypeScriptExecutors.isRest(method);
         List<ExpressionDef> given = given(method, parameters);
         if (rest) {
             given.set(given.size() - 1, parameters.get(parameters.size() - 1));
         }
         return array(rest, given);
-    }
-
-    // Whether the last parameter takes the arguments that are left, each of which is one to JavaScript
-    private static boolean isRest(MethodElement method) {
-        return method.getNativeType() instanceof Method declared && !declared.parameters().isEmpty() && declared.parameters().get(declared.parameters().size() - 1).rest();
     }
 
     private static ExpressionDef array(boolean rest, List<ExpressionDef> given) {

@@ -163,6 +163,14 @@ final class TypeScriptExecutors {
         return method.getNativeType() instanceof Method declared && declared.annotations().stream().anyMatch(annotation -> annotation.name().equals(CREATOR));
     }
 
+    /**
+     * @param method A method
+     * @return Whether its last parameter takes the arguments that are left, each of which is one to JavaScript
+     */
+    static boolean isRest(MethodElement method) {
+        return method.getNativeType() instanceof Method declared && !declared.parameters().isEmpty() && declared.parameters().get(declared.parameters().size() - 1).rest();
+    }
+
     private static @Nullable String executor(List<Annotation> annotations, Elements elements) {
         for (Annotation annotation : annotations) {
             if (!annotation.name().equals(EXECUTE_ON)) {
