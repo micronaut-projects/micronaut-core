@@ -147,7 +147,7 @@ export class ProtocolController {
         context?.close()
 
         where:
-        protocol << ["HTTP/1.1", "HTTP/2"]
+        protocol << PROTOCOLS.keySet()
     }
 
     @Unroll
