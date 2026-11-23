@@ -703,6 +703,11 @@ public final class JsEventLoop implements AutoCloseable {
         return bytes;
     }
 
+    // The publisher of an object that for await can iterate, or null for any other value
+    static @Nullable Publisher<?> publisher(Value value) {
+        return isAsyncIterable(value) ? JsFunctions.iterated(Objects.requireNonNull(CURRENT.get()), value) : null;
+    }
+
     // An object of JavaScript that for await can iterate, on the loop that is handing it to Java
     private static boolean isAsyncIterable(Value value) {
         JsEventLoop loop = CURRENT.get();
