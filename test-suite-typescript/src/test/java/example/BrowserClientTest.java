@@ -45,7 +45,7 @@ class BrowserClientTest {
 
     // What a page would do: find a book, ask for one that is not there, read a shelf, and read text
     private static final String SCRIPT = """
-        import { account, book, hello, letters, ticker, configure, HttpError, type Book, type Shelf } from "./server.ts";
+        import { account, book, echo, hello, letters, ticker, configure, HttpError, type Book, type Shelf } from "./server.ts";
 
         configure({ baseUrl: process.argv[2] });
 
@@ -125,7 +125,18 @@ class BrowserClientTest {
         for await (const event of letters.numbered({ lastEventId: "1" })) {
             numbered.push(`${event.id} ${event.data}`);
         }
-        console.log(JSON.stringify({ form, upload, shout, reversed, books, traced, ended, numbered }));
+        // a WebSocket: what is sent before it is open waits, and leaving the loop closes it
+        const socket = echo.connect("ada & sam");
+        await socket.send("one");
+        await socket.send("two");
+        const echoed: (string | Blob)[] = [];
+        for await (const message of socket.messages()) {
+            echoed.push(message);
+            if (echoed.length === 2) {
+                break;
+            }
+        }
+        console.log(JSON.stringify({ echoed, form, upload, shout, reversed, books, traced, ended, numbered }));
         """;
 
     private final EmbeddedServer server;
@@ -147,11 +158,12 @@ class BrowserClientTest {
         // the handler of an error is no route
         assertTrue(!client.contains("notFound("), client);
         // an enum is the values its members have in TypeScript, which is what JSON and a URL say
-        assertTrue(client.contains("export interface Shirt {\n    fit: \"slim\" | \"loose-fit\";\n    grade: 1 | 2;\n}"), client);
-        assertTrue(client.contains("    find(fit: \"slim\" | \"loose-fit\", grade: 1 | 2, options?: CallOptions): Promise<Shirt> {"), client);
+        assertTrue(client.contains("export interface Shirt {\n    fit: Fit;\n    grade: Grade;\n}"), client);
+        assertTrue(client.contains("export type Fit = \"slim\" | \"loose-fit\";") && client.contains("export type Grade = 1 | 2;"), client);
+        assertTrue(client.contains("    find(fit: Fit, grade: Grade, options?: CallOptions): Promise<Shirt> {"), client);
         assertTrue(!client.contains("interface Fit"), client);
         // and a union of string literals is that union again
-        assertTrue(client.contains("    longer(cut: \"regular\" | \"extra-long\", options?: CallOptions): Promise<(\"regular\" | \"extra-long\")[]> {"), client);
+        assertTrue(client.contains("    longer(cut: Cut, options?: CallOptions): Promise<Cut[]> {"), client);
     }
 
     @Test
@@ -177,7 +189,7 @@ class BrowserClientTest {
         // events arrive one by one, an object in an event is read as JSON, and leaving the loop ends an endless stream
         assertEquals("{\"words\":[\"a\",\"stream\",\"of\",\"words\"],\"arrivals\":[\"arrived Dune: Dune (412)\",\"arrived Emma: Emma (474)\"],"
             + "\"ticks\":[\"tick 1\",\"tick 2\"]}", lines[lines.length - 2], output);
-        assertEquals("{\"form\":\"abab\",\"upload\":\"Dune: cover.txt sand\",\"shout\":\"A \\\"QUIET\\\" WORD\",\"reversed\":\"cba\","
+        assertEquals("{\"echoed\":[\"ada & sam: one\",\"ada & sam: two\"],\"form\":\"abab\",\"upload\":\"Dune: cover.txt sand\",\"shout\":\"A \\\"QUIET\\\" WORD\",\"reversed\":\"cba\","
             + "\"books\":[\"Dune {1} 412\",\"\\\"Emma\\\" [2] 474\"],\"traced\":[\"client\",\"call\"],"
             + "\"ended\":[\"AbortError\",\"TimeoutError\",\"TimeoutError\"],\"numbered\":[\"2 letter 2\",\"3 letter 3\"]}", lines[lines.length - 1], output);
     }

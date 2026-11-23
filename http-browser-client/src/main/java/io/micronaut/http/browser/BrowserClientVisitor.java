@@ -55,7 +55,7 @@ import java.util.regex.Pattern;
  * sources.</p>
  *
  * <p>It knows path variables, query values, a body of JSON, of text, of bytes, of a form or of a form with files, and
- * results of JSON, text or bytes, server-sent events and streams of JSON. A route of a WebSocket is not in it.</p>
+ * results of JSON, text or bytes, server-sent events and streams of JSON. A WebSocket is a function that opens it.</p>
  */
 @Experimental
 public final class BrowserClientVisitor implements TypeElementVisitor<Object, Object> {
@@ -88,6 +88,8 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
      */
     public static final String FILE_NAME = "server.ts";
 
+    private static final String SERVER_WEB_SOCKET = "io.micronaut.websocket.annotation.ServerWebSocket";
+    private static final String ON_MESSAGE = "io.micronaut.websocket.annotation.OnMessage";
     private static final String CONTROLLER = "io.micronaut.http.annotation.Controller";
     private static final String METHOD_MAPPING = "io.micronaut.http.annotation.HttpMethodMapping";
     private static final String CUSTOM_METHOD = "io.micronaut.http.annotation.CustomHttpMethod";
@@ -127,7 +129,7 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
 
     @Override
     public Set<String> getSupportedAnnotationNames() {
-        return Set.of(CONTROLLER, METHOD_MAPPING);
+        return Set.of(CONTROLLER, METHOD_MAPPING, SERVER_WEB_SOCKET);
     }
 
     @Override
@@ -138,6 +140,13 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
     @Override
     public void visitClass(ClassElement element, VisitorContext context) {
         current = null;
+        if (element.hasAnnotation(SERVER_WEB_SOCKET) && !element.isAbstract()) {
+            Controller socket = new Controller(element.getSimpleName(), element.stringValue(SERVER_WEB_SOCKET).orElse("/ws"), new ArrayList<>());
+            if (controllers.putIfAbsent(element.getName(), socket) == null) {
+                socket.routes().add(socket(element, socket.uri()));
+            }
+            return;
+        }
         types.use(context, context.getOptions().get(NAMING_OPTION));
         if (element.hasStereotype(CONTROLLER) && !element.isAbstract()) {
             current = controllers.computeIfAbsent(element.getName(), name ->
@@ -224,6 +233,38 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
                 controller.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance().onlyAccessible()).forEach(method -> visitMethod(method, context));
             }
         }
+    }
+
+    // The function that opens a WebSocket: what it is given are the variables of its path, as they are named there
+    private String socket(ClassElement element, String uri) {
+        List<String> parameters = new ArrayList<>();
+        StringBuilder path = new StringBuilder();
+        Matcher variable = VARIABLE.matcher(uri);
+        int end = 0;
+        while (variable.find()) {
+            path.append(literal(uri.substring(end, variable.start())));
+            end = variable.end();
+            for (String declared : variable.group(2).split(",")) {
+                String name = declared.replaceAll("[:*].*$", "").trim();
+                parameters.add(name + ": string");
+                path.append(variable.group(1).equals("/") ? "/" : "").append("${encodeURIComponent(").append(name).append(")}");
+            }
+        }
+        path.append(literal(uri.substring(end)));
+        // what it is sent is what its method for messages takes, beside the session and the variables
+        String message = "string | Blob";
+        for (MethodElement method : element.getEnclosedElements(ElementQuery.ALL_METHODS.annotated(metadata -> metadata.hasAnnotation(ON_MESSAGE)))) {
+            for (ParameterElement parameter : method.getParameters()) {
+                String name = parameter.getName();
+                if (!parameter.getType().getName().startsWith("io.micronaut.") && !parameter.hasStereotype(BINDABLE)
+                    && parameters.stream().noneMatch(declared -> declared.startsWith(name + ":"))) {
+                    message = ClientTypes.isBytes(parameter.getGenericType()) ? "Blob" : types.type(parameter.getGenericType());
+                }
+            }
+        }
+        return "    /** WebSocket " + uri + " */\n"
+            + "    connect(" + String.join(", ", parameters) + "): Socket<" + message + "> {\n"
+            + "        return connect(`" + path + "`);\n    }";
     }
 
     // One function of the client: what it is given, what it asks for and what it returns
@@ -358,9 +399,13 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
             if (controller.routes().isEmpty()) {
                 continue;
             }
-            String name = controller.name().endsWith("Controller") && controller.name().length() > "Controller".length()
-                ? controller.name().substring(0, controller.name().length() - "Controller".length())
-                : controller.name();
+            String name = controller.name();
+            for (String suffix : List.of("Controller", "ServerWebSocket", "WebSocket")) {
+                if (name.endsWith(suffix) && name.length() > suffix.length()) {
+                    name = name.substring(0, name.length() - suffix.length());
+                    break;
+                }
+            }
             name = Character.toLowerCase(name.charAt(0)) + name.substring(1);
             // such as the routes of a FormController, or of two controllers of one name in two packages
             if (SourceVersion.isKeyword(name) || reserved.contains(name) || JAVASCRIPT_NAMES.contains(name)) {

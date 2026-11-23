@@ -292,7 +292,14 @@ final class JsFunctions {
 
         // The answer for a caller that waits on another thread
         private @Nullable Object answer(Value result) {
-            return returns == Returns.NOTHING ? watched(result) : leaving(notLater(result));
+            if (returns == Returns.NOTHING) {
+                return watched(result);
+            }
+            if (returns == Returns.ANY && !result.isHostObject() && isLater(result)) {
+                // a promise where Java takes any type, as a supplier of a stage does that is called again after it fails
+                return loop.toCompletableFuture(result, JsFunctions::leaving);
+            }
+            return leaving(notLater(result));
         }
 
         // A promise the function returned where Java takes nothing, as an async handler of events returns one: what

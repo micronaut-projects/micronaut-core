@@ -231,7 +231,7 @@ export interface Book {
     pages: number;
     author: Author;
     tags: string[];
-    format: "HARDBACK" | "PAPERBACK";
+    format: Format;
     rating: number | null;
 }
 ''')
@@ -466,8 +466,37 @@ export interface Cover {
     title: string;
     cover_width: number;
     cover_height: number;
-    binding: "hard" | "SOFT";
+    binding: Binding;
 }
+''')
+        client.contains('export type Binding = "hard" | "SOFT";')
+    }
+
+    void "a WebSocket is a function that opens it"() {
+        expect:
+        client(LOANS + '''
+@io.micronaut.core.annotation.Introspected
+record Said(String text) {
+}
+
+@io.micronaut.websocket.annotation.ServerWebSocket("/chat/{topic}/{user}")
+class ChatServerWebSocket {
+    @io.micronaut.websocket.annotation.OnOpen
+    void open(String topic, String user, io.micronaut.websocket.WebSocketSession session) {
+    }
+
+    @io.micronaut.websocket.annotation.OnMessage
+    void message(String topic, Said said, io.micronaut.websocket.WebSocketSession session) {
+    }
+}
+''').contains('''\
+/** The routes of ChatServerWebSocket. */
+export const chat = {
+    /** WebSocket /chat/{topic}/{user} */
+    connect(topic: string, user: string): Socket<Said> {
+        return connect(`/chat/${encodeURIComponent(topic)}/${encodeURIComponent(user)}`);
+    }
+};
 ''')
     }
 

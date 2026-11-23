@@ -507,4 +507,38 @@ export class Host {
         cleanup:
         context.close()
     }
+
+    void "an async function as the supplier of a stage is called again after it fails (BL125)"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { RetryOperations, RetryOperationsFactory, RetryPolicy } from "java:io.micronaut.retry";
+
+@Singleton
+export class Flaky {
+    private readonly operations: RetryOperations;
+
+    constructor(factory: RetryOperationsFactory) {
+        this.operations = factory.createRetryOperations(RetryPolicy.builder().maxAttempts(5).build());
+    }
+
+    async run(): Promise<string> {
+        let attempts = 0;
+        return this.operations.executeCompletionStage(async () => {
+            await Promise.resolve();
+            if (++attempts < 3) {
+                throw new Error(`attempt ${attempts}`);
+            }
+            return `done after ${attempts}`;
+        });
+    }
+}
+''', [:], true)
+
+        expect: "the second call comes from a thread that is no event loop, and is answered with a stage"
+        getBean(context, "app.Flaky").run().toCompletableFuture().get(10, java.util.concurrent.TimeUnit.SECONDS) == "done after 3"
+
+        cleanup:
+        context?.close()
+    }
 }

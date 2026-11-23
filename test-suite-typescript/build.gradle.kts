@@ -25,6 +25,7 @@ dependencies {
     // the registrar of an expression context, which the compiler of the tests runs
     compileOnly(projects.micronautCoreProcessor)
     implementation(projects.micronautHttpServerNetty)
+    implementation(projects.micronautWebsocket)
     implementation("io.micronaut.serde:micronaut-serde-jackson:${libs.versions.micronaut.serde.get()}")
 
     testImplementation(projects.micronautHttpClient)

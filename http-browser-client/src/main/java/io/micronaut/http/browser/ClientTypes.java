@@ -239,10 +239,14 @@ final class ClientTypes {
             // A constant is its name in JSON, unless the element says what value stands for it: the member of an
             // enum of TypeScript is a string or a number there
             List<EnumConstantElement> elements = constants.elements();
-            if (elements.size() == constants.values().size()) {
-                return elements.stream().map(ClientTypes::literal).collect(Collectors.joining(" | "));
+            String values = elements.size() == constants.values().size() ? elements.stream().map(ClientTypes::literal).collect(Collectors.joining(" | "))
+                : constants.values().stream().map(ClientTypes::quoted).collect(Collectors.joining(" | "));
+            String known = names.get(type.getName());
+            if (known == null) {
+                known = name(type);
+                declarations.put(type.getName(), "export type " + known + " = " + values + ";\n");
             }
-            return constants.values().stream().map(ClientTypes::quoted).collect(Collectors.joining(" | "));
+            return known;
         }
         return declared(type);
     }
@@ -253,12 +257,8 @@ final class ClientTypes {
         if (known != null) {
             return known + arguments(type);
         }
-        String name = type.getSimpleName().replace('$', '_');
-        for (int suffix = 2; names.containsValue(name) || reserved.contains(name); suffix++) {
-            name = type.getSimpleName().replace('$', '_') + suffix;
-        }
         // named before its properties are read, so that a class that refers to itself ends
-        names.put(type.getName(), name);
+        String name = name(type);
         // it keeps the place in which it was met
         declarations.put(type.getName(), "");
         List<String> subtypes = subtypes(type);
@@ -277,6 +277,16 @@ final class ClientTypes {
         declaration.append("}\n");
         declarations.put(type.getName(), declaration.toString());
         return name + arguments(type);
+    }
+
+    // The name of the type written for a class, which no other has
+    private String name(ClassElement type) {
+        String name = type.getSimpleName().replace('$', '_');
+        for (int suffix = 2; names.containsValue(name) || reserved.contains(name); suffix++) {
+            name = type.getSimpleName().replace('$', '_') + suffix;
+        }
+        names.put(type.getName(), name);
+        return name;
     }
 
     private void properties(ClassElement type, String prefix, String suffix, StringBuilder declaration) {

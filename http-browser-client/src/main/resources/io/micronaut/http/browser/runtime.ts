@@ -284,3 +284,68 @@ async function* values<T>(method: string, path: string, query: Record<string, un
         yield JSON.parse(received.slice(start)) as T;
     }
 }
+
+/** A WebSocket of the application. */
+export interface Socket<S> {
+    /** Settles when the socket is open, or fails where it cannot be opened. */
+    readonly opened: Promise<void>;
+    /** Sends a message once the socket is open: a text as it is, bytes, and anything else as JSON. */
+    send(message: S): Promise<void>;
+    /** The messages the server sends, until the socket is closed. Leaving the loop that reads them closes it. */
+    messages(): AsyncGenerator<string | Blob, void, undefined>;
+    /** Closes the socket. */
+    close(code?: number, reason?: string): void;
+}
+
+// Opens a WebSocket, whose messages are kept until something reads them
+function connect<S>(path: string): Socket<S> {
+    const url = new URL((clientOptions.baseUrl ?? "") + path, typeof location === "undefined" ? undefined : location.href);
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    const socket = new WebSocket(url);
+    const received: (string | Blob)[] = [];
+    let arrived: (() => void) | undefined;
+    let closed = false;
+    const opened = new Promise<void>((resolve, reject) => {
+        socket.addEventListener("open", () => resolve());
+        socket.addEventListener("error", () => reject(new Error(`The socket ${url.pathname} failed`)));
+        socket.addEventListener("close", () => reject(new Error(`The socket ${url.pathname} is closed`)));
+    });
+    // whoever does not ask whether it opened is told by what it sends
+    opened.catch(() => undefined);
+    socket.addEventListener("message", (event: MessageEvent) => {
+        received.push(event.data);
+        arrived?.();
+    });
+    socket.addEventListener("close", () => {
+        closed = true;
+        arrived?.();
+    });
+    return {
+        opened,
+        async send(message: S): Promise<void> {
+            await opened;
+            socket.send(typeof message === "string" || message instanceof Blob ? message : JSON.stringify(message));
+        },
+        async *messages(): AsyncGenerator<string | Blob, void, undefined> {
+            try {
+                while (true) {
+                    const next = received.shift();
+                    if (next !== undefined) {
+                        yield next;
+                    } else if (closed) {
+                        return;
+                    } else {
+                        await new Promise<void>((resolve) => {
+                            arrived = resolve;
+                        });
+                    }
+                }
+            } finally {
+                socket.close();
+            }
+        },
+        close(code?: number, reason?: string): void {
+            socket.close(code, reason);
+        }
+    };
+}
