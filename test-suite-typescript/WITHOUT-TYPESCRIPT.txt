@@ -17,7 +17,6 @@ reason.reactor = The operators of Reactor are not declared to TypeScript (limita
 reason.tracer = A tracer of bean resolution and its provider are written in Java (limitation, Run time).
 reason.package = TypeScript has no declaration of a package, so an annotation of a package cannot be written (limitation, Language).
 reason.dev-mode = Development mode does not compile TypeScript sources yet, and the harness of the test kit compiles Java (limitation, Tooling).
-reason.netty-customizer = A gap to close: the suite lacks Logbook and the declarations of Netty's packages, and a customizer written in TypeScript runs on the threads that set up Netty's channels, which no test covers yet.
 reason.awaiting-client-filter = A gap to close: a client filter whose method awaits waits for micronaut-core#14563, in which a filter method that returns a CompletionStage of Void is awaited.
 
 page:languageSupport/python/ = python-chapter
@@ -42,7 +41,5 @@ io.micronaut.docs.ioc.introspection.pck.foobar.package-info = package
 
 io.micronaut.docs.devmode.tck.GreetingRegistryReloadTest = dev-mode
 
-io.micronaut.docs.netty.LogbookNettyClientCustomizer = netty-customizer
-io.micronaut.docs.netty.LogbookNettyServerCustomizer = netty-customizer
 
 io.micronaut.docs.client.filter.GoogleAuthFilter = awaiting-client-filter

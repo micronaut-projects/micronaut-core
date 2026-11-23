@@ -1791,7 +1791,7 @@ public final class JavaApiTypings {
                         parameterType = parameterType + " | " + own;
                     }
                 }
-                String required = rest || functionDepth > 0 || method.flags().has(AccessFlag.ABSTRACT) || parameterType.equals(ANY) ? null : requiredReturn(arguments.get(i), scope);
+                String required = rest || functionDepth > 0 || parameterType.equals(ANY) ? null : requiredReturn(arguments.get(i), scope);
                 if (required != null) {
                     // what implements the Required type of an interface is one, with the default methods, to Java, where
                     // TypeScript calls the method; a method Java calls, of a function or one TypeScript writes, is given one (BL114)

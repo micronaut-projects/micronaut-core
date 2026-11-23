@@ -15,6 +15,7 @@
  */
 package io.micronaut.context.typescript;
 
+import io.micronaut.context.event.BeanCreatedEvent;
 import io.micronaut.context.polyglot.PolyglotValueConverter;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.inject.proxy.InterceptedBeanProxy;
@@ -606,7 +607,7 @@ public final class JsBean {
      */
     @SuppressWarnings("NullAway") // a converter may give null, which the neutral interface does not say
     public <T> T call(String method, PolyglotValueConverter<T> converter, Object... arguments) {
-        JsEventLoop loop = group().current();
+        JsEventLoop loop = group(arguments).current();
         if (loop != null && runsOn(loop)) {
             return converter.convert(invoke(loop, method, arguments));
         }
@@ -642,7 +643,7 @@ public final class JsBean {
      * @return The converted result
      */
     public <T> @Nullable T call(String method, Class<T> type, Object[] arguments) {
-        JsEventLoop loop = group().current();
+        JsEventLoop loop = group(arguments).current();
         if (loop != null && runsOn(loop)) {
             return convert(invoke(loop, method, arguments), type);
         }
@@ -1275,6 +1276,19 @@ public final class JsBean {
             return blocking.target() == null ? null : loop.blockingView(blocking);
         }
         return onLoop(loop, dependency);
+    }
+
+    private JsEventLoopGroup group(Object[] arguments) {
+        if (boundGroup == null && arguments.length == 1 && (arguments[0] instanceof Copied copied ? copied.value() : arguments[0]) instanceof BeanCreatedEvent<?> event) {
+            // a listener for beans that are created is told of no other such listener, so nobody gave it its loops
+            synchronized (this) {
+                if (boundGroup == null) {
+                    bind(event.getSource().getBean(JsRuntime.class).group());
+                    created();
+                }
+            }
+        }
+        return group();
     }
 
     private JsEventLoopGroup group() {

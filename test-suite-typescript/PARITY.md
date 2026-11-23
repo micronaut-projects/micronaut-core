@@ -21,17 +21,17 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/aop/binding` | 5 | 5 | 4 | 5 | 5 | yes | covered | A repeatable annotation with its container, declared in TypeScript, and an interceptor that records what it saw, with @OneObject. The test starts its context, as in Java. |
 | `io/micronaut/docs/aop/introduction` | 4 | 4 | 4 | 4 | 4 | yes | covered | Introduction advice: an abstract class whose methods the framework implements. |
 | `io/micronaut/docs/aop/introduction/generics` | 6 | 0 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Java-only regression test. |
-| `io/micronaut/docs/aop/lifecycle` | 5 | 5 | 5 | 5 | 0 | yes | candidate | Advice around a constructor and the lifecycle methods: the bean has no event loops while Micronaut runs that advice, so a TypeScript interceptor cannot call it there (BL128). |
+| `io/micronaut/docs/aop/lifecycle` | 5 | 5 | 5 | 5 | 0 | yes | unsupported | Advice around a constructor and the lifecycle methods: the bean has no event loops while Micronaut runs that advice, so a TypeScript interceptor cannot call the bean there. A line of the limitations in the guide (accepted, BL128). |
 | `io/micronaut/docs/aop/lifecycle/pertarget` | 4 | 4 | 4 | 0 | 4 | yes | covered | A @Prototype interceptor per target that counts its calls, with @OneObject: each target counts for itself, and a refresh starts again. |
 | `io/micronaut/docs/aop/lifecycle/pertarget/labelled` | 5 | 5 | 5 | 5 | 5 | yes | covered | An interceptor for each target that is given its label when it is created. |
 | `io/micronaut/docs/aop/retry` | 11 | 11 | 11 | 11 | 11 | yes | covered | Retries and circuit breakers, by annotation and by the programmatic API, its reactive form included since 18 Nov 2026. Counters of attempts are local to a call where Java keeps them in fields, and two services are async so that a retry does not sleep on the event loop. |
-| `io/micronaut/docs/aop/scheduled` | 3 | 2 | 2 | 2 | 2 | yes | partial | Scheduled methods and the injected task scheduler; no test, as in Java. |
+| `io/micronaut/docs/aop/scheduled` | 3 | 2 | 2 | 2 | 2 | yes | covered | Scheduled methods and the injected task scheduler. No test of their own, as in Java; TriedSpec runs a schedule. |
 | `io/micronaut/docs/aop/validation` | 3 | 0 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Java-only validation test. |
 | `io/micronaut/docs/asyncio` | 0 | 0 | 0 | 16 | 0 | yes | not-applicable | Python asyncio page; TS counterpart is tsAsync, shown with example/ticker.ts. |
 | `io/micronaut/docs/asyncio/streaming` | 0 | 0 | 0 | 5 | 0 | yes | not-applicable | Python-native streaming adapters; TS uses async generators (tsAsync). |
 | `io/micronaut/docs/basics` | 6 | 6 | 6 | 6 | 6 | yes | covered | The low-level client: retrieve and exchange, bodies as a string, a map and data, POST. A call is awaited where Java blocks. A Java Map is made with Collections.singletonMap: a parameter of that type takes neither an object literal nor a Map (BL126). |
 | `io/micronaut/docs/callables` | 0 | 0 | 0 | 1 | 0 | no | not-applicable | Python callables as Java functional interfaces; Python-specific test. |
-| `io/micronaut/docs/client` | 2 | 2 | 1 | 1 | 1 | yes | partial | The client filter for a third-party API. The service is async and returns the response where Java returns a Flux, and the test injects the service. MultiClientSpec, which the guide does not show, is not written. |
+| `io/micronaut/docs/client` | 2 | 2 | 1 | 1 | 1 | yes | covered | The client filter for a third-party API. The service is async and returns the response where Java returns a Flux, and the test injects the service. MultiClientSpec, which the guide does not show, tests the configuration of several clients alone, as its Java test does. |
 | `io/micronaut/docs/client/filter` | 6 | 5 | 5 | 5 | 4 | yes | partial | The filter matched by an annotation, declared with annotation(FilterMatcher). GoogleAuthFilter is not written: a client filter that awaits has its failure dropped, and the request goes on (BL126). |
 | `io/micronaut/docs/client/resolver` | 2 | 2 | 2 | 2 | 2 | yes | covered | The factory of the resolver group and the configuration that names it. Nothing calls either, as in Java. |
 | `io/micronaut/docs/client/ssl` | 1 | 1 | 1 | 1 | 1 | yes | covered | A hostname verifier, given as a function. The test awaits retrieve of a client that is created, and not injected: the build marks the await of a publisher of one result (BL116). |
@@ -46,17 +46,17 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/config/mapFormat` | 5 | 5 | 5 | 5 | 5 | yes | covered | @MapFormat on a map with numeric keys. |
 | `io/micronaut/docs/config/properties` | 5 | 5 | 8 | 5 | 5 | yes | covered | A class the configuration is bound to, with a nested configuration taken through the constructor. |
 | `io/micronaut/docs/config/property` | 2 | 2 | 2 | 1 | 2 | yes | covered | @Property on a field and on the parameter of an injected method. |
-| `io/micronaut/docs/config/validation` | 0 | 0 | 0 | 1 | 0 | no | candidate | Python-only test of validated configuration properties; not in guide; TS equivalent worth writing. |
+| `io/micronaut/docs/config/validation` | 0 | 0 | 0 | 1 | 1 | no | covered | Configuration properties validated as the context starts. |
 | `io/micronaut/docs/config/value` | 4 | 4 | 4 | 1 | 4 | yes | covered | @Value on fields; one test class for each set of properties. |
-| `io/micronaut/docs/context` | 1 | 1 | 1 | 1 | 0 | yes | candidate | A main method that configures the application before it starts: no form (BL117). |
+| `io/micronaut/docs/context` | 1 | 1 | 1 | 1 | 0 | yes | unsupported | A main method that configures the application before it starts: the entry point of an application is the main class of the run time (TypeScriptApplication), or Java. WITHOUT-TYPESCRIPT.txt has the reason. |
 | `io/micronaut/docs/context/annotation/primary` | 5 | 5 | 5 | 5 | 5 | yes | covered | @Primary selection among beans; proven in BeanDefinitionSpec. |
-| `io/micronaut/docs/context/env` | 3 | 3 | 3 | 3 | 2 | yes | partial | Environments and properties, and disabling the deduction of environments in a context the test starts. The loading strategies are configured where an application is started, which TypeScript has no form for (BL117). |
+| `io/micronaut/docs/context/env` | 3 | 3 | 3 | 3 | 2 | yes | partial | Environments and properties, and disabling the deduction of environments in a context the test starts. The loading strategies are configured where an application is started, which is the main class of the run time or Java: they stay out. |
 | `io/micronaut/docs/context/events` | 2 | 2 | 2 | 2 | 2 | yes | covered | The event and the bean that publishes it. The listeners count what they are given and are left out (BL111). |
 | `io/micronaut/docs/context/events/application` | 2 | 2 | 2 | 2 | 2 | yes | covered | A listener that counts the events, with @OneObject. The event is an object of a plain class, created on the loop that publishes it and read on the loop of the listener. |
 | `io/micronaut/docs/context/events/async` | 2 | 2 | 2 | 2 | 2 | yes | covered | An asynchronous listener that counts, with @OneObject. |
 | `io/micronaut/docs/context/events/listener` | 2 | 2 | 2 | 1 | 2 | yes | covered | An ApplicationEventListener that counts, with @OneObject. |
 | `io/micronaut/docs/core/beans` | 0 | 0 | 4 | 0 | 0 | yes | not-applicable | Kotlin data classes and inline value classes; Kotlin-only. |
-| `io/micronaut/docs/data` | 0 | 0 | 0 | 8 | 0 | no | candidate | Python-only Micronaut Data JDBC repositories; not in guide; needs data dependencies; TS repositories unverified. |
+| `io/micronaut/docs/data` | 0 | 0 | 0 | 8 | 0 | no | unsupported | Repositories of Micronaut Data: core adds no dependency on a module that is built on core, so the tests belong in Micronaut Data. |
 | `io/micronaut/docs/datavalidation/groups` | 4 | 4 | 4 | 4 | 4 | yes | covered | Validation groups: FinalValidation is declared with javaInterface(Default) (D35), which the build writes as a Java interface. |
 | `io/micronaut/docs/datavalidation/params` | 2 | 2 | 2 | 2 | 2 | yes | covered | Validation of the parameters of a controller method. |
 | `io/micronaut/docs/datavalidation/pogo` | 3 | 3 | 3 | 3 | 3 | yes | covered | Validation of a body that is a class. |
@@ -68,7 +68,7 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/factories/nullable` | 4 | 4 | 4 | 4 | 4 | yes | covered | A factory for each configuration, with a class where Java returns a lambda (BL120). |
 | `io/micronaut/docs/factories/primitive` | 3 | 3 | 3 | 3 | 3 | yes | covered | Beans from the fields of a factory, read from the object each loop has. |
 | `io/micronaut/docs/function/client/aws` | 10 | 0 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Java-only function client test. |
-| `io/micronaut/docs/hibernate` | 0 | 0 | 0 | 7 | 0 | no | candidate | Python-only JPA entities; not in guide; generated classes need runtime annotations, unverified for TS. |
+| `io/micronaut/docs/hibernate` | 0 | 0 | 0 | 7 | 0 | no | unsupported | JPA entities: Hibernate reads annotations of the class, and the Java type of a TypeScript class carries none. The tests belong in Micronaut SQL. |
 | `io/micronaut/docs/http/client/bind` | 1 | 1 | 1 | 1 | 1 | no | covered | Controller shared by the client binder examples. |
 | `io/micronaut/docs/http/client/bind/annotation` | 4 | 4 | 4 | 4 | 4 | yes | covered | A binder for an annotation that TypeScript declares, which is the class the binder returns and, by typeof, the type argument of the interface. |
 | `io/micronaut/docs/http/client/bind/method` | 4 | 4 | 4 | 4 | 4 | yes | covered | A binder for an annotation of a client method. The annotation is declared by a class of its members, which carries @Bindable and @AliasFor. |
@@ -93,7 +93,7 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/inject/generated` | 4 | 0 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Java-only test of generated definitions. |
 | `io/micronaut/docs/inject/generics` | 8 | 8 | 8 | 8 | 8 | yes | covered | Injection by generic type arguments; proven in BeanDefinitionSpec. |
 | `io/micronaut/docs/inject/intro` | 4 | 4 | 4 | 4 | 4 | yes | covered | Engine/Vehicle introduction to injection; analogue example/greeter.ts. |
-| `io/micronaut/docs/inject/qualifiers/any` | 0 | 0 | 0 | 2 | 0 | no | candidate | Python-only @Any example; not in guide; overlaps qualifiers/any. |
+| `io/micronaut/docs/inject/qualifiers/any` | 0 | 0 | 0 | 2 | 0 | no | covered | A second copy of the example in qualifiers/any, which is ported. |
 | `io/micronaut/docs/inject/qualifiers/named` | 5 | 5 | 5 | 5 | 5 | yes | covered | @Named qualifier; proven in BeanDefinitionSpec. |
 | `io/micronaut/docs/inject/retainable` | 5 | 5 | 5 | 5 | 5 | yes | covered | Annotation metadata examples (Limit, MaxLength, MinLength) declared with annotation(). |
 | `io/micronaut/docs/inject/scope` | 1 | 1 | 1 | 2 | 1 | yes | covered | A refreshable bean, which a class holds as an object that follows the bean. |
@@ -108,7 +108,7 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/ioc/injection/method` | 1 | 1 | 1 | 2 | 2 | yes | covered | Method injection; a test of its own. |
 | `io/micronaut/docs/ioc/injection/nullable` | 2 | 1 | 1 | 2 | 2 | yes | covered | Nullable injection; TS writes T \| null. |
 | `io/micronaut/docs/ioc/injection/optional` | 2 | 1 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Java/Groovy Optional and @Autowired(required=false) test. |
-| `io/micronaut/docs/ioc/injection/qualifiers` | 0 | 0 | 0 | 1 | 0 | no | candidate | Python-only helper bean (Green); port only if a ported example needs it. |
+| `io/micronaut/docs/ioc/injection/qualifiers` | 0 | 0 | 0 | 1 | 0 | no | not-applicable | A helper bean of the Python examples, with no example of its own. |
 | `io/micronaut/docs/ioc/introspection` | 9 | 9 | 9 | 2 | 5 | yes | partial | Book and User with Introspected.Property, and Person with @AccessorsStyle: the properties of a data class are the public fields, so the style changes nothing, as in Python. The Transient tests need javax.persistence. |
 | `io/micronaut/docs/ioc/introspection/pck` | 1 | 1 | 0 | 0 | 0 | no | not-applicable | Classes introspected through package-info; TypeScript has no package-info. |
 | `io/micronaut/docs/ioc/introspection/pck/foobar` | 3 | 3 | 0 | 0 | 0 | yes | not-applicable | package-info @Introspected; TypeScript has no package-info. Python skipped it too. |
@@ -123,7 +123,7 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/javainterfaces` | 0 | 0 | 0 | 2 | 0 | yes | not-applicable | Python page on Java interfaces; TS counterpart exists as docs/interfaces.ts. |
 | `io/micronaut/docs/jsonpatch` | 2 | 0 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Java-only JSON Patch tests. |
 | `io/micronaut/docs/lifecycle` | 13 | 13 | 13 | 14 | 12 | yes | partial | PostConstruct and what runs before destruction, for which the test has the context destroy the beans (BL123). The shutdown order with @OneObject beans, which construct their object as Micronaut creates them, recorded in a Java list every loop shares. |
-| `io/micronaut/docs/netty` | 5 | 2 | 2 | 2 | 0 | yes | candidate | Netty channel pipeline customizers; TS class implements the Java interface. |
+| `io/micronaut/docs/netty` | 5 | 2 | 2 | 2 | 3 | yes | covered | The customizers of the server and the client pipeline, which the guide shows, and a test that both log an exchange. The customizer is a class of the module, since TypeScript has no inner class, and implements Required, which leaves out the default methods. |
 | `io/micronaut/docs/placeholders` | 0 | 0 | 0 | 3 | 0 | yes | not-applicable | Python placeholder method bodies; TS counterpart is provided(), shown in docs/clients.ts. |
 | `io/micronaut/docs/pool` | 0 | 0 | 0 | 1 | 0 | no | not-applicable | Python context pool endpoint; TS has one context per event loop, no pool. |
 | `io/micronaut/docs/propagation` | 7 | 3 | 2 | 2 | 2 | yes | partial | MdcService and its test, the class the guide shows. It calls propagateCall where Java calls propagate, since a function given to propagate goes to the overload that takes a Runnable (BL100), and names its type argument, which the compiler does not infer from Callable<V> or a function. The MDC filters and their tests are not in the guide and are not ported. |
@@ -157,9 +157,9 @@ Keep it current: an entry changes in the commit that ports or settles it.
 | `io/micronaut/docs/server/form` | 5 | 4 | 4 | 3 | 5 | yes | covered | FormController with every form of upload, and PersonController with @OneObject: a test sends requests on every loop that all reach one datastore. |
 | `io/micronaut/docs/server/formdata` | 4 | 4 | 4 | 4 | 4 | yes | covered | Form data and multipart, read as a whole, by part and part by part. |
 | `io/micronaut/docs/server/functional` | 35 | 34 | 36 | 33 | 33 | yes | partial | Functional routes: 15 of the 17 classes of the guide (Audited, Condition, Validated, Locator, Group and WebSocket since 17 Nov 2026). MainApplication shows a main method, which an application written in TypeScript has none of (BL117). A function stays on the event loop that registered it, whichever executor a filter names. |
-| `io/micronaut/docs/server/intro` | 5 | 5 | 5 | 5 | 4 | yes | partial | HelloController, HelloControllerSpec, HelloClient and HelloClientSpec are ported. Application has no TypeScript form: an application written in TypeScript has no main class. |
+| `io/micronaut/docs/server/intro` | 5 | 5 | 5 | 5 | 4 | yes | partial | HelloController, HelloControllerSpec, HelloClient and HelloClientSpec. Application stays out: the entry point is the main class of the run time, or Java. |
 | `io/micronaut/docs/server/json` | 3 | 3 | 3 | 3 | 3 | yes | covered | PersonController with @OneObject, and its tests, one of which reads on another loop what a request saved. Error messages are read from the exception where Java reads the body. |
-| `io/micronaut/docs/server/pathvariables` | 3 | 3 | 3 | 3 | 0 | no | candidate | URI path variables; enum variables shown in example/shirts.ts. |
+| `io/micronaut/docs/server/pathvariables` | 3 | 3 | 3 | 3 | 3 | no | covered | Path variables, a list variable, and a filter that reads them. |
 | `io/micronaut/docs/server/reactive` | 2 | 0 | 0 | 0 | 0 | no | unsupported | Python skipped: no guide snippet; Java-only Reactor/RxJava controller test. |
 | `io/micronaut/docs/server/request` | 2 | 2 | 2 | 2 | 2 | yes | covered | HttpRequest/HttpResponse access in a controller. |
 | `io/micronaut/docs/server/request_scope` | 0 | 0 | 4 | 0 | 0 | no | not-applicable | Kotlin-only @RequestScope regression test; not in guide, no Java or Python counterpart. |
@@ -629,8 +629,8 @@ Every class the guide names, with the pages that name it.
 - `io.micronaut.docs.lifecycle.MessagePublisher` (Python: yes, TypeScript: yes): ioc/lifecycle.adoc
 - `io.micronaut.docs.lifecycle.PreDestroyBean` (Python: yes, TypeScript: yes): ioc/lifecycle.adoc
 - `io.micronaut.docs.lifecycle.V8Engine` (Python: yes, TypeScript: yes): ioc/lifecycle.adoc
-- `io.micronaut.docs.netty.LogbookNettyClientCustomizer` (Python: yes, TypeScript: no): httpServer/serverConfiguration/nettyClientPipeline.adoc
-- `io.micronaut.docs.netty.LogbookNettyServerCustomizer` (Python: yes, TypeScript: no): httpServer/serverConfiguration/nettyServerPipeline.adoc
+- `io.micronaut.docs.netty.LogbookNettyClientCustomizer` (Python: yes, TypeScript: yes): httpServer/serverConfiguration/nettyClientPipeline.adoc
+- `io.micronaut.docs.netty.LogbookNettyServerCustomizer` (Python: yes, TypeScript: yes): httpServer/serverConfiguration/nettyServerPipeline.adoc
 - `io.micronaut.docs.propagation.MdcService` (Python: yes, TypeScript: yes): contextPropagation.adoc
 - `io.micronaut.docs.propagation.reactor.HelloController` (Python: yes, TypeScript: no): contextPropagation/reactorContextPropagation.adoc
 - `io.micronaut.docs.qualifiers.annotation.V8` (Python: yes, TypeScript: yes): ioc/qualifiers.adoc

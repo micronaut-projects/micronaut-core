@@ -49,6 +49,8 @@ dependencies {
         exclude(group = "io.micronaut")
     }
     testImplementation(libs.junit.jupiter.api)
+    // the customizers of the Netty pipeline in the guide
+    testImplementation(libs.logbook.netty)
     testImplementation(libs.junit.jupiter.params)
     // runs a TypeScript test class whose tests fail, to see what JUnit is told
     testImplementation(libs.junit.platform.testkit)
