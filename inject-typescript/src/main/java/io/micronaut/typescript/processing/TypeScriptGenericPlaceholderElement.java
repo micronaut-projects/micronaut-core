@@ -84,8 +84,16 @@ final class TypeScriptGenericPlaceholderElement implements GenericPlaceholderEle
     private ClassElement bound() {
         ClassElement resolved = bound;
         if (resolved == null) {
-            TypeReference declared = parameter.bound();
-            resolved = environment.resolve(declared == null ? TypeReference.OBJECT : declared, variables.get(), true);
+            TypeReference written = parameter.bound();
+            if (written == null) {
+                resolved = environment.resolve(TypeReference.OBJECT, variables.get(), true);
+            } else if (insideOwnBound) {
+                resolved = environment.resolve(written.typeVariable() ? written : TypeReference.of(written.name()), variables.get(), true);
+            } else {
+                Map<String, ClassElement> scope = new LinkedHashMap<>(variables.get());
+                scope.put(parameter.name(), new TypeScriptGenericPlaceholderElement(environment, parameter, declaringElement, variables, 0, true));
+                resolved = environment.resolve(written, scope, true);
+            }
             bound = resolved;
         }
         return resolved;
@@ -201,17 +209,11 @@ final class TypeScriptGenericPlaceholderElement implements GenericPlaceholderEle
     }
 
     // The type arguments of the bound. A variable may be bounded by a type that names the variable again, as in
-    // T extends Comparable<T>: there it has no type arguments of its own, or a visitor that follows type arguments
-    // would never come to an end.
+    // T extends Comparable<T>: there it has no type arguments of its own, and its bound has none, or a visitor that
+    // follows either would never come to an end.
     @Override
     public Map<String, ClassElement> getTypeArguments() {
-        TypeReference declared = parameter.bound();
-        if (insideOwnBound || declared == null) {
-            return Map.of();
-        }
-        Map<String, ClassElement> scope = new LinkedHashMap<>(variables.get());
-        scope.put(parameter.name(), new TypeScriptGenericPlaceholderElement(environment, parameter, declaringElement, variables, 0, true));
-        return environment.resolve(declared, scope, true).getTypeArguments();
+        return insideOwnBound || parameter.bound() == null ? Map.of() : bound().getTypeArguments();
     }
 
     @Override
