@@ -771,6 +771,34 @@ export class MyBean {
 ''').any { it.contains("TS1206") }
     }
 
+    @PendingFeature(reason = "The Java type of the class is written without a method for the one it inherits, whose parameter Java types differently, and does not compile")
+    void "an inherited method that takes more than the Java method of an interface implements it"() {
+        given:
+        ApplicationContext context = contextOf(IMPORTS + '''
+export const Tx = annotation(Around);
+
+@Singleton
+@InterceptorBean(Tx)
+export class TxInterceptor extends Recording implements MethodInterceptor.Required<any, any> {
+}
+
+@Singleton
+export class MyBean {
+    @Tx
+    test(): string {
+        return "tested";
+    }
+}
+''')
+
+        expect:
+        getBean(context, "app.MyBean").test() == "tested"
+        recorded() == ["TxInterceptor"]
+
+        cleanup:
+        context.close()
+    }
+
     @PendingFeature(reason = "The model leaves out a private method, and with it the decorator, so nothing says that the advice does not run")
     void "advice on a private method is refused"() {
         expect:
