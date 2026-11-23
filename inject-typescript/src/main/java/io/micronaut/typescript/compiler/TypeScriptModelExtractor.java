@@ -286,6 +286,11 @@ final class TypeScriptModelExtractor {
             lookup(file, file.child(node, "right"), value);
             return;
         }
+        if (file.is(node, "PropertyAccessExpression")) {
+            // and a class that another declares, where a class extends it
+            lookup(file, file.child(node, "name"), value);
+            return;
+        }
         if (!file.is(node, "Identifier")) {
             return;
         }

@@ -645,8 +645,10 @@ public final class JsEventLoop implements AutoCloseable {
         }
         builder.targetTypeMapping(Value.class, Set.class, JsEventLoop::isIterated, value -> JsConversions.setOf(JsConversions.ANY).convert(value));
         builder.targetTypeMapping(Value.class, Map.class,
-            value -> !value.isHostObject() && !value.isProxyObject() && (value.hasHashEntries() || isObject(value) && JsConversions.isCopiedUntyped(value)),
+            value -> !value.isHostObject() && !value.isProxyObject() && (value.hasHashEntries() || isObject(value) && !value.hasArrayElements() && JsConversions.isCopiedUntyped(value)),
             value -> JsConversions.mapOf(JsConversions.ANY, JsConversions.ANY).convert(value));
+        // A number that a float cannot hold exactly, as 0.1, is the nearest one where no overload takes a double
+        builder.targetTypeMapping(Double.class, Float.class, null, Double::floatValue, HostAccess.TargetMappingPrecedence.LOWEST);
         // A Uint8Array or an array of numbers is copied where a Java method takes bytes. The engine does so itself
         // for numbers a byte holds, and refuses the others: 200 is a byte of a Uint8Array, and -56 to Java.
         builder.targetTypeMapping(Value.class, byte[].class, value -> !value.isHostObject() && value.hasArrayElements(), JsEventLoop::toBytes);
@@ -668,9 +670,9 @@ public final class JsEventLoop implements AutoCloseable {
         return builder.build();
     }
 
-    // An array of JavaScript, or what it can iterate that is no string and no object of Java
+    // An array of JavaScript, or what it can iterate that is no string, no Map and no object of Java
     private static boolean isIterated(Value value) {
-        return !value.isHostObject() && !value.isProxyObject() && !value.isString() && (value.hasArrayElements() || value.hasIterator());
+        return !value.isHostObject() && !value.isProxyObject() && !value.isString() && (value.hasArrayElements() || value.hasIterator() && !value.hasHashEntries());
     }
 
     // What a value of JavaScript becomes where Java declares no more than Object

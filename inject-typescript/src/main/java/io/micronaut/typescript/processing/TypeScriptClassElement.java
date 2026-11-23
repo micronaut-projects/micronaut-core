@@ -50,6 +50,7 @@ import io.micronaut.typescript.processing.TypeScriptFieldElement.FieldMember;
 import io.micronaut.typescript.processing.TypeScriptMethodElement.Member;
 import org.jspecify.annotations.Nullable;
 
+import javax.lang.model.SourceVersion;
 import javax.lang.model.element.TypeElement;
 import java.lang.annotation.Annotation;
 import java.util.ArrayList;
@@ -696,6 +697,10 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
             if (elementType == MethodElement.class || elementType == MemberElement.class) {
                 boolean isInterface = classNode.kind() == TypeKind.INTERFACE;
                 for (Method method : classNode.methods()) {
+                    if (SourceVersion.isKeyword(method.name())) {
+                        // Java has no method of the name
+                        continue;
+                    }
                     // a method of Object is Object's: an interface needs none, and none may declare a final one (BL131)
                     if (isInterface ? TypeScriptProcessingEnvironment.isObjectMethod(method.name(), method.parameters().size())
                         : TypeScriptProcessingEnvironment.clashesWithObject(method)) {

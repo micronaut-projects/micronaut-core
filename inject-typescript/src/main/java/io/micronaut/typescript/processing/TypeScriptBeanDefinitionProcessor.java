@@ -51,6 +51,7 @@ import io.micronaut.typescript.typings.JavaApiTypings;
 import org.jspecify.annotations.Nullable;
 
 import javax.annotation.processing.RoundEnvironment;
+import javax.lang.model.SourceVersion;
 import javax.lang.model.element.TypeElement;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -259,6 +260,12 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
                 visitorContext.fail("The class [" + classElement.getName() + "] is a bean, but its module does not export it, so it cannot be created. Declare it with export", classElement);
             }
             checkRepeated(classElement, type, current, visitorContext);
+            for (Method method : type.methods()) {
+                if (SourceVersion.isKeyword(method.name()) && !method.annotations().isEmpty()) {
+                    visitorContext.fail("The method [" + method.name() + "] of the class [" + classElement.getName() + "] has annotations, and Java has no method of that name: "
+                        + "it is a word of the language. Give it another name", classElement);
+                }
+            }
             if (bean && !classElement.isData()) {
                 checkCalledAtCreation(classElement, type, visitorContext);
             }
