@@ -16,6 +16,8 @@
 package io.micronaut.typescript.processing;
 
 import io.micronaut.annotation.processing.AbstractInjectAnnotationProcessor;
+import io.micronaut.context.visitor.VisitorUtils;
+import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.core.annotation.Generated;
 import io.micronaut.core.annotation.Vetoed;
@@ -222,8 +224,18 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         }
         // The visitors see every class before a bean definition is written, as they do for a Java source: what one
         // adds to an element is part of the definition, and the beans it registers are written with the others
-        GuestTypeElementVisitors.load(getClass().getClassLoader(), visitorContext).with(extensions.visitors()).visit(current.classElements(), visitorContext);
+        List<ClassElement> visited = new ArrayList<>(current.classElements());
+        // and the Java classes the sources import with @ClassImport, as if they were declared here
+        List<ClassElement> imported = new ArrayList<>();
+        for (TypeScriptClassElement classElement : current.classElements()) {
+            imported.addAll(VisitorUtils.collectImportedElements(classElement, visitorContext));
+        }
+        visited.addAll(imported);
+        GuestTypeElementVisitors.load(getClass().getClassLoader(), visitorContext).with(extensions.visitors()).visit(visited, visitorContext);
         writeAssociatedBeans(visitorContext);
+        for (ClassElement classElement : imported) {
+            process(classElement, visitorContext);
+        }
         boolean stateMessages = !"false".equalsIgnoreCase(visitorContext.getOptions().get(LOOP_STATE_MESSAGES));
         for (TypeScriptClassElement classElement : current.classElements()) {
             if (classElements != null) {
@@ -247,6 +259,9 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
                 visitorContext.fail("The class [" + classElement.getName() + "] is a bean, but its module does not export it, so it cannot be created. Declare it with export", classElement);
             }
             checkRepeated(classElement, type, current, visitorContext);
+            if (bean && !classElement.isData()) {
+                checkCalledAtCreation(classElement, type, visitorContext);
+            }
             reportShapeOnly(classElement, type, current, visitorContext);
             reportUnbound(classElement, type, current, visitorContext);
             if (stateMessages) {
@@ -694,6 +709,23 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             }
         } catch (IOException e) {
             visitorContext.fail("Failed to write the beans a visitor registered: " + e.getMessage(), null);
+        }
+    }
+
+    // Micronaut calls an injected method, and one that runs after injection, before the bean has event loops: every loop
+    // makes the call later, so there is nothing to return
+    private static void checkCalledAtCreation(TypeScriptClassElement classElement, Type type, TypeScriptVisitorContext visitorContext) {
+        for (Method method : type.methods()) {
+            boolean afterInjection = TypeScriptProcessingEnvironment.isAfterInjection(method);
+            boolean injected = method.annotations().stream().anyMatch(annotation -> annotation.name().equals(AnnotationUtil.INJECT));
+            String returned = method.returnType().name();
+            if (method.isStatic() || method.isAbstract() || !injected && !afterInjection || returned.equals("void")
+                || !injected && returned.equals("java.util.concurrent.CompletionStage")) {
+                continue;
+            }
+            classElement.getEnclosedElement(ElementQuery.ALL_METHODS.onlyDeclared().named(method.name())).ifPresent(declared ->
+                visitorContext.fail("The method [" + method.name() + "] of the class [" + classElement.getName() + "] is called by Micronaut as it creates the bean, when no event loop has "
+                    + "an object of the class that could return something. Declare it to return void" + (injected ? "" : " or Promise<void>"), declared));
         }
     }
 
