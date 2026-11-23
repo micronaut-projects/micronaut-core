@@ -27,12 +27,15 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
@@ -41,12 +44,12 @@ import java.util.stream.Stream;
  *
  * <p>The run time resolves nothing itself. Which file {@code import … from "chai"} or
  * {@code "@vitest/utils/error"} means is decided here, from the {@code exports} of the package or, where it has
- * none, from its {@code module} or {@code main}. Only modules in the ECMAScript format are taken: a package in the
- * CommonJS format is reported and left out, since the run time has no {@code require}.</p>
+ * none, from its {@code module} or {@code main}. Modules in the ECMAScript format are taken as they are. A package that
+ * has none is taken in the CommonJS format, its files written as modules, see {@link CommonJsModules}.</p>
  *
  * <p>A package installed below another, which is how npm installs a version of a package that differs from the one
- * at the top, is reported and left out: the loader of the run time is told the name of a package, and not which
- * module imports it, so a name stands for one module for all of them. A pattern of the {@code exports} of a package stands for every file it
+ * at the top, is imported by its path: the loader of the run time is told the name of a package, and not which
+ * module imports it, so the path is written into the modules of the package that is given it. A pattern of the {@code exports} of a package stands for every file it
  * matches, and an export that is {@code null} hides what it matches.</p>
  */
 @Experimental
@@ -58,14 +61,22 @@ public final class NpmPackages {
      */
     public static final String IMPORTS = "META-INF/micronaut/typescript/package.imports";
 
+    private static final Pattern COMMON_JS_FILE = Pattern.compile(".*\\.(?:js|cjs|json)");
+    // a name something is imported by: from "name", import "name" and import("name")
+    private static final Pattern IMPORTED = Pattern.compile("(\\bfrom\\s*|\\bimport\\s*\\(?\\s*)([\"'])([^\"'\\n]+)\\2");
     private static final String MODULES = "META-INF/micronaut/typescript/modules";
     private static final String ROOT = "/node_modules/";
     private static final String NODE_MODULES = "node_modules";
     // The conditions of an export that select a module to import, in the order they are tried
     private static final List<String> CONDITIONS = List.of("import", "module", "default");
+    private static final List<String> COMMON_JS_CONDITIONS = List.of("require", "default");
 
     private final Map<String, Path> files = new LinkedHashMap<>();
+    private final Map<String, String> converted = new LinkedHashMap<>();
+    private final Map<CommonJsModules, Collection<Path>> commonJs = new LinkedHashMap<>();
     private final Map<String, String> imports = new LinkedHashMap<>();
+    // the packages installed below others, by the path of what they are installed below
+    private final Map<String, Map<String, String>> scopes = new LinkedHashMap<>();
     private final List<String> leftOut = new ArrayList<>();
 
     private NpmPackages() {
@@ -96,9 +107,24 @@ public final class NpmPackages {
                     continue;
                 }
                 String base = ROOT + name + "/";
-                read.add(name, directory, description, base);
-                read.nested(name, directory, nodeModules);
-                pending.addAll(dependencies(description));
+                read.add(name, directory, description, base, read.imports);
+                List<String> needed = dependencies(description);
+                Map<String, String> scope = read.nested(directory, base, Map.of(), needed);
+                if (!scope.isEmpty()) {
+                    read.scopes.put(base, scope);
+                }
+                pending.addAll(needed);
+            }
+            // once every package is known, since a file may require one
+            for (Map.Entry<CommonJsModules, Collection<Path>> entries : read.commonJs.entrySet()) {
+                read.converted.putAll(entries.getKey().convert(entries.getValue(), read.imports, read.scope(entries.getKey().base())));
+            }
+            for (Map.Entry<String, Path> file : List.copyOf(read.files.entrySet())) {
+                Map<String, String> scope = read.scope(file.getKey());
+                if (!scope.isEmpty()) {
+                    read.files.remove(file.getKey());
+                    read.converted.put(file.getKey(), withPaths(Files.readString(file.getValue()), scope));
+                }
             }
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to read the packages of " + nodeModules, e);
@@ -111,6 +137,14 @@ public final class NpmPackages {
      */
     public Map<String, Path> files() {
         return files;
+    }
+
+    /**
+     * @return The modules whose text is not that of their file, by the path the run time loads them from: those written
+     *     for files in the CommonJS format, and those that import a package installed below another
+     */
+    public Map<String, String> converted() {
+        return converted;
     }
 
     /**
@@ -139,6 +173,11 @@ public final class NpmPackages {
             Files.createDirectories(target.getParent());
             Files.copy(file.getValue(), target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         }
+        for (Map.Entry<String, String> module : converted.entrySet()) {
+            Path target = output.resolve(MODULES + module.getKey());
+            Files.createDirectories(target.getParent());
+            Files.writeString(target, module.getValue());
+        }
         StringBuilder lines = new StringBuilder();
         imports.forEach((name, path) -> lines.append(name).append(' ').append(path).append('\n'));
         Path target = output.resolve(IMPORTS);
@@ -163,26 +202,47 @@ public final class NpmPackages {
         packages.leftOut().forEach(reason -> System.err.println("Left out " + reason));
     }
 
-    // The packages installed in the node_modules directory of a package, each a version that package needs and that
-    // differs from the one at the top. The run time cannot give it to that package alone, so it is named, with the
-    // one the package is given instead.
-    private void nested(String name, Path directory, Path nodeModules) throws IOException {
+    // Takes the packages installed below another one, each a version that package needs and that differs from the one
+    // at the top. They are imported by their paths, which are written into the modules that import them: the run time
+    // is told the name of a package, and not which module imports it.
+    private Map<String, String> nested(Path directory, String base, Map<String, String> outer, List<String> needed) throws IOException {
         Path below = directory.resolve(NODE_MODULES);
         if (!Files.isDirectory(below)) {
-            return;
+            return outer;
         }
+        Map<String, String> scope = new LinkedHashMap<>(outer);
         for (String nested : installed(below)) {
             JsonNode description = manifest(below.resolve(nested));
             if (description == null || nested.startsWith("@types/")) {
                 continue;
             }
-            String version = text(description.get("version"));
-            JsonNode top = manifest(nodeModules.resolve(nested));
-            String given = top == null ? "none, since none is installed at the top"
-                : "the one installed at the top" + (text(top.get("version")) == null ? "" : ", " + text(top.get("version")));
-            leftOut.add(nested + (version == null ? "" : " " + version) + ", installed below " + name
-                + ": a package is imported by its name alone, so " + name + " is given " + given);
+            String nestedBase = base + NODE_MODULES + "/" + nested + "/";
+            add(nested, below.resolve(nested), description, nestedBase, scope);
+            List<String> neededBelow = dependencies(description);
+            scopes.put(nestedBase, nested(below.resolve(nested), nestedBase, scope, neededBelow));
+            needed.addAll(neededBelow);
         }
+        // what is installed here is not needed at the top
+        needed.removeIf(scope::containsKey);
+        return scope;
+    }
+
+    // The packages the modules below a path are given other than those at the top
+    private Map<String, String> scope(String path) {
+        Map<String, String> found = Map.of();
+        int length = 0;
+        for (Map.Entry<String, Map<String, String>> scope : scopes.entrySet()) {
+            if (path.startsWith(scope.getKey()) && scope.getKey().length() > length) {
+                found = scope.getValue();
+                length = scope.getKey().length();
+            }
+        }
+        return found;
+    }
+
+    private static String withPaths(String source, Map<String, String> scope) {
+        return IMPORTED.matcher(source).replaceAll(found -> Matcher.quoteReplacement(
+            found.group(1) + found.group(2) + scope.getOrDefault(found.group(3), found.group(3)) + found.group(2)));
     }
 
     // The names of the packages of a node_modules directory, those of a scope included
@@ -223,7 +283,7 @@ public final class NpmPackages {
         return names;
     }
 
-    private void add(String name, Path directory, JsonNode description, String base) throws IOException {
+    private void add(String name, Path directory, JsonNode description, String base, Map<String, String> names) throws IOException {
         boolean module = "module".equals(text(description.get("type")));
         List<String> moduleFiles = new ArrayList<>();
         try (Stream<Path> walk = Files.walk(directory)) {
@@ -271,17 +331,50 @@ public final class NpmPackages {
         for (Map.Entry<String, String> entry : entries.entrySet()) {
             Path file = directory.resolve(entry.getValue()).normalize();
             if (file.startsWith(directory) && Files.isRegularFile(file) && isModule(file, module)) {
-                imports.put(entry.getKey(), base + directory.relativize(file).toString().replace('\\', '/'));
+                names.put(entry.getKey(), base + directory.relativize(file).toString().replace('\\', '/'));
                 taken++;
             }
         }
         if (taken == 0) {
-            leftOut.add(name + ": no entry in the ECMAScript module format");
+            if (!addCommonJs(name, directory, description, base, names)) {
+                leftOut.add(name + ": no entry in a module format");
+            }
             return;
         }
         for (String file : moduleFiles) {
             files.put(base + file, directory.resolve(file));
         }
+    }
+
+    // Takes a package whose entries are files in the CommonJS format, with the files they require
+    private boolean addCommonJs(String name, Path directory, JsonNode description, String base, Map<String, String> names) throws IOException {
+        CommonJsModules modules = new CommonJsModules(directory, base);
+        Map<String, String> entries = new LinkedHashMap<>();
+        JsonNode exports = description.get("exports");
+        if (exports != null && exports.isObject() && exports.entries().iterator().hasNext() && exports.entries().iterator().next().getKey().startsWith(".")) {
+            for (Map.Entry<String, JsonNode> export : exports.entries()) {
+                String target = export.getValue().isNull() || export.getKey().contains("*") ? null : target(export.getValue(), COMMON_JS_CONDITIONS);
+                if (target != null) {
+                    entries.put(export.getKey().equals(".") ? name : name + export.getKey().substring(1), target);
+                }
+            }
+        } else {
+            String target = exports != null ? target(exports, COMMON_JS_CONDITIONS) : null;
+            if (target == null) {
+                target = text(description.get("main"));
+            }
+            entries.put(name, target == null ? "index" : target);
+        }
+        Map<String, Path> found = new LinkedHashMap<>();
+        entries.forEach((entry, target) -> {
+            Path file = modules.resolve(target);
+            if (file != null && COMMON_JS_FILE.matcher(file.getFileName().toString()).matches()) {
+                found.put(entry, file);
+            }
+        });
+        commonJs.put(modules, found.values());
+        found.forEach((entry, file) -> names.put(entry, modules.entryPath(file)));
+        return !found.isEmpty();
     }
 
     // The names an export pattern such as "./utils/*": "./dist/utils/*.js" stands for: one for each module of the
@@ -322,12 +415,16 @@ public final class NpmPackages {
     // What an export stands for: a file, the first of the conditions that selects one, or the first of a list of
     // alternatives that does
     private static @Nullable String target(JsonNode export) {
+        return target(export, CONDITIONS);
+    }
+
+    private static @Nullable String target(JsonNode export, List<String> conditions) {
         if (export.isString()) {
             return export.getStringValue();
         }
         if (export.isArray()) {
             for (JsonNode alternative : export.values()) {
-                String target = target(alternative);
+                String target = target(alternative, conditions);
                 if (target != null) {
                     return target;
                 }
@@ -335,9 +432,9 @@ public final class NpmPackages {
             return null;
         }
         if (export.isObject()) {
-            for (String condition : CONDITIONS) {
+            for (String condition : conditions) {
                 JsonNode selected = export.get(condition);
-                String target = selected == null ? null : target(selected);
+                String target = selected == null ? null : target(selected, conditions);
                 if (target != null) {
                     return target;
                 }

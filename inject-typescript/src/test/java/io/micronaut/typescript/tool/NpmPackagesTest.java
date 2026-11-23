@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -67,13 +68,13 @@ class NpmPackagesTest {
             "@scope/runner/utils", "/node_modules/@scope/runner/dist/utils.js",
             "@scope/runner/dist/index.js", "/node_modules/@scope/runner/dist/index.js",
             "@scope/runner/dist/utils.js", "/node_modules/@scope/runner/dist/utils.js",
+            "old", "/node_modules/old/index.js.module.js",
             "paths", "/node_modules/paths/dist/index.mjs"), packages.imports());
         assertEquals(List.of(
             "/node_modules/@scope/runner/dist/index.js",
             "/node_modules/@scope/runner/dist/utils.js",
             "/node_modules/paths/dist/index.mjs"), packages.files().keySet().stream().sorted().toList());
-        assertEquals(2, packages.leftOut().size());
-        assertTrue(packages.leftOut().stream().anyMatch(reason -> reason.startsWith("old: ")), packages.leftOut().toString());
+        assertEquals(1, packages.leftOut().size());
         assertTrue(packages.leftOut().stream().anyMatch(reason -> reason.startsWith("absent: ")), packages.leftOut().toString());
 
         Path output = directory.resolve("classes");
@@ -84,7 +85,59 @@ class NpmPackagesTest {
             "@scope/runner/utils /node_modules/@scope/runner/dist/utils.js",
             "@scope/runner/dist/index.js /node_modules/@scope/runner/dist/index.js",
             "@scope/runner/dist/utils.js /node_modules/@scope/runner/dist/utils.js",
-            "paths /node_modules/paths/dist/index.mjs"), Files.readAllLines(output.resolve(NpmPackages.IMPORTS)));
+            "paths /node_modules/paths/dist/index.mjs",
+            "old /node_modules/old/index.js.module.js"), Files.readAllLines(output.resolve(NpmPackages.IMPORTS)));
+    }
+
+    @Test
+    void aPackageInTheCommonJsFormatIsWrittenAsModules() throws Exception {
+        Path nodeModules = directory.resolve("node_modules");
+        write(nodeModules, "tools/package.json", """
+            {"name": "tools", "main": "lib", "dependencies": {"shared": "^1.0.0", "modern": "^1.0.0"},
+             "exports": {".": {"require": "./lib/index.js"}, "./extra": "./lib/extra.cjs"}}""");
+        write(nodeModules, "tools/lib/index.js", """
+            #!/usr/bin/env node
+            // require("not-this") and exports.notThis = 1
+            'use strict'; /* exports.norThis = 1 */
+            __exportStar(require("./star"), exports);
+            function __exportStar(from, to) { for (const name in from) if (!(name in to)) to[name] = from[name]; }
+            exports.version = require('./data.json').version;
+            exports.shared = require("shared");
+            exports.modern = require("modern").name;
+            exports.late = () => require("./cycle").first;
+            exports.delete = "a word of JavaScript";
+            Object.defineProperty(exports, "defined", { get: () => "defined \\"here\\"" });
+            let fs = "none";
+            try { fs = require("fs"); } catch (e) { fs = e.code; }
+            exports.fs = fs;
+            exports.place = __filename + " " + __dirname + " " + module.id;
+            """);
+        write(nodeModules, "tools/lib/star.js", "exports.first = 1; exports.second = 2; sloppy = 3;");
+        write(nodeModules, "tools/lib/cycle.js", "exports.first = 'cycle'; exports.other = require('./index').version;");
+        write(nodeModules, "tools/lib/extra.cjs", "module.exports = { one: 1, two, three };\nvar three = 3;\nfunction two() { return 2; }");
+        write(nodeModules, "tools/lib/data.json", "{\"version\": \"1.2.3\"}");
+        write(nodeModules, "tools/lib/never.js", "exports.never = true;");
+        write(nodeModules, "shared/package.json", "{\"name\": \"shared\", \"main\": \"index\"}");
+        write(nodeModules, "shared/index.js", "module.exports = function shared() { return 'shared'; };");
+        write(nodeModules, "modern/package.json", "{\"name\": \"modern\", \"type\": \"module\", \"exports\": \"./index.js\"}");
+        write(nodeModules, "modern/index.js", "export const name = 'modern';");
+
+        NpmPackages packages = NpmPackages.read(nodeModules, List.of("tools"));
+
+        assertEquals(List.of(), packages.leftOut());
+        assertEquals(Map.of("tools", "/node_modules/tools/lib/index.js.module.js", "tools/extra", "/node_modules/tools/lib/extra.cjs.js.module.js",
+            "shared", "/node_modules/shared/index.js.module.js", "modern", "/node_modules/modern/index.js"), packages.imports());
+        // a file nothing requires is not taken
+        assertEquals(List.of("/node_modules/shared/index.js", "/node_modules/shared/index.js.module.js", "/node_modules/tools/lib/cycle.js",
+            "/node_modules/tools/lib/data.json.js", "/node_modules/tools/lib/extra.cjs.js", "/node_modules/tools/lib/extra.cjs.js.module.js",
+            "/node_modules/tools/lib/index.js", "/node_modules/tools/lib/index.js.module.js", "/node_modules/tools/lib/star.js"),
+            packages.converted().keySet().stream().sorted().toList());
+        String index = packages.converted().get("/node_modules/tools/lib/index.js.module.js");
+        assertTrue(index.contains("as defined, ") && index.contains("as delete, ") && index.contains("as first, ") && index.contains("as second, "), index);
+        assertFalse(index.contains("as notThis") || index.contains("as norThis"), index);
+        assertFalse(packages.converted().get("/node_modules/tools/lib/index.js").contains("from \"not-this\""), index);
+        assertTrue(packages.converted().get("/node_modules/tools/lib/extra.cjs.js.module.js").contains("as one, __export1 as three, __export2 as two }"),
+            packages.converted().get("/node_modules/tools/lib/extra.cjs.js.module.js"));
     }
 
     @Test
@@ -117,29 +170,30 @@ class NpmPackagesTest {
     }
 
     @Test
-    void aPackageInstalledBelowAnotherIsReported() throws IOException {
+    void aPackageInstalledBelowAnotherIsImportedByItsPath() throws IOException {
         Path nodeModules = directory.resolve("node_modules");
         write(nodeModules, "runner/package.json", """
             {"name": "runner", "type": "module", "exports": "./index.js", "dependencies": {"joiner": "^2.0.0", "@marks/pad": "^1.0.0"}}""");
-        write(nodeModules, "runner/index.js", "export {};");
+        write(nodeModules, "runner/index.js", "import joiner from 'joiner';\nexport * from \"@marks/pad\";\nconst other = import(\"other\");");
         // the versions runner needs, installed below it: one differs from that at the top, one is only there
         write(nodeModules, "runner/node_modules/joiner/package.json", """
             {"name": "joiner", "version": "2.0.0", "type": "module", "exports": "./two.js"}""");
         write(nodeModules, "runner/node_modules/joiner/two.js", "export {};");
         write(nodeModules, "runner/node_modules/@marks/pad/package.json", """
             {"name": "@marks/pad", "version": "1.2.0", "type": "module", "exports": "./pad.js"}""");
-        write(nodeModules, "runner/node_modules/@marks/pad/pad.js", "export {};");
+        write(nodeModules, "runner/node_modules/@marks/pad/pad.js", "import \"joiner\";");
         write(nodeModules, "joiner/package.json", "{\"name\": \"joiner\", \"version\": \"1.0.0\", \"type\": \"module\", \"exports\": \"./one.js\"}");
         write(nodeModules, "joiner/one.js", "export {};");
 
         NpmPackages packages = NpmPackages.read(nodeModules, List.of("runner"));
 
-        // the run time is told the name a package is imported by, and not which module imports it
-        assertEquals(Map.of("runner", "/node_modules/runner/index.js", "joiner", "/node_modules/joiner/one.js"), packages.imports());
-        assertEquals(List.of(
-            "@marks/pad 1.2.0, installed below runner: a package is imported by its name alone, so runner is given none, since none is installed at the top",
-            "joiner 2.0.0, installed below runner: a package is imported by its name alone, so runner is given the one installed at the top, 1.0.0",
-            "@marks/pad: not installed in " + nodeModules), packages.leftOut());
+        // what is imported at the top, and the paths written into the modules of the packages that are given others
+        assertEquals(Map.of("runner", "/node_modules/runner/index.js"), packages.imports());
+        assertEquals("import joiner from '/node_modules/runner/node_modules/joiner/two.js';\nexport * from \"/node_modules/runner/node_modules/@marks/pad/pad.js\";\n"
+            + "const other = import(\"other\");", packages.converted().get("/node_modules/runner/index.js"));
+        assertEquals("import \"/node_modules/runner/node_modules/joiner/two.js\";", packages.converted().get("/node_modules/runner/node_modules/@marks/pad/pad.js"));
+        assertTrue(packages.converted().containsKey("/node_modules/runner/node_modules/joiner/two.js"));
+        assertEquals(List.of(), packages.leftOut());
     }
 
     private static void write(Path nodeModules, String path, String content) throws IOException {

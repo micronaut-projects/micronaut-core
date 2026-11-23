@@ -50,8 +50,10 @@ The module `micronaut` belongs to the framework. It exports `annotation`, with w
 
 == npm packages
 
-A package from npm can be loaded when it is written as ECMAScript modules and needs nothing of Node.js. The build reads the packages from the `node_modules` directory of the project and decides which module each name stands for, from the `exports` of the package, a pattern such as `"./utils/*"` included; the run time resolves nothing itself. A name a package is imported by always means the package, even where a module of the application has that name as its path.
+A package from npm can be loaded when it needs nothing of Node.js. The build reads the packages from the `node_modules` directory of the project and decides which module each name stands for, from the `exports` of the package, a pattern such as `"./utils/*"` included; the run time resolves nothing itself. A name a package is imported by always means the package, even where a module of the application has that name as its path.
 
-WARNING: Loading npm packages is at an early stage. A package in the CommonJS format is left out. So is a package installed below another one, which is how npm installs a version that differs from the one at the top: the run time is told the name of a package and not which module imports it, so every module is given the one at the top. The build names each such package.
+A package that has no ECMAScript modules is loaded in the CommonJS format: the build writes each of its files that something requires as a module. `import` gives what the package exports as its default export, and by the names its source exports, as Node.js finds them. To require a module of Node.js, as `fs`, fails where it is done. A package installed below another one, which is how npm installs a version that differs from the one at the top, is given to that package alone.
+
+WARNING: Loading npm packages is at an early stage.
 
 The build runs the TypeScript compiler as a process of its own. Where that process dies, the next compilation starts another and compiles once more. A request the compiler does not answer within ten minutes ends the process and fails the compilation; the system property `micronaut.typescript.compiler.timeout` of the JVM that compiles sets the limit in seconds, and zero sets none.

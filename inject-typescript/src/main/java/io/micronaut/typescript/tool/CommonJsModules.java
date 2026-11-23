@@ -1,0 +1,281 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.typescript.tool;
+
+import org.jspecify.annotations.Nullable;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Writes the files of a package in the CommonJS format as modules the run time can import.
+ *
+ * <p>The source of a file is run as it is, by a function that is given {@code exports}, {@code module} and
+ * {@code require}, and in sloppy mode, which is what it was written for. It runs when something first asks for it and
+ * not when it is imported, so files that require each other find what the other has exported so far, as in Node.js.
+ * What a file requires is found in its source, as a literal, and imported by its module. A module of Node.js itself,
+ * as {@code fs}, is not there: to require it fails, which a package may catch.</p>
+ *
+ * <p>An ECMAScript module imports a package through a module of its own, which runs the file: it has what the file
+ * exports as its default export, and by the names found in the source, in the forms Node.js finds them by.</p>
+ */
+final class CommonJsModules {
+
+    // require("name"), which neither follows a word nor a dot
+    private static final Pattern REQUIRE = Pattern.compile("(?<![\\w$.])require\\s*\\(\\s*(?:\"([^\"\\n]+)\"|'([^'\\n]+)')\\s*\\)");
+    private static final Pattern EXPORTED = Pattern.compile("(?<![\\w$.])(?:module\\s*\\.\\s*)?exports\\s*\\.\\s*([A-Za-z_$][\\w$]*)\\s*=(?![=>])");
+    private static final Pattern DEFINED = Pattern.compile("Object\\s*\\.\\s*defineProperty\\s*\\(\\s*(?:module\\s*\\.\\s*)?exports\\s*,\\s*[\"']([A-Za-z_$][\\w$]*)[\"']");
+    // what the TypeScript compiler writes for export * from, and a file that hands on another
+    private static final Pattern HANDED_ON = Pattern.compile("(?:__exportStar\\s*\\(\\s*|__export\\s*\\(\\s*|(?<![\\w$.])module\\s*\\.\\s*exports\\s*=\\s*)require\\s*\\(\\s*[\"']([^\"'\\n]+)[\"']\\s*\\)");
+    private static final Pattern LITERAL = Pattern.compile("(?<![\\w$.])module\\s*\\.\\s*exports\\s*=\\s*\\{([^{}]*)}");
+    private static final Pattern LITERAL_NAME = Pattern.compile("^\\s*(?:get\\s+)?[\"']?([A-Za-z_$][\\w$]*)[\"']?\\s*(?::|\\(|$)");
+    private static final Pattern COMMENT = Pattern.compile("/\\*.*?\\*/|(?<![:\"'`\\\\])//[^\\n]*", Pattern.DOTALL);
+    private static final List<String> ENDINGS = List.of("", ".js", ".cjs", ".json", "/index.js", "/index.cjs", "/index.json");
+    // the module an ECMAScript module imports, beside the one that holds the source
+    private static final String FACADE = ".module.js";
+    private static final Set<String> NOT_EXPORTED = Set.of("default", "__esModule");
+
+    private final Path directory;
+    private final String base;
+    private final Map<Path, String> sources = new HashMap<>();
+
+    /**
+     * @param directory The directory of the package
+     * @param base The path of the package to the run time, with a slash at its end
+     */
+    CommonJsModules(Path directory, String base) {
+        this.directory = directory;
+        this.base = base;
+    }
+
+    String base() {
+        return base;
+    }
+
+    /**
+     * @param file A file of the package
+     * @return The path of its module to the run time
+     */
+    String modulePath(Path file) {
+        String path = base + directory.relativize(file).toString().replace('\\', '/');
+        return path.endsWith(".js") ? path : path + ".js";
+    }
+
+    /**
+     * @param file A file of the package that is imported by a name
+     * @return The path of the module that name stands for
+     */
+    String entryPath(Path file) {
+        return modulePath(file) + FACADE;
+    }
+
+    /**
+     * @param target What an entry of the package names
+     * @return The file it stands for, or null if there is none
+     */
+    @Nullable Path resolve(String target) {
+        return resolve(directory.resolve(target));
+    }
+
+    /**
+     * @param entries Files of the package
+     * @param packages The modules by the names a package can be imported by. To require any other name fails when it
+     *     is done.
+     * @param scope The paths of the packages that are given by a name in place of those
+     * @return The modules of the files and of every file they require, by their paths to the run time
+     * @throws IOException If a file cannot be read
+     */
+    Map<String, String> convert(Iterable<Path> entries, Map<String, String> packages, Map<String, String> scope) throws IOException {
+        Map<String, String> modules = new LinkedHashMap<>();
+        Deque<Path> pending = new ArrayDeque<>();
+        for (Path entry : entries) {
+            pending.add(entry);
+            modules.put(entryPath(entry), facade(entry));
+        }
+        while (!pending.isEmpty()) {
+            Path file = pending.removeFirst();
+            if (modules.containsKey(modulePath(file))) {
+                continue;
+            }
+            modules.put(modulePath(file), file.toString().endsWith(".json") ? json(file) : module(file, packages, scope, pending));
+        }
+        return modules;
+    }
+
+    private static String json(Path file) throws IOException {
+        return "var value;\nvar read;\nexport function __require() {\n    if (!read) {\n        value = JSON.parse(" + literal(Files.readString(file))
+            + ");\n        read = true;\n    }\n    return value;\n}\n";
+    }
+
+    private String module(Path file, Map<String, String> packages, Map<String, String> scope, Deque<Path> pending) throws IOException {
+        StringBuilder imports = new StringBuilder();
+        StringBuilder cases = new StringBuilder();
+        Set<String> seen = new LinkedHashSet<>();
+        Matcher required = REQUIRE.matcher(code(file));
+        while (required.find()) {
+            String name = required.group(1) != null ? required.group(1) : required.group(2);
+            if (!seen.add(name)) {
+                continue;
+            }
+            String imported = "__required" + seen.size();
+            if (name.startsWith(".")) {
+                Path other = resolve(file.resolveSibling(name));
+                if (other != null) {
+                    pending.add(other);
+                    imports.append("import { __require as ").append(imported).append(" } from ").append(literal(modulePath(other))).append(";\n");
+                    cases.append("        case ").append(literal(name)).append(": return ").append(imported).append("();\n");
+                }
+                continue;
+            }
+            String target = scope.containsKey(name) ? scope.get(name) : packages.get(name);
+            if (target != null && target.endsWith(FACADE)) {
+                // a package in this format too, which runs when it is required
+                imports.append("import { __require as ").append(imported).append(" } from ").append(literal(target.substring(0, target.length() - FACADE.length()))).append(";\n");
+                cases.append("        case ").append(literal(name)).append(": return ").append(imported).append("();\n");
+            } else if (target != null) {
+                imports.append("import * as ").append(imported).append(" from ").append(literal(scope.containsKey(name) ? target : name)).append(";\n");
+                cases.append("        case ").append(literal(name)).append(": return ").append(imported).append(";\n");
+            }
+        }
+        String path = modulePath(file);
+        StringBuilder module = new StringBuilder(imports);
+        module.append("""
+            // a variable and functions, which are there before the module runs: files that require each other need them
+            var __module;
+            function __load(name) {
+                switch (name) {
+            """);
+        module.append(cases);
+        module.append("        default: throw Object.assign(new Error(\"Cannot find module '\" + name + \"', required by ").append(path)
+            .append("\"), { code: \"MODULE_NOT_FOUND\" });\n    }\n}\n");
+        return module.append("export function __require() {\n    if (__module === undefined) {\n        __module = { exports: {}, id: ").append(literal(path)).append(", filename: ").append(literal(path))
+            .append(", loaded: false };\n        new Function(\"exports\", \"module\", \"require\", \"__filename\", \"__dirname\", \"global\", \"process\", ")
+            .append(literal(source(file) + "\n//# sourceURL=" + path)).append(")\n            .call(__module.exports, __module.exports, __module, __load, ").append(literal(path)).append(", ")
+            .append(literal(path.substring(0, path.lastIndexOf('/')))).append(", globalThis, globalThis.process ?? { env: { NODE_ENV: \"production\" } });\n")
+            .append("        __module.loaded = true;\n    }\n    return __module.exports;\n}\n").toString();
+    }
+
+    // What an ECMAScript module imports: the file is run, and what it exports has the names its source says
+    private String facade(Path file) throws IOException {
+        StringBuilder module = new StringBuilder("import { __require } from ").append(literal(modulePath(file))).append(";\nconst __exports = __require();\nexport default __exports;\n");
+        List<String> names = new ArrayList<>(names(file, new LinkedHashSet<>()));
+        for (int i = 0; i < names.size(); i++) {
+            module.append("const __export").append(i).append(" = __exports?.").append(names.get(i)).append(";\n");
+        }
+        if (!names.isEmpty()) {
+            module.append("export {");
+            for (int i = 0; i < names.size(); i++) {
+                module.append(i == 0 ? " " : ", ").append("__export").append(i).append(" as ").append(names.get(i));
+            }
+            module.append(" };\n");
+        }
+        return module.toString();
+    }
+
+    // The names a file exports, as far as its source says, with those of the files it hands on
+    private Set<String> names(Path file, Set<Path> visited) throws IOException {
+        Set<String> names = new TreeSet<>();
+        if (!visited.add(file) || file.toString().endsWith(".json")) {
+            return names;
+        }
+        String code = code(file);
+        for (Pattern pattern : List.of(EXPORTED, DEFINED)) {
+            Matcher exported = pattern.matcher(code);
+            while (exported.find()) {
+                names.add(exported.group(1));
+            }
+        }
+        Matcher object = LITERAL.matcher(code);
+        while (object.find()) {
+            for (String member : object.group(1).split(",", -1)) {
+                Matcher name = LITERAL_NAME.matcher(member);
+                if (name.find()) {
+                    names.add(name.group(1));
+                }
+            }
+        }
+        Matcher handedOn = HANDED_ON.matcher(code);
+        while (handedOn.find()) {
+            Path other = handedOn.group(1).startsWith(".") ? resolve(file.resolveSibling(handedOn.group(1))) : null;
+            if (other != null) {
+                names.addAll(names(other, visited));
+            }
+        }
+        names.removeAll(NOT_EXPORTED);
+        return names;
+    }
+
+    private @Nullable Path resolve(Path named) {
+        for (String ending : ENDINGS) {
+            Path file = Path.of(named.normalize() + ending);
+            if (file.startsWith(directory) && Files.isRegularFile(file)) {
+                return file;
+            }
+        }
+        return null;
+    }
+
+    private String source(Path file) throws IOException {
+        String source = sources.get(file);
+        if (source == null) {
+            source = Files.readString(file);
+            // a line for a shell to run the file with
+            source = source.startsWith("#!") ? "//" + source : source;
+            sources.put(file, source);
+        }
+        return source;
+    }
+
+    // The source without its comments, in which names are looked for
+    private String code(Path file) throws IOException {
+        return COMMENT.matcher(source(file)).replaceAll(" ");
+    }
+
+    // A text as a literal of JavaScript
+    private static String literal(String text) {
+        StringBuilder literal = new StringBuilder("\"");
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            switch (c) {
+                case '"' -> literal.append("\\\"");
+                case '\\' -> literal.append("\\\\");
+                case '\n' -> literal.append("\\n");
+                case '\r' -> literal.append("\\r");
+                default -> {
+                    if (c < ' ' || c == '\u2028' || c == '\u2029' || Character.isSurrogate(c)) {
+                        literal.append(String.format("\\u%04x", (int) c));
+                    } else {
+                        literal.append(c);
+                    }
+                }
+            }
+        }
+        return literal.append('"').toString();
+    }
+}
