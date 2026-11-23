@@ -113,6 +113,8 @@ final class TypeScriptProcessingEnvironment {
     private final Map<String, List<SuperArgument>> superArguments = new HashMap<>();
     private final Set<String> refusedJavaBases = new HashSet<>();
     private final Map<String, String> sources = new HashMap<>();
+    // what keeps the types of the sources from being Java types of their own
+    private final List<String> conflicts = new ArrayList<>();
     private final Map<String, Integer> lines = new HashMap<>();
     private final Map<String, String> documentation = new HashMap<>();
     private final Map<String, TypeScriptClassElement> classes = new HashMap<>();
@@ -143,6 +145,8 @@ final class TypeScriptProcessingEnvironment {
         library.forEach(module -> module.types().forEach(type -> compiledBefore.add(type.qualifiedName())));
         // a type of the sources being compiled replaces one of that name
         modules.forEach(module -> module.types().forEach(type -> compiledBefore.remove(type.qualifiedName())));
+        Set<Type> ofLibrary = new HashSet<>();
+        library.forEach(module -> ofLibrary.addAll(module.types()));
         List<Module> all = new ArrayList<>(library);
         all.addAll(modules);
         for (Module module : all) {
@@ -152,6 +156,16 @@ final class TypeScriptProcessingEnvironment {
             // the source as a message names it: its path below the source directory
             String source = (module.packageName().isEmpty() ? "" : module.packageName().replace('.', '/') + "/") + file;
             for (Type type : module.types()) {
+                Type declared = types.get(type.qualifiedName());
+                if (declared != null && declared.isClass() && type.isClass() && declared.exportName() != null && !compiledBefore.contains(type.qualifiedName())
+                    && !source.equals(sources.get(type.qualifiedName())) && modules.contains(module) && !ofLibrary.contains(declared)) {
+                    if (type.exportName() == null) {
+                        // the class that its module keeps to itself is nothing to Java beside the one that is exported
+                        continue;
+                    }
+                    conflicts.add("The class [" + type.qualifiedName() + "] is exported by [" + sources.get(type.qualifiedName()) + "] and by [" + source
+                        + "], which are one Java package: to Java they are one class. Give one of them another name, or declare it in another directory");
+                }
                 types.put(type.qualifiedName(), type);
                 modulePaths.put(type.qualifiedName(), path);
                 List<SuperArgument> passed = module.superArguments().get(type.name());
@@ -239,6 +253,13 @@ final class TypeScriptProcessingEnvironment {
             }
         }
         return missing;
+    }
+
+    /**
+     * @return What keeps the types of the sources from being Java types of their own
+     */
+    List<String> conflicts() {
+        return conflicts;
     }
 
     /**

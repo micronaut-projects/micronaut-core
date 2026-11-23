@@ -191,6 +191,11 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         if (current == null) {
             current = new TypeScriptProcessingEnvironment(javaVisitorContext, modules, library, extensions);
             environment = current;
+            if (!current.conflicts().isEmpty()) {
+                processed = true;
+                current.conflicts().forEach(message -> javaVisitorContext.fail(message, null));
+                return false;
+            }
             List<String> missing = current.missingJavaTypes();
             if (!missing.isEmpty()) {
                 // nothing can be written against types that are not there, and the Java compiler would only say so
