@@ -45,7 +45,7 @@ class BrowserClientTest {
 
     // What a page would do: find a book, ask for one that is not there, read a shelf, and read text
     private static final String SCRIPT = """
-        import { account, book, hello, ticker, configure, HttpError, type Book, type Shelf } from "./server.ts";
+        import { account, book, hello, letters, ticker, configure, HttpError, type Book, type Shelf } from "./server.ts";
 
         configure({ baseUrl: process.argv[2] });
 
@@ -102,6 +102,30 @@ class BrowserClientTest {
             }
         }
         console.log(JSON.stringify({ words, arrivals, ticks }));
+
+        // a form, a form with a file, text and bytes as bodies, bytes as a result, and a stream of JSON
+        const form = await letters.form("ab", 2);
+        const upload = await letters.upload("Dune", new File(["sand"], "cover.txt", { type: "text/plain" }));
+        const shout = await letters.shout("a \\"quiet\\" word");
+        const reversed = new TextDecoder().decode(await (await letters.reverse(new Blob(["abc"]))).arrayBuffer());
+        const books: string[] = [];
+        for await (const each of letters.books()) {
+            books.push(`${each.title} ${each.pages}`);
+        }
+        // what one call asks for: a header, an end, a limit of time, and where a stream goes on
+        configure({ headers: { "X-Trace": "client" } });
+        const traced = [await letters.traced(), await letters.traced({ headers: { "X-Trace": "call" } })];
+        const stop = new AbortController();
+        setTimeout(() => stop.abort(), 50);
+        const failed = async (call: Promise<string>) => call.then(() => "answered", (e) => e.name);
+        const ended = [await failed(letters.slow({ signal: stop.signal })), await failed(letters.slow({ timeout: 50 }))];
+        configure({ timeout: 50 });
+        ended.push(await failed(letters.slow()));
+        const numbered: string[] = [];
+        for await (const event of letters.numbered({ lastEventId: "1" })) {
+            numbered.push(`${event.id} ${event.data}`);
+        }
+        console.log(JSON.stringify({ form, upload, shout, reversed, books, traced, ended, numbered }));
         """;
 
     private final EmbeddedServer server;
@@ -118,16 +142,16 @@ class BrowserClientTest {
         assertTrue(client.contains("export interface Book {\n    title: string;\n    pages: number;\n}"), client);
         assertTrue(client.contains("export interface Shelf {\n    name: string;\n    books: Book[];\n}"), client);
         // a route of a controller written in TypeScript, with the path of its controller
-        assertTrue(client.contains("    find(title: string): Promise<Book> {"), client);
+        assertTrue(client.contains("    find(title: string, options?: CallOptions): Promise<Book> {"), client);
         assertTrue(client.contains("request(\"GET\", `/books/shelves/${encodeURIComponent(String(name))}`"), client);
         // the handler of an error is no route
         assertTrue(!client.contains("notFound("), client);
         // an enum is the values its members have in TypeScript, which is what JSON and a URL say
         assertTrue(client.contains("export interface Shirt {\n    fit: \"slim\" | \"loose-fit\";\n    grade: 1 | 2;\n}"), client);
-        assertTrue(client.contains("    find(fit: \"slim\" | \"loose-fit\", grade: 1 | 2): Promise<Shirt> {"), client);
+        assertTrue(client.contains("    find(fit: \"slim\" | \"loose-fit\", grade: 1 | 2, options?: CallOptions): Promise<Shirt> {"), client);
         assertTrue(!client.contains("interface Fit"), client);
         // and a union of string literals is that union again
-        assertTrue(client.contains("    longer(cut: \"regular\" | \"extra-long\"): Promise<(\"regular\" | \"extra-long\")[]> {"), client);
+        assertTrue(client.contains("    longer(cut: \"regular\" | \"extra-long\", options?: CallOptions): Promise<(\"regular\" | \"extra-long\")[]> {"), client);
     }
 
     @Test
@@ -144,15 +168,18 @@ class BrowserClientTest {
         assertTrue(process.waitFor(60, TimeUnit.SECONDS), "Node did not end");
 
         String[] lines = output.split("\n");
-        assertTrue(lines.length >= 3, output);
+        assertTrue(lines.length >= 4, output);
         assertEquals("{\"found\":{\"title\":\"Dune\",\"pages\":412},\"titles\":[\"Dune\",\"Emma\"],\"shelf\":\"classics\","
-            + "\"missing\":\"404 no book called Ulysses\",\"greeting\":\"Hello Sam & Ada from TypeScript\"}", lines[lines.length - 3], output);
+            + "\"missing\":\"404 no book called Ulysses\",\"greeting\":\"Hello Sam & Ada from TypeScript\"}", lines[lines.length - 4], output);
         // a header that changes between requests, and a request sent again after a 401 the page could answer
         assertEquals("{\"name\":\"Sam\",\"asked\":1,\"refused\":401,\"displayName\":\"Sam of Arrakis\","
-            + "\"profile\":{\"display_name\":\"Sam of Arrakis\",\"visits\":3}}", lines[lines.length - 2], output);
+            + "\"profile\":{\"display_name\":\"Sam of Arrakis\",\"visits\":3}}", lines[lines.length - 3], output);
         // events arrive one by one, an object in an event is read as JSON, and leaving the loop ends an endless stream
         assertEquals("{\"words\":[\"a\",\"stream\",\"of\",\"words\"],\"arrivals\":[\"arrived Dune: Dune (412)\",\"arrived Emma: Emma (474)\"],"
-            + "\"ticks\":[\"tick 1\",\"tick 2\"]}", lines[lines.length - 1], output);
+            + "\"ticks\":[\"tick 1\",\"tick 2\"]}", lines[lines.length - 2], output);
+        assertEquals("{\"form\":\"abab\",\"upload\":\"Dune: cover.txt sand\",\"shout\":\"A \\\"QUIET\\\" WORD\",\"reversed\":\"cba\","
+            + "\"books\":[\"Dune {1} 412\",\"\\\"Emma\\\" [2] 474\"],\"traced\":[\"client\",\"call\"],"
+            + "\"ended\":[\"AbortError\",\"TimeoutError\",\"TimeoutError\"],\"numbered\":[\"2 letter 2\",\"3 letter 3\"]}", lines[lines.length - 1], output);
     }
 
     // The client of the application's own controllers: the one written beside the classes of the main sources

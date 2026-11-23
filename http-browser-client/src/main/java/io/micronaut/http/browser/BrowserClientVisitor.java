@@ -25,12 +25,14 @@ import io.micronaut.inject.visitor.VisitorContext;
 import io.micronaut.inject.writer.GeneratedFile;
 import org.jspecify.annotations.Nullable;
 
+import javax.lang.model.SourceVersion;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -51,7 +53,8 @@ import java.util.regex.Pattern;
  * {@value #DIRECTORY_OPTION} names a directory, to {@value #FILE_NAME} there, which is where a front end keeps its
  * sources.</p>
  *
- * <p>A first version. It knows path variables, query values and a body of JSON, and results of JSON or text.</p>
+ * <p>It knows path variables, query values, a body of JSON, of text, of bytes, of a form or of a form with files, and
+ * results of JSON, text or bytes, server-sent events and streams of JSON. A route of a WebSocket is not in it.</p>
  */
 @Experimental
 public final class BrowserClientVisitor implements TypeElementVisitor<Object, Object> {
@@ -60,6 +63,13 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
      * The option that names a directory to write the client to, beside the output of the build.
      */
     public static final String DIRECTORY_OPTION = "micronaut.http.browser.client.directory";
+
+    /**
+     * The option that says how the properties of a class are named in JSON where the class does not say, as the
+     * configuration of the application does with {@code jackson.property-naming-strategy} or
+     * {@code micronaut.serde.property-naming-strategy}, which the build does not read: {@code SNAKE_CASE}, say.
+     */
+    public static final String NAMING_OPTION = "micronaut.http.browser.client.naming";
 
     /**
      * Where the client is written in the output of the build.
@@ -80,14 +90,26 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
     private static final String QUERY_VALUE = "io.micronaut.http.annotation.QueryValue";
     private static final String PATH_VARIABLE = "io.micronaut.http.annotation.PathVariable";
     private static final String PRODUCES = "io.micronaut.http.annotation.Produces";
+    private static final String CONSUMES = "io.micronaut.http.annotation.Consumes";
+    private static final String FORM = "application/x-www-form-urlencoded";
+    private static final String MULTIPART = "multipart/form-data";
+    private static final String JSON_STREAM = "application/x-json-stream";
     private static final String BINDABLE = "io.micronaut.core.bind.annotation.Bindable";
     private static final String EVENT_STREAM = "text/event-stream";
     private static final Set<String> WITHOUT_BODY = Set.of("GET", "HEAD", "DELETE", "OPTIONS", "TRACE");
     // {name}, {+name}, {/name}, {?a,b} and {&a,b}: a variable of a URI template, with what expands it
     private static final Pattern VARIABLE = Pattern.compile("\\{([+/?&#.;]?)([^}]+)}");
 
+    private static final Pattern DECLARED = Pattern.compile("(?m)^(?:export )?(?:async )?(?:function\\*? |class |interface |let )(\\w+)");
+    // the words JavaScript keeps that Java does not
+    private static final Set<String> JAVASCRIPT_NAMES = Set.of("arguments", "await", "debugger", "delete", "eval", "export", "function", "in", "let", "typeof", "undefined",
+        "var", "with", "yield");
+
     private final Map<String, Controller> controllers = new LinkedHashMap<>();
-    private final ClientTypes types = new ClientTypes();
+    // the part of the client that sends a request, and the names it declares, which nothing written for a route may take
+    private final String runtime = runtime();
+    private final Set<String> reserved = reserved(runtime);
+    private final ClientTypes types = new ClientTypes(reserved);
     private @Nullable Controller current;
 
     @Override
@@ -102,12 +124,13 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
 
     @Override
     public Set<String> getSupportedOptions() {
-        return Set.of(DIRECTORY_OPTION);
+        return Set.of(DIRECTORY_OPTION, NAMING_OPTION);
     }
 
     @Override
     public void visitClass(ClassElement element, VisitorContext context) {
         current = null;
+        types.use(context, context.getOptions().get(NAMING_OPTION));
         if (element.hasStereotype(CONTROLLER) && !element.isAbstract()) {
             current = controllers.computeIfAbsent(element.getName(), name ->
                 new Controller(element.getSimpleName(), element.stringValue(CONTROLLER).orElse("/"), new ArrayList<>()));
@@ -197,7 +220,10 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
         }
         path.append(literal(template.substring(end)));
 
+        List<String> consumed = mediaTypes(element, CONSUMES);
+        boolean multipart = consumed.contains(MULTIPART);
         List<String> parameters = new ArrayList<>();
+        Set<String> names = new HashSet<>(pathVariables);
         List<String> query = new ArrayList<>();
         List<String> bodyProperties = new ArrayList<>();
         String body = null;
@@ -208,7 +234,8 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
             boolean isQuery = parameter.hasAnnotation(QUERY_VALUE) || queryVariables.contains(name);
             if (!inPath && !isBody && !isQuery) {
                 // what the server binds from elsewhere, such as a header or the request itself, is not the page's to give
-                if (parameter.hasStereotype(BINDABLE) || parameter.getType().getName().startsWith("io.micronaut.http.")
+                boolean file = multipart && ClientTypes.isFile(parameter.getGenericType());
+                if (parameter.hasStereotype(BINDABLE) || !file && parameter.getType().getName().startsWith("io.micronaut.http.")
                     || parameter.getType().isAssignable("java.security.Principal")) {
                     continue;
                 }
@@ -219,10 +246,13 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
                     bodyProperties.add(name);
                 }
             }
-            String type = types.type(parameter.getGenericType());
+            boolean bytes = isBody && consumed.stream().noneMatch(ClientTypes::isJson) && ClientTypes.isBytes(parameter.getGenericType());
+            String type = bytes ? "Blob" : multipart && !inPath && !isQuery && ClientTypes.isFile(parameter.getGenericType())
+                ? ClientTypes.isSeveral(parameter.getGenericType()) ? "Blob[]" : "Blob" : types.type(parameter.getGenericType());
+            names.add(name);
             parameters.add(name + ": " + type + (parameter.isNullable() && !type.endsWith(" | null") ? " | null" : ""));
             if (isBody) {
-                body = name;
+                body = type.equals("string") && !consumed.isEmpty() && consumed.get(0).startsWith("text/") ? "plain(" + name + ", \"" + consumed.get(0) + "\")" : name;
             } else if (isQuery) {
                 String queryName = parameter.stringValue(QUERY_VALUE).filter(value -> !value.isEmpty()).orElse(name);
                 query.add(queryName.equals(name) ? name : "\"" + queryName + "\": " + name);
@@ -231,25 +261,44 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
         if (body == null && !bodyProperties.isEmpty()) {
             body = "{ " + String.join(", ", bodyProperties) + " }";
         }
+        if (body != null && (multipart || consumed.contains(FORM))) {
+            body = (multipart ? "multipart(" : "form(") + body + ")";
+        }
+        // what one call asks for comes last, under a name no parameter of the route has
+        String options = "options";
+        while (!names.add(options)) {
+            options = "_" + options;
+        }
+        String call = ", " + options + ");\n";
+        String asked = "\"" + method + "\", `" + path + "`, " + (query.isEmpty() ? "undefined" : "{ " + String.join(", ", query) + " }") + ", " + (body == null ? "undefined" : body);
 
         String secured = secured(element);
         String note = secured == null ? "" : ". Secured: " + secured;
-        List<String> produced = List.of(element.stringValues(PRODUCES));
+        List<String> produced = mediaTypes(element, PRODUCES);
         if (produced.contains(EVENT_STREAM)) {
             // A route that publishes events is not one result but many, over a response that stays open: the page
             // is given what it can iterate, and ends the request by leaving the loop
             String item = types.type(ClientTypes.event(element.getGenericReturnType()));
+            parameters.add(options + "?: EventOptions");
             return "    /** " + method + " " + template + ", as server-sent events" + note + " */\n"
                 + "    " + element.getName() + "(" + String.join(", ", parameters) + "): AsyncGenerator<ServerEvent<" + item + ">, void, undefined> {\n"
-                + "        return events(\"" + method + "\", `" + path + "`, " + (query.isEmpty() ? "undefined" : "{ " + String.join(", ", query) + " }") + ", \""
-                + (item.equals("string") ? "text" : "json") + "\");\n"
+                + "        return events(" + asked + ", \"" + (item.equals("string") ? "text" : "json") + "\"" + call
+                + "    }";
+        }
+        parameters.add(options + "?: CallOptions");
+        if (produced.contains(JSON_STREAM)) {
+            String item = types.type(ClientTypes.event(element.getGenericReturnType()));
+            return "    /** " + method + " " + template + ", as a stream of JSON" + note + " */\n"
+                + "    " + element.getName() + "(" + String.join(", ", parameters) + "): AsyncGenerator<" + item + ", void, undefined> {\n"
+                + "        return values(" + asked + call
                 + "    }";
         }
         ClassElement delivered = ClientTypes.delivered(element.getGenericReturnType());
         boolean nothing = ClientTypes.isNothing(delivered);
-        String returned = nothing ? "void" : types.type(delivered);
+        boolean blob = !nothing && produced.stream().noneMatch(ClientTypes::isJson) && ClientTypes.isBytes(delivered);
+        String returned = nothing ? "void" : blob ? "Blob" : types.type(delivered);
         // Micronaut writes a string as it is, whatever the content type of the route, so it is read as text
-        boolean text = !nothing && (returned.equals("string")
+        boolean text = !nothing && !blob && (returned.equals("string")
             || produced.stream().findFirst().map(type -> type.startsWith("text/")).orElse(false));
         boolean nullable = !nothing && (element.isNullable() || returned.endsWith(" | null"));
         if (nullable && !returned.endsWith(" | null")) {
@@ -257,14 +306,14 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
         }
         return "    /** " + method + " " + template + note + " */\n"
             + "    " + element.getName() + "(" + String.join(", ", parameters) + "): Promise<" + returned + "> {\n"
-            + "        return request(\"" + method + "\", `" + path + "`, " + (query.isEmpty() ? "undefined" : "{ " + String.join(", ", query) + " }") + ", "
-            + (body == null ? "undefined" : body) + ", \"" + (nothing ? "none" : text ? "text" : "json") + "\", " + nullable + ");\n"
+            + "        return request(" + asked + ", \"" + (nothing ? "none" : blob ? "blob" : text ? "text" : "json") + "\", " + nullable + call
             + "    }";
     }
 
     private String module() {
         StringBuilder module = new StringBuilder("// Written by the build from the routes of the application. Do not edit: it is written again when they change.\n\n");
         List<String> objects = new ArrayList<>();
+        Set<String> taken = new HashSet<>();
         for (Controller controller : controllers.values()) {
             if (controller.routes().isEmpty()) {
                 continue;
@@ -273,6 +322,15 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
                 ? controller.name().substring(0, controller.name().length() - "Controller".length())
                 : controller.name();
             name = Character.toLowerCase(name.charAt(0)) + name.substring(1);
+            // such as the routes of a FormController, or of two controllers of one name in two packages
+            if (SourceVersion.isKeyword(name) || reserved.contains(name) || JAVASCRIPT_NAMES.contains(name)) {
+                name += "Routes";
+            }
+            String unique = name;
+            for (int suffix = 2; !taken.add(unique); suffix++) {
+                unique = name + suffix;
+            }
+            name = unique;
             objects.add("/** The routes of " + controller.name() + ". */\nexport const " + name + " = {\n" + String.join(",\n\n", controller.routes()) + "\n};\n");
         }
         for (String declaration : types.declarations()) {
@@ -281,15 +339,27 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
         for (String object : objects) {
             module.append(object).append('\n');
         }
+        return module.append(runtime).toString();
+    }
+
+    private static String runtime() {
         try (InputStream runtime = BrowserClientVisitor.class.getResourceAsStream("runtime.ts")) {
             if (runtime == null) {
                 throw new IllegalStateException("The part of the client that sends a request is missing");
             }
-            module.append(new String(runtime.readAllBytes(), StandardCharsets.UTF_8));
+            return new String(runtime.readAllBytes(), StandardCharsets.UTF_8);
         } catch (IOException e) {
             throw new IllegalStateException("Failed to read the part of the client that sends a request", e);
         }
-        return module.toString();
+    }
+
+    private static Set<String> reserved(String runtime) {
+        Set<String> names = new HashSet<>();
+        Matcher declared = DECLARED.matcher(runtime);
+        while (declared.find()) {
+            names.add(declared.group(1));
+        }
+        return names;
     }
 
     // What a route asks of who calls it, as the annotations of Micronaut Security and of Jakarta say it. The client
@@ -305,6 +375,12 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
             return "nobody is allowed";
         }
         return null;
+    }
+
+    // The media types of a route, or of its controller where the route names none
+    private static List<String> mediaTypes(MethodElement element, String annotation) {
+        String[] ofRoute = element.stringValues(annotation);
+        return List.of(ofRoute.length > 0 ? ofRoute : element.getOwningType().stringValues(annotation));
     }
 
     // The path of a route below the path of its controller

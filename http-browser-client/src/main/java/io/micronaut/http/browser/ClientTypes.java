@@ -15,11 +15,16 @@
  */
 package io.micronaut.http.browser;
 
+import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.EnumConstantElement;
 import io.micronaut.inject.ast.EnumElement;
+import io.micronaut.inject.ast.ElementQuery;
+import io.micronaut.inject.ast.GenericPlaceholderElement;
+import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.PropertyElement;
+import io.micronaut.inject.visitor.VisitorContext;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -27,10 +32,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * The types of the routes as a page sees them. What a route takes and returns reaches the browser as JSON, so a
@@ -44,12 +51,18 @@ final class ClientTypes {
         "java.util.UUID", "java.net.URI", "java.net.URL", "java.util.Date", "java.util.Locale");
     private static final Set<String> SINGLE_PUBLISHERS = Set.of("reactor.core.publisher.Mono", "io.reactivex.rxjava3.core.Single", "io.reactivex.rxjava3.core.Maybe");
     private static final String PUBLISHER = "org.reactivestreams.Publisher";
+    private static final Set<String> BYTES = Set.of("java.io.InputStream", "java.nio.ByteBuffer", "io.micronaut.http.server.types.files.FileCustomizableResponseType");
     private static final String COMPLETION_STAGE = "java.util.concurrent.CompletionStage";
     private static final String HTTP_RESPONSE = "io.micronaut.http.HttpResponse";
     private static final String HTTP_STATUS = "io.micronaut.http.HttpStatus";
     private static final String SSE_EVENT = "io.micronaut.http.sse.Event";
     // The annotations that decide the names of JSON, read by their names: this module depends on neither library
     private static final String JSON_PROPERTY = "com.fasterxml.jackson.annotation.JsonProperty";
+    private static final String JSON_VALUE = "com.fasterxml.jackson.annotation.JsonValue";
+    private static final String JSON_UNWRAPPED = "com.fasterxml.jackson.annotation.JsonUnwrapped";
+    private static final String JSON_TYPE_INFO = "com.fasterxml.jackson.annotation.JsonTypeInfo";
+    private static final String JSON_TYPE_NAME = "com.fasterxml.jackson.annotation.JsonTypeName";
+    private static final String JSON_SUB_TYPES = "com.fasterxml.jackson.annotation.JsonSubTypes";
     private static final String JSON_IGNORE = "com.fasterxml.jackson.annotation.JsonIgnore";
     private static final String SERDE_CONFIG = "io.micronaut.serde.config.annotation.SerdeConfig";
     private static final List<String> NAMING_ANNOTATIONS = List.of(SERDE_CONFIG,
@@ -59,6 +72,27 @@ final class ClientTypes {
     // the interface written for each class of the server, by the name of the class
     private final Map<String, String> names = new LinkedHashMap<>();
     private final Map<String, String> declarations = new LinkedHashMap<>();
+    private final Set<String> reserved;
+    // the type variables of the class whose properties are being written
+    private Set<String> variables = Set.of();
+    private @Nullable VisitorContext context;
+    private @Nullable String naming;
+
+    /**
+     * @param reserved The names the client declares itself
+     */
+    ClientTypes(Set<String> reserved) {
+        this.reserved = reserved;
+    }
+
+    /**
+     * @param visitorContext The context of the compilation, through which the subclasses a class names are found
+     * @param applicationNaming How the application names the properties of a class that does not say, or null
+     */
+    void use(VisitorContext visitorContext, @Nullable String applicationNaming) {
+        this.context = visitorContext;
+        this.naming = applicationNaming;
+    }
 
     /**
      * @return The declarations of the interfaces the types of the routes refer to, in the order they were met
@@ -107,6 +141,42 @@ final class ClientTypes {
     }
 
     /**
+     * @param mediaType A media type
+     * @return Whether it is one of JSON
+     */
+    static boolean isJson(String mediaType) {
+        return mediaType.equals("application/json") || mediaType.endsWith("+json");
+    }
+
+    /**
+     * @param type What a route takes as its body or returns
+     * @return Whether it is bytes, which pass as they are where the route does not say JSON
+     */
+    static boolean isBytes(ClassElement type) {
+        return type.isArray() && type.getName().equals("byte") && type.getArrayDimensions() == 1 || BYTES.stream().anyMatch(name -> is(type, name));
+    }
+
+    /**
+     * @param type The type of a parameter of a route that takes a form with files
+     * @return Whether it is a file, or several
+     */
+    static boolean isFile(ClassElement type) {
+        if (isBytes(type) || type.getName().startsWith("io.micronaut.http.multipart.")) {
+            return true;
+        }
+        return isSeveral(type) && type.getFirstTypeArgument().map(ClientTypes::isFile).orElse(false);
+    }
+
+    /**
+     * @param type The type of a parameter of a route
+     * @return Whether it is several values
+     */
+    static boolean isSeveral(ClassElement type) {
+        return !isBytes(type) && !type.getName().startsWith("io.micronaut.http.multipart.")
+            && (is(type, PUBLISHER) && SINGLE_PUBLISHERS.stream().noneMatch(single -> is(type, single)) || is(type, "java.lang.Iterable"));
+    }
+
+    /**
      * @param type A type of a route, as Micronaut has it
      * @return The type a page writes for it
      */
@@ -134,6 +204,9 @@ final class ClientTypes {
         if (TEXT.contains(name) || name.startsWith("java.time.")) {
             return "string";
         }
+        if (type instanceof GenericPlaceholderElement placeholder && variables.contains(placeholder.getVariableName())) {
+            return placeholder.getVariableName();
+        }
         if (name.equals("java.lang.Object") || name.equals(SSE_EVENT) || type.isGenericPlaceholder()) {
             return "unknown";
         }
@@ -157,6 +230,11 @@ final class ClientTypes {
         if (is(type, COMPLETION_STAGE) || is(type, HTTP_RESPONSE)) {
             return type.getFirstTypeArgument().map(this::type).orElse("unknown");
         }
+        // a class that is written as a value of its own, and not as its properties
+        Optional<MethodElement> value = type.getEnclosedElement(ElementQuery.ALL_METHODS.annotated(metadata -> metadata.booleanValue(JSON_VALUE).orElse(metadata.hasAnnotation(JSON_VALUE))));
+        if (value.isPresent()) {
+            return type(value.get().getGenericReturnType());
+        }
         if (type instanceof EnumElement constants) {
             // A constant is its name in JSON, unless the element says what value stands for it: the member of an
             // enum of TypeScript is a string or a number there
@@ -173,31 +251,129 @@ final class ClientTypes {
     private String declared(ClassElement type) {
         String known = names.get(type.getName());
         if (known != null) {
-            return known;
+            return known + arguments(type);
         }
         String name = type.getSimpleName().replace('$', '_');
-        for (int suffix = 2; names.containsValue(name); suffix++) {
+        for (int suffix = 2; names.containsValue(name) || reserved.contains(name); suffix++) {
             name = type.getSimpleName().replace('$', '_') + suffix;
         }
         // named before its properties are read, so that a class that refers to itself ends
         names.put(type.getName(), name);
-        StringBuilder declaration = new StringBuilder("export interface ").append(name).append(" {\n");
-        String naming = naming(type);
+        // it keeps the place in which it was met
+        declarations.put(type.getName(), "");
+        List<String> subtypes = subtypes(type);
+        if (!subtypes.isEmpty()) {
+            declarations.put(type.getName(), "export type " + name + " = " + String.join(" | ", subtypes) + ";\n");
+            return name;
+        }
+        // a generic class is declared once, with its type variables, and named with what it is used with
+        List<String> declared = type.getDeclaredGenericPlaceholders().stream().map(GenericPlaceholderElement::getVariableName).toList();
+        Set<String> outer = variables;
+        variables = Set.copyOf(declared);
+        StringBuilder declaration = new StringBuilder("export interface ").append(name).append(declared.isEmpty() ? "" : "<" + String.join(", ", declared) + ">").append(" {\n");
+        discriminator(type, declaration);
+        properties(declared.isEmpty() ? type : type.getRawClassElement(), "", "", declaration);
+        variables = outer;
+        declaration.append("}\n");
+        declarations.put(type.getName(), declaration.toString());
+        return name + arguments(type);
+    }
+
+    private void properties(ClassElement type, String prefix, String suffix, StringBuilder declaration) {
+        String classNaming = naming(type);
         for (PropertyElement property : type.getBeanProperties()) {
             if (property.isWriteOnly() || isIgnored(property)) {
                 continue;
             }
-            ClassElement propertyType = property.getGenericType();
-            String written = type(propertyType);
+            if (property.hasAnnotation(JSON_UNWRAPPED) && property.booleanValue(JSON_UNWRAPPED, "enabled").orElse(true)) {
+                // its properties are those of the object it is in
+                properties(property.getType(), prefix + property.stringValue(JSON_UNWRAPPED, "prefix").orElse(""),
+                    property.stringValue(JSON_UNWRAPPED, "suffix").orElse("") + suffix, declaration);
+                continue;
+            }
+            String written = type(property.getGenericType());
             boolean nullable = property.isNullable() && !written.endsWith(" | null");
             // a page reads JSON, so a property has the name JSON gives it, which need not be the name in the class
-            String jsonName = jsonName(property, naming);
-            declaration.append("    ").append(IDENTIFIER.matcher(jsonName).matches() ? jsonName : "\"" + jsonName.replace("\"", "\\\"") + "\"")
+            declaration.append("    ").append(key(prefix + jsonName(property, classNaming == null ? naming : classNaming) + suffix))
                 .append(": ").append(written).append(nullable ? " | null" : "").append(";\n");
         }
-        declaration.append("}\n");
-        declarations.put(type.getName(), declaration.toString());
-        return name;
+    }
+
+    // What a generic class is used with, as <Book>
+    private String arguments(ClassElement type) {
+        List<String> arguments = new ArrayList<>();
+        Map<String, ClassElement> bound = type.getTypeArguments();
+        for (GenericPlaceholderElement placeholder : type.getDeclaredGenericPlaceholders()) {
+            ClassElement argument = bound.get(placeholder.getVariableName());
+            arguments.add(argument == null ? "unknown" : type(argument));
+        }
+        return arguments.isEmpty() ? "" : "<" + String.join(", ", arguments) + ">";
+    }
+
+    // The classes a class says it may be in JSON, each the interface of its own, told apart by a property they have
+    private List<String> subtypes(ClassElement type) {
+        AnnotationValue<?> named = type.getAnnotation(JSON_SUB_TYPES);
+        if (context == null || named == null || !type.hasDeclaredAnnotation(JSON_SUB_TYPES) || discriminatorProperty(type) == null) {
+            return List.of();
+        }
+        List<String> subtypes = new ArrayList<>();
+        for (AnnotationValue<?> subtype : named.getAnnotations("value")) {
+            subtype.stringValue().flatMap(context::getClassElement).ifPresent(element -> subtypes.add(type(element)));
+        }
+        return subtypes;
+    }
+
+    // The property that says which class an object is, with the name that stands for the class
+    private void discriminator(ClassElement type, StringBuilder declaration) {
+        String property = discriminatorProperty(type);
+        String value = property == null ? null : discriminatorValue(type);
+        if (property != null && value != null && type.getBeanProperties().stream().noneMatch(declared -> declared.getName().equals(property))) {
+            declaration.append("    ").append(key(property)).append(": ").append(quoted(value)).append(";\n");
+        }
+    }
+
+    private static @Nullable String discriminatorProperty(ClassElement type) {
+        // an annotation of a class its subclasses do not have themselves
+        AnnotationValue<?> info = above(type).map(declaring -> declaring.getAnnotation(JSON_TYPE_INFO)).filter(Objects::nonNull).findFirst().orElse(null);
+        if (info == null) {
+            return null;
+        }
+        String include = info.stringValue("include").orElse("PROPERTY");
+        String use = info.stringValue("use").orElse("");
+        // other forms wrap the object, or write the name of the Java class, which a page has no use for
+        if (!use.equals("NAME") || !include.equals("PROPERTY") && !include.equals("EXISTING_PROPERTY")) {
+            return null;
+        }
+        return info.stringValue("property").filter(name -> !name.isEmpty()).orElse("@type");
+    }
+
+    private @Nullable String discriminatorValue(ClassElement type) {
+        Optional<String> own = type.stringValue(JSON_TYPE_NAME).filter(name -> !name.isEmpty());
+        if (own.isPresent()) {
+            return own.get();
+        }
+        for (ClassElement above : above(type).toList()) {
+            AnnotationValue<?> named = above.getAnnotation(JSON_SUB_TYPES);
+            if (named == null) {
+                continue;
+            }
+            for (AnnotationValue<?> subtype : named.getAnnotations("value")) {
+                if (subtype.stringValue().filter(type.getName()::equals).isPresent()) {
+                    return subtype.stringValue("name").filter(name -> !name.isEmpty())
+                        .orElse(type.getName().substring(Math.max(type.getName().lastIndexOf('.'), type.getName().lastIndexOf('$')) + 1));
+                }
+            }
+        }
+        return null;
+    }
+
+    // A class, the classes it extends and the interfaces of all of them
+    private static Stream<ClassElement> above(ClassElement type) {
+        return Stream.concat(Stream.of(type), Stream.concat(type.getSuperType().stream(), type.getInterfaces().stream()).flatMap(ClientTypes::above));
+    }
+
+    private static String key(String name) {
+        return IDENTIFIER.matcher(name).matches() ? name : "\"" + name.replace("\"", "\\\"") + "\"";
     }
 
     // The name a property has in JSON: the one an annotation gives it, or its own name as the naming of its class
@@ -215,12 +391,12 @@ final class ClientTypes {
         }
         // the strategies of Jackson and of Micronaut Serialization have the same names for the same forms
         return switch (naming.substring(Math.max(naming.lastIndexOf('.'), naming.lastIndexOf('$')) + 1)) {
-            case "SnakeCaseStrategy" -> separated(name, '_');
-            case "KebabCaseStrategy" -> separated(name, '-');
-            case "LowerDotCaseStrategy" -> separated(name, '.');
-            case "LowerCaseStrategy" -> name.toLowerCase(Locale.ROOT);
-            case "UpperCamelCaseStrategy" -> Character.toUpperCase(name.charAt(0)) + name.substring(1);
-            case "UpperSnakeCaseStrategy" -> separated(name, '_').toUpperCase(Locale.ROOT);
+            case "SnakeCaseStrategy", "SNAKE_CASE" -> separated(name, '_');
+            case "KebabCaseStrategy", "KEBAB_CASE" -> separated(name, '-');
+            case "LowerDotCaseStrategy", "LOWER_DOT_CASE" -> separated(name, '.');
+            case "LowerCaseStrategy", "LOWER_CASE" -> name.toLowerCase(Locale.ROOT);
+            case "UpperCamelCaseStrategy", "UPPER_CAMEL_CASE" -> Character.toUpperCase(name.charAt(0)) + name.substring(1);
+            case "UpperSnakeCaseStrategy", "UPPER_SNAKE_CASE" -> separated(name, '_').toUpperCase(Locale.ROOT);
             default -> name;
         };
     }
@@ -260,6 +436,10 @@ final class ClientTypes {
 
     // A constant of an enum as the value that stands for it in JSON: its name, unless it has a value of its own
     private static String literal(EnumConstantElement constant) {
+        Optional<String> named = constant.stringValue(JSON_PROPERTY).filter(name -> !name.isEmpty());
+        if (named.isPresent()) {
+            return quoted(named.get());
+        }
         Object value = constant.getConstantValue();
         if (value instanceof Number number) {
             return number.doubleValue() == Math.rint(number.doubleValue()) && !Double.isInfinite(number.doubleValue())

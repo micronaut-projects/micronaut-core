@@ -17,8 +17,26 @@ export interface ClientOptions {
      * request is sent once more.
      */
     unauthorized?: () => boolean | Promise<boolean>;
+    /** The milliseconds a request may take, its answer included. No limit when left out, nor for a stream. */
+    timeout?: number;
     /** The function that sends a request, where it is not the `fetch` of the platform. */
     fetch?: typeof fetch;
+}
+
+/** What one call asks for, beside what the route takes. */
+export interface CallOptions {
+    /** Headers sent with this request, over those of the client. */
+    headers?: Record<string, string>;
+    /** Ends the request when it is aborted. */
+    signal?: AbortSignal;
+    /** The milliseconds this request may take, in place of the limit of the client. A stream has none. */
+    timeout?: number;
+}
+
+/** What a call that reads server-sent events asks for. */
+export interface EventOptions extends CallOptions {
+    /** The id of the last event that was read, for a route that goes on from there. */
+    lastEventId?: string;
 }
 
 let clientOptions: ClientOptions = {};
@@ -52,34 +70,25 @@ export interface ServerEvent<T> {
 }
 
 async function send(method: string, path: string, query: Record<string, unknown> | undefined, body: unknown,
-                    accept: string | undefined, signal: AbortSignal | undefined): Promise<Response> {
-    const response = await sendOnce(method, path, query, body, accept, signal);
+                    accept: string | undefined, options: CallOptions | undefined, signal: AbortSignal | undefined): Promise<Response> {
+    const response = await sendOnce(method, path, query, body, accept, options, signal);
     if (response.status === 401 && clientOptions.unauthorized !== undefined && await clientOptions.unauthorized()) {
-        return sendOnce(method, path, query, body, accept, signal);
+        return sendOnce(method, path, query, body, accept, options, signal);
     }
     return response;
 }
 
 async function sendOnce(method: string, path: string, query: Record<string, unknown> | undefined, body: unknown,
-                        accept: string | undefined, signal: AbortSignal | undefined): Promise<Response> {
+                        accept: string | undefined, options: CallOptions | undefined, signal: AbortSignal | undefined): Promise<Response> {
     let url = (clientOptions.baseUrl ?? "") + path;
     if (query !== undefined) {
-        const parameters = new URLSearchParams();
-        for (const [name, value] of Object.entries(query)) {
-            if (value === null || value === undefined) {
-                continue;
-            }
-            for (const item of Array.isArray(value) ? value : [value]) {
-                parameters.append(name, String(item));
-            }
-        }
-        const text = parameters.toString();
+        const text = form(query).toString();
         if (text !== "") {
             url += (url.includes("?") ? "&" : "?") + text;
         }
     }
     const configured = typeof clientOptions.headers === "function" ? await clientOptions.headers() : clientOptions.headers;
-    const headers: Record<string, string> = { ...(configured ?? {}) };
+    const headers: Record<string, string> = { ...(configured ?? {}), ...(options?.headers ?? {}) };
     if (accept !== undefined) {
         headers["Accept"] = accept;
     }
@@ -87,16 +96,64 @@ async function sendOnce(method: string, path: string, query: Record<string, unkn
     if (clientOptions.credentials !== undefined) {
         init.credentials = clientOptions.credentials;
     }
-    if (body !== undefined) {
+    if (body instanceof URLSearchParams || body instanceof FormData || body instanceof Blob) {
+        // the platform sets the content type of these, and the boundary between parts
+        init.body = body;
+    } else if (body !== undefined) {
         headers["Content-Type"] = "application/json";
         init.body = JSON.stringify(body);
     }
     return (clientOptions.fetch ?? fetch)(url, init);
 }
 
+// What ends a request: the signal of the call, the end of what reads a stream, and the time it may take
+function ending(options: CallOptions | undefined, ended: AbortSignal | undefined): AbortSignal | undefined {
+    const timeout = ended === undefined ? options?.timeout ?? clientOptions.timeout : undefined;
+    const signals: AbortSignal[] = [];
+    for (const signal of [options?.signal, ended, timeout === undefined ? undefined : AbortSignal.timeout(timeout)]) {
+        if (signal !== undefined) {
+            signals.push(signal);
+        }
+    }
+    return signals.length < 2 ? signals[0] : AbortSignal.any(signals);
+}
+
+// Values as a form or a query has them: a list is the value several times, and what is missing is left out
+function form(values: object): URLSearchParams {
+    const parameters = new URLSearchParams();
+    for (const [name, value] of Object.entries(values)) {
+        if (value === null || value === undefined) {
+            continue;
+        }
+        for (const item of Array.isArray(value) ? value : [value]) {
+            parameters.append(name, String(item));
+        }
+    }
+    return parameters;
+}
+
+// Values and files as the parts of a form
+function multipart(values: object): FormData {
+    const parts = new FormData();
+    for (const [name, value] of Object.entries(values)) {
+        if (value === null || value === undefined) {
+            continue;
+        }
+        for (const item of Array.isArray(value) ? value : [value]) {
+            parts.append(name, item instanceof Blob ? item : String(item));
+        }
+    }
+    return parts;
+}
+
+// A text as a body of its own, with its content type
+function plain(text: string, type: string): Blob {
+    return new Blob([text], { type });
+}
+
 async function request<T>(method: string, path: string, query: Record<string, unknown> | undefined, body: unknown,
-                          result: "json" | "text" | "none", nullable: boolean): Promise<T> {
-    const response = await send(method, path, query, body, result === "json" ? "application/json" : undefined, undefined);
+                          result: "json" | "text" | "blob" | "none", nullable: boolean, options?: CallOptions): Promise<T> {
+    const response = await send(method, path, query, body, result === "json" ? "application/json" : undefined, options, ending(options, undefined));
     if (response.status === 404 && nullable) {
         return null as T;
     }
@@ -106,17 +163,16 @@ async function request<T>(method: string, path: string, query: Record<string, un
     if (result === "none" || response.status === 204) {
         return undefined as T;
     }
-    return (result === "text" ? await response.text() : await response.json()) as T;
+    return (result === "text" ? await response.text() : result === "blob" ? await response.blob() : await response.json()) as T;
 }
 
-// Reads a stream of server-sent events as the server sends them. It is read with `fetch` and not with an
-// `EventSource`, so that the headers of the client are sent with it. Leaving the loop that reads it, by `break` or
-// by an error, ends the request.
-async function* events<T>(method: string, path: string, query: Record<string, unknown> | undefined,
-                          data: "json" | "text"): AsyncGenerator<ServerEvent<T>, void, undefined> {
+// Reads the text of a response as the server sends it. Leaving the loop that reads it, by `break` or by an error,
+// ends the request.
+async function* texts(method: string, path: string, query: Record<string, unknown> | undefined, body: unknown,
+                      accept: string, options: CallOptions | undefined): AsyncGenerator<string, void, undefined> {
     const ended = new AbortController();
     try {
-        const response = await send(method, path, query, undefined, "text/event-stream", ended.signal);
+        const response = await send(method, path, query, body, accept, options, ending(options, ended.signal));
         if (!response.ok) {
             throw new HttpError(response.status, await response.text());
         }
@@ -125,45 +181,106 @@ async function* events<T>(method: string, path: string, query: Record<string, un
         }
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
-        let received = "";
         while (true) {
             const { done, value } = await reader.read();
             if (done) {
                 break;
             }
-            received += decoder.decode(value, { stream: true });
-            // an empty line ends an event
-            let end = received.search(/\r?\n\r?\n/);
-            while (end >= 0) {
-                const block = received.slice(0, end);
-                received = received.slice(end).replace(/^\r?\n\r?\n/, "");
-                const lines: string[] = [];
-                let event: string | null = null;
-                let id: string | null = null;
-                for (const line of block.split(/\r?\n/)) {
-                    const colon = line.indexOf(":");
-                    // a line that starts with a colon is a comment
-                    if (colon === 0) {
-                        continue;
-                    }
-                    const field = colon < 0 ? line : line.slice(0, colon);
-                    const text = colon < 0 ? "" : line.slice(colon + 1).replace(/^ /, "");
-                    if (field === "data") {
-                        lines.push(text);
-                    } else if (field === "event") {
-                        event = text;
-                    } else if (field === "id") {
-                        id = text;
-                    }
-                }
-                if (lines.length > 0) {
-                    const text = lines.join("\n");
-                    yield { data: (data === "json" ? JSON.parse(text) : text) as T, event, id };
-                }
-                end = received.search(/\r?\n\r?\n/);
-            }
+            yield decoder.decode(value, { stream: true });
         }
     } finally {
         ended.abort();
+    }
+}
+
+// Reads a stream of server-sent events as the server sends them. It is read with `fetch` and not with an
+// `EventSource`, so that the headers of the client are sent with it.
+async function* events<T>(method: string, path: string, query: Record<string, unknown> | undefined, body: unknown,
+                          data: "json" | "text", options?: EventOptions): AsyncGenerator<ServerEvent<T>, void, undefined> {
+    const resumed = options?.lastEventId === undefined ? options
+        : { ...options, headers: { ...(options.headers ?? {}), "Last-Event-ID": options.lastEventId } };
+    let received = "";
+    for await (const text of texts(method, path, query, body, "text/event-stream", resumed)) {
+        received += text;
+        // an empty line ends an event
+        let end = received.search(/\r?\n\r?\n/);
+        while (end >= 0) {
+            const block = received.slice(0, end);
+            received = received.slice(end).replace(/^\r?\n\r?\n/, "");
+            const lines: string[] = [];
+            let event: string | null = null;
+            let id: string | null = null;
+            for (const line of block.split(/\r?\n/)) {
+                const colon = line.indexOf(":");
+                // a line that starts with a colon is a comment
+                if (colon === 0) {
+                    continue;
+                }
+                const field = colon < 0 ? line : line.slice(0, colon);
+                const value = colon < 0 ? "" : line.slice(colon + 1).replace(/^ /, "");
+                if (field === "data") {
+                    lines.push(value);
+                } else if (field === "event") {
+                    event = value;
+                } else if (field === "id") {
+                    id = value;
+                }
+            }
+            if (lines.length > 0) {
+                const carried = lines.join("\n");
+                yield { data: (data === "json" ? JSON.parse(carried) : carried) as T, event, id };
+            }
+            end = received.search(/\r?\n\r?\n/);
+        }
+    }
+}
+
+// Reads a stream of JSON values that follow each other, whatever is between them, each as soon as it is complete
+async function* values<T>(method: string, path: string, query: Record<string, unknown> | undefined, body: unknown,
+                          options?: CallOptions): AsyncGenerator<T, void, undefined> {
+    let received = "";
+    let start = -1;
+    let index = 0;
+    let depth = 0;
+    let quoted = false;
+    let escaped = false;
+    for await (const text of texts(method, path, query, body, "application/x-json-stream", options)) {
+        received += text;
+        for (; index < received.length; index++) {
+            const c = received.charAt(index);
+            let end = -1;
+            if (quoted) {
+                if (escaped) {
+                    escaped = false;
+                } else if (c === "\\") {
+                    escaped = true;
+                } else if (c === "\"") {
+                    quoted = false;
+                    end = depth === 0 ? index + 1 : -1;
+                }
+            } else if (c === "\"") {
+                quoted = true;
+                start = start < 0 ? index : start;
+            } else if (c === "{" || c === "[") {
+                start = start < 0 ? index : start;
+                depth++;
+            } else if (c === "}" || c === "]") {
+                end = --depth === 0 ? index + 1 : -1;
+            } else if (depth === 0 && /[\s,]/.test(c)) {
+                // the end of a number, or of a word
+                end = start < 0 ? -1 : index;
+            } else if (start < 0) {
+                start = index;
+            }
+            if (end >= 0) {
+                yield JSON.parse(received.slice(start, end)) as T;
+                received = received.slice(end);
+                start = -1;
+                index = -1;
+            }
+        }
+    }
+    if (start >= 0) {
+        yield JSON.parse(received.slice(start)) as T;
     }
 }

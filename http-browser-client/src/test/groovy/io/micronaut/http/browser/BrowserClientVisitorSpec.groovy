@@ -127,6 +127,54 @@ class BookController {
 }
 '''
 
+    private static final String FILES = TYPES + '''
+@Controller("/forms")
+class FormController {
+    @Post("/login")
+    @Consumes("application/x-www-form-urlencoded")
+    void login(String name, @Nullable Integer code) {
+    }
+
+    @Post("/author")
+    @Consumes("application/x-www-form-urlencoded")
+    Author author(@Body Author author) {
+        return author;
+    }
+
+    @Post("/upload")
+    @Consumes("multipart/form-data")
+    String upload(String title, io.micronaut.http.multipart.CompletedFileUpload cover,
+                  org.reactivestreams.Publisher<io.micronaut.http.multipart.CompletedFileUpload> pages, byte[] raw) {
+        return title;
+    }
+
+    @Post("/shout")
+    @Consumes("text/plain")
+    String shout(@Body String text) {
+        return text;
+    }
+
+    @Post("/reverse")
+    @Consumes("application/octet-stream")
+    @Produces("application/octet-stream")
+    byte[] reverse(@Body byte[] bytes) {
+        return bytes;
+    }
+
+    @Get("/file")
+    @Produces("application/pdf")
+    java.io.InputStream file() {
+        return null;
+    }
+
+    @Get("/authors")
+    @Produces("application/x-json-stream")
+    org.reactivestreams.Publisher<Author> authors(@QueryValue String options) {
+        return null;
+    }
+}
+'''
+
     // The same controller after a change: a property of the book has another name, and a book is found by a number
     private static final String CHANGED = TYPES + '''
 @Introspected
@@ -194,60 +242,60 @@ export interface Book {
         and: "a path variable is part of the path, and a result that may be missing is null for 404"
         client.contains('''\
     /** GET /books/{title} */
-    find(title: string): Promise<Book | null> {
-        return request("GET", `/books/${encodeURIComponent(String(title))}`, undefined, undefined, "json", true);
+    find(title: string, options?: CallOptions): Promise<Book | null> {
+        return request("GET", `/books/${encodeURIComponent(String(title))}`, undefined, undefined, "json", true, options);
     }''')
 
         and: "the query of a template, and a query value by the name the server gives it"
         client.contains('''\
-    search(query: string, page: number | null): Promise<Book[]> {
-        return request("GET", `/books/search`, { query, page }, undefined, "json", false);
+    search(query: string, page: number | null, options?: CallOptions): Promise<Book[]> {
+        return request("GET", `/books/search`, { query, page }, undefined, "json", false, options);
     }''')
         client.contains('''\
-    byAuthor(author: string): Promise<Book[]> {
-        return request("GET", `/books/by-author`, { "author-name": author }, undefined, "json", false);
+    byAuthor(author: string, options?: CallOptions): Promise<Book[]> {
+        return request("GET", `/books/by-author`, { "author-name": author }, undefined, "json", false, options);
     }''')
 
         and: "a body, and the parameters the server reads from the body where none is marked as it"
         client.contains('''\
-    save(book: Book): Promise<Book> {
-        return request("POST", `/books`, undefined, book, "json", false);
+    save(book: Book, options?: CallOptions): Promise<Book> {
+        return request("POST", `/books`, undefined, book, "json", false, options);
     }''')
         client.contains('''\
-    rate(title: string, rating: number, comment: string): Promise<Book> {
-        return request("PUT", `/books/${encodeURIComponent(String(title))}/rating`, undefined, { rating, comment }, "json", false);
+    rate(title: string, rating: number, comment: string, options?: CallOptions): Promise<Book> {
+        return request("PUT", `/books/${encodeURIComponent(String(title))}/rating`, undefined, { rating, comment }, "json", false, options);
     }''')
 
         and: "nothing to read, text, and a map"
         client.contains('''\
-    remove(title: string): Promise<void> {
-        return request("DELETE", `/books/${encodeURIComponent(String(title))}`, undefined, undefined, "none", false);
+    remove(title: string, options?: CallOptions): Promise<void> {
+        return request("DELETE", `/books/${encodeURIComponent(String(title))}`, undefined, undefined, "none", false, options);
     }''')
         client.contains('''\
-    label(title: string): Promise<string> {
-        return request("GET", `/books/${encodeURIComponent(String(title))}/label`, undefined, undefined, "text", false);
+    label(title: string, options?: CallOptions): Promise<string> {
+        return request("GET", `/books/${encodeURIComponent(String(title))}/label`, undefined, undefined, "text", false, options);
     }''')
-        client.contains("    stats(): Promise<Record<string, number>> {")
+        client.contains("    stats(options?: CallOptions): Promise<Record<string, number>> {")
 
         and: "a string is read as text even where the route says JSON, since Micronaut writes it as it is"
         client.contains('''\
-    summary(title: string): Promise<string> {
-        return request("GET", `/books/${encodeURIComponent(String(title))}/summary`, undefined, undefined, "text", false);
+    summary(title: string, options?: CallOptions): Promise<string> {
+        return request("GET", `/books/${encodeURIComponent(String(title))}/summary`, undefined, undefined, "text", false, options);
     }''')
 
         and: "a route that publishes server-sent events is something to iterate, with what an event carries read as JSON or as text"
         client.contains('''\
     /** GET /books/arrivals, as server-sent events */
-    arrivals(since: string | null): AsyncGenerator<ServerEvent<Book>, void, undefined> {
-        return events("GET", `/books/arrivals`, { since }, "json");
+    arrivals(since: string | null, options?: EventOptions): AsyncGenerator<ServerEvent<Book>, void, undefined> {
+        return events("GET", `/books/arrivals`, { since }, undefined, "json", options);
     }''')
         client.contains('''\
-    ticks(): AsyncGenerator<ServerEvent<string>, void, undefined> {
-        return events("GET", `/books/ticks`, undefined, "text");
+    ticks(options?: EventOptions): AsyncGenerator<ServerEvent<string>, void, undefined> {
+        return events("GET", `/books/ticks`, undefined, undefined, "text", options);
     }''')
 
         and: "what a route asks of who calls it is said where a developer reads it"
-        client.contains("    /** GET /books/sales. Secured: ADMIN, SALES */\n    sales(): Promise<Record<string, number>> {")
+        client.contains("    /** GET /books/sales. Secured: ADMIN, SALES */\n    sales(options?: CallOptions): Promise<Record<string, number>> {")
 
         and: "a handler of errors is no route"
         !client.contains("failed(")
@@ -311,6 +359,216 @@ export interface Loan {
     by: string;
 }
 ''')
+    }
+
+    void "a class hierarchy, a generic class, a class written as a value, and one written into another"() {
+        when:
+        String client = client('''
+package books;
+
+import com.fasterxml.jackson.annotation.*;
+import io.micronaut.core.annotation.Introspected;
+import io.micronaut.core.annotation.Nullable;
+import io.micronaut.http.annotation.*;
+import java.util.List;
+
+@JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "kind")
+@JsonSubTypes({
+    @JsonSubTypes.Type(value = Paper.class, name = "paper"),
+    @JsonSubTypes.Type(Audio.class)
+})
+interface Edition {
+}
+
+@Introspected
+record Paper(int pages) implements Edition {
+}
+
+@Introspected
+@JsonTypeName("audio-book")
+record Audio(double hours, Duration length) implements Edition {
+}
+
+@Introspected
+record Duration(int seconds) {
+    @JsonValue
+    String text() {
+        return seconds + "s";
+    }
+}
+
+@Introspected
+record Page<T>(List<T> items, @Nullable T first, @Nullable Page<T> next) {
+}
+
+@Introspected
+record Size(int width, int height) {
+}
+
+@Introspected
+record Cover(String title, @JsonUnwrapped(prefix = "cover_") Size size, Binding binding) {
+}
+
+enum Binding {
+    @JsonProperty("hard") HARD, SOFT
+}
+
+@Controller("/books")
+class BookController {
+    @Get("/editions")
+    List<Edition> editions() {
+        return null;
+    }
+
+    @Get("/titles")
+    Page<String> titles() {
+        return null;
+    }
+
+    @Get("/pages")
+    Page<Cover> pages() {
+        return null;
+    }
+}
+''')
+
+        then: "a union of the subclasses, each with the property that tells it from the others"
+        client.contains("export type Edition = Paper | Audio;\n")
+        client.contains('''\
+export interface Paper {
+    kind: "paper";
+    pages: number;
+}
+''')
+        client.contains('''\
+export interface Audio {
+    kind: "audio-book";
+    hours: number;
+    length: string;
+}
+''')
+        client.contains("editions(options?: CallOptions): Promise<Edition[]> {")
+
+        and: "a generic class with its type variable, named with what it is used with"
+        client.contains('''\
+export interface Page<T> {
+    items: T[];
+    first: T | null;
+    next: Page<T> | null;
+}
+''')
+        client.contains("titles(options?: CallOptions): Promise<Page<string>> {")
+        client.contains("pages(options?: CallOptions): Promise<Page<Cover>> {")
+
+        and: "the properties of an object written into another, and a constant by the name JSON has for it"
+        client.contains('''\
+export interface Cover {
+    title: string;
+    cover_width: number;
+    cover_height: number;
+    binding: "hard" | "SOFT";
+}
+''')
+    }
+
+    void "an option says how the application names properties in JSON"() {
+        when:
+        String client = client('''
+package books;
+
+import io.micronaut.core.annotation.Introspected;
+import io.micronaut.http.annotation.*;
+
+@Introspected
+record Loan(String bookTitle, int daysLeft) {
+}
+
+@Controller("/books")
+class BookController {
+    @Get("/loan")
+    Loan loan() {
+        return null;
+    }
+}
+''', ["-A" + BrowserClientVisitor.NAMING_OPTION + "=SNAKE_CASE"])
+
+        then:
+        client.contains('''\
+export interface Loan {
+    book_title: string;
+    days_left: number;
+}
+''')
+    }
+
+    void "a route takes a form, a form with files, text and bytes, and returns bytes and a stream of JSON"() {
+        when:
+        String client = client(FILES)
+
+        then: "a form, of the parameters and of an object"
+        client.contains('''\
+    login(name: string, code: number | null, options?: CallOptions): Promise<void> {
+        return request("POST", `/forms/login`, undefined, form({ name, code }), "none", false, options);
+    }''')
+        client.contains('''\
+    author(author: Author, options?: CallOptions): Promise<Author> {
+        return request("POST", `/forms/author`, undefined, form(author), "json", false, options);
+    }''')
+
+        and: "files among the parts of a form"
+        client.contains('''\
+    upload(title: string, cover: Blob, pages: Blob[], raw: Blob, options?: CallOptions): Promise<string> {
+        return request("POST", `/forms/upload`, undefined, multipart({ title, cover, pages, raw }), "text", false, options);
+    }''')
+
+        and: "text and bytes as a body, and bytes as a result"
+        client.contains('''\
+    shout(text: string, options?: CallOptions): Promise<string> {
+        return request("POST", `/forms/shout`, undefined, plain(text, "text/plain"), "text", false, options);
+    }''')
+        client.contains('''\
+    reverse(bytes: Blob, options?: CallOptions): Promise<Blob> {
+        return request("POST", `/forms/reverse`, undefined, bytes, "blob", false, options);
+    }''')
+        client.contains("    file(options?: CallOptions): Promise<Blob> {")
+
+        and: "a stream of JSON, and a parameter of the name the options have otherwise"
+        client.contains('''\
+    /** GET /forms/authors, as a stream of JSON */
+    authors(options: string, _options?: CallOptions): AsyncGenerator<Author, void, undefined> {
+        return values("GET", `/forms/authors`, { options }, undefined, _options);
+    }''')
+
+        and: "the routes of a controller whose name the client has for itself"
+        client.contains("export const formRoutes = {")
+    }
+
+    @Requires({ System.getProperty("micronaut.typescript.tsc") })
+    void "a page uploads files and reads bytes with the client"() {
+        given:
+        Files.writeString(directory.resolve("tsconfig.json"), '''
+{ "compilerOptions": { "target": "es2023", "module": "esnext", "moduleResolution": "bundler", "strict": true,
+  "noEmit": true, "lib": ["es2023", "dom"], "types": [] }, "include": ["*.ts"] }
+''')
+        Files.writeString(directory.resolve("server.ts"), client(FILES))
+        Files.writeString(directory.resolve("page.ts"), '''
+import { configure, formRoutes } from "./server";
+
+configure({ timeout: 5000 });
+
+export async function send(input: HTMLInputElement, stop: AbortSignal): Promise<number> {
+    const files = Array.from(input.files ?? []);
+    await formRoutes.upload("Dune", files[0], files, new Blob(["raw"]), { signal: stop, headers: { "X-Trace": "1" }, timeout: 60000 });
+    const reversed = await formRoutes.reverse(new Blob(["abc"]));
+    for await (const author of formRoutes.authors("all")) {
+        console.log(author.name);
+    }
+    return reversed.size;
+}
+''')
+
+        expect:
+        compile() == []
     }
 
     void "the client is also written to the directory an option names"() {
