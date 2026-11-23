@@ -329,8 +329,9 @@ public final class TypeScriptModel {
      * @param type The type
      * @param annotations The decorators that are Java annotations
      * @param rest Whether the parameter takes the rest of the arguments of a call, as {@code ...names}
+     * @param defaulted Whether it has a default value, which JavaScript uses where it is given {@code undefined}
      */
-    public record Parameter(String name, TypeReference type, List<Annotation> annotations, boolean rest) {
+    public record Parameter(String name, TypeReference type, List<Annotation> annotations, boolean rest, boolean defaulted) {
 
         /**
          * @param name The name
@@ -338,7 +339,16 @@ public final class TypeScriptModel {
          * @param annotations The decorators that are Java annotations
          */
         public Parameter(String name, TypeReference type, List<Annotation> annotations) {
-            this(name, type, annotations, false);
+            this(name, type, annotations, false, false);
+        }
+
+        /**
+         * @param type Another type
+         * @param annotations Other annotations
+         * @return The parameter with them
+         */
+        public Parameter with(TypeReference type, List<Annotation> annotations) {
+            return new Parameter(name, type, annotations, rest, defaulted);
         }
     }
 

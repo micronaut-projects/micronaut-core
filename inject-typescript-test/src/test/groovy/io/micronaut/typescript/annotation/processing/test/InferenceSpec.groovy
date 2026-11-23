@@ -298,7 +298,7 @@ export class Desk {
         desk.contains("public Book lend()")
         desk.contains("public Map<String, Book> index()")
         desk.contains("public Genre genre(String title)")
-        desk.contains("public CompletionStage<Book> later(String title, int copies)")
+        desk.contains("public CompletionStage<Book> later(String title, Integer copies)")
         desk.contains("public Book getBusiest()")
         desk.contains("public void setBusiest(Book book)")
 
@@ -549,7 +549,7 @@ export class Counter {
         stock.contains("protected Integer spare;")
         stock.contains("protected double half;")
         counter.contains("public int total()")
-        counter.contains("public int most(int limit)")
+        counter.contains("public int most(Integer limit)")
 
         and: "also where it comes by way of one that leaves its type out, and from another module"
         counter.contains("public int getCount()")

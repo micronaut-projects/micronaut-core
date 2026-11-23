@@ -9,7 +9,6 @@ TypeScript support is under development. This is what an application cannot do t
 * The class a function returns, as a mixin does, has no Java type: a bean that extends one runs its methods in TypeScript, and Java and injection see nothing of what it inherits.
 * A type variable with several bounds, `T extends A & B`, has the first one in Java.
 * A decorator value is a literal, a constant or an array of those: `"a" + B` is refused. An annotation that a visitor, a transformer or a mapper makes an injection or a qualifier injects nothing, since the Java type of the class is written before they run; put `@Inject` beside it. In the same way a class that a visitor marks as introspected has no properties.
-* A parameter with a default value is required where Micronaut calls the method or the constructor, and the default does not stand in for a `null` it injects. A call in TypeScript of a method that has advice passes every argument.
 
 == Data and exceptions
 

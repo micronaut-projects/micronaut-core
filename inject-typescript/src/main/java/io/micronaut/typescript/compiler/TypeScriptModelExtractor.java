@@ -1155,7 +1155,7 @@ final class TypeScriptModelExtractor {
                 if (name != null) {
                     document(owner + "." + name, member);
                     ShapeAnnotations added = shapeAnnotations.get(owner);
-                    properties.add(new Field(name, fieldType(member), false, has(member, "ReadonlyKeyword"), true, false, false,
+                    properties.add(new Field(name, declaredType(member), false, has(member, "ReadonlyKeyword"), true, false, false,
                         added == null ? List.of() : List.copyOf(added.ofProperties().getOrDefault(name, List.of()))));
                 }
             }
@@ -1203,7 +1203,7 @@ final class TypeScriptModelExtractor {
                     if (name != null) {
                         mark(currentClass + "." + name, file.child(member, "name"));
                         document(currentClass + "." + name, member);
-                        fields.add(new Field(name, fieldType(member), has(member, "StaticKeyword"), has(member, "ReadonlyKeyword"), isPublic(member) && !name.startsWith("#"),
+                        fields.add(new Field(name, declaredType(member), has(member, "StaticKeyword"), has(member, "ReadonlyKeyword"), isPublic(member) && !name.startsWith("#"),
                             assignments.isReassigned(name, member), false, annotations(member)));
                     }
                 } else if (file.is(member, "Constructor")) {
@@ -1211,7 +1211,7 @@ final class TypeScriptModelExtractor {
                         String name = file.text(file.child(parameter, "name"));
                         boolean property = has(parameter, "PublicKeyword") || has(parameter, "PrivateKeyword") || has(parameter, "ProtectedKeyword") || has(parameter, "ReadonlyKeyword");
                         if (property && name != null) {
-                            fields.add(new Field(name, fieldType(parameter), false, has(parameter, "ReadonlyKeyword"), isPublic(parameter), assignments.isReassigned(name, parameter), true, annotations(parameter)));
+                            fields.add(new Field(name, declaredType(parameter), false, has(parameter, "ReadonlyKeyword"), isPublic(parameter), assignments.isReassigned(name, parameter), true, annotations(parameter)));
                         }
                     }
                 }
@@ -1225,7 +1225,7 @@ final class TypeScriptModelExtractor {
 
         // The type a field or a parameter is declared with. One declared without a type has the type of the literal it
         // starts as, and is otherwise any object: the build reads what is written, and infers nothing.
-        private TypeReference fieldType(int declaration) {
+        private TypeReference declaredType(int declaration) {
             int typeNode = file.child(declaration, "type");
             TypeReference type;
             if (typeNode != 0) {
@@ -1304,12 +1304,8 @@ final class TypeScriptModelExtractor {
             for (int parameter : file.list(member, "parameters")) {
                 int parameterName = file.child(parameter, "name");
                 String text = file.is(parameterName, "Identifier") ? file.text(parameterName) : null;
-                int typeNode = file.child(parameter, "type");
-                TypeReference type = typeNode == 0 ? TypeReference.OBJECT : type(typeNode);
-                if (file.child(parameter, "questionToken") != 0) {
-                    type = type.asNullable();
-                }
-                parameters.add(new Parameter(text != null ? text : "arg" + parameters.size(), type, annotations(parameter), file.child(parameter, "dotDotDotToken") != 0));
+                parameters.add(new Parameter(text != null ? text : "arg" + parameters.size(), declaredType(parameter), annotations(parameter),
+                    file.child(parameter, "dotDotDotToken") != 0, file.child(parameter, "initializer") != 0));
             }
             int returnNode = file.child(member, "type");
             boolean isConstructor = name.equals("constructor");

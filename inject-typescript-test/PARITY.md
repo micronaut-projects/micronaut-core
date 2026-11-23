@@ -17,7 +17,7 @@ spec that is in no entry, for an entry whose answer does not exist, and where th
 | Java | 438 | 2307 | 301 | 24 | 0 | 0 | 102 | 11 |
 | Groovy | 157 | 748 | 13 | 0 | 0 | 135 | 9 | 0 |
 | Kotlin | 84 | 428 | 7 | 0 | 0 | 59 | 18 | 0 |
-| Python | 198 | 1023 | 124 | 11 | 0 | 0 | 53 | 10 |
+| Python | 198 | 1023 | 125 | 10 | 0 | 0 | 53 | 10 |
 
 ## What is TypeScript's own
 
@@ -28,7 +28,7 @@ work, the spec says so: `pending` marks a feature that asserts what Java does.
 | --- | --- | --- |
 | A union with null, an optional property | DataSpec, ShapeSpec, BeanDefinitionSpec | |
 | A parameter property of a constructor | DataSpec, FieldInjectionSpec, CreatedByJavaSpec | |
-| A parameter with a default value | InjectionPointSpec, ConstructorSpec, AdvisedCallSpec | required where Micronaut calls; the call of an advised method that leaves it out is pending |
+| A parameter with a default value | DefaultParameterSpec, InjectionPointSpec, ConstructorSpec, AdvisedCallSpec | |
 | A rest parameter | RestParameterSpec, ExecutableMethodSpec, AdvisedCallSpec, JavaOverrideSpec | |
 | An accessor, and one with advice | InferenceSpec, ElementTypesSpec, AdvisedMethodSpec | advice where TypeScript reads the property is pending |
 | `private`, `protected` and `#` members that generated code calls | LifecycleMethodSpec, AdvisedMethodSpec, FieldInjectionSpec | advice on a protected method is pending, and so is refusing it on a private one |
@@ -864,7 +864,7 @@ work, the spec says so: `pending` marks a feature that asserts what Java does.
 - `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/ProxiedPrototypeConcurrencySpec.groovy` (1, P2) - covered: AdvisedCallSpec. "concurrent calls of an advised prototype all reach a target".
 - `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/ProxyCallArgumentsSpec.groovy` (5, P2) - not-applicable. Keyword and defaulted arguments through a Python proxy; JavaScript calls have no keyword arguments.
 - `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/RepeatableBindingSelectionSpec.groovy` (1, P2) - covered: InterceptorBindingSpec. "a repeatable annotation binds by every occurrence only where it says so".
-- `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/SelfInvocationAdviceSpec.groovy` (8, P2) - partial: AdvisedCallSpec. Left, as a pending feature: a call of an advised method that leaves out defaulted arguments. A field and a method of one name is no TypeScript.
+- `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/SelfInvocationAdviceSpec.groovy` (8, P2) - covered: AdvisedCallSpec, DefaultParameterSpec. Calls a class makes to itself, with defaulted and rest arguments. A field and a method of one name is no TypeScript.
 - `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/SynchronousAdviceExceptionSpec.groovy` (1, P2) - covered: AdvisedCallSpec. Type and identity for TypeScript, the exception of the class for Java.
 - `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/ValidationAdviceSpec.groovy` (2, P2) - covered: ValidationAdviceSpec. A class the framework implements, and an inherited constrained method.
 - `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/ValidationAnnotationSpec.groovy` (11, P2) - covered: DataConstraintSpec, ValidationSpec, SourceElementSpec. Parameters, returns, constructors and properties; a class with constraints alone is no bean; the spellings of Annotated are Python's.

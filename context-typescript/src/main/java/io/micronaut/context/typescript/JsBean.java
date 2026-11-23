@@ -357,23 +357,32 @@ public final class JsBean {
         };
     }
 
-    // The arguments of a call as the Java method takes them: it has one parameter for what a rest parameter takes
+    // The arguments of a call as the Java method takes them: it has one parameter for what a rest parameter takes, and
+    // takes every argument
     private static Object[] passed(JsEventLoop loop, Value[] given, Argument<?>[] parameters) {
-        int last = parameters.length - 1;
-        if (last < 0 || !parameters[last].getType().isArray() && !Collection.class.isAssignableFrom(parameters[last].getType())
-            || given.length < last || given.length == last && parameters[last].isNullable()) {
+        int count = parameters.length;
+        Argument<?> last = count == 0 ? null : parameters[count - 1];
+        boolean collects = last != null && !last.isNullable() && (last.getType().isArray() || Collection.class.isAssignableFrom(last.getType()));
+        int fixed = collects ? count - 1 : count;
+        if (given.length < fixed && !parameters[given.length].isNullable() || given.length > count && !collects) {
             return given;
         }
-        if (given.length == parameters.length && (given[last].isNull() || given[last].hasArrayElements() || given[last].isHostObject())) {
-            return given;
+        if (given.length == count) {
+            Value value = collects ? given[count - 1] : null;
+            if (value == null || value.isNull() || value.hasArrayElements() || value.isHostObject()) {
+                return given;
+            }
         }
-        Object[] passed = new Object[parameters.length];
-        System.arraycopy(given, 0, passed, 0, last);
-        Value rest = loop.newArray();
-        for (int i = last; i < given.length; i++) {
-            rest.setArrayElement(i - last, given[i]);
+        // what TypeScript leaves out is null to Java, for which the method uses its default
+        Object[] passed = new Object[count];
+        System.arraycopy(given, 0, passed, 0, Math.min(given.length, fixed));
+        if (collects) {
+            Value rest = loop.newArray();
+            for (int i = fixed; i < given.length; i++) {
+                rest.setArrayElement(i - fixed, given[i]);
+            }
+            passed[fixed] = rest;
         }
-        passed[last] = rest;
         return passed;
     }
 
@@ -712,6 +721,17 @@ public final class JsBean {
      */
     public static @Nullable Object copied(@Nullable Object value, String plan) {
         return value == null ? null : new Copied(value, plan);
+    }
+
+    /**
+     * Gives an argument of a parameter that has a default value in TypeScript. Where Java has none, JavaScript is
+     * given {@code undefined}, for which it uses the default.
+     *
+     * @param value The argument, which may be marked to be copied
+     * @return The argument, to be given to a call
+     */
+    public static Object orDefault(@Nullable Object value) {
+        return value == null || value instanceof JsBlockingMethods blocking && blocking.target() == null ? Absent.ABSENT : value;
     }
 
     /**
@@ -1426,7 +1446,7 @@ public final class JsBean {
                     + "] belongs to another loop. Pass a Java object, or copy the data");
             }
             if (argument instanceof JsBeanHolder || argument instanceof JsDataObject || argument instanceof Copied || argument instanceof JsError
-                || argument instanceof JsEnum || argument instanceof Kept) {
+                || argument instanceof JsEnum || argument instanceof Kept || argument == Absent.ABSENT) {
                 if (!copied) {
                     given = arguments.clone();
                     copied = true;
@@ -1445,6 +1465,9 @@ public final class JsBean {
         }
         if (value instanceof JsBeanHolder holder) {
             return holder.micronautJsBean().on(loop);
+        }
+        if (value == Absent.ABSENT) {
+            return loop.undefined();
         }
         if (value instanceof Copied marked) {
             String plan = marked.plan();
@@ -1509,6 +1532,11 @@ public final class JsBean {
      * @param plan How it is copied where the declared type says more than the value, or null
      */
     private record Copied(Object value, @Nullable String plan) {
+    }
+
+    // What stands for an argument Java does not have, of a parameter that has a default value
+    private enum Absent {
+        ABSENT
     }
 
     /**

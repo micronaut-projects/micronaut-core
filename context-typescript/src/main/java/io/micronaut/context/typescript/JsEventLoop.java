@@ -362,6 +362,7 @@ public final class JsEventLoop implements AutoCloseable {
     private final Value objectOf;
     private final Value instanceOf;
     private final Value arrayFactory;
+    private final Value undefined;
     private final Value objectFactory;
     private final Value mapFactory;
     private final Value bigIntFactory;
@@ -422,6 +423,7 @@ public final class JsEventLoop implements AutoCloseable {
         this.objectOf = context.eval("js", "(prototype) => Object.create(prototype)");
         this.instanceOf = context.eval("js", "(value, type) => value instanceof type");
         this.arrayFactory = context.eval("js", "() => []");
+        this.undefined = context.eval("js", "undefined");
         this.objectFactory = context.eval("js", "() => ({})");
         this.mapFactory = context.eval("js", "() => new Map()");
         this.bigIntFactory = context.eval("js", "text => BigInt(text)");
@@ -1023,6 +1025,13 @@ public final class JsEventLoop implements AutoCloseable {
     public Value importModule(String path) {
         requireEventLoop();
         return context.eval(modules.importSource(path)).getMember("default");
+    }
+
+    /**
+     * @return The value {@code undefined} of JavaScript
+     */
+    Value undefined() {
+        return undefined;
     }
 
     /**

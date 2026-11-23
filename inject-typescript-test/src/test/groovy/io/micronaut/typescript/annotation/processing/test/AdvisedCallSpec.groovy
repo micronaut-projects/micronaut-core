@@ -23,7 +23,6 @@ import io.micronaut.inject.qualifiers.Qualifiers
 import io.micronaut.inject.writer.BeanDefinitionWriter
 import io.micronaut.typescript.annotation.processing.test.fixture.Recorder
 
-import spock.lang.PendingFeature
 
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
@@ -458,7 +457,6 @@ export class Caller {
         context.close()
     }
 
-    @PendingFeature(reason = "the call goes to the method of the Java type, which takes every argument: it fails with an invalid argument count")
     void "a call of an advised method leaves out arguments the method has defaults for"() {
         given:
         ApplicationContext context = buildContext(RECORDING + '''

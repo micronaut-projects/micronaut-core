@@ -350,7 +350,7 @@ export class SubClass extends Parent {
         context.close()
     }
 
-    void "a parameter that has a default is required all the same, unless it may be null"() {
+    void "a parameter that has a default may be left out, and the default is used"() {
         given:
         ApplicationContext context = buildContext('''
 import { Inject, Singleton } from "java:jakarta.inject";
@@ -375,23 +375,22 @@ export class Optional {
 }
 
 @Singleton
-export class Required {
+export class Defaulted {
     constructor(private readonly missing: Missing = new Missing()) {
+    }
+
+    read(): string {
+        return this.missing.name();
     }
 }
 ''')
         def arguments = getBeanDefinition(context, "app.Optional").constructor.arguments
 
-        expect: "Micronaut injects null, which is a value that a default of JavaScript does not replace"
+        expect: "Micronaut injects null, for which JavaScript is given undefined where there is a default"
         arguments*.isNullable() == [true, true, true]
-        getBean(context, "app.Optional").read() == "undefined undefined null"
-
-        when:
-        getBean(context, "app.Required")
-
-        then:
-        def e = thrown(DependencyInjectionException)
-        e.cause instanceof NoSuchBeanException
+        getBean(context, "app.Optional").read() == "default undefined 7"
+        getBean(context, "app.Defaulted").read() == "default"
+        getBeanDefinition(context, "app.Defaulted").constructor.arguments*.isNullable() == [true]
 
         cleanup:
         context.close()

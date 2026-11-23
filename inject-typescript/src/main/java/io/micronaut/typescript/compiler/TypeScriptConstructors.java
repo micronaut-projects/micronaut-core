@@ -93,7 +93,7 @@ final class TypeScriptConstructors {
             }
             List<Annotation> annotations = new ArrayList<>(parameter.annotations());
             annotations.add(new Annotation(BINDABLE, Map.of("defaultValue", String.valueOf(value))));
-            parameters.add(new Parameter(parameter.name(), parameter.type(), annotations, parameter.rest()));
+            parameters.add(parameter.with(parameter.type(), annotations));
         }
         return new Method(constructor.name(), constructor.isStatic(), constructor.isAbstract(), constructor.typeParameters(), parameters,
             constructor.returnType(), constructor.annotations(), constructor.isProtected(), constructor.property());

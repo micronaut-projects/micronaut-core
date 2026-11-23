@@ -411,6 +411,11 @@ final class TypeScriptStubGenerator {
                     statements.add(aThis.field(calls.get(0).field(), calls.get(0).fieldType()).assign(dependency));
                     dependencies.set(position, TypeScriptResultViews.view(dependency, aThis, calls));
                 });
+                for (int i = 0; i < injected; i++) {
+                    if (isDefaulted(constructorParameters[i])) {
+                        dependencies.set(i, orDefault(dependencies.get(i)));
+                    }
+                }
                 // JUnit creates the object of a test, so it is bound here to the event loops no context will give it
                 ExpressionDef bean = test
                     ? JS_BEAN.instantiate(parameters.get(injected).invoke("group", JS_EVENT_LOOP_GROUP),
@@ -1286,6 +1291,15 @@ final class TypeScriptStubGenerator {
         return plan == null ? JS_BEAN.invokeStatic("copied", TypeDef.OBJECT, value) : JS_BEAN.invokeStatic("copied", TypeDef.OBJECT, value, ExpressionDef.constant(plan));
     }
 
+    // Whether JavaScript uses the default value of a parameter where Java has none
+    private static boolean isDefaulted(ParameterElement parameter) {
+        return parameter.getNativeType() instanceof io.micronaut.typescript.compiler.TypeScriptModel.Parameter written && written.defaulted() && !parameter.getType().isPrimitive();
+    }
+
+    private static ExpressionDef orDefault(ExpressionDef value) {
+        return JS_BEAN.invokeStatic("orDefault", TypeDef.OBJECT, value);
+    }
+
     private static @Nullable String copyPlan(ParameterElement parameter) {
         return parameter.getNativeType() instanceof io.micronaut.typescript.compiler.TypeScriptModel.Parameter written ? written.type().copyPlan() : null;
     }
@@ -1676,6 +1690,9 @@ final class TypeScriptStubGenerator {
             String plan = copyPlan(declared[i]);
             if (plan != null) {
                 given.set(i, copied(parameters.get(i), plan));
+            }
+            if (isDefaulted(declared[i])) {
+                given.set(i, orDefault(given.get(i)));
             }
         }
         return given;

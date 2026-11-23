@@ -27,7 +27,7 @@ export class TypesTest {
     aNumberIsAnIntWhereItComesFromAnInt(): void {
         const type = javaType("docs.types.Counter");
         Assertions.assertEquals("int", type.getMethod("total").getReturnType().getName());
-        Assertions.assertEquals("int", type.getMethod("most", Integer.TYPE).getReturnType().getName());
+        Assertions.assertEquals("int", type.getMethod("most", Integer).getReturnType().getName());
         Assertions.assertEquals("double", type.getMethod("half").getReturnType().getName());
         Assertions.assertEquals(2, this.counter.total());
         Assertions.assertEquals(2, this.counter.most());

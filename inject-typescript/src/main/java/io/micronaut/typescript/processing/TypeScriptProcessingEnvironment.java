@@ -199,6 +199,7 @@ final class TypeScriptProcessingEnvironment {
         // A shape has a Java type from the moment a signature names it. One that the sources compiled before declare
         // and that only these sources name has none yet, so it is written with the types of these sources.
         compiledBefore.removeIf(name -> (shapes.contains(name) || unions.contains(name)) && java.getElements().getTypeElement(name) == null);
+        types.replaceAll((name, type) -> withOptionalParameters(type, false));
         TypeScriptOverrides.apply(types, BOXED);
         // a type whose Java type is not where it should be is left to the Java compiler to miss, where it is named
         this.stubs = new TypeScriptStubs(java.getElements(), types, this::isData, this::isInjected, this::isInjection, this::isConfiguration, this::isDataMethod,
@@ -206,7 +207,28 @@ final class TypeScriptProcessingEnvironment {
         this.metadataBuilder = new TypeScriptAnnotationMetadataBuilder(java, stubs, extensions);
         this.metadataFactory = new TypeScriptElementAnnotationMetadataFactory(false, metadataBuilder, java.getElementAnnotationMetadataFactory());
         this.visitorContext = new TypeScriptVisitorContext(this);
+        // Java creates the objects of data, and writes the defaults it can itself
+        types.replaceAll((name, type) -> type.isClass() && !isData(type) ? withOptionalParameters(type, true) : type);
         addInjectionHooks();
+    }
+
+    // A parameter with a default value may be left out, which is null to Java: JavaScript is given undefined for it,
+    // and the default applies
+    private static Type withOptionalParameters(Type type, boolean ofConstructor) {
+        Method constructor = ofConstructor && type.constructor() != null ? withOptionalParameters(type.constructor()) : type.constructor();
+        List<Method> methods = ofConstructor || type.isAnnotation() ? type.methods() : type.methods().stream().map(TypeScriptProcessingEnvironment::withOptionalParameters).toList();
+        return new Type(type.packageName(), type.name(), type.kind(), type.typeParameters(), type.superclass(), type.interfaces(), type.annotations(), constructor,
+            methods, type.enumConstants(), type.memberDefaults(), type.exportName(), type.fields(), type.otherConstructors());
+    }
+
+    private static Method withOptionalParameters(Method method) {
+        if (method.parameters().stream().noneMatch(Parameter::defaulted)) {
+            return method;
+        }
+        List<Parameter> parameters = method.parameters().stream()
+            .map(parameter -> parameter.defaulted() ? parameter.with(parameter.type().asNullable(), parameter.annotations()) : parameter).toList();
+        return new Method(method.name(), method.isStatic(), method.isAbstract(), method.typeParameters(), parameters, method.returnType(), method.annotations(),
+            method.isProtected(), method.property(), method.thrown());
     }
 
     JavaVisitorContext java() {
@@ -649,7 +671,7 @@ final class TypeScriptProcessingEnvironment {
             List<Annotation> kept = !property ? parameter.annotations() : parameter.annotations().stream()
                 .filter(annotation -> annotation.name().equals(BINDABLE) || !hasStereotype(List.of(annotation), Set.of(BINDABLE), new HashSet<>())).toList();
             changed |= kept.size() != parameter.annotations().size();
-            parameters.add(new Parameter(parameter.name(), parameter.type(), kept, parameter.rest()));
+            parameters.add(parameter.with(parameter.type(), kept));
         }
         return !changed ? type : new Type(type.packageName(), type.name(), type.kind(), type.typeParameters(), type.superclass(), type.interfaces(), type.annotations(),
             new Method(constructor.name(), constructor.isStatic(), constructor.isAbstract(), constructor.typeParameters(), parameters,

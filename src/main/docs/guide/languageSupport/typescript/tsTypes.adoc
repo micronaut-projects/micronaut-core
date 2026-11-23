@@ -28,6 +28,10 @@ The build maps the types of a signature to Java types:
 |`T`, nullable
 |A primitive is boxed
 
+|A parameter with a default value, `page: int = 1`
+|`T`, nullable
+|A primitive is boxed. Where Java passes `null`, JavaScript uses the default
+
 |`T[]`, `Set<T>`, `Map<K, V>`, `Record<string, V>`
 |`List<T>`, `Set<T>`, `Map<K, V>`, `Map<String, V>`
 |A rest parameter `...names: T[]` is a `List<T>` too, or the array of the Java method it implements
@@ -69,6 +73,8 @@ The build maps the types of a signature to Java types:
 |A build error where a precise type is needed, such as an injection point
 |===
 
+A parameter of a method or of the constructor of a bean that has a default value may be left out. Micronaut injects nothing into it where a bean or a property is missing, a route has it as an optional variable, parameter or header, and Java passes `null`: in each case the default is used. A parameter that overrides one of a Java method has the type of that method. The constructor of a data class is not concerned, since Java creates its objects: see <<tsDecorators, Several constructors>>.
+
 The directory of a source file is the Java package of its types: the class `Book` of `docs/books.ts` is the Java class `docs.Book`.
 
 == Types that are not written
@@ -82,7 +88,7 @@ To the compiler an `int` is a `number`, so the type it infers for `total = this.
 snippet::docs.types.types[tags="inferred", indent=0, source="main", language="typescript"]
 
 <1> `int total()` in Java: the method returns what a method declared as `int` returns.
-<2> `int most(int limit)`: it holds by way of a method that leaves its type out too.
+<2> `int most(Integer limit)`: it holds by way of a method that leaves its type out too, and `null` stands for a parameter with a default that is left out.
 <3> `double half()`: a number that is worked out is a number.
 
 A number is an `int` or a `long` where it is the result of a call to a method declared so, or a field, a parameter or a property declared so, in this module, in another one, or in Java. A `const` is what it starts as, a condition with `?` is either of its two values, and what is awaited is what the promise is of. The `length` of an array or a string and the `size` of a `Map` or a `Set` are an `int`. A method has to return such a value at every `return`, and the same of the two each time; an `async` method then returns a promise of it. Anything else is a `double`: arithmetic, a variable declared with `let`, and a number inside an array or an object.
