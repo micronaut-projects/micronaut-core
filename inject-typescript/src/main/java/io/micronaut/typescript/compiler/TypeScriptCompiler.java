@@ -121,10 +121,11 @@ public final class TypeScriptCompiler implements AutoCloseable {
      * @param project The project directory of the compilation
      * @param sourceDirectories The directories of the sources
      * @param library The declarations of the sources compiled before, by their path below the source directory
+     * @param names The path of a source compiled before, without its ending, by the name of a package it is imported by
      * @return The configuration that was written
      * @throws IOException If it cannot be written
      */
-    public static Path writeEditorConfiguration(Path project, List<Path> sourceDirectories, Map<String, String> library) throws IOException {
+    public static Path writeEditorConfiguration(Path project, List<Path> sourceDirectories, Map<String, String> library, Map<String, String> names) throws IOException {
         Path libraryDirectory = project.resolve(LIBRARY_DIRECTORY);
         if (Files.isDirectory(libraryDirectory)) {
             try (Stream<Path> files = Files.walk(libraryDirectory)) {
@@ -148,7 +149,11 @@ public final class TypeScriptCompiler implements AutoCloseable {
         include.add(jsonString("./" + TYPES_DIRECTORY));
         include.add(jsonString("./" + LIBRARY_DIRECTORY));
         // the npm packages the build was named, which a source outside the project does not find by its directory
-        String paths = Files.exists(project.resolve("node_modules")) ? "    \"paths\": { \"*\": [\"./node_modules/*\"] },\n" : "";
+        List<String> named = new ArrayList<>(paths(names, LIBRARY_DIRECTORY));
+        if (Files.exists(project.resolve("node_modules"))) {
+            named.add("\"*\": [\"./node_modules/*\"]");
+        }
+        String paths = named.isEmpty() ? "" : "    \"paths\": { " + String.join(", ", named) + " },\n";
         String configuration = "{\n  \"compilerOptions\": {\n" + LANGUAGE_OPTIONS
             + paths
             + "    \"noEmit\": true,\n    \"skipLibCheck\": true,\n    \"types\": [],\n    \"rootDirs\": [" + String.join(", ", rootDirs) + "]\n  },\n"
@@ -156,6 +161,13 @@ public final class TypeScriptCompiler implements AutoCloseable {
         Path file = project.resolve(EDITOR_CONFIGURATION);
         Files.writeString(file, configuration);
         return file;
+    }
+
+    // The mappings of the names of packages to the sources of a library below a directory
+    private static List<String> paths(Map<String, String> names, String directory) {
+        List<String> paths = new ArrayList<>();
+        names.forEach((name, path) -> paths.add(jsonString(name) + ": [" + jsonString("./" + directory + "/" + path) + "]"));
+        return paths;
     }
 
     private static String jsonString(String value) {
@@ -168,11 +180,22 @@ public final class TypeScriptCompiler implements AutoCloseable {
      * @return The compiler
      */
     public static TypeScriptCompiler start(Path tsc, Path project) {
+        return start(tsc, project, Map.of());
+    }
+
+    /**
+     * @param tsc The executable of the TypeScript compiler
+     * @param project The project directory. A configuration is written to it if it has none.
+     * @param names The path of a source compiled before, without its ending, by the name of a package it is imported by
+     * @return The compiler
+     */
+    public static TypeScriptCompiler start(Path tsc, Path project, Map<String, String> names) {
         try {
             Files.createDirectories(project.resolve(SOURCE_DIRECTORY));
             Path configuration = project.resolve("tsconfig.json");
             if (!Files.exists(configuration)) {
-                Files.writeString(configuration, TSCONFIG);
+                Files.writeString(configuration, names.isEmpty() ? TSCONFIG : TSCONFIG.replace("    \"rootDir\"",
+                    "    \"paths\": { " + String.join(", ", paths(names, SOURCE_DIRECTORY)) + " },\n    \"rootDir\""));
             }
         } catch (IOException e) {
             throw new UncheckedIOException(e);

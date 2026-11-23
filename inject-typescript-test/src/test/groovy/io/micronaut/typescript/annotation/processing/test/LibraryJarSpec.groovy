@@ -213,6 +213,43 @@ export class Orders {
         loader?.close()
     }
 
+    void "an application imports from a library by the name of a package (BL95)"() {
+        given:
+        Path library = compile("library", ["shop/items.ts": SHOP, "shop/prices.ts": PRICES, "index.ts": 'export { Price } from "./shop/prices";\n'], [],
+            TypeScriptCompile.DEFAULT_PACKAGES, "@example/shop")
+        Path jar = jar(library, "shop-1.0.jar")
+        library.toFile().deleteDir()
+
+        expect: "the jar says the name, and the run time the module behind each import"
+        new String(bytes(jar, "META-INF/micronaut/typescript/library.name")) == "@example/shop"
+        new String(bytes(jar, "META-INF/micronaut/typescript/package.imports")).readLines() as Set == [
+            "@example/shop/shop/items /shop/items.js", "@example/shop/shop/prices /shop/prices.js", "@example/shop/index /index.js", "@example/shop /index.js"] as Set
+
+        when: "the application imports by the name, and one of its sources by the path as before"
+        String orders = ORDERS.replace('"../shop/items"', '"@example/shop/shop/items"').replace('"../shop/prices"', '"@example/shop"')
+        Path application = compile("application", ["orders/orders.ts": orders], [jar])
+        ClassLoader loader = new URLClassLoader([application.toUri().toURL(), jar.toUri().toURL()] as URL[], getClass().classLoader)
+        ApplicationContext context = ApplicationContext.builder().classLoader(loader).start()
+        def ordering = context.getBean(loader.loadClass("orders.Orders"))
+
+        then: "they are the same types and the same objects as by the path"
+        ordering.price("hat").units == 3
+        ordering.offer("hat").name == "hat"
+        ordering.missing("coat") == "out of stock: coat"
+
+        and: "an editor is told of the names"
+        Files.readString(directory.resolve("application/work/tsconfig.editor.json")).contains('"@example/shop": ["./.micronaut/library/index"]')
+
+        when: "a name that is none"
+        new TypeScriptCompile(Path.of("tsc"), [], [], directory, directory, [], []).name("../shop")
+
+        then:
+        thrown(IllegalArgumentException)
+
+        cleanup:
+        context?.close()
+    }
+
     void "two libraries that each write the Java type of a shape of a third are used together"() {
         given: "a library whose shape no signature of its own names"
         Path shapes = jar(compile("shapes", ["geometry/shapes.ts": '''\
@@ -481,7 +518,7 @@ export class Named implements Supplier<string> {
         return compile(name, sources, against, TypeScriptCompile.DEFAULT_PACKAGES)
     }
 
-    private Path compile(String name, Map<String, String> sources, List<Path> against, List<String> packages) {
+    private Path compile(String name, Map<String, String> sources, List<Path> against, List<String> packages, String library = null) {
         Path source = directory.resolve(name + "/src")
         sources.each { String path, String text ->
             Path file = source.resolve(path)
@@ -491,8 +528,12 @@ export class Named implements Supplier<string> {
         Path output = directory.resolve(name + "/classes")
         List<Path> classpath = against + System.getProperty("java.class.path").split(File.pathSeparator).collect { Path.of(it) }
         ByteArrayOutputStream told = new ByteArrayOutputStream()
-        boolean compiled = new TypeScriptCompile(Path.of(System.getProperty("micronaut.typescript.tsc")), [source], classpath, output,
-            directory.resolve(name + "/work"), packages, []).run(new PrintStream(told, true))
+        TypeScriptCompile compile = new TypeScriptCompile(Path.of(System.getProperty("micronaut.typescript.tsc")), [source], classpath, output,
+            directory.resolve(name + "/work"), packages, [])
+        if (library != null) {
+            compile.name(library)
+        }
+        boolean compiled = compile.run(new PrintStream(told, true))
         messages = told.toString()
         assert compiled: messages
         return output

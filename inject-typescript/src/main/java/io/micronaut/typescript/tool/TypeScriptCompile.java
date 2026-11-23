@@ -103,10 +103,13 @@ public final class TypeScriptCompile {
         "java.lang.Throwable", "java.lang.Exception", "java.lang.RuntimeException", "java.lang.IllegalStateException");
 
     // The Java compiler needs a source to start on: the Java types of the TypeScript ones are written while it runs
+    // the name of the package other sources import the sources of the compilation from
+    private static final String NAME = "META-INF/micronaut/typescript/library.name";
     private static final String TRIGGER_PACKAGE = "micronaut_typescript_build";
     private static final String TRIGGER = "Sources";
     // the version of Vitest whose internals the run time uses (BL33), and where a package says its own
     private static final String VITEST_MAJOR = "5";
+    private static final Pattern PACKAGE_NAME = Pattern.compile("(?:@[a-z0-9][\\w.-]*/)?[a-z0-9][\\w.-]*");
     private static final Pattern VERSION = Pattern.compile("\"version\"\\s*:\\s*\"([^\"]+)\"");
 
     private final Path tsc;
@@ -118,6 +121,7 @@ public final class TypeScriptCompile {
     private final List<String> packages;
     private final List<String> options;
     private @Nullable Path nodeModules;
+    private @Nullable String name;
 
     /**
      * @param tsc The executable of the TypeScript compiler
@@ -156,11 +160,28 @@ public final class TypeScriptCompile {
     }
 
     /**
+     * Names the package an application imports the sources of this compilation from, as {@code @shop/library}, in
+     * place of their path below the source directory: {@code shop/items.ts} is {@code @shop/library/shop/items}, and
+     * {@code index.ts} is {@code @shop/library}.
+     *
+     * @param name The name, as npm names a package
+     * @return This compilation
+     */
+    public TypeScriptCompile name(String name) {
+        if (!PACKAGE_NAME.matcher(name).matches()) {
+            throw new IllegalArgumentException("Not the name of a package: " + name);
+        }
+        this.name = name;
+        return this;
+    }
+
+    /**
      * Runs a compilation from the command line. The arguments are {@code --tsc}, {@code --sources},
      * {@code --classpath}, {@code --output} and {@code --work}, each followed by its value, lists in the form of a
      * class path. {@code --node-modules} takes the directory of the npm packages of the project. {@code --packages} takes
      * the prefixes of the Java packages to declare, separated by commas, beside the packages the sources import, which are
-     * declared whether named or not. Of other packages the types that the API of those names are declared. An
+     * declared whether named or not. Of other packages the types that the API of those names are declared.
+     * {@code --name} takes the name of the package other sources import these from. An
      * argument that starts with {@code -A} is an option of the processors.
      *
      * @param args The arguments
@@ -192,6 +213,9 @@ public final class TypeScriptCompile {
         String nodeModules = named.get("node-modules");
         if (nodeModules != null) {
             compile.nodeModules(Path.of(nodeModules));
+        }
+        if (named.containsKey("name")) {
+            compile.name(named.get("name"));
         }
         if (!compile.run(System.err)) {
             System.exit(1);
@@ -254,9 +278,9 @@ public final class TypeScriptCompile {
                 }
             }
             // what an editor is given to check the sources as this compilation does, before it may fail
-            TypeScriptCompiler.writeEditorConfiguration(project, sourceDirectories, library);
+            TypeScriptCompiler.writeEditorConfiguration(project, sourceDirectories, library, before.names());
             TypeScriptCompiler.Result compiled;
-            try (TypeScriptCompiler compiler = TypeScriptCompiler.start(tsc, project)) {
+            try (TypeScriptCompiler compiler = TypeScriptCompiler.start(tsc, project, before.names())) {
                 compiled = compiler.compile(sources, library, before.model());
             } catch (TypeScriptCompilationException e) {
                 e.getErrors().forEach(error -> messages.println(located(error, project, sourceDirectories)));
@@ -294,6 +318,31 @@ public final class TypeScriptCompile {
         Path file = output.resolve(MODEL);
         Files.createDirectories(file.getParent());
         Files.writeString(file, TypeScriptModelFile.write(model));
+        if (name != null) {
+            Files.writeString(output.resolve(NAME), name);
+            // where the run time finds the module behind each name
+            StringBuilder imports = new StringBuilder();
+            names(name, compiled.declarations().keySet()).forEach((imported, path) -> imports.append(imported).append(" /").append(path).append(".js\n"));
+            Files.writeString(output.resolve(NpmPackages.IMPORTS), imports);
+        }
+    }
+
+    // The names the sources of a library are imported by, each with the path of the source without its ending
+    private static Map<String, String> names(String library, Collection<String> paths) {
+        Map<String, String> names = new LinkedHashMap<>();
+        for (String path : paths) {
+            if (isVitestFile(path)) {
+                continue;
+            }
+            String module = path.replaceFirst("(?:\\.d)?\\.ts$", "");
+            names.put(library + "/" + module, module);
+            if (module.equals("index")) {
+                names.put(library, module);
+            } else if (module.endsWith("/index")) {
+                names.put(library + "/" + module.substring(0, module.length() - "/index".length()), module);
+            }
+        }
+        return names;
     }
 
     /**
@@ -310,10 +359,14 @@ public final class TypeScriptCompile {
         Map<String, TypeScriptModel.Module> model = new LinkedHashMap<>();
         Map<String, Path> origins = new LinkedHashMap<>();
         Map<String, JavaType> javaTypes = new LinkedHashMap<>();
+        Map<String, String> packageNames = new LinkedHashMap<>();
         for (Path entry : classpath) {
             Kept kept = kept(entry);
             if (kept.declarations().isEmpty()) {
                 continue;
+            }
+            if (kept.name() != null) {
+                names(kept.name(), kept.declarations().keySet()).forEach(packageNames::putIfAbsent);
             }
             // Two libraries that both name a shape of a third each write its Java type. That is one type while one
             // release wrote both, and otherwise the first of the class path is loaded for both.
@@ -352,7 +405,7 @@ public final class TypeScriptCompile {
                 + paths.get(0) + (paths.size() > 1 ? " and " + (paths.size() - 1) + " more" : "") + ", and not the same: those of " + first.getFileName()
                 + " are read, which is first on the class path"));
         }
-        return new Library(found, model);
+        return new Library(found, model, packageNames);
     }
 
     // What one entry of a class path keeps: a directory of classes, or a jar
@@ -374,7 +427,9 @@ public final class TypeScriptCompile {
                     }
                 }
             }
-            return new Kept(sources(List.of(kept)), Files.isRegularFile(model) ? TypeScriptModelFile.read(Files.readString(model)) : Map.of(), javaTypes);
+            Path named = entry.resolve(NAME);
+            return new Kept(sources(List.of(kept)), Files.isRegularFile(model) ? TypeScriptModelFile.read(Files.readString(model)) : Map.of(), javaTypes,
+                Files.isRegularFile(named) ? Files.readString(named).strip() : null);
         }
         if (!Files.isRegularFile(entry) || !entry.getFileName().toString().endsWith(".jar")) {
             return Kept.NONE;
@@ -382,6 +437,7 @@ public final class TypeScriptCompile {
         Map<String, String> declarations = new LinkedHashMap<>();
         Map<String, TypeScriptModel.Module> model = Map.of();
         List<JavaType> javaTypes = new ArrayList<>();
+        String libraryName = null;
         try (ZipFile jar = new ZipFile(entry.toFile())) {
             if (jar.getEntry(MODEL) == null && jar.stream().noneMatch(candidate -> candidate.getName().startsWith(DECLARATIONS))) {
                 return Kept.NONE;
@@ -402,8 +458,14 @@ public final class TypeScriptCompile {
                     model = TypeScriptModelFile.read(new String(stream.readAllBytes(), StandardCharsets.UTF_8));
                 }
             }
+            ZipEntry named = jar.getEntry(NAME);
+            if (named != null) {
+                try (InputStream stream = jar.getInputStream(named)) {
+                    libraryName = new String(stream.readAllBytes(), StandardCharsets.UTF_8).strip();
+                }
+            }
         }
-        return new Kept(declarations, model, javaTypes);
+        return new Kept(declarations, model, javaTypes, libraryName);
     }
 
     // The sources of every directory, by their path below it
@@ -577,9 +639,10 @@ public final class TypeScriptCompile {
      * @param declarations The declarations of the TypeScript sources, by their path below the source directory
      * @param model The model of the sources, by the path of each source, where it is kept in a form this build reads
      * @param javaTypes The classes of the entry
+     * @param name The name of the package other sources import the sources from, or null
      */
-    private record Kept(Map<String, String> declarations, Map<String, TypeScriptModel.Module> model, List<JavaType> javaTypes) {
-        static final Kept NONE = new Kept(Map.of(), Map.of(), List.of());
+    private record Kept(Map<String, String> declarations, Map<String, TypeScriptModel.Module> model, List<JavaType> javaTypes, @Nullable String name) {
+        static final Kept NONE = new Kept(Map.of(), Map.of(), List.of(), null);
     }
 
     /**
@@ -597,8 +660,9 @@ public final class TypeScriptCompile {
      *
      * @param declarations The declarations by the path they are imported by
      * @param model The model of the source of each, by the same path
+     * @param names The path of a source without its ending, by the name of a package it is imported by
      */
-    record Library(Map<String, String> declarations, Map<String, TypeScriptModel.Module> model) {
+    record Library(Map<String, String> declarations, Map<String, TypeScriptModel.Module> model, Map<String, String> names) {
     }
 
     // The one Java source of a compilation

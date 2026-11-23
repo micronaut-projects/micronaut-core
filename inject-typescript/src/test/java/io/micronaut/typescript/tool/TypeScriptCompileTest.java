@@ -194,7 +194,7 @@ class TypeScriptCompileTest {
         Path sources = Files.createDirectories(directory.resolve("src/main/typescript"));
         write(project.resolve(TypeScriptCompiler.LIBRARY_DIRECTORY + "/old/gone.d.ts"), "export {};");
 
-        Path written = TypeScriptCompiler.writeEditorConfiguration(project, List.of(sources), Map.of("shop/items.d.ts", "export declare class Item {}"));
+        Path written = TypeScriptCompiler.writeEditorConfiguration(project, List.of(sources), Map.of("shop/items.d.ts", "export declare class Item {}"), Map.of());
 
         String configuration = Files.readString(written);
         assertEquals(project.resolve(TypeScriptCompiler.EDITOR_CONFIGURATION), written);
@@ -207,7 +207,7 @@ class TypeScriptCompileTest {
 
         // where the build was named the npm packages, a source outside the work directory finds them through it
         Files.createDirectories(project.resolve("node_modules"));
-        configuration = Files.readString(TypeScriptCompiler.writeEditorConfiguration(project, List.of(sources), Map.of()));
+        configuration = Files.readString(TypeScriptCompiler.writeEditorConfiguration(project, List.of(sources), Map.of(), Map.of()));
         assertTrue(configuration.contains("\"paths\": { \"*\": [\"./node_modules/*\"] }"), configuration);
     }
 

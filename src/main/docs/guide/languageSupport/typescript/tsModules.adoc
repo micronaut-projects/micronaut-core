@@ -34,6 +34,8 @@ import { Price } from "../pricing/prices"; // <1>
 ----
 <1> The library declares `Price` in `pricing/prices.ts`, and the application imports it from a source in another directory.
 
+A library may have the name of a package: compiled with `--name @example/shop`, its source `shop/items.ts` is imported from `@example/shop/shop/items`, and `index.ts` from `@example/shop`.
+
 A library does not ship its TypeScript sources, then. The compiler checks the application against the declarations, and the build reads the model instead of working it out again. A type the library leaves to the compiler is therefore what the compiler of the library made of it, whichever release compiles the application. Test files are left out of both.
 
 Two entries of the class path can have declarations of the same path. The first one counts, as it does for a class, and the build warns where the two are not the same.
