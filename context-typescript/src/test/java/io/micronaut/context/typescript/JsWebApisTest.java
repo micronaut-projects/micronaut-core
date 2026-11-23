@@ -42,12 +42,13 @@ class JsWebApisTest {
     private EventLoopGroup netty;
     private JsEventLoopGroup group;
     private JsBean bean;
+    private JsModuleFileSystem modules;
 
     @BeforeEach
     void start() {
         engine = Engine.newBuilder("js").option("engine.WarnInterpreterOnly", "false").build();
         netty = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
-        JsModuleFileSystem modules = new JsModuleFileSystem().module("/app/platform.js", """
+        modules = new JsModuleFileSystem().module("/app/platform.js", """
             export class Platform {
                 events() {
                     const seen = [];
@@ -279,6 +280,10 @@ class JsWebApisTest {
                     });
                 }
 
+                fetchType() {
+                    return typeof fetch;
+                }
+
                 randoms() {
                     const refused = (run) => {
                         try {
@@ -402,6 +407,22 @@ class JsWebApisTest {
             + "\"name\":\"TypeError\",\"value\":\"TypeError\",\"nul\":\"TypeError\",\"wide\":\"TypeError\",\"pair\":\"TypeError\",\"none\":\"TypeError\","
             + "\"text\":\"TypeError\"}",
             bean.call("headers", STRING));
+    }
+
+    @Test
+    void whatTheFetchStandardIsMadeOfIsAsOnNode() throws Exception {
+        modules.module("/app/fetch-steps.js", resource("fetch-steps.js"));
+        JsBean steps = new JsBean(group, "/app/fetch-steps.js", "Steps");
+
+        assertEquals(resource("fetch-steps.json").strip(), steps.callAsync("run", STRING).get(20, TimeUnit.SECONDS));
+        // there is no HTTP client, and so no fetch
+        assertEquals("undefined", bean.call("fetchType", STRING));
+    }
+
+    private static String resource(String name) throws Exception {
+        try (var stream = JsWebApisTest.class.getResourceAsStream(name)) {
+            return new String(stream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        }
     }
 
     @Test

@@ -14,14 +14,19 @@ An event loop defines these web APIs:
 * `Event` and `EventTarget`
 * `AbortController` and `AbortSignal`
 * `performance.now()` and `performance.timeOrigin`
-* `TextEncoder` and `TextDecoder`, for UTF-8
+* `TextEncoder` and `TextDecoder`, for UTF-8, a stream of it included
 * `btoa` and `atob`, for Base64 of a string whose characters are bytes
 * `structuredClone`, without `transfer`; a function, a symbol or an object of Java cannot be cloned
 * `URL` and `URLSearchParams`, as the URL standard has them; a host of another script is made ASCII by `java.net.IDN`, whose mapping is that of IDNA2003
-* `Headers`, as the Fetch standard has it
+* `fetch`, where the application has an HTTP client of Micronaut, which sends the request, with its filters and its configuration. What it does where it is redirected is configured for the client. The body of a response arrives as it is read
+* `Request`, `Response` and `Headers`, as the Fetch standard has them, and `ReadableStream`, `Blob`, `File` and `FormData`, which bodies are made of. A stream is read, and not piped; a form is read from a body that is URL encoded
 * `crypto.getRandomValues` and `crypto.randomUUID`, from Java's `SecureRandom`; `crypto.subtle` is absent
 
-Assume that a web API that is not in this list is absent. `fetch` and `crypto.subtle`, for example, are.
+Assume that a web API that is not in this list is absent. `crypto.subtle`, for example, is.
+
+== Starting an application
+
+Beans written in TypeScript have no `main` method. The run time has the main class `io.micronaut.context.typescript.TypeScriptApplication`, which starts the application as `Micronaut.run(args)` does. An application that configures how it is started has a main class in Java.
 
 == Configuration
 

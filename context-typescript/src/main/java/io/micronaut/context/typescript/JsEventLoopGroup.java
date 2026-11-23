@@ -60,6 +60,7 @@ public final class JsEventLoopGroup implements AutoCloseable {
     private volatile Map<Class<?>, List<JsClassMapping<?>>> laterSubclasses = Map.of();
     // the worker contexts, for an application that has said where its executors are found
     private volatile @Nullable JsWorkers workers;
+    private volatile @Nullable JsHttpClient httpClient;
 
     private JsEventLoopGroup(List<JsEventLoop> loops, Engine engine, JsModuleFileSystem modules, HostAccess hostAccess, @Nullable Executor blockingExecutor) {
         this.loops = List.copyOf(loops);
@@ -85,6 +86,17 @@ public final class JsEventLoopGroup implements AutoCloseable {
             throw new IllegalArgumentException("An executor needs at least one worker context");
         }
         this.workers = new JsWorkers(this, engine, modules, hostAccess, blockingExecutor, executors, most);
+    }
+
+    /**
+     * @param client Sends what the loops fetch
+     */
+    void httpClient(JsHttpClient client) {
+        this.httpClient = client;
+    }
+
+    @Nullable JsHttpClient httpClient() {
+        return httpClient;
     }
 
     /**

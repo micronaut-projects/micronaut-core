@@ -62,13 +62,15 @@ public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListen
      * @param functions The functional interfaces of Java that TypeScript may hand a function to, which the build
      *     lists for every compilation
      * @param configuration How the TypeScript of the application runs
+     * @param httpClient Sends what TypeScript fetches, where the application has an HTTP client
      */
     JsRuntime(JsEventLoopExecutors executors,
               BeanContext beanContext,
               @Named(TaskExecutors.BLOCKING) BeanProvider<ExecutorService> blockingExecutor,
               List<TargetTypeMapping<?>> mappings,
               List<JsFunctionTypes> functions,
-              JsConfiguration configuration) {
+              JsConfiguration configuration,
+              BeanProvider<JsHttpClient> httpClient) {
         // A Java exception that only passed through JavaScript arrives as the exception it is, and an error of
         // JavaScript as the Java exception the build wrote for its class
         List<JsExceptionMapping<?>> errors = new ArrayList<>();
@@ -98,6 +100,7 @@ public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListen
             }
         }
         this.group.javaBases(javaBases);
+        httpClient.ifPresent(this.group::httpClient);
         List<JsClassMapping<?>> classes = new ArrayList<>();
         for (TargetTypeMapping<?> mapping : mappings) {
             if (mapping instanceof JsClassMapping<?> known) {

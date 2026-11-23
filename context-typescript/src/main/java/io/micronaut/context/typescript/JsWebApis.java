@@ -166,6 +166,23 @@ final class JsWebApis {
                         setTimeout(() => abort(signal, new DOMException("The operation timed out", "TimeoutError")), milliseconds);
                         return signal;
                     }
+
+                    static any(signals) {
+                        const all = [...signals];
+                        const any = new AbortSignal();
+                        const first = all.find((signal) => signal.aborted);
+                        if (first !== undefined) {
+                            abort(any, first.reason);
+                            return any;
+                        }
+                        // the first that is aborted aborts it, and the others are let go of
+                        const aborted = (event) => {
+                            all.forEach((signal) => signal.removeEventListener("abort", aborted));
+                            abort(any, event.target.reason);
+                        };
+                        all.forEach((signal) => signal.addEventListener("abort", aborted));
+                        return any;
+                    }
                 };
 
                 globalThis.AbortController = class AbortController {
@@ -190,8 +207,26 @@ final class JsWebApis {
             }
 
             if (typeof globalThis.TextDecoder === "undefined") {
+                // how many bytes at the end are the start of a character that goes on
+                const incomplete = (bytes) => {
+                    for (let i = 1; i <= Math.min(3, bytes.length); i++) {
+                        const byte = bytes[bytes.length - i];
+                        if ((byte & 0xc0) !== 0x80) {
+                            const length = byte >= 0xf0 && byte <= 0xf4 ? 4 : byte >= 0xe0 && byte < 0xf0 ? 3 : byte >= 0xc2 && byte < 0xe0 ? 2 : 1;
+                            return length > i ? i : 0;
+                        }
+                    }
+                    return 0;
+                };
                 globalThis.TextDecoder = class TextDecoder {
-                    constructor(label = "utf-8") {
+                    #fatal;
+                    #ignoreBOM;
+                    #held = new Uint8Array(0);
+                    #started = false;
+
+                    constructor(label = "utf-8", options = {}) {
+                        this.#fatal = Boolean(options?.fatal);
+                        this.#ignoreBOM = Boolean(options?.ignoreBOM);
                         if (!/^(utf-?8|unicode-1-1-utf-8)$/i.test(String(label))) {
                             throw new RangeError("TextDecoder decodes UTF-8 only: " + label);
                         }
@@ -201,14 +236,38 @@ final class JsWebApis {
                         return "utf-8";
                     }
 
-                    decode(input) {
-                        if (input === undefined) {
-                            return "";
-                        }
+                    get fatal() {
+                        return this.#fatal;
+                    }
+
+                    get ignoreBOM() {
+                        return this.#ignoreBOM;
+                    }
+
+                    decode(input, options = {}) {
                         // a buffer or a view of one is read as bytes; the bytes of Java are taken as they are
-                        const bytes = input instanceof ArrayBuffer ? new Uint8Array(input)
+                        let bytes = input === undefined ? new Uint8Array(0) : input instanceof ArrayBuffer ? new Uint8Array(input)
                             : ArrayBuffer.isView(input) ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength) : input;
-                        return decode(bytes);
+                        const stream = Boolean(options?.stream);
+                        if (this.#held.length > 0 || stream || this.#fatal) {
+                            bytes = Uint8Array.from([...this.#held, ...bytes]);
+                        }
+                        const left = stream ? incomplete(bytes) : 0;
+                        this.#held = left > 0 ? bytes.slice(bytes.length - left) : new Uint8Array(0);
+                        const whole = left > 0 ? bytes.subarray(0, bytes.length - left) : bytes;
+                        let text = decode(whole);
+                        if (this.#fatal) {
+                            const again = encode(text);
+                            if (again.length !== whole.length || whole.some((byte, i) => (again[i] & 0xff) !== byte)) {
+                                throw new TypeError("The bytes are no UTF-8");
+                            }
+                        }
+                        // a mark of the order of bytes at the start says nothing in UTF-8
+                        if (!this.#started && !this.#ignoreBOM && text.charCodeAt(0) === 0xfeff) {
+                            text = text.slice(1);
+                        }
+                        this.#started = stream && (this.#started || whole.length > 0);
+                        return text;
                     }
                 };
             }

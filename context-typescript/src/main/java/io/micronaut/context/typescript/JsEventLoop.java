@@ -522,6 +522,30 @@ public final class JsEventLoop implements AutoCloseable {
             });
         target.eval("js", JsUrls.SOURCE).executeVoid(
             (ProxyExecutable) arguments -> java.net.IDN.toASCII(arguments[0].asString(), java.net.IDN.ALLOW_UNASSIGNED));
+        target.eval("js", JsFetch.SOURCE).executeVoid(
+            (ProxyExecutable) arguments -> httpClient() != null,
+            (ProxyExecutable) this::fetch,
+            (ProxyExecutable) arguments -> arguments[0].asString().getBytes(StandardCharsets.UTF_8),
+            (ProxyExecutable) arguments -> new String(toBytes(arguments[0]), StandardCharsets.UTF_8));
+    }
+
+    // The client that sends what this loop fetches, where the application has one
+    private @Nullable JsHttpClient httpClient() {
+        JsEventLoopGroup joined = group;
+        JsHttpClient client = joined == null ? null : joined.httpClient();
+        return client != null && client.isAvailable() ? client : null;
+    }
+
+    private Object fetch(Value... arguments) {
+        JsHttpClient client = httpClient();
+        if (client == null) {
+            throw new IllegalStateException("The application has no HTTP client");
+        }
+        String[] headers = new String[Math.toIntExact(arguments[2].getArraySize())];
+        for (int i = 0; i < headers.length; i++) {
+            headers[i] = arguments[2].getArrayElement(i).asString();
+        }
+        return client.send(this, arguments[0].asString(), arguments[1].asString(), headers, arguments[3].isNull() ? null : toBytes(arguments[3]), arguments[4]);
     }
 
     /**
