@@ -38,11 +38,13 @@ An injected field is assigned once the constructor has returned, so it is `undef
 
 Micronaut injects a bean again when it refreshes it, or when something the bean depends on was built again while the application is developed. The objects the event loops have by then stay the same objects, and are assigned what the fields hold now. A constructor argument is given once: a class that must follow such a change takes the dependency in a field. A class the configuration is bound to is the exception, which <<tsData, Data Classes>> explains.
 
+A dependency may also be a list, an array, a `Set`, a `Map` by the names of the beans, a `Stream`, a `JavaOptional`, a `Provider` or a `BeanProvider` of beans. One whose type is `Engine | null` may be absent.
+
 Two beans that are each injected into a field of the other are refused, as they are in Java. One of them asks for a `Provider` of the other instead.
 
 == Methods Micronaut calls
 
-A method marked `@Inject` is given its arguments, and a method marked `@PostConstruct` runs, once the fields are assigned. A method marked `@PreDestroy` runs before the bean is destroyed. An injected method returns nothing. A `@PostConstruct` or `@PreDestroy` method may also be `async`.
+A method marked `@Inject` is given its arguments, and a method marked `@PostConstruct` runs, once the fields are assigned. A method marked `@PreDestroy` runs before the bean is destroyed. All three may be `private` or `protected`. An injected method returns nothing. A `@PostConstruct` or `@PreDestroy` method may also be `async`.
 
 A bean has an object on every event loop, so these methods run once for each object and not once for the bean. When Micronaut creates a bean that has such methods, every loop creates its object then, calls the injected methods and then the `@PostConstruct` method. The bean is created when all of them have finished, an `async` one included. If one throws, or its promise is rejected, the bean fails to be created, as a Java bean does. The `@PreDestroy` method runs on every object.
 

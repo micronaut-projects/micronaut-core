@@ -1,0 +1,355 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.typescript.annotation.processing.test
+
+import io.micronaut.context.ApplicationContext
+import io.micronaut.core.beans.BeanIntrospection
+import io.micronaut.http.HttpRequest
+import io.micronaut.http.client.BlockingHttpClient
+import io.micronaut.http.client.HttpClient
+import io.micronaut.http.client.exceptions.HttpClientResponseException
+import io.micronaut.runtime.server.EmbeddedServer
+import io.micronaut.typescript.annotation.processing.test.fixture.Recorder
+import spock.util.concurrent.PollingConditions
+
+/**
+ * Features of Micronaut that nothing about TypeScript should get in the way of, each tried once.
+ */
+class TriedSpec extends AbstractTypeScriptTypeElementSpec {
+
+    void "a schedule runs on every loop, and one without the mark on one at a time"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Scheduled } from "java:io.micronaut.scheduling.annotation";
+import { EveryLoop } from "java:io.micronaut.context.typescript";
+import type { Recorder } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+export class Ticks {
+    constructor(private readonly recorder: Recorder) {
+    }
+
+    @Scheduled({ fixedDelay: "20ms" })
+    @EveryLoop
+    everywhere(): void {
+        this.recorder.record("everywhere");
+    }
+}
+''', ["micronaut.netty.event-loops.default.num-threads": 2], true)
+        Recorder recorder = new Recorder()
+        context.registerSingleton(Recorder, recorder)
+        context.publishEvent(new io.micronaut.context.event.StartupEvent(context))
+
+        expect:
+        new PollingConditions(timeout: 5).eventually {
+            recorder.recorded().findAll { it.startsWith("everywhere") }.toSet().size() == 2
+        }
+
+        cleanup:
+        context.close()
+    }
+
+    void "a placeholder in @Client and an error handler for a Java exception a method declares"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Controller, Error as ErrorHandler, Get } from "java:io.micronaut.http.annotation";
+import { Client } from "java:io.micronaut.http.client.annotation";
+import { HttpResponse } from "java:io.micronaut.http";
+import { IOException } from "java:java.io";
+import { provided } from "micronaut";
+
+@Client("${shelf.url}")
+export class ShelfClient {
+    @Get("/title")
+    title(): Promise<string> {
+        return provided();
+    }
+}
+
+@Controller("/shelf")
+export class ShelfController {
+    constructor(private readonly client: ShelfClient) {
+    }
+
+    @Get("/title")
+    title(): string {
+        return "Dune";
+    }
+
+    @Get("/asked")
+    asked(): Promise<string> {
+        return this.client.title();
+    }
+
+    /** @throws {IOException} always */
+    @Get("/lost")
+    lost(): string {
+        throw new IOException("lost");
+    }
+
+    @ErrorHandler(IOException)
+    onLost(e: IOException): HttpResponse<string> {
+        return HttpResponse.badRequest(`handled ${e.message}`);
+    }
+}
+''', ["micronaut.server.port": -1, "shelf.url": "/shelf"], true)
+        EmbeddedServer server = context.getBean(EmbeddedServer).start()
+        BlockingHttpClient client = context.createBean(HttpClient, server.URL).toBlocking()
+
+        expect:
+        client.retrieve("/shelf/asked") == "Dune"
+
+        when:
+        client.retrieve("/shelf/lost")
+
+        then:
+        HttpClientResponseException e = thrown()
+        e.response.getBody(String).get() == "handled lost"
+
+        cleanup:
+        context.close()
+    }
+
+    void "a method that runs after injection asks the context for another bean"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { PostConstruct } from "java:jakarta.annotation";
+import { Inject, Singleton } from "java:jakarta.inject";
+import { ApplicationContext } from "java:io.micronaut.context";
+
+@Singleton
+export class Late {
+    name(): string {
+        return "late";
+    }
+}
+
+@Singleton
+export class Early {
+    @Inject
+    private readonly context!: ApplicationContext;
+
+    private found = "nothing";
+
+    @PostConstruct
+    start(): void {
+        this.found = this.context.getBean(Late).name();
+    }
+
+    @PostConstruct
+    async startLater(): Promise<void> {
+        await Promise.resolve();
+        this.found += " " + this.context.getBean(Late).name();
+    }
+
+    describe(): string {
+        return this.found;
+    }
+}
+''')
+
+        expect: "from a thread that is no event loop"
+        getBean(context, "app.Early").describe() == "late late"
+
+        cleanup:
+        context.close()
+    }
+
+    void "and from an event loop, where the thread that creates the bean is one"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { PostConstruct } from "java:jakarta.annotation";
+import { Inject, Singleton } from "java:jakarta.inject";
+import { ApplicationContext, BeanProvider } from "java:io.micronaut.context";
+
+@Singleton
+export class Late {
+    name(): string {
+        return "late";
+    }
+}
+
+@Singleton
+export class Early {
+    @Inject
+    private readonly context!: ApplicationContext;
+
+    private found = "nothing";
+
+    @PostConstruct
+    start(): void {
+        this.found = this.context.getBean(Late).name();
+    }
+
+    describe(): string {
+        return this.found;
+    }
+}
+
+@Singleton
+export class Asker {
+    constructor(private readonly early: BeanProvider<Early>) {
+    }
+
+    ask(): string {
+        return this.early.get().describe();
+    }
+}
+''')
+
+        expect:
+        getBean(context, "app.Asker").ask() == "late"
+
+        cleanup:
+        context.close()
+    }
+
+    void "the type arguments of a generic data class are those of its introspection"() {
+        given:
+        BeanIntrospection introspection = buildBeanIntrospection("app", "Page", '''\
+import { Introspected } from "java:io.micronaut.core.annotation";
+
+@Introspected
+export class Page<T> {
+    items: T[] = [];
+    title = "";
+}
+
+@Introspected
+export class Names extends Page<string> {
+}
+''')
+
+        expect:
+        introspection.beanProperties*.name as Set == ["items", "title"] as Set
+        introspection.getRequiredProperty("items", List).asArgument().firstTypeVariable.get().type == Object
+        introspection.getTypeArguments()*.name == ["T"] || introspection.genericBeanType.typeParameters*.name == ["T"]
+    }
+
+    void "a data class keeps the advice and the lifecycle methods it is written with"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { ConfigurationProperties } from "java:io.micronaut.context.annotation";
+import { Format } from "java:io.micronaut.core.convert.format";
+import { ReadableBytes } from "java:io.micronaut.core.convert.format";
+import { PostConstruct } from "java:jakarta.annotation";
+import { Singleton } from "java:jakarta.inject";
+import { LocalDate } from "java:java.time";
+import type { int } from "micronaut";
+
+@ConfigurationProperties("shelf")
+export class ShelfConfiguration {
+    @ReadableBytes
+    size: int = 0;
+
+    @Format("dd/MM/yyyy")
+    opened: LocalDate | null = null;
+
+    label = "";
+
+    @PostConstruct
+    start(): void {
+        this.label = `size ${this.size}, opened ${this.opened}`;
+    }
+}
+
+@Singleton
+export class Shelf {
+    constructor(private readonly configuration: ShelfConfiguration) {
+    }
+
+    describe(): string {
+        return `${this.configuration.size} ${this.configuration.opened} / ${this.configuration.label}`;
+    }
+}
+''', ["shelf.size": "10KB", "shelf.opened": "20/11/2026"])
+
+        expect:
+        getBean(context, "app.Shelf").describe() == "10240 2026-11-20 / size 10240, opened 2026-11-20"
+
+        cleanup:
+        context.close()
+    }
+
+    void "a default of a constructor parameter is the default of its property, and a class bound through its constructor stays as it is after a refresh, as in Java"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { ConfigurationProperties, Parameter } from "java:io.micronaut.context.annotation";
+import { Singleton } from "java:jakarta.inject";
+import type { int } from "micronaut";
+
+@ConfigurationProperties("pool")
+export class PoolConfiguration {
+    constructor(readonly name: string, readonly size: int = 8) {
+    }
+}
+
+@Singleton
+export class Pool {
+    constructor(private readonly configuration: PoolConfiguration) {
+    }
+
+    describe(): string {
+        return `${this.configuration.name} ${this.configuration.size}`;
+    }
+}
+''', ["pool.name": "main"])
+
+        expect:
+        getBean(context, "app.Pool").describe() == "main 8"
+
+        when:
+        context.environment.addPropertySource(io.micronaut.context.env.PropertySource.of("changed", ["pool.size": 9, "pool.name": "other"], 1000))
+        def changed = context.environment.refreshAndDiff()
+        context.publishEvent(new io.micronaut.runtime.context.scope.refresh.RefreshEvent(changed))
+
+        then:
+        getBean(context, "app.Pool").describe() == "main 8"
+
+        cleanup:
+        context.close()
+    }
+
+    void "an alias of an indexed member"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { AliasFor } from "java:io.micronaut.context.annotation";
+import { Requirements, Requires } from "java:io.micronaut.context.annotation";
+import { Singleton } from "java:jakarta.inject";
+import { annotation } from "micronaut";
+
+@Requires({ property: "shelf.enabled" })
+@Requires({ property: "shelf.name" })
+class ShelfMembers {
+    @AliasFor({ annotation: Requires, member: "value", index: 1 })
+    value?: string;
+}
+export const OnShelf = annotation(ShelfMembers);
+
+@Singleton
+@OnShelf({ value: "books" })
+export class Shelved {
+}
+''', ["shelf.enabled": "true", "shelf.name": "books"])
+
+        expect:
+        getBean(context, "app.Shelved") != null
+
+        cleanup:
+        context.close()
+    }
+}

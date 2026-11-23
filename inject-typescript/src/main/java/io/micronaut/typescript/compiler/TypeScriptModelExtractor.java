@@ -38,7 +38,6 @@ import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.SourceVersion;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -58,6 +57,8 @@ import java.util.Set;
 final class TypeScriptModelExtractor {
 
     private static final long SYMBOL_CLASS = 1L << 5;
+    // the annotations of a method Micronaut calls on an object it creates, or is done with
+    private static final Set<String> CALLED_AT_CREATION = Set.of("jakarta.inject.Inject", "jakarta.annotation.PostConstruct", "jakarta.annotation.PreDestroy");
     private static final long SYMBOL_TYPE_PARAMETER = 1L << 18;
     private static final long SYMBOL_ALIAS = 1L << 21;
     // SymbolFlags.RegularEnum and ConstEnum
@@ -66,7 +67,6 @@ final class TypeScriptModelExtractor {
     private static final long SYMBOL_JAVA_TYPE = 1L << 4 | 1L << 5 | 1L << 19;
     private static final String JAVA_MODULE = "\"java:";
     private static final String JAVA_SCHEME = "java:";
-    private static final String CREATOR = "io.micronaut.core.annotation.Creator";
     private static final String HELPER_MODULE = "\"micronaut\".";
     private static final String ANNOTATION_FUNCTION = "annotation";
     private static final String ANNOTATED_FUNCTION = "annotated";
@@ -979,8 +979,11 @@ final class TypeScriptModelExtractor {
                 // then calls. Nothing else that is private or protected is of interest to Java, but for the
                 // constructor: it says what an object of the class is created with, whoever may write new, and
                 // the object JavaScript has is created with that whether Micronaut or a static method asks for it.
-                boolean isProtected = has(member, "ProtectedKeyword");
-                if (!file.is(member, "Constructor") && (has(member, "PrivateKeyword") || isProtected && !file.is(member, "MethodDeclaration"))) {
+                // A method Micronaut calls as it creates the object is called whoever else may, and Java has it public.
+                boolean calledAtCreation = file.is(member, "MethodDeclaration")
+                    && annotations(member).stream().anyMatch(annotation -> CALLED_AT_CREATION.contains(annotation.name()));
+                boolean isProtected = !calledAtCreation && has(member, "ProtectedKeyword");
+                if (!file.is(member, "Constructor") && !calledAtCreation && (has(member, "PrivateKeyword") || isProtected && !file.is(member, "MethodDeclaration"))) {
                     continue;
                 }
                 if (file.is(member, "Constructor")) {
@@ -989,7 +992,9 @@ final class TypeScriptModelExtractor {
                         constructorSignatures.add(member);
                         continue;
                     }
-                    constructor = method(member, "constructor", false);
+                    Map<String, Object> defaults = new LinkedHashMap<>();
+                    file.list(member, "parameters").forEach(parameter -> initialValue(defaults, parameter));
+                    constructor = TypeScriptConstructors.withDefaults(method(member, "constructor", false), annotations(declaration), defaults);
                     mark(name + ".constructor", member);
                     documentCallable(name + ".constructor", member);
                     for (int statement : file.list(file.child(member, "body"), "statements")) {
@@ -1039,7 +1044,9 @@ final class TypeScriptModelExtractor {
             }
             List<Method> otherConstructors = new ArrayList<>();
             if (constructor != null && !isInterface) {
-                constructor = withOtherConstructors(constructor, constructorSignatures, otherConstructors);
+                Set<Integer> counts = new HashSet<>();
+                constructorSignatures.forEach(signature -> counts.add(file.list(signature, "parameters").size()));
+                constructor = TypeScriptConstructors.withOthers(constructor, counts, otherConstructors);
             }
             // a class with a method the framework provides is not complete without the framework
             boolean isAbstractClass = has(declaration, "AbstractKeyword") || methods.stream().anyMatch(method -> method.isAbstract() && !method.isStatic());
@@ -1048,38 +1055,6 @@ final class TypeScriptModelExtractor {
                 isInterface ? shapeAnnotations(name, annotations(declaration)) : annotations(declaration), constructor, methods, List.of(),
                 isInterface ? Map.of() : initialValues(declaration),
                 exportName(declaration, name), isInterface ? properties(declaration, name) : fields(declaration), List.copyOf(otherConstructors));
-        }
-
-        /**
-         * The other Java constructors of a class, from the overload signatures of its constructor. TypeScript allows
-         * one constructor body, and an overload signature that leaves out parameters at the end of it is the form
-         * TypeScript gives a second constructor: each such signature is one to Java, with the parameters of the body
-         * it keeps, and the body supplies what it leaves out. The constructor with every parameter is the one Micronaut
-         * creates an object with, which Java marks with {@code @Creator} where there are several.
-         *
-         * @param constructor The constructor of the body
-         * @param signatures Its overload signatures
-         * @param others Where the other constructors are added, one for each number of parameters
-         * @return The constructor of the body, with {@code @Creator} if there are others
-         */
-        private Method withOtherConstructors(Method constructor, List<Integer> signatures, List<Method> others) {
-            int all = constructor.parameters().size();
-            Set<Integer> counts = new HashSet<>();
-            for (int signature : signatures) {
-                int count = file.list(signature, "parameters").size();
-                if (count < all && counts.add(count)) {
-                    others.add(new Method(constructor.name(), false, false, List.of(), List.copyOf(constructor.parameters().subList(0, count)),
-                        constructor.returnType(), List.of()));
-                }
-            }
-            others.sort(Comparator.comparingInt(other -> other.parameters().size()));
-            if (others.isEmpty() || constructor.annotations().stream().anyMatch(annotation -> annotation.name().equals(CREATOR))) {
-                return constructor;
-            }
-            List<Annotation> annotations = new ArrayList<>(constructor.annotations());
-            annotations.add(new Annotation(CREATOR, Map.of()));
-            return new Method(constructor.name(), constructor.isStatic(), constructor.isAbstract(), constructor.typeParameters(), constructor.parameters(),
-                constructor.returnType(), List.copyOf(annotations), constructor.isProtected(), constructor.property());
         }
 
         /**

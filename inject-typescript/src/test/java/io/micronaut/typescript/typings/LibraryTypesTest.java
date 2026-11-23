@@ -64,6 +64,19 @@ class LibraryTypesTest {
     }
 
     @Test
+    void aTypeThatExtendsOneThatIsNotOnTheClassPathIsLeftOut() throws Exception {
+        byte[] extending;
+        try (var stream = LibraryTypesTest.class.getResourceAsStream("ExtendsElsewhere.class")) {
+            extending = stream.readAllBytes();
+        }
+        JavaApiTypings.Result alone = JavaApiTypings.generate(List.of(), List.of(extending), "io.micronaut.typescript.typings"::equals, Map.of());
+        assertFalse(alone.files().containsKey("java/io.micronaut.typescript.typings.d.ts"), alone.files().toString());
+
+        String api = generate("io.micronaut.typescript.typings", ExtendsElsewhere.class).files().get("java/io.micronaut.typescript.typings.d.ts");
+        assertTrue(api.contains("export interface ExtendsElsewhere extends Outline {}"), api);
+    }
+
+    @Test
     void aJavaExceptionIsTheErrorOfJavaScriptWhereTheErrorOfJavaIsDeclaredBesideIt() throws IOException {
         Map<String, byte[]> types = JavaApiTypings.jdkTypes(List.of("import { AssertionError } from \"java:java.lang\";"), List.of());
         JavaApiTypings.Result result = JavaApiTypings.generate(List.of(), List.copyOf(types.values()), name -> name.startsWith("java."), Map.of());

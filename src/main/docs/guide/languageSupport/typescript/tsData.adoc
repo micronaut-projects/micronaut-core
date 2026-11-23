@@ -25,6 +25,8 @@ The constructor of a class the configuration is bound to is given the configurat
 snippet::docs.data.engine[tags="constructor", indent=0, language="typescript"]
 <1> A nested configuration is a class of its own with the whole prefix, taken through the constructor. A field of that type would be bound as one property.
 
+What a parameter of such a constructor starts as, `size: int = 8`, is the value of its property where the configuration has none, if it is written as a literal. An object bound through its constructor stays as it is when the configuration is refreshed, as in Java.
+
 A `readonly` field that is not a property of the constructor has no setter, so nothing is bound to it, and the build says so.
 
 A field marked `@ConfigurationBuilder` holds a builder that is data itself, a class marked `@Introspected`. Micronaut calls its `with` methods on the Java copy as it binds the configuration; each runs in JavaScript, and what it assigns is read back into the copy. The field starts as `new EngineImplBuilder()`, which Java creates too: a field that starts as an object of a data class created with nothing starts as one in Java.

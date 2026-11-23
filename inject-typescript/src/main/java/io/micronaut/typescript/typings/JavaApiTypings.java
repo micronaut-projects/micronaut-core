@@ -44,6 +44,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -215,6 +216,9 @@ public final class JavaApiTypings {
     private @Nullable Set<String> helperSupertypes;
     // The public types of packages that are not selected, by name, with the jar or the class file each is read from
     private final TreeMap<String, Path> elsewhere = new TreeMap<>();
+    // The names of all classes that were read, declared or not, and whether a class of another name is of the JDK
+    private final Set<String> present = new HashSet<>();
+    private final Map<String, Boolean> ofTheJdk = new HashMap<>();
     private int members;
 
     private JavaApiTypings(Predicate<String> packages, Map<String, Map<String, String>> documentation) {
@@ -323,6 +327,7 @@ public final class JavaApiTypings {
         }
         classFiles.forEach(typings::accept);
         typings.declareLibraryReferences();
+        typings.leaveOutUnloadable();
         typings.declareJdkReferences();
         typings.declareJdkSuperclasses();
         return typings.write();
@@ -382,6 +387,36 @@ public final class JavaApiTypings {
                 }
             }
         }
+    }
+
+    // A class that extends or implements a class that is not on the class path, as one of a library that supports
+    // another where that is there, cannot be loaded, so TypeScript is not offered it (BL27). Nor is one that extends
+    // such a class in turn.
+    private void leaveOutUnloadable() {
+        Map<String, Boolean> loadable = new HashMap<>();
+        List<String> absent = classes.values().stream().filter(model -> !isLoadable(model, loadable))
+            .map(model -> model.thisClass().asInternalName().replace('/', '.')).toList();
+        absent.forEach(classes::remove);
+    }
+
+    private boolean isLoadable(ClassModel model, Map<String, Boolean> loadable) {
+        String name = model.thisClass().asInternalName().replace('/', '.');
+        Boolean known = loadable.get(name);
+        if (known == null) {
+            // a class is taken for loadable while the classes it extends are looked at
+            loadable.put(name, true);
+            known = Stream.concat(model.superclass().stream(), model.interfaces().stream()).allMatch(type -> {
+                String supertype = type.asInternalName().replace('/', '.');
+                ClassModel declared = classes.get(supertype);
+                return declared != null ? isLoadable(declared, loadable) : present.contains(supertype) || isOfTheJdk(supertype);
+            });
+            loadable.put(name, known);
+        }
+        return known;
+    }
+
+    private boolean isOfTheJdk(String name) {
+        return ofTheJdk.computeIfAbsent(name, type -> ClassLoader.getPlatformClassLoader().getResource(type.replace('.', '/') + ".class") != null);
     }
 
     // The classes the public and protected members of the declared types name, and those they extend, that the given
@@ -543,6 +578,7 @@ public final class JavaApiTypings {
     private void accept(byte[] bytes, @Nullable Path location, boolean named) {
         ClassModel model = ClassFile.of().parse(bytes);
         String name = model.thisClass().asInternalName().replace('/', '.');
+        present.add(name);
         String simpleName = name.substring(name.lastIndexOf('.') + 1);
         if (!model.flags().has(AccessFlag.PUBLIC) || model.flags().has(AccessFlag.SYNTHETIC)
             || simpleName.equals("package-info") || simpleName.equals("module-info")) {

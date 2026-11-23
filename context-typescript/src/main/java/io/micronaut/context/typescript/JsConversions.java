@@ -534,7 +534,8 @@ public final class JsConversions {
             return copyToJs(loop, value);
         }
         if (value instanceof Optional<?> optional) {
-            return copyToJs(loop, optional.orElse(null), plan.kind() == 'O' ? held : plan);
+            // an optional stays one, as its type says, and holds what TypeScript gets for the value
+            return plan.kind() == 'O' ? optional.map(present -> copyToJs(loop, present, held)) : copyToJs(loop, optional.orElse(null), plan);
         }
         if (value instanceof Map<?, ?> map && plan.kind() == 'M') {
             Value copy = loop.newMap();
@@ -582,7 +583,7 @@ public final class JsConversions {
             return holder.micronautJsBean().on(loop);
         }
         if (value instanceof Optional<?> optional) {
-            return copyToJs(loop, optional.orElse(null));
+            return optional.map(present -> copyToJs(loop, present));
         }
         if (value instanceof Collection<?> collection) {
             Value array = loop.newArray();
