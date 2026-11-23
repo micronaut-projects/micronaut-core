@@ -20,7 +20,7 @@ import io.micronaut.core.annotation.Internal;
 /**
  * What the Fetch standard has beside its headers, for code that has no document around it: {@code fetch},
  * {@code Request} and {@code Response}, and what their bodies are made of, {@code ReadableStream}, {@code Blob},
- * {@code File} and {@code FormData}. A stream is read and not piped, a form is read from a body that is URL encoded, and
+ * {@code File} and {@code FormData}. A stream is read here, and JsStreams pipes it; a form is read from a body that is URL encoded, and
  * what is done where a request is redirected is configured for the HTTP client that sends it.
  *
  * <p>{@code fetch} is there where the application has an HTTP client of Micronaut, so its filters, its configuration and

@@ -539,6 +539,7 @@ public final class JsEventLoop implements AutoCloseable {
             (ProxyExecutable) this::fetch,
             (ProxyExecutable) arguments -> arguments[0].asString().getBytes(StandardCharsets.UTF_8),
             (ProxyExecutable) arguments -> new String(toBytes(arguments[0]), StandardCharsets.UTF_8));
+        target.eval("js", JsStreams.SOURCE).executeVoid();
     }
 
     // The client that sends what this loop fetches, where the application has one
