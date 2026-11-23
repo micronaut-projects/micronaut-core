@@ -22,7 +22,7 @@ The build maps the types of a signature to Java types:
 
 |`T[]`, `Set<T>`, `Map<K, V>`, `Record<string, V>`
 |`List<T>`, `Set<T>`, `Map<K, V>`, `Map<String, V>`
-|
+|A rest parameter `...names: T[]` is a `List<T>` too, or the array of the Java method it implements
 
 |`Promise<T>`
 |`CompletionStage<T>`

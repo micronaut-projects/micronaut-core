@@ -26,6 +26,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -647,6 +649,29 @@ public final class JsBean {
             return convert(invoke(loop, method, arguments), type);
         }
         return call(method, converter(type), arguments);
+    }
+
+    /**
+     * Gives the arguments of a call of a method with a rest parameter, {@code greet(...names)}: Java has a list or an
+     * array of what the parameter takes.
+     *
+     * @param arguments The arguments, the last of them the list or the array
+     * @return The arguments with those of the list one by one
+     */
+    public static @Nullable Object[] spread(@Nullable Object[] arguments) {
+        int fixed = arguments.length - 1;
+        @Nullable Object[] rest = switch (arguments[fixed]) {
+            case null -> new Object[0];
+            case Collection<?> values -> values.toArray();
+            case Object[] values -> values;
+            case int[] values -> Arrays.stream(values).boxed().toArray();
+            case long[] values -> Arrays.stream(values).boxed().toArray();
+            case double[] values -> Arrays.stream(values).boxed().toArray();
+            default -> new Object[] {arguments[fixed]};
+        };
+        @Nullable Object[] spread = Arrays.copyOf(arguments, fixed + rest.length, Object[].class);
+        System.arraycopy(rest, 0, spread, fixed, rest.length);
+        return spread;
     }
 
     /**

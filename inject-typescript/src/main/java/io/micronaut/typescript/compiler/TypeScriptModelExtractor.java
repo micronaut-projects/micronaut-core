@@ -1400,7 +1400,7 @@ final class TypeScriptModelExtractor {
                 if (file.child(parameter, "questionToken") != 0) {
                     type = type.asNullable();
                 }
-                parameters.add(new Parameter(text != null ? text : "arg" + parameters.size(), type, annotations(parameter)));
+                parameters.add(new Parameter(text != null ? text : "arg" + parameters.size(), type, annotations(parameter), file.child(parameter, "dotDotDotToken") != 0));
             }
             int returnNode = file.child(member, "type");
             boolean isConstructor = name.equals("constructor");

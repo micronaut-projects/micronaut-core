@@ -629,11 +629,11 @@ final class TypeScriptStubGenerator {
                 java.util.function.BiFunction<ExpressionDef, List<? extends ExpressionDef>, StatementDef> body = (bean, parameters) -> {
                     if (atCreation) {
                         return bean.invoke("callDuringCreation", TypeDef.VOID,
-                            ExpressionDef.constant(method.getName()), OBJECT_ARRAY.instantiate(given(method, parameters)));
+                            ExpressionDef.constant(method.getName()), arguments(method, given(method, parameters)));
                     }
                     if (awaited) {
                         return bean.invoke("callAwaited", TypeDef.VOID,
-                            ExpressionDef.constant(method.getName()), OBJECT_ARRAY.instantiate(given(method, parameters)));
+                            ExpressionDef.constant(method.getName()), arguments(method, given(method, parameters)));
                     }
                     if (everyLoop || everyObject) {
                         return callOnEveryLoop(method, bean, parameters, everyLoop ? "Loop" : "Object");
@@ -678,7 +678,7 @@ final class TypeScriptStubGenerator {
                             converts = null;
                         }
                         builder.addMethod(javaSignature(overload).build((aThis, parameters) -> call(jsName(method), returnType,
-                            !javaMethod.getDeclaredTypeVariables().isEmpty(), given(parameterTypes, parameters), aThis.field(BEAN, JS_BEAN), converts)));
+                            !javaMethod.getDeclaredTypeVariables().isEmpty(), arguments(method, given(parameterTypes, parameters)), aThis.field(BEAN, JS_BEAN), converts)));
                     }
                 }
             }
@@ -1641,7 +1641,7 @@ final class TypeScriptStubGenerator {
     private static StatementDef call(MethodElement method, ExpressionDef bean, List<? extends ExpressionDef> parameters, @Nullable ExpressionDef described, boolean ofFactory) {
         MethodElement implemented = method instanceof TypeScriptMethodElement written ? written.javaMethod() : null;
         boolean typeVariables = !method.getDeclaredTypeVariables().isEmpty() || implemented != null && !implemented.getDeclaredTypeVariables().isEmpty();
-        return call(jsName(method), method.getGenericReturnType(), typeVariables, given(method, parameters), bean, described, ofFactory);
+        return call(jsName(method), method.getGenericReturnType(), typeVariables, arguments(method, given(method, parameters)), bean, described, ofFactory);
     }
 
     // What a method is called by on the JavaScript object. A property that TypeScript writes as an accessor is a
@@ -1654,14 +1654,13 @@ final class TypeScriptStubGenerator {
         return method.getName();
     }
 
-    private static StatementDef call(String method, ClassElement returnType, boolean typeVariables, List<ExpressionDef> given, ExpressionDef bean, @Nullable ExpressionDef described) {
-        return call(method, returnType, typeVariables, given, bean, described, false);
+    private static StatementDef call(String method, ClassElement returnType, boolean typeVariables, ExpressionDef arguments, ExpressionDef bean, @Nullable ExpressionDef described) {
+        return call(method, returnType, typeVariables, arguments, bean, described, false);
     }
 
-    private static StatementDef call(String method, ClassElement returnType, boolean typeVariables, List<ExpressionDef> given, ExpressionDef bean, @Nullable ExpressionDef described,
+    private static StatementDef call(String method, ClassElement returnType, boolean typeVariables, ExpressionDef arguments, ExpressionDef bean, @Nullable ExpressionDef described,
                                      boolean ofFactory) {
         ExpressionDef name = ExpressionDef.constant(method);
-        ExpressionDef arguments = OBJECT_ARRAY.instantiate(given);
         TypeDef declared = JavaSignatures.sourceSignatureType(returnType);
         if (returnType.isVoid()) {
             return bean.invoke("callVoid", TypeDef.VOID, name, arguments);
@@ -1685,7 +1684,7 @@ final class TypeScriptStubGenerator {
         ExpressionDef result = bean.invoke("call", untyped ? TypeDef.OBJECT : declared, name, described != null ? described : classLiteral(returnType), arguments);
         if (ofFactory) {
             // what a factory makes is a bean, which has an object on every loop: each has the method make its own
-            result = JS_BEAN.invokeStatic("produced", TypeDef.OBJECT, result, bean, name, OBJECT_ARRAY.instantiate(given));
+            result = JS_BEAN.invokeStatic("produced", TypeDef.OBJECT, result, bean, name, arguments);
         }
         return result.cast(cast).returning();
     }
@@ -1727,7 +1726,7 @@ final class TypeScriptStubGenerator {
     /** The body of a method that runs on every event loop, or on every object the loops have. */
     private static StatementDef callOnEveryLoop(MethodElement method, ExpressionDef bean, List<? extends ExpressionDef> parameters, String every) {
         ExpressionDef name = ExpressionDef.constant(method.getName());
-        ExpressionDef arguments = OBJECT_ARRAY.instantiate(given(method, parameters));
+        ExpressionDef arguments = arguments(method, given(method, parameters));
         if (method.getReturnType().isVoid()) {
             return bean.invoke("callOnEvery" + every, TypeDef.VOID, name, arguments);
         }
@@ -1741,6 +1740,18 @@ final class TypeScriptStubGenerator {
         return name.equals(COMPLETION_STAGE) || name.equals(COMPLETABLE_FUTURE) || name.equals(PUBLISHER) ? itemType(returnType) : returnType;
     }
 
+    // Whether the last parameter of a method takes the rest of the arguments of a call. Java has a list of them, or the
+    // array of a Java method that the method implements.
+    private static boolean hasRest(MethodElement method) {
+        return method.getNativeType() instanceof Method declared && !declared.parameters().isEmpty()
+            && declared.parameters().get(declared.parameters().size() - 1).rest();
+    }
+
+    private static ExpressionDef arguments(MethodElement method, List<ExpressionDef> given) {
+        ExpressionDef arguments = OBJECT_ARRAY.instantiate(given);
+        return hasRest(method) && given.size() == method.getParameters().length ? JS_BEAN.invokeStatic("spread", OBJECT_ARRAY, arguments) : arguments;
+    }
+
     // The arguments as JavaScript is given them. An object that is data is copied by the run time wherever it is an
     // argument itself; a list, a map or an optional that holds data is marked, so that it is copied with what it holds
     private static List<ExpressionDef> given(MethodElement method, List<? extends ExpressionDef> parameters) {
@@ -1751,6 +1762,11 @@ final class TypeScriptStubGenerator {
         }
         List<ExpressionDef> given = given(types, parameters);
         for (int i = 0; i < parameters.size(); i++) {
+            if (i == declared.length - 1 && hasRest(method)) {
+                // each of what it takes is an argument itself, which the run time copies where it is data
+                given.set(i, parameters.get(i));
+                continue;
+            }
             String plan = copyPlan(declared[i]);
             if (plan != null) {
                 given.set(i, copied(parameters.get(i), plan));
