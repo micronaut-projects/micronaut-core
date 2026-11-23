@@ -2,7 +2,7 @@ TypeScript is compiled to JavaScript when the application is built, and the Java
 
 == Choosing a JDK
 
-Truffle compiles JavaScript to native code at run time only when the JVM provides a Graal compiler that matches the GraalJS artifacts on the classpath. On any other JVM the application still works, but every function is interpreted. In a measurement of a trivial route, a route written in TypeScript reached about 89% of the throughput of the same route written in Java with the Graal compiler, and about half without it. Use a GraalVM JDK of the matching release line.
+Truffle compiles JavaScript to native code at run time only when the JVM provides a Graal compiler that matches the GraalJS artifacts on the classpath. On any other JVM the application still works, but every function is interpreted. In a measurement of a trivial route, a route written in TypeScript reached about 89% of the throughput of the same route written in Java with the Graal compiler, and about half without it. Use a GraalVM JDK of the matching release line. A native image built with GraalVM compiles JavaScript too: see <<tsNativeImage, Native Images>>.
 
 == There is no Node.js
 

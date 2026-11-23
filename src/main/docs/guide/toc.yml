@@ -430,6 +430,7 @@ languageSupport:
     tsExceptions: Exceptions
     tsModules: Modules, Packages and npm
     tsTesting: Testing
+    tsNativeImage: Native Images
     tsLimitations: Limitations
   kotlin:
     title: Micronaut for Kotlin
