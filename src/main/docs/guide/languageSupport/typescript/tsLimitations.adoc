@@ -52,6 +52,12 @@ TypeScript support is under development. This is what an application cannot do t
 * A default method of a Java interface can be called on a bean, and not on an object that TypeScript creates of a class that is no bean.
 * An application that has configuration classes and no other bean written in TypeScript has no event loops to call their methods on.
 
+== Native image
+
+* The build registers for reflection the members of Java that the JavaScript names after a dot or as a string. A member named by a computed name, or taken out of a Java object by destructuring, is registered by hand. See <<tsNativeImage, Native Images>>.
+* A Java class that other metadata registers without its methods cannot be called through a method it overrides, until that method of the class is registered too. The error of the call is the entry to add.
+* Tests written in TypeScript have not been run in a native image.
+
 == Tests
 
 * `vi.mock` and inline snapshots do not work. Snapshot files are kept beside the test file, as on Node.

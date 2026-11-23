@@ -1,0 +1,65 @@
+An application written in TypeScript is built into a native image as one written in Java is: `native-image` of GraalVM is given the class path of the application. GraalJS and the Truffle runtime become part of the image, and the emitted JavaScript is read from the image and run there. An image built with Oracle GraalVM compiles JavaScript to machine code as it runs, as a GraalVM JDK does; an image of GraalVM Community Edition was not measured.
+
+No build argument is needed for TypeScript. Use a GraalVM of the release line of the GraalJS artifacts on the class path.
+
+== What the image is told
+
+A native image has only what it was told of when it was built. Three things concern TypeScript.
+
+The language:: The GraalJS and Truffle artifacts that `micronaut-context-typescript` depends on carry their own configuration for `native-image`.
+
+The modules:: The JavaScript of the sources, the table of source lines beside each module and the lists the run time reads are resources under `META-INF/micronaut`, which every Micronaut application includes in its image.
+
+The Java that JavaScript reaches:: GraalJS finds the members of a Java object by reflection, and in a native image reflection finds only what is registered. The build of the TypeScript sources knows what the JavaScript can reach, and writes it to `META-INF/native-image/io.micronaut.typescript/sources-<hash>/reachability-metadata.json` beside the classes. A build that passes the processors `-Amicronaut.processing.group` and `-Amicronaut.processing.module` has the file in `META-INF/native-image/<group>/<module>-typescript` instead.
+
+The file registers:
+
+* The Java types written for the TypeScript classes, with their constructors, methods and fields.
+* Every Java type the sources import, and every Java type that a method, a field or a constructor of a TypeScript class names. Of each, the public methods and fields are registered whose name the JavaScript reads from an object: after a dot, or as a string. The types such a method takes and returns are treated the same way. So `request.getHeaders().get("Accept")` registers `getHeaders` of `HttpMessage`, and `get` of what it returns.
+* The public constructors of a Java class that the JavaScript has as a value, which it may create an object of with `new`.
+* A proxy for every functional interface a function can be handed to.
+
+A method is registered on the type that declares it. An object of a class that has the method from there, such as the request of the Netty server for `HttpMessage`, is called through it.
+
+`micronaut-context-typescript` registers what the run time uses itself, and of the JDK the collections of `java.util`, `Optional`, `Throwable` and the functional interfaces of `java.util.function`.
+
+== What to register by hand
+
+Add a `reachability-metadata.json` of your own to the resources of the application, under `META-INF/native-image/<group>/<artifact>`, for what the build cannot see:
+
+* A member that the JavaScript names by a computed name, `object[name]`, or takes out of a Java object by destructuring.
+* A Java type that the sources import with `import type` and use for nothing but a cast, where no method the JavaScript names returns it.
+* A Java class that other metadata registers without its methods, and that overrides a method TypeScript calls through an interface or a superclass. The engine then finds the method of the class, which cannot be called. The call fails with a `MissingReflectionRegistrationError` whose message is the entry to add:
+
+[source,json]
+----
+{
+  "reflection": [
+    {
+      "type": "com.example.DefaultInventory",
+      "methods": [
+        { "name": "count", "parameterTypes": ["java.lang.String"] }
+      ]
+    }
+  ]
+}
+----
+
+A Java type that is not registered at all seems to have no members: a call of one fails with `TypeError: invokeMember (count) on com.example.Inventory failed due to: Unknown identifier: count`.
+
+== What was measured
+
+The application of the `test-suite-typescript-graalvm` module of Micronaut Core has a controller, a bean and data classes written in TypeScript and a bean written in Java. On a 12-core Apple silicon machine with Oracle GraalVM 25:
+
+* The image is built in about four minutes, with a peak of 7 to 10 GiB of memory, and is 197 MiB. An image built with `GRAALVM_QUICK_BUILD=true` takes about two minutes and is 146 MiB.
+* The image answers its first request 63 ms after the process starts. The same application on the JVM answers after 1.9 s.
+* The process of the image uses 133 MiB of memory after a load test. The JVM uses 650 MiB.
+* A route that returns a data class as JSON, from a controller and a bean written in TypeScript, serves 104,000 to 116,000 requests a second in the image, after a warm-up of 30 seconds. On the JVM with the Graal compiler it serves 126,000 to 135,000. The image is at 80% to 85% of the JVM, built without a profile and with the serial garbage collector.
+
+The numbers are from one machine that was doing other work at the time. They show the order of magnitude and no more.
+
+
+== What does not work
+
+* Tests written in TypeScript, as JUnit classes or as Vitest files, have not been run in a native image. Test the image with tests written in Java that call the application over HTTP.
+* Development mode does not apply to an image.
