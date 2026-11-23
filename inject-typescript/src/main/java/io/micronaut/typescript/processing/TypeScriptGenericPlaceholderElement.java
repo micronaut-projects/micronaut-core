@@ -17,6 +17,7 @@ package io.micronaut.typescript.processing;
 
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.inject.annotation.AnnotationMetadataHierarchy;
 import io.micronaut.inject.ast.ArrayableClassElement;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
@@ -45,7 +46,7 @@ final class TypeScriptGenericPlaceholderElement implements GenericPlaceholderEle
     private final int arrayDimensions;
     // whether this stands for the variable inside its own bound, where it is followed no further
     private final boolean insideOwnBound;
-    private final AnnotationMetadata annotationMetadata;
+    private final @Nullable AnnotationMetadata annotationMetadata;
     private @Nullable ClassElement bound;
 
     TypeScriptGenericPlaceholderElement(TypeScriptProcessingEnvironment environment, TypeParameter parameter, @Nullable Element declaringElement,
@@ -55,12 +56,12 @@ final class TypeScriptGenericPlaceholderElement implements GenericPlaceholderEle
 
     private TypeScriptGenericPlaceholderElement(TypeScriptProcessingEnvironment environment, TypeParameter parameter, @Nullable Element declaringElement,
                                                 Supplier<Map<String, ClassElement>> variables, int arrayDimensions, boolean insideOwnBound) {
-        this(environment, parameter, declaringElement, variables, arrayDimensions, insideOwnBound, AnnotationMetadata.EMPTY_METADATA);
+        this(environment, parameter, declaringElement, variables, arrayDimensions, insideOwnBound, null);
     }
 
     private TypeScriptGenericPlaceholderElement(TypeScriptProcessingEnvironment environment, TypeParameter parameter, @Nullable Element declaringElement,
                                                 Supplier<Map<String, ClassElement>> variables, int arrayDimensions, boolean insideOwnBound,
-                                                AnnotationMetadata annotationMetadata) {
+                                                @Nullable AnnotationMetadata annotationMetadata) {
         this.annotationMetadata = annotationMetadata;
         this.environment = environment;
         this.parameter = parameter;
@@ -74,15 +75,33 @@ final class TypeScriptGenericPlaceholderElement implements GenericPlaceholderEle
         ClassElement resolved = bound;
         if (resolved == null) {
             TypeReference declared = parameter.bound();
-            resolved = environment.resolve(declared == null ? TypeReference.OBJECT : declared, variables.get(), true);
+            resolved = declared == null || insideOwnBound ? environment.resolve(TypeReference.OBJECT, Map.of(), true)
+                : environment.resolve(declared, variablesOfBound(), true);
             bound = resolved;
         }
         return resolved;
     }
 
+    private Map<String, ClassElement> variablesOfBound() {
+        Map<String, ClassElement> scope = new LinkedHashMap<>(variables.get());
+        scope.put(parameter.name(), new TypeScriptGenericPlaceholderElement(environment, parameter, declaringElement, variables, 0, true));
+        return scope;
+    }
+
+    // What a visitor gave the use of the variable, and otherwise what its bound is annotated with
     @Override
     public AnnotationMetadata getAnnotationMetadata() {
-        return annotationMetadata;
+        return annotationMetadata != null ? annotationMetadata : bound().getAnnotationMetadata();
+    }
+
+    /**
+     * The variable as it is used in one place, with the annotations of that use.
+     *
+     * @param annotations The annotations of the use
+     * @return The variable of that use
+     */
+    ClassElement withTypeUse(AnnotationMetadata annotations) {
+        return withAnnotationMetadata(parameter.bound() == null ? annotations : new AnnotationMetadataHierarchy(true, bound().getAnnotationMetadata(), annotations));
     }
 
     // A visitor asks for the type of a property with the annotations of the property, whatever the type is
@@ -117,6 +136,11 @@ final class TypeScriptGenericPlaceholderElement implements GenericPlaceholderEle
     }
 
     @Override
+    public boolean isTypeVariable() {
+        return true;
+    }
+
+    @Override
     public boolean isInterface() {
         return bound().isInterface();
     }
@@ -131,13 +155,7 @@ final class TypeScriptGenericPlaceholderElement implements GenericPlaceholderEle
     // would never come to an end.
     @Override
     public Map<String, ClassElement> getTypeArguments() {
-        TypeReference declared = parameter.bound();
-        if (insideOwnBound || declared == null) {
-            return Map.of();
-        }
-        Map<String, ClassElement> scope = new LinkedHashMap<>(variables.get());
-        scope.put(parameter.name(), new TypeScriptGenericPlaceholderElement(environment, parameter, declaringElement, variables, 0, true));
-        return environment.resolve(declared, scope, true).getTypeArguments();
+        return insideOwnBound || parameter.bound() == null ? Map.of() : bound().getTypeArguments();
     }
 
     @Override

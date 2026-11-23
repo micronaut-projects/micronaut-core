@@ -18,30 +18,40 @@ package io.micronaut.typescript.processing;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.ast.ClassElement;
+import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PrimitiveElement;
 import io.micronaut.inject.ast.annotation.MethodElementAnnotationsHelper;
 import io.micronaut.inject.ast.annotation.MutableAnnotationMetadataDelegate;
+import io.micronaut.typescript.compiler.TypeScriptModel;
+import io.micronaut.typescript.compiler.TypeScriptModel.Field;
 import io.micronaut.typescript.compiler.TypeScriptModel.Method;
 import io.micronaut.typescript.compiler.TypeScriptModel.Parameter;
 import io.micronaut.typescript.processing.TypeScriptClassElement.JavaMethod;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
 import io.micronaut.typescript.compiler.TypeScriptModel.TypeParameter;
+import io.micronaut.typescript.compiler.TypeScriptModel.TypeReference;
 import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.element.ExecutableElement;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * A method of a TypeScript class or interface.
  */
 @Internal
 class TypeScriptMethodElement extends AbstractTypeScriptElement implements MethodElement {
+
+    // the place of the return type in a signature, where a parameter has its index
+    static final int RETURN_TYPE = -1;
 
     protected final Member member;
     protected final TypeScriptClassElement declaringType;
@@ -71,6 +81,13 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
     final Map<String, ClassElement> variables() {
         Map<String, ClassElement> scope = variables;
         if (scope == null) {
+            // a constructor the class has from one it extends names the type variables of that one
+            Type declaring = member.constructor() ? TypeScriptModel.constructorOwner(member.owner(), environment.types()) : member.owner();
+            if (!declaring.equals(member.owner())) {
+                scope = new LinkedHashMap<>(owningType.getTypeArguments(declaring.qualifiedName()));
+                variables = scope;
+                return scope;
+            }
             scope = new LinkedHashMap<>(declaringType.getTypeArguments());
             if (!owningType.getName().equals(declaringType.getName())) {
                 scope.putAll(owningType.getTypeArguments(declaringType.getName()));
@@ -83,6 +100,31 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
             variables = scope;
         }
         return scope;
+    }
+
+    /**
+     * @return The type variables in scope of the signature as they are declared: those of the declaring type, which
+     *     are in its Java type, whatever the owning type binds them to, and the method's own
+     */
+    final Map<String, ClassElement> declaredVariables() {
+        if (member.constructor()) {
+            // a class that writes none has a Java constructor of its own, with the types it binds
+            return variables();
+        }
+        Map<String, ClassElement> scope = declaringType.declaredVariables();
+        for (TypeScriptGenericPlaceholderElement variable : getDeclaredTypeVariables()) {
+            scope.put(variable.getVariableName(), variable);
+        }
+        return scope;
+    }
+
+    @Override
+    public Map<String, ClassElement> getDeclaredTypeArguments() {
+        Map<String, ClassElement> arguments = new LinkedHashMap<>();
+        for (TypeScriptGenericPlaceholderElement variable : getDeclaredTypeVariables()) {
+            arguments.put(variable.getVariableName(), variable);
+        }
+        return arguments;
     }
 
     @Override
@@ -128,13 +170,17 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
         return owningType;
     }
 
+    // What Java calls: the type as it is declared, with the type variables of the declaring type as they are
     @Override
     public ClassElement getReturnType() {
+        return returnType(declaredVariables(), javaBinding());
+    }
+
+    private ClassElement returnType(Map<String, ClassElement> scope, @Nullable JavaMethod implemented) {
         if (isAwaited()) {
             return PrimitiveElement.VOID;
         }
-        ClassElement written = environment.resolve(member.method().returnType(), variables(), false);
-        JavaMethod implemented = javaBinding();
+        ClassElement written = environment.resolveDeclared(member.method().returnType(), scope, implementsTypeVariable(RETURN_TYPE) && !member.method().returnType().name().equals("void"));
         if (implemented == null) {
             return written;
         }
@@ -187,6 +233,63 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
         return found.orElse(null);
     }
 
+    // The same method of a Java type, with what the owning type says the type variables of the declaring type stand for
+    private @Nullable JavaMethod ownedJavaBinding() {
+        JavaMethod implemented = javaBinding();
+        if (implemented == null || declaringType.getNativeType().typeParameters().isEmpty() || owningType.getName().equals(declaringType.getName())) {
+            return implemented;
+        }
+        if (declaringType.withTypeArguments(owningType.getTypeArguments(declaringType.getName())) instanceof TypeScriptClassElement owned) {
+            for (JavaMethod candidate : owned.javaMethods(getName())) {
+                if (candidate.method().equals(implemented.method())) {
+                    return candidate;
+                }
+            }
+        }
+        return implemented;
+    }
+
+    /**
+     * Whether a TypeScript type this method is inherited from declares a type variable in a place of the signature: a
+     * primitive there has to be an object, since that is what Java has for a type argument. An {@code int} that a class
+     * writes for the {@code T} of the interface it implements is an {@code Integer}.
+     *
+     * @param position The index of a parameter, or {@link #RETURN_TYPE}
+     * @return Whether a type variable is declared there
+     */
+    final boolean implementsTypeVariable(int position) {
+        return !member.constructor() && !isStatic() && implementsTypeVariable(member.owner(), position, new HashSet<>());
+    }
+
+    private boolean implementsTypeVariable(Type type, int position, Set<String> visited) {
+        List<TypeReference> supertypes = new ArrayList<>(type.interfaces());
+        if (type.superclass() != null) {
+            supertypes.add(type.superclass());
+        }
+        for (TypeReference supertype : supertypes) {
+            Type declared = environment.types().get(supertype.name());
+            if (declared == null || !visited.add(declared.qualifiedName())) {
+                continue;
+            }
+            for (Method method : declared.methods()) {
+                if (method.name().equals(getName()) && !method.isStatic() && method.parameters().size() == member.method().parameters().size()
+                    && (position == RETURN_TYPE ? method.returnType() : method.parameters().get(position).type()).typeVariable()) {
+                    return true;
+                }
+            }
+            for (Field field : declared.fields()) {
+                // an accessor of a property that a subclass declares again
+                if (field.type().typeVariable() && getName().equals((position == RETURN_TYPE ? TypeScriptPropertyElement.getter(field) : TypeScriptPropertyElement.setter(field)).name())) {
+                    return true;
+                }
+            }
+            if (implementsTypeVariable(declared, position, visited)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // How close the parameters of a Java method are to the ones the class wrote: the same type, a number where both
     // are numbers, a type the written one can be assigned to, or one of the two says nothing
     private int fit(JavaMethod candidate, List<Parameter> written) {
@@ -229,7 +332,7 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
 
     @Override
     public ClassElement getGenericReturnType() {
-        return getReturnType();
+        return returnType(variables(), ownedJavaBinding());
     }
 
     /**
@@ -264,15 +367,63 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
                 declared.add(TypeScriptProcessingEnvironment.TEST_RUNTIME);
             }
             JavaMethod implemented = javaBinding();
+            JavaMethod owned = ownedJavaBinding();
             ParameterElement[] javaParameters = implemented == null ? null : implemented.method().getParameters();
             resolved = new ParameterElement[declared.size()];
             for (int i = 0; i < resolved.length; i++) {
-                resolved[i] = new TypeScriptParameterElement(environment, this, declared.get(i), i,
-                    implemented == null || javaParameters == null ? null : implemented.bound(javaParameters[i].getGenericType()));
+                ClassElement javaType = implemented == null || javaParameters == null ? null : implemented.bound(javaParameters[i].getGenericType());
+                ClassElement ownedType = owned == null || javaParameters == null ? null : owned.bound(javaParameters[i].getGenericType());
+                resolved[i] = new TypeScriptParameterElement(environment, this, declared.get(i), i, javaType, ownedType);
             }
             parameters = resolved;
         }
         return resolved;
+    }
+
+    // A method of the class, or one it inherits from a class, over one of a class or an interface of its owner
+    @Override
+    public boolean overrides(MethodElement overridden) {
+        if (equals(overridden) || isStatic() || overridden.isStatic() || !isSubSignature(overridden)) {
+            return false;
+        }
+        ClassElement overriddenType = overridden.getDeclaringType();
+        return declaringType.isAssignable(overriddenType)
+            || !declaringType.isInterface() && overriddenType.isInterface() && owningType.isAssignable(overriddenType);
+    }
+
+    // As in Java a static method hides another, and an instance method overrides
+    @Override
+    public boolean hides(MethodElement hidden) {
+        return isStatic() && hidden.isStatic() && !equals(hidden) && !declaringType.isInterface() && isSubSignature(hidden)
+            && declaringType.isAssignable(hidden.getDeclaringType());
+    }
+
+    @Override
+    public Collection<MethodElement> getOverriddenMethods() {
+        if (member.constructor() || isStatic()) {
+            return List.of();
+        }
+        List<MethodElement> overridden = new ArrayList<>();
+        for (MethodElement method : owningType.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance().includeOverriddenMethods().includeHiddenElements().named(getName()))) {
+            if (method instanceof TypeScriptMethodElement && method.getParameters().length == member.method().parameters().size()
+                && !method.getDeclaringType().isAssignable(declaringType.getName())) {
+                overridden.add(method);
+            }
+        }
+        MethodElement implemented = javaMethod();
+        if (implemented != null) {
+            overridden.add(implemented);
+            overridden.addAll(implemented.getOverriddenMethods());
+        }
+        if (owningType instanceof TypeScriptClassElement owner && !owner.getName().equals(declaringType.getName())) {
+            // and what an interface of the owning type declares that the declaring type does not implement
+            for (JavaMethod inherited : owner.javaMethods(getName())) {
+                if (inherited.method().getParameters().length == member.method().parameters().size() && !overridden.contains(inherited.method())) {
+                    overridden.add(inherited.method());
+                }
+            }
+        }
+        return overridden;
     }
 
     @Override

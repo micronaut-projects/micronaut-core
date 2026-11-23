@@ -32,6 +32,7 @@ import org.graalvm.polyglot.proxy.ProxyExecutable;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.ArrayList;
@@ -358,6 +359,7 @@ public final class JsEventLoop implements AutoCloseable {
     private final Value arrayFactory;
     private final Value objectFactory;
     private final Value mapFactory;
+    private final Value bigIntFactory;
     // the classes the generated types create objects of, by the module and the name they are exported with
     private final Map<String, Value> exported = new HashMap<>();
     // the one copy the loop has of each shared object, of a class the configuration is bound to, by the Java object
@@ -416,6 +418,7 @@ public final class JsEventLoop implements AutoCloseable {
         this.arrayFactory = context.eval("js", "() => []");
         this.objectFactory = context.eval("js", "() => ({})");
         this.mapFactory = context.eval("js", "() => new Map()");
+        this.bigIntFactory = context.eval("js", "text => BigInt(text)");
         Value installed = context.eval("js", JAVA_INTEROP).execute(
             ProxyArray.fromArray(new Object(), (Runnable) () -> { }),
             (ProxyExecutable) arguments -> isAwaitable(arguments[0]),
@@ -1027,6 +1030,14 @@ public final class JsEventLoop implements AutoCloseable {
      */
     public Value newMap() {
         return mapFactory.execute();
+    }
+
+    /**
+     * @param number A number
+     * @return The {@code bigint} of JavaScript. To be called on the loop's thread.
+     */
+    Value newBigInt(BigInteger number) {
+        return bigIntFactory.execute(number.toString());
     }
 
     /**

@@ -16,6 +16,9 @@
 package io.micronaut.typescript.processing;
 
 import io.micronaut.annotation.processing.AbstractInjectAnnotationProcessor;
+import io.micronaut.context.annotation.Mixin;
+import io.micronaut.context.visitor.VisitorUtils;
+import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.core.annotation.Generated;
 import io.micronaut.core.annotation.Vetoed;
@@ -216,12 +219,32 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         }
         // The visitors see every class before a bean definition is written, as they do for a Java source: what one
         // adds to an element is part of the definition, and the beans it registers are written with the others
-        GuestTypeElementVisitors.load(getClass().getClassLoader(), visitorContext).with(extensions.visitors()).visit(current.classElements(), visitorContext);
+        // What the sources import of Java is visited with them, and has a bean definition as it would have in Java
+        List<ClassElement> imported = new ArrayList<>();
+        current.hideAddedMembers(true);
+        try {
+            applyMixins(current, visitorContext);
+            importedClasses(current, visitorContext, imported);
+            List<ClassElement> visited = new ArrayList<>(current.classElements());
+            visited.addAll(imported);
+            GuestTypeElementVisitors.load(getClass().getClassLoader(), visitorContext).with(extensions.visitors()).visit(visited, visitorContext);
+        } catch (ProcessingException e) {
+            String message = e.getMessage();
+            visitorContext.fail(message == null ? "Unknown error of a visitor" : message,
+                e.getElement() != null ? e.getElement() : null);
+        } finally {
+            current.hideAddedMembers(false);
+        }
         writeAssociatedBeans(visitorContext);
+        for (ClassElement importedClass : imported) {
+            process(importedClass, visitorContext);
+        }
         boolean stateMessages = !"false".equalsIgnoreCase(visitorContext.getOptions().get(LOOP_STATE_MESSAGES));
         for (TypeScriptClassElement classElement : current.classElements()) {
             if (classElements != null) {
+                current.hideAddedMembers(true);
                 classElements.accept(classElement);
+                current.hideAddedMembers(false);
             }
             Type type = current.types().get(classElement.getName());
             boolean bean = (type == null || !TypeScriptTestFiles.isConfiguration(type, current)) && process(classElement, visitorContext);
@@ -674,6 +697,38 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         return false;
     }
 
+    // A class marked @Mixin gives another class its annotations, before any visitor sees either
+    private static void applyMixins(TypeScriptProcessingEnvironment current, TypeScriptVisitorContext visitorContext) {
+        for (ClassElement mixin : current.classElements()) {
+            AnnotationValue<Mixin> annotation = mixin.getAnnotation(Mixin.class);
+            if (annotation == null) {
+                continue;
+            }
+            String target = annotation.stringValue("target").orElse(annotation.stringValue().orElse(null));
+            if (target == null || target.equals(Object.class.getName())) {
+                continue;
+            }
+            ClassElement mixinTarget = visitorContext.getClassElement(target).orElse(null);
+            if (mixinTarget == null) {
+                visitorContext.warn("Cannot access class: " + target, mixin);
+            } else {
+                VisitorUtils.applyMixin(annotation, mixin, mixinTarget, visitorContext);
+            }
+        }
+    }
+
+    // The classes the sources name in @ClassImport, each once and none that the sources declare
+    private static void importedClasses(TypeScriptProcessingEnvironment current, TypeScriptVisitorContext visitorContext, List<ClassElement> imported) {
+        Set<String> names = new HashSet<>(current.types().keySet());
+        for (ClassElement importer : current.classElements()) {
+            for (ClassElement importedClass : VisitorUtils.collectImportedElements(importer, visitorContext)) {
+                if (names.add(importedClass.getName())) {
+                    imported.add(importedClass);
+                }
+            }
+        }
+    }
+
     // The beans a visitor registered beside the classes it visited
     private void writeAssociatedBeans(TypeScriptVisitorContext visitorContext) {
         List<AbstractBeanDefinitionBuilder> builders = javaVisitorContext.getBeanElementBuilders();
@@ -708,7 +763,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         } catch (ProcessingException e) {
             String message = e.getMessage();
             visitorContext.fail(message == null ? "Unknown error processing " + classElement.getName() : message,
-                e.getOriginatingElement() instanceof io.micronaut.inject.ast.Element element ? element : classElement);
+                e.getElement() != null ? e.getElement() : classElement);
         }
         return bean;
     }

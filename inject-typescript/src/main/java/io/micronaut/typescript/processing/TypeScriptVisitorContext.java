@@ -109,6 +109,12 @@ public final class TypeScriptVisitorContext implements VisitorContext {
         return declared != null ? Optional.of(declared) : java.getClassElement(name, annotationMetadataFactory);
     }
 
+    // The classes of a package that are compiled already: those the sources declare are visited in any case
+    @Override
+    public ClassElement[] getClassElements(String aPackage, String... stereotypes) {
+        return java.getClassElements(aPackage, stereotypes);
+    }
+
     @Override
     public BeanElementBuilder registerBean(ClassElement beanType, Element... originatingElements) {
         return java.registerBean(beanType, originatingElements);

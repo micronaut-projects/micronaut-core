@@ -20,7 +20,9 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.EnumConstantElement;
 import io.micronaut.inject.ast.EnumElement;
+import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.FieldElement;
+import io.micronaut.inject.ast.MemberElement;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
 
 import javax.lang.model.element.Element;
@@ -54,6 +56,31 @@ final class TypeScriptEnumElement extends TypeScriptClassElement implements Enum
             constants.add(new Constant(environment, this, constant));
         }
         return constants;
+    }
+
+    // The constants are fields to a query that asks for constants
+    @Override
+    @SuppressWarnings("unchecked")
+    public <T extends io.micronaut.inject.ast.Element> List<T> getEnclosedElements(ElementQuery<T> query) {
+        ElementQuery.Result<T> result = query.result();
+        Class<T> type = result.getElementType();
+        List<T> members = super.getEnclosedElements(query);
+        if (type != EnumConstantElement.class && !(result.isIncludeEnumConstants() && (type == FieldElement.class || type == MemberElement.class))
+            || result.isOnlyInstance() || result.isOnlyAbstract()) {
+            return members;
+        }
+        List<T> all = new ArrayList<>();
+        for (EnumConstantElement constant : elements()) {
+            if (result.getNamePredicates().stream().allMatch(predicate -> predicate.test(constant.getName()))
+                && result.getAnnotationPredicates().stream().allMatch(predicate -> predicate.test(constant))
+                && result.getModifierPredicates().stream().allMatch(predicate -> predicate.test(constant.getModifiers()))
+                && result.getTypePredicates().stream().allMatch(predicate -> predicate.test(this))
+                && result.getElementPredicates().stream().allMatch(predicate -> predicate.test((T) constant))) {
+                all.add((T) constant);
+            }
+        }
+        all.addAll(members);
+        return all;
     }
 
     @Override

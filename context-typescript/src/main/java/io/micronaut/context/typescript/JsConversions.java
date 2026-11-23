@@ -21,6 +21,7 @@ import io.micronaut.core.convert.ConversionService;
 import org.graalvm.polyglot.Value;
 import org.jspecify.annotations.Nullable;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -531,7 +532,7 @@ public final class JsConversions {
     private static @Nullable Object copyToJs(JsEventLoop loop, @Nullable Object value, CopyPlan plan) {
         CopyPlan held = plan.held();
         if (held == null) {
-            return copyToJs(loop, value);
+            return plan.kind() == 'B' && value instanceof BigInteger number ? loop.newBigInt(number) : copyToJs(loop, value);
         }
         if (value instanceof Optional<?> optional) {
             // an optional stays one, as its type says, and holds what TypeScript gets for the value
@@ -620,7 +621,7 @@ public final class JsConversions {
     /**
      * How a value is copied for JavaScript.
      *
-     * @param kind What it is: {@code M}, {@code R}, {@code L}, {@code O}, or a dot
+     * @param kind What it is: {@code M}, {@code R}, {@code L}, {@code O}, {@code B}, or a dot
      * @param held The plan of what it holds, or null where the value says all there is to know
      */
     private record CopyPlan(char kind, @Nullable CopyPlan held) {
@@ -628,7 +629,7 @@ public final class JsConversions {
         static CopyPlan parse(String plan, int[] position) {
             char kind = position[0] < plan.length() ? plan.charAt(position[0]++) : '.';
             if (kind == '.' || position[0] >= plan.length() || plan.charAt(position[0]) != '(') {
-                return new CopyPlan('.', null);
+                return new CopyPlan(kind, null);
             }
             position[0]++;
             CopyPlan held = parse(plan, position);

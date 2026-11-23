@@ -69,17 +69,15 @@ final class TypeUseClassElement implements ClassElement {
         return new TypeUseClassElement(delegate, typeAnnotationMetadata);
     }
 
+    // The annotations of a use are no part of what makes two types equal, as they are none of a Java type
     @Override
     public boolean equals(Object o) {
-        return o instanceof TypeUseClassElement that
-            && getClass() == that.getClass()
-            && delegate.equals(that.delegate)
-            && typeAnnotationMetadata.equals(that.typeAnnotationMetadata);
+        return delegate.equals(o instanceof TypeUseClassElement that ? that.delegate : o);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(delegate, typeAnnotationMetadata);
+        return delegate.hashCode();
     }
 
     @Override
@@ -394,10 +392,8 @@ final class TypeUseClassElement implements ClassElement {
 
     @Override
     public ClassElement withAnnotationMetadata(AnnotationMetadata annotationMetadata) {
-        return of(
-            delegate.withAnnotationMetadata(annotationMetadata),
-            typeAnnotationMetadata
-        );
+        // what the caller gives is all the copy has
+        return delegate.withAnnotationMetadata(annotationMetadata);
     }
 
     @Override

@@ -18,11 +18,14 @@ package io.micronaut.typescript.processing;
 import io.micronaut.annotation.processing.visitor.ElementProvider;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.inject.ast.ElementModifier;
 import io.micronaut.inject.ast.annotation.AbstractAnnotationElement;
 import io.micronaut.typescript.compiler.TypeScriptDocumentation;
 import org.jspecify.annotations.Nullable;
 
+import java.util.LinkedHashSet;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * An element of a TypeScript source. Its annotations are the decorators of the declaration; the Java element that
@@ -74,6 +77,28 @@ abstract class AbstractTypeScriptElement extends AbstractAnnotationElement imple
     @Override
     public boolean isProtected() {
         return false;
+    }
+
+    // What the Java declaration that stands for the element has
+    @Override
+    public Set<ElementModifier> getModifiers() {
+        Set<ElementModifier> modifiers = new LinkedHashSet<>();
+        if (isPublic()) {
+            modifiers.add(ElementModifier.PUBLIC);
+        }
+        if (isProtected()) {
+            modifiers.add(ElementModifier.PROTECTED);
+        }
+        if (isAbstract()) {
+            modifiers.add(ElementModifier.ABSTRACT);
+        }
+        if (isStatic()) {
+            modifiers.add(ElementModifier.STATIC);
+        }
+        if (isFinal()) {
+            modifiers.add(ElementModifier.FINAL);
+        }
+        return modifiers;
     }
 
     @Override
