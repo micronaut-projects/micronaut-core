@@ -352,4 +352,105 @@ export class Shelved {
         cleanup:
         context.close()
     }
+
+    void "a response whose body is a stream"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Controller, Get, Produces } from "java:io.micronaut.http.annotation";
+import { HttpResponse } from "java:io.micronaut.http";
+
+@Controller("/words")
+export class WordsController {
+    @Get("/plain")
+    @Produces("text/plain")
+    async *plain(): AsyncIterable<string> {
+        yield "one ";
+        yield "two";
+    }
+
+    @Get("/response")
+    @Produces("text/plain")
+    response(): HttpResponse<AsyncIterable<string>> {
+        return HttpResponse.ok(this.plain()).header("X-Words", "2");
+    }
+
+    @Get("/promised")
+    @Produces("text/plain")
+    async promised(): Promise<HttpResponse<AsyncIterable<string>>> {
+        return HttpResponse.ok(this.plain()).header("X-Words", "2");
+    }
+}
+''', ["micronaut.server.port": -1], true)
+        EmbeddedServer server = context.getBean(EmbeddedServer).start()
+        BlockingHttpClient client = context.createBean(HttpClient, server.URL).toBlocking()
+
+        expect:
+        client.retrieve("/words/plain") == "one two"
+        client.exchange("/words/response", String).body() == "one two"
+        client.exchange("/words/response", String).header("X-Words") == "2"
+        client.exchange("/words/promised", String).body() == "one two"
+
+        cleanup:
+        context.close()
+    }
+
+    void "advice around a method of a data class"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Singleton } from "java:jakarta.inject";
+import { Scheduled } from "java:io.micronaut.scheduling.annotation";
+import { Validated } from "java:io.micronaut.validation";
+import { NotBlank } from "java:jakarta.validation.constraints";
+
+@Introspected
+export class Note {
+    constructor(readonly text: string) {
+    }
+
+    shout(@NotBlank suffix: string): string {
+        return this.text.toUpperCase() + suffix;
+    }
+}
+
+@Singleton
+export class Notes {
+    shout(): string {
+        return new Note("a").shout("!");
+    }
+}
+''')
+
+        expect:
+        getBean(context, "app.Notes").shout() == "A!"
+
+        cleanup:
+        context.close()
+    }
+
+    void "a class without a name is used inside its module"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+
+const made = class {
+    get(): string {
+        return "unnamed";
+    }
+};
+
+@Singleton
+export class Maker {
+    make(): string {
+        return new made().get();
+    }
+}
+''')
+
+        expect:
+        getBean(context, "app.Maker").make() == "unnamed"
+
+        cleanup:
+        context.close()
+    }
 }

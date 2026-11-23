@@ -58,6 +58,7 @@ declare module "micronaut" {
         contains(value: any): boolean;
         add(value: T): boolean;
         remove(value: any): boolean;
+        stream(): import("java:java.util.stream").Stream<T>;
     }
 
     /** java.util.List: indexed and iterable like an array, with the methods of the Java list. */

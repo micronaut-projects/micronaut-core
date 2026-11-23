@@ -744,6 +744,11 @@ final class TypeScriptModelExtractor {
                 if (name == null) {
                     continue;
                 }
+                String kind = declaredKind(name);
+                if (!"InterfaceDeclaration".equals(kind) && !"TypeAliasDeclaration".equals(kind)) {
+                    throw new TypeScriptCompilationException(List.of(file.fileName() + ": annotated() puts annotations on an interface or an alias that the same module declares, and ["
+                        + name + "] is " + (kind == null ? "declared by another: call it there" : "a class, which carries its annotations as decorators") + ": " + file.sourceText(call).strip()));
+                }
                 List<Annotation> ofType = new ArrayList<>();
                 Map<String, List<Annotation>> ofProperties = new LinkedHashMap<>();
                 for (int argument : file.list(call, "arguments")) {
@@ -766,6 +771,17 @@ final class TypeScriptModelExtractor {
                 }
                 shapeAnnotations.put(name, new ShapeAnnotations(ofType, ofProperties));
             }
+        }
+
+        // What declares a name at the top of the module, or null where nothing does
+        private @Nullable String declaredKind(String name) {
+            for (int statement : file.list(file.root(), "statements")) {
+                String kind = file.kindName(statement);
+                if (Set.of("InterfaceDeclaration", "TypeAliasDeclaration", "ClassDeclaration").contains(kind) && name.equals(file.text(file.child(statement, "name")))) {
+                    return kind;
+                }
+            }
+            return null;
         }
 
         // One annotation, or several in an array

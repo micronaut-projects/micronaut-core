@@ -37,6 +37,7 @@ import java.lang.constant.MethodTypeDesc;
 import java.lang.classfile.TypeAnnotation;
 import java.lang.classfile.attribute.MethodParameterInfo;
 import java.lang.reflect.AccessFlag;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
@@ -60,6 +61,7 @@ import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -121,6 +123,8 @@ public final class JavaApiTypings {
     private static final Set<String> THROWN = Set.of("Throwable", "Exception", "RuntimeException");
     private static final String SINGLE_PUBLISHER_OF = "JavaSinglePublisher<";
     private static final String ANY = "any";
+    private static final String STREAMS = "import(\"java:java.util.stream\")";
+    private static final String OBJECT = "java.lang.Object";
     private static final Set<String> OBJECT_METHODS = Set.of("equals(Ljava/lang/Object;)", "hashCode()", "toString()");
     // The annotations that are written on the members of an annotation
     private static final Set<String> MEMBER_ANNOTATIONS = Set.of(
@@ -766,15 +770,17 @@ public final class JavaApiTypings {
      */
     public static void writeTestModule(Path directory) throws IOException {
         Files.createDirectories(directory);
-        writeModule(directory, "micronaut-test.d.ts");
+        writeModule(directory, "micronaut-test.d.ts", true);
     }
 
-    private static void writeModule(Path directory, String module) throws IOException {
+    private static void writeModule(Path directory, String module, boolean streams) throws IOException {
         try (InputStream helper = JavaApiTypings.class.getResourceAsStream(module)) {
             if (helper == null) {
                 throw new IOException("The helper module " + module + " is missing");
             }
-            Files.write(directory.resolve(module), helper.readAllBytes());
+            String text = new String(helper.readAllBytes(), StandardCharsets.UTF_8);
+            // a collection has a stream where the type of one is declared
+            Files.writeString(directory.resolve(module), streams ? text : text.lines().filter(line -> !line.contains(STREAMS)).collect(Collectors.joining("\n", "", "\n")));
         }
     }
 
@@ -816,7 +822,8 @@ public final class JavaApiTypings {
                     }
                 }
             }
-            writeModule(directory, "micronaut.d.ts");
+            String streams = files.get("java/java.util.stream.d.ts");
+            writeModule(directory, "micronaut.d.ts", streams != null && streams.contains("class Stream<"));
         }
 
         /**
@@ -1355,7 +1362,9 @@ public final class JavaApiTypings {
             // A collection of the JDK is its helper type, which is not declared, but a method a subtype declares
             // replaces the methods of its name: Queue.remove() would hide remove(Object) of Collection (BL133)
             ClassModel model = classes.containsKey(name) ? classes.get(name) : HELPER_TYPES.containsKey(name) ? jdkModel(name) : null;
-            if (model == null || isAnnotation(model) || !visited.add(name)) {
+            // the methods of Object are not those of an interface, which names it as its superclass in its class file: a
+            // class that implements it would have to write them where a source imports Object (BL114)
+            if (model == null || isAnnotation(model) || name.equals(OBJECT) || !visited.add(name)) {
                 return;
             }
             // The supertype's own type variables stand for the arguments the subtype gives them

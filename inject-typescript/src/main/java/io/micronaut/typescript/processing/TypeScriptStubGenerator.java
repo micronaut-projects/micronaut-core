@@ -231,6 +231,10 @@ final class TypeScriptStubGenerator {
                     environment.java().fail("The test [" + element.getName() + "] cannot have one object for all its tests: JUnit creates that object before"
                         + " Micronaut starts the application, whose event loop the object lives on. Keep what the tests share in a static field", element);
                 }
+                if (annotation.name().equals(TypeScriptTestFiles.MICRONAUT_TEST) && Boolean.TRUE.equals(annotation.members().get("rebuildContext"))) {
+                    environment.java().fail("The test [" + element.getName() + "] cannot have its context built again before each test: the object of a test lives on"
+                        + " an event loop of the context it was created with. Start a context of its own in the test", element);
+                }
                 if (TypeScriptProcessingEnvironment.isReadFromTestClass(annotation.name())) {
                     builder.addAnnotation(annotations.annotation(annotation));
                 }

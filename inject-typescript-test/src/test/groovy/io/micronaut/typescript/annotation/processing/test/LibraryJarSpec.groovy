@@ -406,6 +406,68 @@ export function seconds(duration: Duration): number {
         !Files.exists(types.resolve("jakarta.annotation.sql.d.ts"))
     }
 
+    void "Object of Java is imported beside a class that implements a Java interface (BL114)"() {
+        when:
+        compile("objects", ["app/names.ts": '''\
+import { Object as JavaObject, Comparable, Runnable } from "java:java.lang";
+import { Comparator } from "java:java.util";
+import type { int } from "micronaut";
+import { MethodInterceptor, MethodInvocationContext } from "java:io.micronaut.aop";
+import { BeanCreatedEvent, BeanCreatedEventListener } from "java:io.micronaut.context.event";
+import { Supplier } from "java:java.util.function";
+import { Ordered } from "java:io.micronaut.core.order";
+import { Singleton } from "java:jakarta.inject";
+
+@Singleton
+export class First implements Ordered {
+    getOrder(): number {
+        return 1;
+    }
+
+    made(): JavaObject {
+        return new JavaObject();
+    }
+}
+
+@Singleton
+export class Longest implements Comparator.Required<string> {
+    compare(one: string, other: string): int {
+        return one.length - other.length;
+    }
+}
+
+@Singleton
+export class Made implements BeanCreatedEventListener<First> {
+    onCreated(event: BeanCreatedEvent<First>): First {
+        return event.getBean();
+    }
+}
+
+@Singleton
+export class Around implements MethodInterceptor.Required<JavaObject, JavaObject> {
+    intercept(context: MethodInvocationContext<JavaObject, JavaObject>): any {
+        return context.proceed();
+    }
+}
+
+@Singleton
+export class Run implements Runnable {
+    run(): void {
+    }
+}
+
+@Singleton
+export class Named implements Supplier<string> {
+    get(): string {
+        return "named";
+    }
+}
+'''], [])
+
+        then:
+        noExceptionThrown()
+    }
+
     // Runs the compiler on the project of a tsconfig.json, writing nothing, and returns what it reports
     private static String check(Path project, String... options) {
         Process process = new ProcessBuilder([System.getProperty("micronaut.typescript.tsc"), "-p", project.resolve("tsconfig.json").toString(), "--pretty", "false"] + options.toList())

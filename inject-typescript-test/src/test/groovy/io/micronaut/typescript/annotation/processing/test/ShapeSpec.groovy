@@ -493,4 +493,24 @@ export class Namer {
         cleanup:
         context?.close()
     }
+
+    void "annotated() for a class is refused (BL77)"() {
+        when:
+        buildContext('''\
+import { NotBlank } from "java:jakarta.validation.constraints";
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { annotated } from "micronaut";
+
+@Introspected
+export class Book {
+    title = "";
+}
+
+annotated<Book>({ title: NotBlank });
+''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("[Book] is a class, which carries its annotations as decorators")
+    }
 }

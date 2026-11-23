@@ -49,8 +49,8 @@ import java.util.Set;
 @Internal
 final class TypeScriptTestFiles {
 
+    static final String MICRONAUT_TEST = "io.micronaut.test.extensions.junit5.annotation.MicronautTest";
     private static final String VITEST_RUN = "io.micronaut.context.typescript.vitest.VitestRun";
-    private static final String MICRONAUT_TEST = "io.micronaut.test.extensions.junit5.annotation.MicronautTest";
     private static final String TEST_FACTORY = "org.junit.jupiter.api.TestFactory";
     private static final ClassTypeDef APPLICATION_CONTEXT = ClassTypeDef.of("io.micronaut.context.ApplicationContext");
     private static final TypeDef DYNAMIC_NODES = TypeDef.parameterized(ClassTypeDef.of("java.util.stream.Stream"), ClassTypeDef.of("org.junit.jupiter.api.DynamicNode"));

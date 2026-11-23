@@ -151,7 +151,7 @@ export class Garage {
     }
 
     describe(): string {
-        return this.engines.map((engine) => engine.start()).sorted().toList().toString();
+        return this.engines.map((engine) => engine.start()).sorted().toList().stream().skip(0).toList().toString();
     }
 }
 ''') == "[v6, v8]"
