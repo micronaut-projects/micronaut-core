@@ -505,9 +505,15 @@ final class TypeScriptModelExtractor {
             return values.size() < 2 ? null : values;
         }
 
+        // An object type that has an index signature and nothing else, an object used as a map
+        private boolean isDictionary(int node) {
+            List<Integer> members = file.is(node, "TypeLiteral") ? file.list(node, "members") : List.of();
+            return members.size() == 1 && file.is(members.get(0), "IndexSignature");
+        }
+
         // An object type written in place is named after where it is written, which an alias is not
         private boolean writesObjectType(int node) {
-            if (file.is(node, "TypeLiteral")) {
+            if (file.is(node, "TypeLiteral") && !isDictionary(node)) {
                 return true;
             }
             for (int child : file.children(node)) {
@@ -690,7 +696,8 @@ final class TypeScriptModelExtractor {
                 }
                 // an alias of an object type is a shape with a name, as an interface is, and one of a union of
                 // string literals is an enum
-                boolean shapeAlias = file.is(statement, "TypeAliasDeclaration") && file.is(file.child(statement, "type"), "TypeLiteral");
+                boolean shapeAlias = file.is(statement, "TypeAliasDeclaration") && file.is(file.child(statement, "type"), "TypeLiteral")
+                    && !isDictionary(file.child(statement, "type"));
                 if (file.is(statement, "ClassDeclaration") || file.is(statement, "InterfaceDeclaration") || file.is(statement, "EnumDeclaration") || shapeAlias
                     || stringUnion(statement) != null) {
                     declarations.add(statement);
@@ -815,6 +822,9 @@ final class TypeScriptModelExtractor {
          */
         private TypeReference inlineShape(int node) {
             List<Integer> members = file.list(node, "members");
+            if (isDictionary(node)) {
+                return TypeReference.of("java.util.Map", TypeReference.of("java.lang.String"), type(file.child(members.get(0), "type")));
+            }
             if (members.isEmpty()) {
                 return TypeReference.OBJECT;
             }
@@ -1877,7 +1887,7 @@ final class TypeScriptModelExtractor {
 
         private TypeReference type(int node) {
             switch (file.kindName(node)) {
-                case "StringKeyword" -> {
+                case "StringKeyword", "TemplateLiteralType" -> {
                     return TypeReference.of("java.lang.String");
                 }
                 case "NumberKeyword" -> {
@@ -1890,10 +1900,14 @@ final class TypeScriptModelExtractor {
                     return TypeReference.VOID;
                 }
                 case "BigIntKeyword" -> {
-                    return TypeReference.of("java.math.BigInteger");
+                    return TypeReference.BIGINT;
                 }
                 case "ArrayType" -> {
                     return TypeReference.of("java.util.List", type(file.child(node, "elementType")));
+                }
+                case "TypeOperator" -> {
+                    // what is read only is the type it is read as. The others, as keyof, name no type of Java
+                    return file.sourceText(node).strip().startsWith("readonly") ? type(file.child(node, "type")) : TypeReference.OBJECT;
                 }
                 case "ParenthesizedType" -> {
                     return type(file.child(node, "type"));

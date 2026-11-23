@@ -494,7 +494,7 @@ final class TypeScriptStubGenerator {
                 List<ExpressionDef> ofMethod = new ArrayList<>();
                 for (ParameterElement parameter : method.getParameters()) {
                     ClassElement type = parameter.getGenericType();
-                    if (type.isPrimitive()) {
+                    if (type.isPrimitive() && !type.isArray()) {
                         ofMethod.add(ExpressionDef.nullValue());
                         continue;
                     }
@@ -518,7 +518,7 @@ final class TypeScriptStubGenerator {
                         for (int i = 0; i < methodParameters.length; i++) {
                             ClassElement type = methodParameters[i].getGenericType();
                             ExpressionDef given = JS_CONVERSIONS.invokeStatic("at", VALUE, parameters.get(1), ExpressionDef.constant(i));
-                            if (type.isPrimitive()) {
+                            if (type.isPrimitive() && !type.isArray()) {
                                 String accessor = GuestConversions.valueAccessor(type.getName());
                                 String conversion = accessor != null && NULL_SAFE_ACCESSORS.contains(accessor) ? accessor : "asDouble";
                                 arguments.add(JS_CONVERSIONS.invokeStatic(conversion, TypeDef.primitive(type.getName()), given));
@@ -896,7 +896,7 @@ final class TypeScriptStubGenerator {
                             ExpressionDef field = aThis.field(property.javaName(), JavaSignatures.sourceSignatureType(property.type()));
                             StatementDef assign = object.invoke("putMember", TypeDef.VOID, ExpressionDef.constant(property.field().name()), written(loop, field, property.type(), property.field().type().propertyPlan()));
                             // what Java does not have is left as the class starts it
-                            statements.add(property.type().isPrimitive() ? assign : field.isNonNull().doIf(assign));
+                            statements.add(property.type().isPrimitive() && !property.type().isArray() ? assign : field.isNonNull().doIf(assign));
                         }
                         statements.add(object.returning());
                         return StatementDef.multi(statements);
@@ -1351,7 +1351,7 @@ final class TypeScriptStubGenerator {
 
     // Keeps the converter of a property or a constructor parameter in a static field of the generated type
     private void addConverter(ClassDef.ClassDefBuilder builder, ClassTypeDef owner, Map<String, ExpressionDef> converters, String name, ClassElement type) {
-        if (type.isPrimitive() || converters.containsKey(name)) {
+        if (type.isPrimitive() && !type.isArray() || converters.containsKey(name)) {
             return;
         }
         String field = CONVERTER_FIELD + converters.size();
@@ -1362,7 +1362,7 @@ final class TypeScriptStubGenerator {
     // The member of a JavaScript object, as the Java value of the declared type
     private static ExpressionDef read(ExpressionDef object, String name, ClassElement type, Map<String, ExpressionDef> converters) {
         ExpressionDef member = object.invoke("getMember", VALUE, ExpressionDef.constant(name));
-        if (type.isPrimitive()) {
+        if (type.isPrimitive() && !type.isArray()) {
             // the accessor the guest languages share, where the run time has one that also answers for no value
             String accessor = GuestConversions.valueAccessor(type.getName());
             String conversion = accessor != null && NULL_SAFE_ACCESSORS.contains(accessor) ? accessor : "asDouble";
@@ -1378,7 +1378,7 @@ final class TypeScriptStubGenerator {
 
     // The value of a Java field, as JavaScript is given it: a value as it is, anything else copied with what it holds
     private static ExpressionDef written(ExpressionDef loop, ExpressionDef field, ClassElement type, @Nullable String plan) {
-        if (type.isPrimitive() || SCALARS.contains(type.getName())) {
+        if (plan == null && (type.isPrimitive() || SCALARS.contains(type.getName()))) {
             return field;
         }
         // Java has one map where TypeScript tells a Map from an object used as one: the declared type says which

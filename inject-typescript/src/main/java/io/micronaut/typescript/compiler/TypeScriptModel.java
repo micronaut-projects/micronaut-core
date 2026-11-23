@@ -368,7 +368,7 @@ public final class TypeScriptModel {
      * @param nullable Whether the type includes null or undefined
      * @param keyed Whether it is the {@code Map} of JavaScript. Java has one type for it and for an object that is
      *     used as a map, which TypeScript writes as a {@code Record}: what is handed to TypeScript has to be the one
-     *     the source declares.
+     *     the source declares. In the same way a {@code bigint} is told from a {@code BigInteger} imported from Java.
      */
     public record TypeReference(String name, List<TypeReference> arguments, boolean typeVariable, boolean nullable, boolean keyed) {
 
@@ -381,6 +381,11 @@ public final class TypeScriptModel {
          * No value.
          */
         public static final TypeReference VOID = of("void");
+
+        /**
+         * A {@code bigint} of JavaScript.
+         */
+        public static final TypeReference BIGINT = new TypeReference("java.math.BigInteger", List.of(), false, false, true);
 
         /**
          * A type that is not the {@code Map} of JavaScript.
@@ -402,7 +407,7 @@ public final class TypeScriptModel {
          */
         public @Nullable String copyPlan() {
             String plan = plan();
-            return plan.contains("M") ? plan : null;
+            return plan.contains("M") || plan.contains("B") ? plan : null;
         }
 
         /**
@@ -412,13 +417,14 @@ public final class TypeScriptModel {
          */
         public @Nullable String propertyPlan() {
             String plan = plan();
-            return plan.contains("M") || plan.contains("R") ? plan : null;
+            return plan.contains("M") || plan.contains("R") || plan.contains("B") ? plan : null;
         }
 
         private String plan() {
             return switch (name) {
                 case "java.util.Map" -> (keyed ? "M(" : "R(") + (arguments.size() > 1 ? arguments.get(1).plan() : ".") + ")";
                 case "java.util.List", "java.util.Set", "java.util.Collection", "java.lang.Iterable" -> "L(" + (arguments.isEmpty() ? "." : arguments.get(0).plan()) + ")";
+                case "java.math.BigInteger" -> keyed ? "B" : ".";
                 case "java.util.Optional" -> "O(" + (arguments.isEmpty() ? "." : arguments.get(0).plan()) + ")";
                 default -> ".";
             };
