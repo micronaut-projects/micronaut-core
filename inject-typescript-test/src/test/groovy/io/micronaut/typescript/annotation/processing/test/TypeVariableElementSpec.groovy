@@ -18,55 +18,13 @@ package io.micronaut.typescript.annotation.processing.test
 import io.micronaut.inject.ast.ClassElement
 import io.micronaut.inject.ast.GenericPlaceholderElement
 import io.micronaut.inject.ast.PrimitiveElement
-import io.micronaut.inject.visitor.TypeElementVisitor
-import io.micronaut.inject.visitor.VisitorContext
 
 import java.util.function.Function
 
 /**
  * What the elements of TypeScript types say of generics, of nullability, and of the Java type a type stands for.
  */
-class TypeVariableElementSpec extends AbstractTypeScriptTypeElementSpec {
-
-    private Closure<?> inspection
-    private Throwable failure
-
-    @Override
-    protected Collection<TypeElementVisitor> getLocalTypeElementVisitors() {
-        if (inspection == null) {
-            return []
-        }
-        return [new TypeElementVisitor<Object, Object>() {
-            private boolean inspected
-
-            @Override
-            void visitClass(ClassElement element, VisitorContext context) {
-                if (!inspected && element.name.startsWith("app.")) {
-                    inspected = true
-                    try {
-                        inspection.call({ String name -> context.getClassElement("app." + name).get() })
-                    } catch (Throwable e) {
-                        failure = e
-                    }
-                }
-            }
-        }]
-    }
-
-    // Runs the inspection on the elements of the source while it is compiled
-    private boolean inspect(String source, Closure<?> inspection) {
-        this.inspection = inspection
-        this.failure = null
-        try {
-            buildOutput("app", source)
-        } finally {
-            this.inspection = null
-        }
-        if (failure != null) {
-            throw failure
-        }
-        return true
-    }
+class TypeVariableElementSpec extends AbstractElementInspectionSpec {
 
     void "a type variable of a class is a placeholder, and stays one in the types that name it"() {
         expect:

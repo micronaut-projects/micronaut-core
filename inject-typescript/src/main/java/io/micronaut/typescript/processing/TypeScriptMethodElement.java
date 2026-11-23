@@ -15,9 +15,11 @@
  */
 package io.micronaut.typescript.processing;
 
+import io.micronaut.annotation.processing.visitor.ElementProvider;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.ast.ClassElement;
+import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PrimitiveElement;
@@ -31,10 +33,13 @@ import io.micronaut.typescript.compiler.TypeScriptModel.TypeParameter;
 import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.element.ExecutableElement;
+import javax.lang.model.element.TypeElement;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -315,6 +320,40 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
             parameters = resolved;
         }
         return resolved;
+    }
+
+    /**
+     * The methods this one overrides as a member of its owning type, as the Java compiler finds them for the Java type
+     * of the class. One that a TypeScript type declares is the method of that type.
+     */
+    @Override
+    public Collection<MethodElement> getOverriddenMethods() {
+        if (member.constructor() || isStatic() || !(owningType instanceof TypeScriptClassElement owner)) {
+            return List.of();
+        }
+        ExecutableElement javaMethod = environment.stubs().method(member.owner(), member.method());
+        if (javaMethod == null) {
+            return List.of();
+        }
+        List<MethodElement> overridden = new ArrayList<>();
+        for (ExecutableElement candidate : environment.java().getNativeElementsHelper().findOverriddenMethods(owner.element(), javaMethod)) {
+            TypeElement javaType = (TypeElement) Objects.requireNonNull(candidate.getEnclosingElement());
+            Type declaring = environment.types().get(javaType.getQualifiedName().toString());
+            if (declaring != null) {
+                declaring.methods().stream()
+                    .filter(method -> candidate.equals(environment.stubs().method(declaring, method)))
+                    .findFirst()
+                    .ifPresent(method -> overridden.add(new TypeScriptMethodElement(environment, new Member(declaring, method, false),
+                        environment.classElement(declaring), owningType)));
+            } else {
+                environment.java().getClassElement(environment.java().getElements().getBinaryName(javaType).toString())
+                    .flatMap(type -> type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyDeclared().named(getName())).stream()
+                        .filter(method -> method.getNativeType() instanceof ElementProvider provider && candidate.equals(provider.element()))
+                        .findFirst())
+                    .ifPresent(overridden::add);
+            }
+        }
+        return overridden;
     }
 
     @Override
