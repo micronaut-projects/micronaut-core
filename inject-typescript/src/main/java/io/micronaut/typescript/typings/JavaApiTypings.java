@@ -130,6 +130,7 @@ public final class JavaApiTypings {
     private static final Set<String> MEMBER_ANNOTATIONS = Set.of(
         "io/micronaut/context/annotation/NonBinding", "io/micronaut/context/annotation/AliasFor",
         "io/micronaut/context/annotation/Aliases", "jakarta/enterprise/util/Nonbinding",
+        "jakarta/validation/OverridesAttribute", "jakarta/validation/OverridesAttribute$List",
         "io/micronaut/context/annotation/AnnotationExpressionContext"
     );
 
