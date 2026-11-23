@@ -388,17 +388,29 @@ export class Sub extends JavaFields {
         ]
     }
 
-    void "the public field of a Java superclass is injected"() {
+    void "the public field and the private methods of a Java superclass are injected"() {
         given:
         java('''
 package beside;
 
 import io.micronaut.context.BeanContext;
+import jakarta.annotation.PostConstruct;
 import jakarta.inject.Inject;
 
 public class InjectedBase {
     @Inject
     public BeanContext beanContext;
+    public final java.util.List<String> called = new java.util.ArrayList<>();
+
+    @Inject
+    private void set(BeanContext context) {
+        called.add("injected " + context.isRunning());
+    }
+
+    @PostConstruct
+    private void ready() {
+        called.add("ready " + beanContext.isRunning());
+    }
 
     public boolean isRunning() {
         return beanContext.isRunning();
@@ -420,6 +432,7 @@ export class InjectedBean extends InjectedBase {
 
         expect:
         bean.beanContext.is(context)
+        bean.called == ["injected true", "ready true"]
         bean.describe() == "running true"
 
         cleanup:

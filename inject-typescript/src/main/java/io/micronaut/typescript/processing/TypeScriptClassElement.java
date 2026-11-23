@@ -18,6 +18,7 @@ package io.micronaut.typescript.processing;
 import io.micronaut.core.annotation.AccessorsStyle;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.AnnotationMetadataDelegate;
+import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.inject.annotation.AnnotationMetadataHierarchy;
 import io.micronaut.inject.annotation.MutableAnnotationMetadata;
 import io.micronaut.inject.ast.ParameterElement;
@@ -464,6 +465,10 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
                 Set<String> byWritten = member instanceof MethodElement named ? overridden.get(named.getName()) : null;
                 if (member instanceof MethodElement method && !method.isStatic() && !method.isPrivate()
                     && (byWritten == null || !method.isAbstract() && !byWritten.contains(signature(method))) && seen.add(signature(method))) {
+                    all.add((T) ownedByThis(method));
+                } else if (member instanceof MethodElement method && method.isPrivate() && !method.isStatic()
+                    && (method.hasAnnotation(AnnotationUtil.INJECT) || method.hasAnnotation(AnnotationUtil.POST_CONSTRUCT) || method.hasAnnotation(AnnotationUtil.PRE_DESTROY))) {
+                    // a private method that Micronaut calls is called whatever the class writes: nothing overrides it
                     all.add((T) ownedByThis(method));
                 } else if (member instanceof FieldElement field && !field.isStatic() && !javaType.isInterface()) {
                     // a field of the Java class the class extends, which Micronaut injects where it is marked so

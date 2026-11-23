@@ -44,6 +44,11 @@ dependencies {
     // a data class is written and read as JSON by Micronaut Serialization
     testImplementation("io.micronaut.serde:micronaut-serde-jackson:${libs.versions.micronaut.serde.get()}")
     testImplementation("io.micronaut.serde:micronaut-serde-support:${libs.versions.micronaut.serde.get()}")
+    // the visitors that configure reflection for a native image, and that write a client for the browser
+    testImplementation(projects.micronautGraal)
+    testImplementation(projects.micronautHttpBrowserClient)
+    // a message listener is written in TypeScript
+    testImplementation(projects.micronautMessaging)
 }
 
 // -Pmicronaut.typescript.node-modules names a node_modules directory that has the vitest package. The specification
