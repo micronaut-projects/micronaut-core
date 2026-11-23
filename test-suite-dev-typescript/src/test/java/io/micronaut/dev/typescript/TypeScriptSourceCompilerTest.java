@@ -223,7 +223,8 @@ class TypeScriptSourceCompilerTest {
 
     @Test
     void aTestFileWrittenAgainstVitestIsLeftOutWithAWarningWhereNoNpmPackagesAreNamed() throws Exception {
-        assumeTrue(System.getProperty("micronaut.typescript.node-modules") == null, "a directory of npm packages is named");
+        // the build of this repository names one for every test: this application has none
+        String named = System.clearProperty("micronaut.typescript.node-modules");
         TypeScriptFixture fixture = TypeScriptFixture.create(project);
         fixture.compileJava();
         fixture.writeTypeScript("app/hello.test.ts", """
@@ -234,7 +235,14 @@ class TypeScriptSourceCompilerTest {
             });
             """);
 
-        CompilationResult compiled = compiler.compile(fixture.request(Set.of(), Set.of()).asFull());
+        CompilationResult compiled;
+        try {
+            compiled = compiler.compile(fixture.request(Set.of(), Set.of()).asFull());
+        } finally {
+            if (named != null) {
+                System.setProperty("micronaut.typescript.node-modules", named);
+            }
+        }
 
         assertEquals(CompilationResult.Status.SUCCESS, compiled.status(), compiled.diagnostics().toString());
         assertEquals(List.of(), compiled.errors());
