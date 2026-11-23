@@ -77,6 +77,59 @@ class BookApplicationTest {
     }
 
     @Test
+    void dataThatHoldsDataIsWrittenAsJson() throws Exception {
+        HttpResponse<String> response = get("/books");
+
+        assertEquals(200, response.statusCode());
+        assertEquals("{\"name\":\"all\",\"featured\":{\"title\":\"Emma\",\"pages\":474},"
+            + "\"books\":[{\"title\":\"Dune\",\"pages\":412},{\"title\":\"Emma\",\"pages\":474}]}", response.body());
+    }
+
+    @Test
+    void aFunctionIsHandedToAJavaMethodOfTheJdk() throws Exception {
+        assertEquals("shelf D3", get("/books/shelf/Dune").body());
+        assertEquals("no shelf", get("/books/shelf/Emma").body());
+    }
+
+    @Test
+    void aFunctionIsHandedToAFunctionalInterfaceOfTheApplication() throws Exception {
+        HttpResponse<String> response = get("/books/price/Dune");
+
+        assertEquals(200, response.statusCode());
+        assertEquals("12", response.body());
+    }
+
+    @Test
+    void anObjectOfAJavaClassIsCreatedAndAConstantRead() throws Exception {
+        assertEquals("tagged fiction", get("/books/tag/fiction").body());
+        assertEquals("tagged none", get("/books/tag/none").body());
+    }
+
+    @Test
+    void aFutureOfJavaIsAwaited() throws Exception {
+        HttpResponse<String> response = get("/books/count/Emma");
+
+        assertEquals(200, response.statusCode());
+        assertEquals("4 copies", response.body());
+    }
+
+    @Test
+    void aJavaExceptionIsCaughtAndRead() throws Exception {
+        HttpResponse<String> response = get("/books/reserve/Dune");
+
+        assertEquals(200, response.statusCode());
+        assertEquals("refused: Dune cannot be reserved", response.body());
+    }
+
+    @Test
+    void aStaticMethodOfJavaIsGivenAConstantOfAnEnum() throws Exception {
+        HttpResponse<String> response = post("/books/later", "{\"title\":\"Ulysses\",\"pages\":730}");
+
+        assertEquals(202, response.statusCode());
+        assertEquals("{\"title\":\"Ulysses\",\"pages\":730}", response.body());
+    }
+
+    @Test
     void aRouteReadsTheRequestOfTheServer() throws Exception {
         HttpResponse<String> response = client.send(HttpRequest.newBuilder(uri("/books/agent")).header("User-Agent", "native-test").build(),
             HttpResponse.BodyHandlers.ofString());
