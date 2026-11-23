@@ -53,16 +53,17 @@ final class TypeScriptAnnotationStubs {
     }
 
     /**
-     * Adds the imports the source of an annotation type lacks. Micronaut Sourcegen writes a class that is the value
-     * of a member of an annotation by its simple name, and imports it for a class and not for an annotation type:
-     * {@code @Requires(beans = DataSource.class)} on an annotation declared in TypeScript did not compile.
+     * Adds the imports a source lacks. Micronaut Sourcegen writes a class that is the value of a member of an
+     * annotation by its simple name, and imports it for a class and not for an annotation type:
+     * {@code @Requires(beans = DataSource.class)} on an annotation declared in TypeScript did not compile. A class
+     * that another declares it imports for neither: {@code @TestMethodOrder(MethodOrderer.OrderAnnotation.class)}.
      *
      * @param source The Java source Sourcegen wrote
-     * @param type The annotation, or any other type, whose source is returned as it is
+     * @param type The type the source declares, or null for one that stands for no type of the sources
      * @return The source with an import for each class its annotations name
      */
     static String withImports(String source, @Nullable Type type) {
-        if (type == null || !type.isAnnotation()) {
+        if (type == null) {
             return source;
         }
         List<String> named = new ArrayList<>();
@@ -73,6 +74,10 @@ final class TypeScriptAnnotationStubs {
         for (String name : named) {
             int dot = name.lastIndexOf('.');
             String packageName = dot < 0 ? "" : name.substring(0, dot);
+            if (!type.isAnnotation() && (packageName.isEmpty() || !Character.isUpperCase(packageName.charAt(packageName.lastIndexOf('.') + 1)))) {
+                // a class of a package, which Sourcegen imports
+                continue;
+            }
             String statement = "import " + name + ";\n";
             if (dot > 0 && !packageName.equals("java.lang") && !packageName.equals(type.packageName()) && !source.contains(statement) && imports.indexOf(statement) < 0) {
                 imports.append(statement);

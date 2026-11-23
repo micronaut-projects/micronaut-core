@@ -48,6 +48,7 @@ dependencies {
         exclude(group = "io.micronaut")
     }
     testImplementation(libs.junit.jupiter.api)
+    testImplementation(libs.junit.jupiter.params)
     // runs a TypeScript test class whose tests fail, to see what JUnit is told
     testImplementation(libs.junit.platform.testkit)
     testRuntimeOnly(libs.junit.jupiter.engine)

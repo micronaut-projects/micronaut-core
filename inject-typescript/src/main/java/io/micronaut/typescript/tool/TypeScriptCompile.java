@@ -54,6 +54,8 @@ import java.util.Map;
 import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.function.Predicate;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
@@ -103,6 +105,9 @@ public final class TypeScriptCompile {
     // The Java compiler needs a source to start on: the Java types of the TypeScript ones are written while it runs
     private static final String TRIGGER_PACKAGE = "micronaut_typescript_build";
     private static final String TRIGGER = "Sources";
+    // the version of Vitest whose internals the run time uses (BL33), and where a package says its own
+    private static final String VITEST_MAJOR = "5";
+    private static final Pattern VERSION = Pattern.compile("\"version\"\\s*:\\s*\"([^\"]+)\"");
 
     private final Path tsc;
     private final List<Path> sourceDirectories;
@@ -242,6 +247,11 @@ public final class TypeScriptCompile {
             Map<String, JavaApiTypings.FunctionType> functionTypes = declareJavaApi(project, texts);
             if (packages != null && Files.isDirectory(packages.resolve("vitest"))) {
                 JavaApiTypings.writeTestModule(declarations);
+                String version = vitestVersion(packages.resolve("vitest"));
+                if (version != null && !version.startsWith(VITEST_MAJOR + ".")) {
+                    messages.println("warning: the test files are run with Vitest " + version + ", and the run time is written for version " + VITEST_MAJOR
+                        + ": it uses two internals of Vitest, its runner and the state of a worker, which another version may have changed");
+                }
             }
             // what an editor is given to check the sources as this compilation does, before it may fail
             TypeScriptCompiler.writeEditorConfiguration(project, sourceDirectories, library);
@@ -410,6 +420,22 @@ public final class TypeScriptCompile {
             }
         }
         return sources;
+    }
+
+    /**
+     * @param vitest The directory of the package
+     * @return Its version, or null where its description says none
+     * @throws IOException If the description cannot be read
+     */
+    static @Nullable String vitestVersion(Path vitest) throws IOException {
+        Path description = vitest.resolve("package.json");
+        if (!Files.isRegularFile(description)) {
+            return null;
+        }
+        // read without a JSON mapper, which need not be on the class path of the compilation. A package
+        // as npm installs it has its version at the top
+        Matcher matcher = VERSION.matcher(Files.readString(description));
+        return matcher.find() ? matcher.group(1) : null;
     }
 
     // Writes the declarations of the Java types TypeScript can import, where the configuration of the project

@@ -57,6 +57,7 @@ import java.util.Set;
 @Internal
 final class TypeScriptModelExtractor {
 
+    private static final long SYMBOL_CLASS = 1L << 5;
     private static final long SYMBOL_TYPE_PARAMETER = 1L << 18;
     private static final long SYMBOL_ALIAS = 1L << 21;
     // SymbolFlags.RegularEnum and ConstEnum
@@ -1747,6 +1748,14 @@ final class TypeScriptModelExtractor {
                     Object literal = owner == null || (owner.flags() & SYMBOL_ENUM) != 0 ? null : literals.get(file.handle(file.child(node, "name")));
                     if (literal != null) {
                         return literal instanceof Number number && number.doubleValue() == Math.rint(number.doubleValue()) ? (Object) number.longValue() : literal;
+                    }
+                    // a class that another declares, as MethodOrderer.OrderAnnotation
+                    Resolved declared = resolved(node);
+                    if (declared != null && (declared.flags() & SYMBOL_CLASS) != 0) {
+                        String nested = typeName(node);
+                        if (nested != null) {
+                            return new ClassValue(nested);
+                        }
                     }
                     // a constant of an enum, or of a Java type
                     String type = typeName(file.child(node, "expression"));

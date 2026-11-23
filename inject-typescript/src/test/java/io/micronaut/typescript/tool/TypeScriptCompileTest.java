@@ -48,6 +48,16 @@ class TypeScriptCompileTest {
     Path directory;
 
     @Test
+    void theVersionOfVitestIsReadFromItsDescription() throws IOException {
+        write(directory.resolve("vitest/package.json"), """
+            { "name": "vitest", "type": "module", "version": "5.1.0", "engines": { "node": ">=22" } }
+            """);
+
+        assertEquals("5.1.0", TypeScriptCompile.vitestVersion(directory.resolve("vitest")));
+        assertEquals(null, TypeScriptCompile.vitestVersion(directory.resolve("other")));
+    }
+
+    @Test
     void theDeclarationsOfADirectoryOfClassesAndOfAJarAreFound() throws IOException {
         Path classes = directory.resolve("classes");
         write(classes.resolve(TypeScriptCompile.DECLARATIONS + "shop/items.d.ts"), "export declare class Item {}");

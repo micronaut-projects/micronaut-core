@@ -36,6 +36,7 @@ import io.micronaut.sourcegen.model.ParameterDef;
 import io.micronaut.sourcegen.model.StatementDef;
 import io.micronaut.sourcegen.model.TypeDef;
 import io.micronaut.typescript.compiler.TypeScriptModel.Annotation;
+import io.micronaut.typescript.compiler.TypeScriptModel.EnumValue;
 import io.micronaut.typescript.compiler.TypeScriptModel.ClassValue;
 import io.micronaut.typescript.compiler.TypeScriptModel.Field;
 import io.micronaut.typescript.compiler.TypeScriptModel.Method;
@@ -74,6 +75,7 @@ import java.util.Set;
 final class TypeScriptStubGenerator {
 
     private static final String RUNTIME_PACKAGE = "io.micronaut.context.typescript.";
+    private static final String TEST_INSTANCE = "org.junit.jupiter.api.TestInstance";
     private static final ClassTypeDef JS_BEAN = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBean");
     private static final ClassTypeDef JS_INJECTED_FIELDS = ClassTypeDef.of(RUNTIME_PACKAGE + "JsInjectedFields");
     private static final ClassTypeDef JS_BEAN_HOLDER = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBeanHolder");
@@ -177,7 +179,7 @@ final class TypeScriptStubGenerator {
             });
             if (environment.isData(type)) {
                 definitions.add(mappingType(element));
-            } else if (isHandedOver(element) && type.exportName() != null) {
+            } else if (isHandedOver(element) && type.exportName() != null && !TypeScriptTestFiles.isConfiguration(type, environment)) {
                 definitions.add(objectMappingType(element));
             }
         }
@@ -225,6 +227,10 @@ final class TypeScriptStubGenerator {
             // the TypeScript class, so the Java processor is told to leave this class alone.
             builder.addAnnotation(AnnotationDef.builder(ClassTypeDef.of("io.micronaut.core.annotation.Vetoed")).build());
             for (Annotation annotation : declared.annotations()) {
+                if (annotation.name().equals(TEST_INSTANCE) && annotation.members().get("value") instanceof EnumValue lifecycle && lifecycle.constant().equals("PER_CLASS")) {
+                    environment.java().fail("The test [" + element.getName() + "] cannot have one object for all its tests: JUnit creates that object before"
+                        + " Micronaut starts the application, whose event loop the object lives on. Keep what the tests share in a static field", element);
+                }
                 if (TypeScriptProcessingEnvironment.isReadFromTestClass(annotation.name())) {
                     builder.addAnnotation(annotations.annotation(annotation));
                 }

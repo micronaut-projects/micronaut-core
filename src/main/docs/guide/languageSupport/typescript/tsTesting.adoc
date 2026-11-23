@@ -12,10 +12,21 @@ A file is a test file by its name, as in Vitest: `.test.ts` or `.spec.ts`. The b
 
 Hooks, `it.each`, `it.skip`, fixtures through `test.extend`, timeouts, the matchers of `expect` with `expect.soft`, `expect.poll` and `expect.assertions`, spies with `vi.fn` and `vi.spyOn`, and fake timers work as Vitest documents them.
 
-* `vi.mock` does not work. Vitest mocks a module through a transform of Vite, which is not part of the build.
+* `vi.mock` does not work. Vitest mocks a module through a transform of Vite, which is not part of the build. Spy on a bean with `vi.spyOn`, or replace it with `@Replaces`, as in Java.
 * Inline snapshots do not work.
 * A single test of a file cannot be selected to run: the file runs whole. Each test is reported as it ends, with its time.
 * Each test file runs in an application context of its own.
+* `it.concurrent` runs tests of a file at the same time, on the one event loop of the file. There is no report of coverage.
+
+The run time is written for version 5 of Vitest. The build warns where another version is installed.
+
+== The application of a test file
+
+A class of the test file that is marked `@MicronautTest` says how the application is configured. The build writes its annotations on the JUnit test of the file, so `@Property` and the members of `@MicronautTest` do what they do on a test written in Java:
+
+snippet::example.configured[tags="configuration", indent=0, language="typescript"]
+
+<1> The class has nothing in it but its annotations, and a file has one such class at most. Declare the beans of a test in files of their own, not in the test file.
 
 == Snapshots
 
@@ -35,3 +46,13 @@ snippet::example.GreeterTest[tags="test", indent=0, language="typescript"]
 A test can start an application context of its own, with `ApplicationContext.run(...)` or a builder, and close it, as a Java test does. A bean written in TypeScript in that context has the event loops of that context, so the test is given its Java object, whose methods carry each call there. The context the test runs in is the one test cannot close: closing it waits for the event loop the test is on.
 
 The dependencies of such a test come through its constructor or in <<tsDecorators, injected fields>>. A test method that returns a promise is waited for. `@BeforeAll` and `@AfterAll` go on static methods, as in Java, and may be `async` too. Every test of an application runs on the same event loop, so what such a method leaves in a static field the tests find there.
+
+A test method is given its arguments by JUnit and its beans by Micronaut Test, so `@ParameterizedTest` with its sources, `@RepeatedTest`, `TestInfo` and the like work as in Java:
+
+snippet::example.ParametersTest[tags="test", indent=0, language="typescript"]
+
+A method marked `@MockBean` replaces a bean for the tests of the class:
+
+snippet::example.MockedTest[tags="test", indent=0, language="typescript"]
+
+`@TestInstance(TestInstance.Lifecycle.PER_CLASS)` is refused by the build, since JUnit creates that object before the application starts, and `@Nested` has no form, since a class of TypeScript has no inner classes.

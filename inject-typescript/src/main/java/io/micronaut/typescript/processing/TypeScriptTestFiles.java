@@ -26,6 +26,7 @@ import io.micronaut.sourcegen.model.MethodDef;
 import io.micronaut.sourcegen.model.ObjectDef;
 import io.micronaut.sourcegen.model.TypeDef;
 import io.micronaut.typescript.compiler.TypeScriptModel.Module;
+import io.micronaut.typescript.compiler.TypeScriptModel.Type;
 
 import javax.lang.model.SourceVersion;
 import javax.lang.model.element.Modifier;
@@ -41,7 +42,9 @@ import java.util.Set;
  * test of JUnit with one method, a factory that runs the file inside the application and returns what Vitest
  * reported as dynamic tests.
  *
- * <p>A file is a test file by its name, as Vitest decides it: {@code .test.ts} or {@code .spec.ts}.</p>
+ * <p>A file is a test file by its name, as Vitest decides it: {@code .test.ts} or {@code .spec.ts}. A class of the file
+ * that is marked {@code @MicronautTest} and has no tests of its own says how the application of the file is configured:
+ * the annotations JUnit and Micronaut Test read from a test are written on the Java class of the file.</p>
  */
 @Internal
 final class TypeScriptTestFiles {
@@ -68,10 +71,11 @@ final class TypeScriptTestFiles {
      * @param modules The sources of the compilation
      * @param typeNames The names of the Java types written for the classes of the sources, which a class written
      *     here must not take
+     * @param environment The types of the sources
      * @param context The context of the compilation, for the class path and for what there is to say
      * @return A class for each test file
      */
-    static List<ObjectDef> generate(List<Module> modules, Set<String> typeNames, VisitorContext context) {
+    static List<ObjectDef> generate(List<Module> modules, Set<String> typeNames, TypeScriptProcessingEnvironment environment, VisitorContext context) {
         List<ObjectDef> classes = new ArrayList<>();
         Set<String> taken = new HashSet<>(typeNames);
         boolean runnable = true;
@@ -102,9 +106,28 @@ final class TypeScriptTestFiles {
             while (!taken.add(name)) {
                 name += "_";
             }
-            classes.add(testClass(name, path + ".ts", "/" + path + ".js"));
+            classes.add(testClass(name, path + ".ts", "/" + path + ".js", configuration(module, environment, context)));
         }
         return classes;
+    }
+
+    /**
+     * @param type A type of the sources
+     * @param environment The types of the sources
+     * @return Whether it says how the application of a test file written against Vitest is configured, and is nothing
+     *     else: no bean, and no class the run time is told of, which would load the test file to reach it
+     */
+    static boolean isConfiguration(Type type, TypeScriptProcessingEnvironment environment) {
+        return type.isClass() && isTestModule(environment.modulePath(type.qualifiedName())) && !environment.isTest(type)
+            && type.annotations().stream().anyMatch(annotation -> annotation.name().equals(MICRONAUT_TEST));
+    }
+
+    /**
+     * @param modulePath The path of a module
+     * @return Whether it is that of a test file, which Vitest alone loads
+     */
+    static boolean isTestModule(String modulePath) {
+        return modulePath.endsWith(".test.js") || modulePath.endsWith(".spec.js");
     }
 
     /**
@@ -125,11 +148,30 @@ final class TypeScriptTestFiles {
         return paths;
     }
 
-    private static ClassDef testClass(String name, String source, String module) {
+    // The annotations that configure the application a test file runs in, of the class of the file that carries them
+    private static List<AnnotationDef> configuration(Module module, TypeScriptProcessingEnvironment environment, VisitorContext context) {
+        List<Type> configuring = module.types().stream()
+            .filter(type -> isConfiguration(type, environment))
+            .toList();
+        if (configuring.size() > 1) {
+            context.fail("The test file [" + module.fileName() + "] has more than one class marked @MicronautTest, " + configuring.get(0).name() + " and "
+                + configuring.get(1).name() + ", and its tests run in one application", null);
+        }
+        if (configuring.isEmpty()) {
+            return List.of(AnnotationDef.builder(ClassTypeDef.of(MICRONAUT_TEST)).build());
+        }
+        TypeScriptAnnotationStubs annotations = new TypeScriptAnnotationStubs(environment);
+        return configuring.get(0).annotations().stream()
+            .filter(annotation -> TypeScriptProcessingEnvironment.isReadFromTestClass(annotation.name()))
+            .map(annotations::annotation)
+            .toList();
+    }
+
+    private static ClassDef testClass(String name, String source, String module, List<AnnotationDef> configuration) {
         FieldDef context = FieldDef.builder("context", APPLICATION_CONTEXT).addModifiers(Modifier.PRIVATE, Modifier.FINAL).build();
-        return ClassDef.builder(name)
-            .addModifiers(Modifier.PUBLIC)
-            .addAnnotation(AnnotationDef.builder(ClassTypeDef.of(MICRONAUT_TEST)).build())
+        ClassDef.ClassDefBuilder builder = ClassDef.builder(name).addModifiers(Modifier.PUBLIC);
+        configuration.forEach(builder::addAnnotation);
+        return builder
             .addAnnotation(AnnotationDef.builder(ClassTypeDef.of("org.junit.jupiter.api.DisplayName")).addMember("value", source).build())
             .addField(context)
             .addMethod(MethodDef.constructor()

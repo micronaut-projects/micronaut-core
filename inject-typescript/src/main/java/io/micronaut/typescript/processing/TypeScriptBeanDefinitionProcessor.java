@@ -213,8 +213,12 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             if (classElements != null) {
                 classElements.accept(classElement);
             }
-            boolean bean = process(classElement, visitorContext);
             Type type = current.types().get(classElement.getName());
+            boolean bean = (type == null || !TypeScriptTestFiles.isConfiguration(type, current)) && process(classElement, visitorContext);
+            if (bean && type != null && TypeScriptTestFiles.isTestModule(current.modulePath(type.qualifiedName()))) {
+                visitorContext.fail("The class [" + classElement.getName() + "] is a bean, but it is declared in a test file, which runs only when Vitest imports it. "
+                    + "Declare it in a file of its own", classElement);
+            }
             if (type == null || !type.isClass()) {
                 continue;
             }
@@ -399,7 +403,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         // and a test of JUnit for each test file written against Vitest, which declares no class of its own
         Set<String> typeNames = new HashSet<>();
         definitions.forEach(definition -> typeNames.add(definition.getName()));
-        definitions.addAll(TypeScriptTestFiles.generate(modules, typeNames, javaVisitorContext));
+        definitions.addAll(TypeScriptTestFiles.generate(modules, typeNames, current, javaVisitorContext));
         List<String> testModules = TypeScriptTestFiles.testModules(modules);
         if (!testModules.isEmpty()) {
             // the run time starts for test files where the application has no bean written in TypeScript
