@@ -50,11 +50,60 @@ The classes of the application have to be on the class path the tests are compil
 
 The module `micronaut` belongs to the framework. It exports `annotation`, with which an application declares annotations, `provided`, the body of a method the framework implements, and the number types `int` and `long`.
 
+== Modules of Node.js
+
+There is no Node.js. Five of its modules, which need nothing but the language, are written for the run time: `node:events`, `node:buffer`, `node:path`, `node:util` and `node:assert`, with `node:assert/strict`. An application imports them, and so does an npm package:
+
+snippet::docs.platform[tags="node", indent=0, source="main", language="typescript"]
+
+<1> A module is imported with the `node:` scheme or by its bare name, `events`. Both are one module.
+<2> `process.env` has the environment of the JVM; see <<tsRuntime, Runtime Requirements>>.
+<3> The paths are those of POSIX, with a forward slash, on every system.
+<4> A `Buffer` is imported: there is no global `Buffer`. It is a `Uint8Array`, so a web API takes it, and what a web API returns is made one with `Buffer.from`.
+
+Each module is a subset of the module of Node.js:
+
+|===
+|Module |What it has |What it has not
+
+|`node:events`
+|`EventEmitter` with its methods, the `error` event, `newListener` and `removeListener`, `errorMonitor`, the limit of listeners, and `once(emitter, name)`
+|`on(emitter, name)`, the iterator of events; `captureRejections`; `addAbortListener`
+
+|`node:buffer`
+|`Buffer`, a `Uint8Array`: `from`, `alloc`, `concat`, `compare`, `byteLength`, `isBuffer`, `toString`, `write`, `fill`, `copy`, `slice`, `equals`, `indexOf`, `includes`, `toJSON`, `swap16` to `swap64`, and the numbers of 8 to 64 bits, read and written in either order. The encodings are `utf8`, `hex`, `base64`, `base64url`, `latin1`, `ascii` and `utf16le`
+|`new Buffer(text)`, `transcode`, `SlowBuffer`, `resolveObjectURL`
+
+|`node:path`
+|The paths of POSIX: `join`, `normalize`, `resolve`, `relative`, `dirname`, `basename`, `extname`, `parse`, `format`, `isAbsolute`, `sep` and `delimiter`. `resolve` starts from the working directory of the JVM
+|`path.win32`, `matchesGlob`
+
+|`node:util`
+|`inspect` with `inspect.custom`, `format`, `formatWithOptions`, `promisify`, `callbackify`, `inherits`, `deprecate`, `debuglog`, `isDeepStrictEqual`, `stripVTControlCharacters` and `types`. `inspect` writes the common values as Node.js does; it has no colours, writes the elements of an array that does not fit a line one to a line where Node.js writes them in columns, and does not know what a promise settled with
+|`parseArgs`, `styleText`, `getSystemErrorName`, `types.isProxy`, `MIMEType`
+
+|`node:assert`
+|`assert`, `ok`, `equal`, `strictEqual`, `deepEqual`, `deepStrictEqual` and their negations, `throws`, `doesNotThrow`, `rejects`, `doesNotReject`, `match`, `doesNotMatch`, `fail`, `ifError`, `AssertionError` and `assert.strict`. The message of a failure names both values, without the comparison line by line that Node.js writes
+|`CallTracker`, `partialDeepStrictEqual`
+|===
+
+What a module does not have throws an error that names it, as `node:util has no parseArgs in Micronaut`, or is no export of the module, which the compiler reports.
+
+A bare name means a package where one of that name is installed: a project that depends on the npm package `events` or `buffer` is given the package. `node:events` is always the module of the run time.
+
+The build declares the modules and `process` to the compiler. A project that has `@types/node` in its `node_modules` is not given these declarations, since the two declare the same names. A source of such a project names the package with `/// <reference types="node" />`, and is then checked against all of Node.js, most of which is not there when it runs.
+
+An import of any other module of Node.js fails where the module that imports it is loaded, and the message names what to use in its place:
+
+----
+The module node:fs of Node.js is not supported: Micronaut runs TypeScript on GraalJS, without Node.js, and has only node:events, node:buffer, node:path, node:util and node:assert, each as a subset. Use the ResourceLoader of Micronaut, imported from java:io.micronaut.core.io, or java.nio.file.Files, imported from java:java.nio.file instead
+----
+
 == npm packages
 
-A package from npm can be loaded when it needs nothing of Node.js. The build reads the packages from the `node_modules` directory of the project and decides which module each name stands for, from the `exports` of the package, a pattern such as `"./utils/*"` included; the run time resolves nothing itself. A name a package is imported by always means the package, even where a module of the application has that name as its path.
+A package from npm can be loaded when it needs no more of Node.js than the modules above. The build reads the packages from the `node_modules` directory of the project and decides which module each name stands for, from the `exports` of the package, a pattern such as `"./utils/*"` included; the run time resolves nothing itself. A name a package is imported by always means the package, even where a module of the application has that name as its path.
 
-A package that has no ECMAScript modules is loaded in the CommonJS format: the build writes each of its files that something requires as a module. `import` gives what the package exports as its default export, and by the names its source exports, as Node.js finds them. To require a module of Node.js, as `fs`, fails where it is done. A package installed below another one, which is how npm installs a version that differs from the one at the top, is given to that package alone.
+A package that has no ECMAScript modules is loaded in the CommonJS format: the build writes each of its files that something requires as a module. `import` gives what the package exports as its default export, and by the names its source exports, as Node.js finds them. A file that requires one of the modules of Node.js above is given it. To require another, as `fs`, fails where it is done, with the code `MODULE_NOT_FOUND`, which a package may catch. A package that is run this way sees `process.env.NODE_ENV` as `production` where the environment sets none. A package installed below another one, which is how npm installs a version that differs from the one at the top, is given to that package alone.
 
 WARNING: Loading npm packages is at an early stage.
 

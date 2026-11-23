@@ -1,0 +1,88 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.typescript.typings;
+
+import io.micronaut.core.annotation.Experimental;
+import org.jspecify.annotations.Nullable;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Set;
+
+/**
+ * The declarations of what the run time has of Node.js: the {@code process} it defines, and the modules
+ * {@code node:events}, {@code node:buffer}, {@code node:path}, {@code node:util} and {@code node:assert}, each by
+ * its bare name too. They are written by hand, and say no more than the run time has.
+ *
+ * <p>A project that has installed {@code @types/node} is not given them: the two declare the same names. Its
+ * sources then name the package themselves, with {@code /// <reference types="node" />}, and are checked against
+ * all of Node.js, most of which is not there when they run.</p>
+ */
+@Experimental
+public final class NodeTypings {
+
+    /**
+     * The file the declarations are written to.
+     */
+    public static final String FILE = "micronaut-node.d.ts";
+
+    /**
+     * The modules of Node.js the run time has, by the names they are imported by without the {@code node:} scheme.
+     */
+    public static final Set<String> MODULES = Set.of("events", "buffer", "path", "path/posix", "util", "assert", "assert/strict");
+
+    private static final String SCHEME = "node:";
+
+    private NodeTypings() {
+    }
+
+    /**
+     * Writes the declarations, or removes those a compilation before wrote where the project has declarations of
+     * Node.js of its own.
+     *
+     * @param directory The directory, typically {@code .micronaut/types}
+     * @param nodeModules The {@code node_modules} directory of the project, or null if it has none
+     * @return Whether the declarations were written
+     * @throws IOException If the file cannot be written
+     */
+    public static boolean writeTo(Path directory, @Nullable Path nodeModules) throws IOException {
+        Path file = directory.resolve(FILE);
+        if (nodeModules != null && Files.isDirectory(nodeModules.resolve("@types/node"))) {
+            Files.deleteIfExists(file);
+            return false;
+        }
+        try (InputStream declarations = NodeTypings.class.getResourceAsStream(FILE)) {
+            if (declarations == null) {
+                throw new IOException("The declarations " + FILE + " are missing");
+            }
+            Files.createDirectories(directory);
+            Files.write(file, declarations.readAllBytes());
+        }
+        return true;
+    }
+
+    /**
+     * @param specifier What a source imports or requires
+     * @return The specifier with the {@code node:} scheme if it names a module of Node.js the run time has, with
+     *     the scheme or without it, and null otherwise
+     */
+    public static @Nullable String module(String specifier) {
+        String name = specifier.startsWith(SCHEME) ? specifier.substring(SCHEME.length()) : specifier;
+        return MODULES.contains(name) ? SCHEME + name : null;
+    }
+}

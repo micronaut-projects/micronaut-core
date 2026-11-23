@@ -18,11 +18,15 @@ package io.micronaut.typescript.tool;
 import io.micronaut.typescript.compiler.TypeScriptCompiler;
 import io.micronaut.typescript.compiler.TypeScriptModel;
 import io.micronaut.typescript.compiler.TypeScriptModelFile;
+import io.micronaut.typescript.typings.NodeTypings;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -209,6 +213,107 @@ class TypeScriptCompileTest {
         Files.createDirectories(project.resolve("node_modules"));
         configuration = Files.readString(TypeScriptCompiler.writeEditorConfiguration(project, List.of(sources), Map.of(), Map.of()));
         assertTrue(configuration.contains("\"paths\": { \"*\": [\"./node_modules/*\"] }"), configuration);
+    }
+
+    @Test
+    void theModulesOfNodeTheRunTimeHasAreDeclaredToTheCompiler() throws IOException {
+        Assumptions.assumeTrue(System.getProperty("micronaut.typescript.tsc") != null, "the TypeScript compiler is not named");
+        Path sources = directory.resolve("src");
+        write(sources.resolve("shop/files.ts"), """
+            import { EventEmitter, once } from "node:events";
+            import BareEmitter from "events";
+            import * as path from "node:path";
+            import { Buffer } from "node:buffer";
+            import { format, inspect, promisify } from "util";
+            import assert from "node:assert";
+            import { strictEqual } from "node:assert/strict";
+
+            export async function label(file: string): Promise<string> {
+                const emitter: EventEmitter = new BareEmitter();
+                const seen: Promise<unknown[]> = once(emitter, "seen");
+                emitter.emit("seen", path.extname(file));
+                const bytes: Uint8Array = Buffer.from(file, "utf8");
+                assert(bytes.length > 0);
+                strictEqual(typeof promisify, "function");
+                const home: string | undefined = process.env.HOME;
+                return format("%s %s %s", inspect(await seen), Buffer.from(bytes).toString("hex"), home ?? process.platform);
+            }
+            """);
+
+        ByteArrayOutputStream messages = new ByteArrayOutputStream();
+        boolean compiled = compile(sources, null, messages);
+
+        assertTrue(compiled, messages.toString(StandardCharsets.UTF_8));
+        assertTrue(Files.exists(directory.resolve("work/.micronaut/types").resolve(NodeTypings.FILE)));
+        String module = Files.readString(directory.resolve("classes/META-INF/micronaut/typescript/modules/shop/files.js"));
+        assertTrue(module.contains("from \"node:events\"") && module.contains("from \"util\""), module);
+    }
+
+    @Test
+    void whatTheRunTimeHasNotOfNodeIsNotDeclared() throws IOException {
+        Assumptions.assumeTrue(System.getProperty("micronaut.typescript.tsc") != null, "the TypeScript compiler is not named");
+        Path sources = directory.resolve("src");
+        write(sources.resolve("shop/files.ts"), """
+            import { readFileSync } from "node:fs";
+            import { EventEmitter } from "node:events";
+
+            export function read(file: string): string {
+                new EventEmitter().setEncoding("utf8");
+                return readFileSync(file, process.argv[0]);
+            }
+            """);
+
+        ByteArrayOutputStream messages = new ByteArrayOutputStream();
+        boolean compiled = compile(sources, null, messages);
+
+        String reported = messages.toString(StandardCharsets.UTF_8);
+        assertFalse(compiled, reported);
+        assertTrue(reported.contains("Cannot find name 'node:fs'"), reported);
+        assertTrue(reported.contains("Property 'setEncoding' does not exist"), reported);
+        assertTrue(reported.contains("Property 'argv' does not exist"), reported);
+    }
+
+    @Test
+    void aProjectWithDeclarationsOfNodeOfItsOwnIsNotGivenThoseOfTheRunTime() throws IOException {
+        Assumptions.assumeTrue(System.getProperty("micronaut.typescript.tsc") != null, "the TypeScript compiler is not named");
+        Path sources = directory.resolve("src");
+        Path nodeModules = directory.resolve("node_modules");
+        // a stand-in for the package, with one module of Node.js that the run time has not
+        write(nodeModules.resolve("@types/node/package.json"), "{ \"name\": \"@types/node\", \"version\": \"24.0.0\", \"types\": \"index.d.ts\" }");
+        write(nodeModules.resolve("@types/node/index.d.ts"), "declare module \"node:fs\" { export function readFileSync(path: string): string; }");
+        write(sources.resolve("shop/files.ts"), """
+            /// <reference types="node" />
+            import { readFileSync } from "node:fs";
+
+            export function read(file: string): string {
+                return readFileSync(file);
+            }
+            """);
+        // declarations a compilation before wrote, when the package was not installed
+        write(directory.resolve("work/.micronaut/types").resolve(NodeTypings.FILE), "declare module \"node:events\" { }");
+
+        ByteArrayOutputStream messages = new ByteArrayOutputStream();
+        assertTrue(compile(sources, nodeModules, messages), messages.toString(StandardCharsets.UTF_8));
+        assertFalse(Files.exists(directory.resolve("work/.micronaut/types").resolve(NodeTypings.FILE)));
+
+        // without the reference the package is not part of the compilation: a project names it where it wants it
+        write(sources.resolve("shop/files.ts"), "import { readFileSync } from \"node:fs\";\nexport const read = readFileSync;\n");
+        messages.reset();
+        assertFalse(compile(sources, nodeModules, messages));
+        assertTrue(messages.toString(StandardCharsets.UTF_8).contains("Cannot find name 'node:fs'"), messages.toString(StandardCharsets.UTF_8));
+    }
+
+    private boolean compile(Path sources, Path nodeModules, ByteArrayOutputStream messages) {
+        List<Path> classpath = new ArrayList<>();
+        for (String entry : System.getProperty("java.class.path").split(java.io.File.pathSeparator)) {
+            classpath.add(Path.of(entry));
+        }
+        TypeScriptCompile compile = new TypeScriptCompile(Path.of(System.getProperty("micronaut.typescript.tsc")), List.of(sources), classpath,
+            directory.resolve("classes"), directory.resolve("work"), List.of(), List.of());
+        if (nodeModules != null) {
+            compile.nodeModules(nodeModules);
+        }
+        return compile.run(new PrintStream(messages, true, StandardCharsets.UTF_8));
     }
 
         private static void write(Path file, String text) throws IOException {

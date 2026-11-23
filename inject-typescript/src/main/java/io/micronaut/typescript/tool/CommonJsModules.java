@@ -15,6 +15,7 @@
  */
 package io.micronaut.typescript.tool;
 
+import io.micronaut.typescript.typings.NodeTypings;
 import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
@@ -39,7 +40,8 @@ import java.util.regex.Pattern;
  * <p>The source of a file is run as it is, by a function that is given {@code exports}, {@code module} and
  * {@code require}, and in sloppy mode, which is what it was written for. It runs when something first asks for it and
  * not when it is imported, so files that require each other find what the other has exported so far, as in Node.js.
- * What a file requires is found in its source, as a literal, and imported by its module. A module of Node.js itself,
+ * What a file requires is found in its source, as a literal, and imported by its module. Of the modules of Node.js
+ * itself, the few the run time has are imported, as {@code events}, where no package of the name is installed. Another,
  * as {@code fs}, is not there: to require it fails, which a package may catch.</p>
  *
  * <p>An ECMAScript module imports a package through a module of its own, which runs the file: it has what the file
@@ -154,7 +156,13 @@ final class CommonJsModules {
                 continue;
             }
             String target = scope.containsKey(name) ? scope.get(name) : packages.get(name);
-            if (target != null && target.endsWith(FACADE)) {
+            String node = NodeTypings.module(name);
+            if (target == null && node != null) {
+                // a module of Node.js the run time has, where no package of the name is installed: what it exports by default
+                // is what Node.js gives a file that requires it
+                imports.append("import ").append(imported).append(" from ").append(literal(node)).append(";\n");
+                cases.append("        case ").append(literal(name)).append(": return ").append(imported).append(";\n");
+            } else if (target != null && target.endsWith(FACADE)) {
                 // a package in this format too, which runs when it is required
                 imports.append("import { __require as ").append(imported).append(" } from ").append(literal(target.substring(0, target.length() - FACADE.length()))).append(";\n");
                 cases.append("        case ").append(literal(name)).append(": return ").append(imported).append("();\n");
@@ -168,16 +176,22 @@ final class CommonJsModules {
         module.append("""
             // a variable and functions, which are there before the module runs: files that require each other need them
             var __module;
+            // the process of the run time, with the NODE_ENV of a deployed package where the environment sets none
+            function __process() {
+                const process = globalThis.process;
+                return process?.env?.NODE_ENV !== undefined ? process : { ...process, env: { ...process?.env, NODE_ENV: "production" } };
+            }
             function __load(name) {
                 switch (name) {
             """);
         module.append(cases);
         module.append("        default: throw Object.assign(new Error(\"Cannot find module '\" + name + \"', required by ").append(path)
-            .append("\"), { code: \"MODULE_NOT_FOUND\" });\n    }\n}\n");
+            .append(": it is no package the build was given, and of the modules of Node.js only events, buffer, path, util and assert are there\"), ")
+            .append("{ code: \"MODULE_NOT_FOUND\" });\n    }\n}\n");
         return module.append("export function __require() {\n    if (__module === undefined) {\n        __module = { exports: {}, id: ").append(literal(path)).append(", filename: ").append(literal(path))
             .append(", loaded: false };\n        new Function(\"exports\", \"module\", \"require\", \"__filename\", \"__dirname\", \"global\", \"process\", ")
             .append(literal(source(file) + "\n//# sourceURL=" + path)).append(")\n            .call(__module.exports, __module.exports, __module, __load, ").append(literal(path)).append(", ")
-            .append(literal(path.substring(0, path.lastIndexOf('/')))).append(", globalThis, globalThis.process ?? { env: { NODE_ENV: \"production\" } });\n")
+            .append(literal(path.substring(0, path.lastIndexOf('/')))).append(", globalThis, __process());\n")
             .append("        __module.loaded = true;\n    }\n    return __module.exports;\n}\n").toString();
     }
 

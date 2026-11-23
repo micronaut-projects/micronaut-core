@@ -556,8 +556,7 @@ final class JsWebApis {
                 globalThis.Headers = Headers;
             }
 
-            // The random values of the Web Crypto API, as a browser has them; crypto.subtle, which signs and encrypts,
-            // is left out, so a package that needs it sees that it is missing
+            // The random values of the Web Crypto API, as a browser has them; JsCrypto adds crypto.subtle, which signs and encrypts
             if (typeof globalThis.crypto === "undefined") {
                 const INTEGERS = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, BigInt64Array, BigUint64Array];
                 const fill = (length) => Uint8Array.from(random(length));
