@@ -169,7 +169,8 @@ final class TypeScriptAnnotationStubs {
                 for (Object item : list) {
                     values.add(memberValue(item, memberTypeName));
                 }
-                builder.addMember(member, values);
+                // Sourcegen leaves out a member whose list has no elements, and writes what it does not know as it is
+                builder.addMember(member, values.isEmpty() ? new SourceText("{}") : values);
             } else {
                 builder.addMember(member, memberValue(value, memberTypeName));
             }
@@ -228,5 +229,12 @@ final class TypeScriptAnnotationStubs {
                 return type.isArray() ? type.fromArray().getName() : type.getName();
             })
             .orElse(null);
+    }
+
+    private record SourceText(String text) {
+        @Override
+        public String toString() {
+            return text;
+        }
     }
 }

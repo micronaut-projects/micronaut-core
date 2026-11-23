@@ -15,6 +15,9 @@
  */
 package io.micronaut.typescript.annotation.processing.test
 
+import io.micronaut.context.ApplicationContext
+import io.micronaut.http.client.HttpClient
+import io.micronaut.runtime.server.EmbeddedServer
 import spock.util.environment.RestoreSystemProperties
 
 /**
@@ -314,5 +317,40 @@ export class InheritedStreamedFile extends StreamedFile {
         client("abc(file: StreamedFile): string").any {
             it.contains("The type [io.micronaut.http.server.types.files.StreamedFile] must not be used in declarative client methods. The type is specific to server based usages.")
         }
+    }
+
+    void "an inherited route answers requests"() {
+        given:
+        ApplicationContext context = buildContext(IMPORTS + '''
+export abstract class Base {
+    @Get({ value: "/inherited/{abc}", produces: "text/plain" })
+    find(abc: string): string {
+        return this.describe(abc);
+    }
+
+    @Get({ value: "/later/{abc}", produces: "text/plain" })
+    async later(abc: string): Promise<string> {
+        return this.describe(abc);
+    }
+
+    abstract describe(abc: string): string;
+}
+
+@Controller("/foo")
+export class Foo extends Base {
+    describe(abc: string): string {
+        return `foo ${abc}`;
+    }
+}
+''', ["micronaut.server.port": -1], true)
+        EmbeddedServer server = context.getBean(EmbeddedServer).start()
+        def client = context.createBean(HttpClient, server.URL).toBlocking()
+
+        expect:
+        client.retrieve("/foo/inherited/x") == "foo x"
+        client.retrieve("/foo/later/y") == "foo y"
+
+        cleanup:
+        context?.close()
     }
 }
