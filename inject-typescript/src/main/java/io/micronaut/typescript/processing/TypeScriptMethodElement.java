@@ -29,18 +29,22 @@ import io.micronaut.typescript.compiler.TypeScriptModel.Method;
 import io.micronaut.typescript.compiler.TypeScriptModel.Parameter;
 import io.micronaut.typescript.processing.TypeScriptClassElement.JavaMethod;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
+import io.micronaut.typescript.compiler.TypeScriptModel.TypeKind;
 import io.micronaut.typescript.compiler.TypeScriptModel.TypeParameter;
+import io.micronaut.typescript.compiler.TypeScriptModel.TypeReference;
 import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.TypeElement;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * A method of a TypeScript class or interface.
@@ -57,6 +61,7 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
     private @Nullable Map<String, ClassElement> declaredVariables;
     private @Nullable List<TypeScriptGenericPlaceholderElement> typeVariables;
     private @Nullable Optional<JavaMethod> javaMethod;
+    private @Nullable Optional<Member> overridden;
 
     TypeScriptMethodElement(TypeScriptProcessingEnvironment environment, Member member, TypeScriptClassElement declaringType, ClassElement owningType) {
         super(environment);
@@ -157,7 +162,7 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
 
     @Override
     public ClassElement getReturnType() {
-        return returnType(declaredVariables(), javaBinding());
+        return returnType(declaredVariables(), declaredBinding());
     }
 
     private ClassElement returnType(Map<String, ClassElement> scope, @Nullable JavaMethod implemented) {
@@ -217,11 +222,64 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
         return found.orElse(null);
     }
 
+    // The method whose types this one has to have in Java: the Java method it implements, or else the TypeScript method
+    // it overrides, where the type that declares this one has said what its type variables stand for. A number is a
+    // double to a class that binds one to number, and a Double to the class it extends.
+    private @Nullable JavaMethod declaredBinding() {
+        JavaMethod implemented = javaBinding();
+        return implemented != null ? implemented : overriddenBinding(environment.classElement(member.owner()));
+    }
+
+    private @Nullable JavaMethod overriddenBinding(ClassElement as) {
+        Optional<Member> found = overridden;
+        if (found == null) {
+            found = member.constructor() || isStatic() || !member.method().typeParameters().isEmpty() ? Optional.empty()
+                : Optional.ofNullable(overridden(member.owner(), new HashSet<>()));
+            overridden = found;
+        }
+        if (found.isEmpty()) {
+            return null;
+        }
+        TypeScriptClassElement declaring = environment.classElement(found.get().owner());
+        return new JavaMethod(new TypeScriptMethodElement(environment, found.get(), declaring, declaring), as.getTypeArguments(declaring.getName()));
+    }
+
+    // The method of a TypeScript class or interface that Java takes a method of this name and number of parameters to
+    // override: that of the class it extends first
+    private @Nullable Member overridden(Type type, Set<String> visited) {
+        List<TypeReference> supertypes = new ArrayList<>();
+        if (type.superclass() != null) {
+            supertypes.add(type.superclass());
+        }
+        supertypes.addAll(type.interfaces());
+        for (TypeReference reference : supertypes) {
+            Type supertype = environment.types().get(reference.name());
+            if (supertype == null || !visited.add(reference.name())
+                || supertype.kind() == TypeKind.INTERFACE && (environment.isData(supertype) || !environment.hasJavaType(supertype))) {
+                continue;
+            }
+            for (Method candidate : supertype.methods()) {
+                if (candidate.name().equals(getName()) && !candidate.isStatic() && !candidate.isProtected() && candidate.typeParameters().isEmpty()
+                    && candidate.parameters().size() == member.method().parameters().size()) {
+                    return new Member(supertype, candidate, false);
+                }
+            }
+            Member inherited = overridden(supertype, visited);
+            if (inherited != null) {
+                return inherited;
+            }
+        }
+        return null;
+    }
+
     // The Java method with what the owning type says its type variables stand for: the type that declares this method
     // may hand a variable of its own on to the Java type, which a type that extends it binds
     private @Nullable JavaMethod ownedBinding() {
         JavaMethod declared = javaBinding();
-        if (declared != null && owningType instanceof TypeScriptClassElement owner && !owner.getName().equals(declaringType.getName())) {
+        if (declared == null) {
+            return overriddenBinding(owningType);
+        }
+        if (owningType instanceof TypeScriptClassElement owner && !owner.getName().equals(declaringType.getName())) {
             for (JavaMethod candidate : owner.javaMethods(getName())) {
                 if (candidate.method().getDeclaringType().getName().equals(declared.method().getDeclaringType().getName())
                     && candidate.method().getDescription(false).equals(declared.method().getDescription(false))) {
@@ -308,7 +366,7 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
                 declared = new ArrayList<>(declared);
                 declared.add(TypeScriptProcessingEnvironment.TEST_RUNTIME);
             }
-            JavaMethod implemented = javaBinding();
+            JavaMethod implemented = declaredBinding();
             JavaMethod owned = ownedBinding();
             ParameterElement[] javaParameters = implemented == null ? null : implemented.method().getParameters();
             resolved = new ParameterElement[declared.size()];

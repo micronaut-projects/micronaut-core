@@ -453,6 +453,49 @@ export class ProducerApplication {
         beans.close()
     }
 
+    void "a method that returns a number produces a bean, and one that returns nothing produces none"() {
+        given:
+        visitors = [visitor(visitClass: { ClassElement element, VisitorContext visitorContext ->
+            if (element.name == "app.AccessProducers") {
+                element.addAssociatedBean(element).produceBeans(ElementQuery.ALL_METHODS.onlyDeclared().named { it.startsWith("produce") }) { BeanElementBuilder child ->
+                    child.annotate(AnnotationUtil.NAMED) { it.value(child.producingElement.name) }
+                }
+            }
+        })]
+        ApplicationContext context = buildContext('''
+import type { int } from "micronaut";
+
+export class Product {
+    describe(): string {
+        return "product";
+    }
+}
+
+export class AccessProducers {
+    produceProduct(): Product {
+        return new Product();
+    }
+
+    produceNumber(): int {
+        return 42;
+    }
+
+    produceNothing(): void {
+    }
+}
+''')
+        def number = context.allBeanDefinitions.find { it.stringValue(AnnotationUtil.NAMED).orElse(null) == "produceNumber" }
+
+        expect:
+        getBean(context, "app.Product", Qualifiers.byName("produceProduct")).describe() == "product"
+        number.beanType.isPrimitive()
+        context.getBean(number.beanType, Qualifiers.byName("produceNumber")) == 42
+        !context.allBeanDefinitions.any { it.stringValue(AnnotationUtil.NAMED).orElse(null) == "produceNothing" }
+
+        cleanup:
+        context.close()
+    }
+
     void "a visitor writes a file of the META-INF directory"() {
         given:
         visitors = [visitor(visitClass: { ClassElement element, VisitorContext context ->

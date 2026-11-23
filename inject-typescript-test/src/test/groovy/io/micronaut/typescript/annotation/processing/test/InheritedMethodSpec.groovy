@@ -243,4 +243,74 @@ export class Reader {
         cleanup:
         context.close()
     }
+
+    void "a class binds a type variable of the class it extends to a number and overrides its methods"() {
+        given:
+        ApplicationContext context = buildContext('''
+import { Singleton } from "java:jakarta.inject";
+import type { int } from "micronaut";
+
+export abstract class Holder<T> {
+    abstract value(): T;
+
+    abstract next(value: T): T;
+
+    describe(): any {
+        return "holder";
+    }
+
+    first(): string {
+        return `${this.value()} ${this.next(this.value())}`;
+    }
+}
+
+@Singleton
+export class IntHolder extends Holder<int> {
+    value(): int {
+        return 42;
+    }
+
+    next(value: int): int {
+        return value + 1;
+    }
+
+    override describe(): int {
+        return 1;
+    }
+}
+
+export interface Source<T> {
+    get(): T;
+    put(value: T): void;
+}
+
+@Singleton
+export class Numbers implements Source<number> {
+    private held = 0.5;
+
+    get(): number {
+        return this.held;
+    }
+
+    put(value: number): void {
+        this.held = value;
+    }
+}
+''')
+        def holder = getBean(context, "app.IntHolder")
+        Class<?> base = context.classLoader.loadClass("app.Holder")
+        Class<?> source = context.classLoader.loadClass("app.Source")
+
+        expect:
+        holder.value() == 42
+        holder.next(1) == 2
+        holder.describe() == 1
+        holder.first() == "42 43"
+        base.getMethod("value").invoke(holder) == 42
+        base.getMethod("next", Object).invoke(holder, 5) == 6
+        source.getMethod("get").invoke(getBean(context, "app.Numbers")) == 0.5d
+
+        cleanup:
+        context.close()
+    }
 }

@@ -649,7 +649,7 @@ export class Maker {
         context.close()
     }
 
-    void "a source that a visitor generates calls the methods of a bean"() {
+    void "Java calls a bean from a thread of its own"() {
         given:
         java('''
 package calls;
@@ -671,7 +671,7 @@ export class Shouting implements Shouter {
 ''')
         def shouter = context.getBean(context.classLoader.loadClass("calls.Shouter"))
 
-        expect: "from any thread, as Java code the bean is handed to calls it"
+        expect:
         java.util.concurrent.CompletableFuture.supplyAsync { shouter.shout("hey") }.get(5, TimeUnit.SECONDS) == "HEY!"
 
         cleanup:
