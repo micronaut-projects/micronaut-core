@@ -1,1 +1,3 @@
 io.micronaut.typescript.annotation.processing.test.fixture.ShelvedMapper
+io.micronaut.typescript.annotation.processing.test.fixture.scopedproxy.MappedProducerTestScopeMapper
+io.micronaut.typescript.annotation.processing.test.fixture.scopedproxy.MetaMappedProducerTestScopeMapper
