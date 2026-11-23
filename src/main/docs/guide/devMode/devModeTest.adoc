@@ -35,6 +35,7 @@ Every test runs:
 
 * after a change of resources or configuration;
 * when a changed class declares compile-time constants, which javac inlines without a reference to follow;
+* after any change, when a test source directory holds TypeScript: a test written in TypeScript is a class of JUnit in the class output of the tests, and is not followed to the sources it depends on;
 * with `test.selection=all`.
 
 A change that does not compile runs nothing and is reported, and the last results stand.

@@ -29,7 +29,7 @@ The launcher reads the entries as follows:
 * `@file` reads a list from an argument file.
 * A system property of the same name overrides an entry.
 
-Besides the entries above, a manifest may give these. `<language>` is `java`, `kotlin`, `groovy` or `python`:
+Besides the entries above, a manifest may give these. `<language>` is `java`, `kotlin`, `groovy`, `python` or `typescript`:
 
 [cols="2,2,4"]
 |===
@@ -225,6 +225,26 @@ Python compiles through the Pyronaut compiler of `micronaut-inject-python` when 
 The Python modules are resources of the class output, so a Python edit starts a new generation, whose GraalPy context imports the new modules; the GraalPy engine stays loaded.
 
 On a JVM, a launch with Python sources initializes a GraalPy context on a thread of its own as it starts, and closes it, so that the application's first context finds GraalPy's classes loaded. `micronaut.dev.python.warm-up=false` turns this off, which an application needs to get the `engine.CompilerThreads` it configures in `graalpy.engine.options`, since the first engine of the JVM sizes the compiler queue.
+
+TypeScript compiles through the compile tool of `micronaut-inject-typescript`, the one a build runs for a source set, when it is on the launch classpath:
+
+[source,properties]
+----
+micronaut.dev.main-class=io.micronaut.context.typescript.TypeScriptApplication
+micronaut.dev.reloadable=build/classes/java/main,build/classes/typescript/main,build/resources/main
+micronaut.dev.sources.typescript=src/main/typescript
+micronaut.dev.compile.typescript.output=build/classes/typescript/main
+micronaut.dev.compile.typescript.options=--tsc,/opt/typescript/lib/tsc,--node-modules,/work/shop/node_modules
+----
+
+* The tool needs the `tsc` executable of TypeScript 7. The launcher takes it from `--tsc` among the options of the language, or else from the system property `micronaut.typescript.tsc`, or else from the environment variable `MICRONAUT_TYPESCRIPT_TSC`. A compilation that finds none fails and says so.
+* The options of the language are the arguments of the tool: `--tsc`, `--node-modules`, `--packages`, `--name` and `--work`, each followed by its value, and the `-A` options of the processors. Without `--node-modules`, the system property `micronaut.typescript.node-modules` names the directory of the npm packages. Write the options to an argument file when a value holds a comma.
+* The TypeScript sources compile after the Java sources of the project, against their classes, since a TypeScript source imports Java types and a Java source cannot name the Java type written for a TypeScript one. A change of what a Java class declares compiles the TypeScript sources again; a change of the body of a Java method does not.
+* The TypeScript sources compile into a class output of their own, which is among the reloadable directories and which no other language writes to. A compilation into an output shared with another language fails and says so.
+* Every compilation compiles all the TypeScript sources. One process of the TypeScript compiler serves the compilations of a session, and the declarations of the Java API are written again only when the compile classpath changes or the sources import more of Java. The tool writes beside the class output; in one transaction, what changed then replaces the files of the class output and what is no longer produced is removed, so a compilation that fails leaves the class output as it was.
+* The annotation processors and the visitors are those of the launch classpath, as they are those of the classpath a build runs the tool with. The processor path of the manifest is not read for TypeScript.
+
+The JavaScript modules are resources of the class output, so an edit of a TypeScript source, of a method body too, starts a new generation, whose event loops load the new modules. The compiler process stays, and so do the event loops of the HTTP server.
 
 The native image of Pyronaut runs the launcher too. The image is the parent tier, and each generation's classes are defined at runtime by GraalVM's runtime class loading (`-H:+RuntimeClassLoading`), with the framework methods they call kept in the image by `-H:Preserve`. In a native image:
 

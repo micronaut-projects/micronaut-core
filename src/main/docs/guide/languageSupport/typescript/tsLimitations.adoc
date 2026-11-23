@@ -61,6 +61,8 @@ TypeScript support is under development. This is what an application cannot do t
 == Tooling
 
 * There is no command-line tool and no build plugin for applications yet.
-* Development mode does not compile TypeScript sources yet: `mnDev`, `mn:dev` and their test modes do not reload a change to a TypeScript source.
+* Development mode compiles the TypeScript sources a manifest lists (<<devModeLaunch, The Launcher and the Manifest>>), but the build plugins do not write those entries yet, so `mnDev`, `mn:dev` and their test modes do not start it for a TypeScript application.
+* In development mode every edit of a TypeScript source restarts the application, an edit of a method body too: a module is not loaded a second time on an event loop that runs. Every edit compiles all the TypeScript sources.
+* In the test mode of development mode every change runs every test where tests are written in TypeScript. The test files written against Vitest have not been tried there.
 * The main class of an application is Java: the one of the run time, or one of the application that configures how it is started.
 * An editor is given the declarations through a configuration that a `tsconfig.json` of each source directory extends by hand; nothing writes that file yet.
