@@ -769,8 +769,7 @@ export class ListRenderer extends Rendering {
         context.close()
     }
 
-    @PendingFeature(reason = "a rest parameter is an array to the Java type, and the method is called with the array as its first value")
-    void "a rest parameter is the varargs of Java"() {
+    void "a rest parameter is the varargs of Java, and a list where the class alone declares it"() {
         given:
         java('''
 package overrides;
@@ -802,7 +801,7 @@ export class Sender implements MessageSender {
         expect:
         sender.send("topic", "one", "two") == 2
         sender.send("topic") == 0
-        getBeanDefinition(context, "app.Sender").executableMethods.find { it.methodName == "joined" }.invoke(sender, "-", ["a", "b"] as String[]) == "a-b"
+        getBeanDefinition(context, "app.Sender").executableMethods.find { it.methodName == "joined" }.invoke(sender, "-", ["a", "b"]) == "a-b"
 
         cleanup:
         context.close()

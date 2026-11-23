@@ -483,7 +483,6 @@ export class Greeting {
         context.close()
     }
 
-    @PendingFeature(reason = "a rest parameter is not told from an array: the call of the Java type is given each value as an argument")
     void "a call of an advised method passes any number of values to a rest parameter"() {
         given:
         ApplicationContext context = buildContext(RECORDING + '''

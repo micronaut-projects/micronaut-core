@@ -162,6 +162,23 @@ val checkTypeScriptParity = tasks.register("checkTypeScriptParity") {
         references.filter { it.value !in entries }.forEach {
             problems += "${it.key} refers to ${it.value}, which has no entry"
         }
+        var corpus = ""
+        val counts = mutableMapOf<String, MutableMap<String, Int>>()
+        inventory.readLines().forEach { line ->
+            if (line.startsWith("## ")) {
+                corpus = line.removePrefix("## ").substringBefore(',').trim()
+            } else {
+                entry.find("$line ")?.let { counts.getOrPut(corpus) { mutableMapOf() }.merge(it.groupValues[3], 1, Int::plus) }
+            }
+        }
+        val columns = listOf("covered", "partial", "candidate", "by-reference", "not-applicable", "unsupported")
+        inventory.readLines().filter { line -> counts.keys.any { line.startsWith("| $it |") } }.forEach { line ->
+            val cells = line.split('|').map { it.trim() }
+            val found = columns.map { counts.getValue(cells[1])[it] ?: 0 }
+            if (cells.subList(4, 10) != found.map { it.toString() }) {
+                problems += "the counts of ${cells[1]} are $found"
+            }
+        }
         (expected - entries).sorted().forEach { problems += "no entry: $it" }
         (entries - expected).sorted().forEach { problems += "an entry for a specification that does not exist: $it" }
         if (problems.isNotEmpty()) {

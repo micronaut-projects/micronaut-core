@@ -18,6 +18,8 @@ package io.micronaut.context.typescript;
 import io.micronaut.context.event.BeanCreatedEvent;
 import io.micronaut.context.polyglot.PolyglotValueConverter;
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.type.Argument;
+import io.micronaut.inject.ExecutableMethod;
 import io.micronaut.inject.proxy.InterceptedBeanProxy;
 import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.proxy.ProxyExecutable;
@@ -29,6 +31,7 @@ import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -114,7 +117,7 @@ public final class JsBean {
     private String[] executedOn = new String[0];
     // the Java object that runs advice around methods of the class, and the names of those methods
     private @Nullable Object advisedBy;
-    private String[] advisedMethods = new String[0];
+    private Map<String, Argument<?>[]> advisedMethods = Map.of();
     // for the object a method of a factory made: the factory, the method and what it was given
     private volatile @Nullable Producer producer;
     // The object each worker context has of the bean, read and written by the thread that is in the worker. The
@@ -312,45 +315,38 @@ public final class JsBean {
      * class wrote. A call the class makes to itself is advised the same way, as it is in Java.
      *
      * @param javaObject The object of the type that carries the advice: the bean itself
-     * @param methods The names of the advised methods
+     * @param methods The advised methods
      * @return This bean
      */
-    public JsBean advised(Object javaObject, String... methods) {
+    public JsBean advised(Object javaObject, Collection<? extends ExecutableMethod<?, ?>> methods) {
         this.advisedBy = javaObject;
-        this.advisedMethods = methods.clone();
+        Map<String, Argument<?>[]> named = new LinkedHashMap<>();
+        methods.forEach(method -> named.putIfAbsent(method.getMethodName(), method.getArguments()));
+        this.advisedMethods = named;
         return this;
-    }
-
-    private boolean isAdvised(String method) {
-        for (String advised : advisedMethods) {
-            if (advised.equals(method)) {
-                return true;
-            }
-        }
-        return false;
     }
 
     // On a loop's thread: what a call of an advised method does where TypeScript makes it. The method of the Java
     // object is called as the engine calls any, and what comes back is what TypeScript has for it.
     private void advise(JsEventLoop loop, Value instance) {
         Object advice = advisedBy;
-        if (advice == null || advisedMethods.length == 0) {
+        if (advice == null || advisedMethods.isEmpty()) {
             return;
         }
         Value host = loop.context().asValue(advice);
-        for (String name : advisedMethods) {
+        advisedMethods.forEach((name, parameters) -> {
             Value method = host.getMember(name);
             if (method != null && method.canExecute() && loop.inherits(instance, name)) {
-                instance.putMember(name, advice(loop, method));
+                instance.putMember(name, advice(loop, method, parameters));
             }
-        }
+        });
     }
 
-    private static ProxyExecutable advice(JsEventLoop loop, Value method) {
+    private static ProxyExecutable advice(JsEventLoop loop, Value method, Argument<?>[] parameters) {
         return given -> {
             Value result;
             try {
-                result = method.execute((Object[]) given);
+                result = method.execute(passed(loop, given, parameters));
             } catch (org.graalvm.polyglot.PolyglotException e) {
                 if (e.isHostException()) {
                     throw JsExceptions.sneak(e.asHostException());
@@ -359,6 +355,26 @@ public final class JsBean {
             }
             return result.isHostObject() ? JsConversions.dataToJs(loop, result.asHostObject()) : result;
         };
+    }
+
+    // The arguments of a call as the Java method takes them: it has one parameter for what a rest parameter takes
+    private static Object[] passed(JsEventLoop loop, Value[] given, Argument<?>[] parameters) {
+        int last = parameters.length - 1;
+        if (last < 0 || !parameters[last].getType().isArray() && !Collection.class.isAssignableFrom(parameters[last].getType())
+            || given.length < last || given.length == last && parameters[last].isNullable()) {
+            return given;
+        }
+        if (given.length == parameters.length && (given[last].isNull() || given[last].hasArrayElements() || given[last].isHostObject())) {
+            return given;
+        }
+        Object[] passed = new Object[parameters.length];
+        System.arraycopy(given, 0, passed, 0, last);
+        Value rest = loop.newArray();
+        for (int i = last; i < given.length; i++) {
+            rest.setArrayElement(i - last, given[i]);
+        }
+        passed[last] = rest;
+        return passed;
     }
 
     /**
@@ -1174,7 +1190,7 @@ public final class JsBean {
             // a class is handed follows it.
             Object standsFor = holder;
             // a method the proxy advises is called through the proxy, which finds the bean behind it itself
-            Value host = advisedMethods.length == 0 ? null : loop.context().asValue(standsFor);
+            Value host = advisedMethods.isEmpty() ? null : loop.context().asValue(standsFor);
             Map<String, ProxyExecutable> advised = new java.util.HashMap<>();
             instance = loop.following(() -> {
                 if (proxy.interceptedTarget() instanceof JsBeanHolder behind && behind != standsFor) {
@@ -1182,12 +1198,13 @@ public final class JsBean {
                 }
                 throw new IllegalStateException("The proxy of the TypeScript class [" + exportName + "] of [" + module + "] has no bean of the class behind it");
             }, name -> {
-                if (host == null || !isAdvised(name)) {
+                Argument<?>[] parameters = advisedMethods.get(name);
+                if (host == null || parameters == null) {
                     return null;
                 }
                 return advised.computeIfAbsent(name, ignored -> {
                     Value method = host.getMember(name);
-                    return method != null && method.canExecute() ? advice(loop, method) : given -> null;
+                    return method != null && method.canExecute() ? advice(loop, method, parameters) : given -> null;
                 });
             });
             hold(loop, instance);
@@ -1367,7 +1384,7 @@ public final class JsBean {
         } else if (method.startsWith(SETTER)) {
             instance.putMember(method.substring(SETTER.length()), given.length > 0 ? given[0] : null);
             result = Value.asValue(null);
-        } else if (advisedMethods.length > 0 && isAdvised(method)) {
+        } else if (advisedMethods.containsKey(method)) {
             // the advice has run and proceeds: to what the class wrote, and not to the call of Java it was given
             result = loop.inherited(instance, method, given);
         } else {

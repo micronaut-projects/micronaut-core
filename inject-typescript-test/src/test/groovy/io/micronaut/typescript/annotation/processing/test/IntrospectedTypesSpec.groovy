@@ -481,8 +481,7 @@ export class Book {
         context?.close()
     }
 
-    @PendingFeature(reason = "The Java type of a data class extends no Java class, and the build says nothing of it")
-    void "a data class that extends a Java class has its properties"() {
+    void "a data class cannot extend a Java class, whose state no copy keeps"() {
         given:
         java('''
 package bases;
@@ -501,7 +500,7 @@ public class Base {
 ''')
 
         expect:
-        buildBeanIntrospection("app", "Data", '''
+        buildErrors("app", '''
 import { Introspected } from "java:io.micronaut.core.annotation";
 import { Base } from "java:bases";
 
@@ -509,7 +508,7 @@ import { Base } from "java:bases";
 export class Data extends Base {
     own = "";
 }
-''').propertyNames as Set == ["own", "name"] as Set
+''').any { it.contains("the class cannot extend the Java class [bases.Base]") }
     }
 
     @PendingFeature(reason = "The properties of a data class are its fields: a getter it has from a Java interface is none")

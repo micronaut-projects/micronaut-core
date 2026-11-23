@@ -66,9 +66,10 @@ final class TypeScriptFieldElement extends AbstractTypeScriptElement implements 
         return scope;
     }
 
+    // the name the field has in Java: a word of the language has another there
     @Override
     public String getName() {
-        return member.field().name();
+        return TypeScriptStubs.javaFieldName(member.field());
     }
 
     @Override

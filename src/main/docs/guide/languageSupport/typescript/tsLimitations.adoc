@@ -6,6 +6,10 @@ TypeScript support is under development. This is what an application cannot do t
 * A decorator cannot be put on an interface, an enum, a variable of a module, a type argument or a constructor. A class has one constructor body: its overload signatures are the other Java constructors, and the one with every parameter is the one Micronaut uses (<<tsDecorators, Several constructors>>). An annotation on one constructor of several, such as `@Executable`, has no form, and a shorter constructor of a data class cannot leave out a parameter whose default is computed.
 * An interface is no value outside the decorators of Java annotations: `context.getBean(Engine)` needs a class, which may be abstract, where `@Replaces(Engine)` names the interface. An interface with methods is a bean type where a bean is injected.
 * TypeScript has no declaration of a package, so an annotation of a package, such as `@Configuration` or an `@Introspected` that lists the classes of a package, cannot be written.
+* The class a function returns, as a mixin does, has no Java type: a bean that extends one runs its methods in TypeScript, and Java and injection see nothing of what it inherits.
+* A type variable with several bounds, `T extends A & B`, has the first one in Java.
+* A decorator value is a literal, a constant or an array of those: `"a" + B` is refused. An annotation that a visitor, a transformer or a mapper makes an injection or a qualifier injects nothing, since the Java type of the class is written before they run; put `@Inject` beside it. In the same way a class that a visitor marks as introspected has no properties.
+* A parameter with a default value is required where Micronaut calls the method or the constructor, and the default does not stand in for a `null` it injects. A call in TypeScript of a method that has advice passes every argument.
 
 == Data and exceptions
 
@@ -21,6 +25,12 @@ TypeScript support is under development. This is what an application cannot do t
 * A field marked `@ConfigurationBuilder` in a configuration class holds a class that is data, or a builder of Java that is created without arguments. A builder is not set through a setter. A field of a configuration class whose type is another configuration class is bound as one property: take that class through the constructor.
 * An evaluated expression calls the methods of a TypeScript bean, and reads what the bean has a getter or an accessor for: `#{!this.paused}` with `isPaused()` or `get paused()`. A field is not a property of a bean.
 * The operators of Reactor are not declared: a `Mono` or `Flux` that a Java method returns is a publisher, read with `for await`, so the Reactor context of <<reactorContextPropagation, Reactor context propagation>> is not written from TypeScript.
+* An object that is data is copied for each place that holds it, and data that holds itself cannot be copied.
+* An object type or an interface with properties and an index signature is a bean of the properties alone.
+* The properties of a data class have both accessors, whatever `@JsonProperty(access = ...)` says. Its static constants are unknown to Java.
+* A class that is no data does not give a data class that extends it its properties, and `@ConfigurationProperties` nested in `@EachProperty` has no form.
+* An injected `Collection<T>` is an array, and the elements of an injected list of a Java interface are the Java beans. A bean that is injected alone is the object of the event loop.
+* A method that implements one of a Java interface which returns a `Mono`, a `Flux` or a `CompletableFuture` returns such an object: an `async` method or a generator is not accepted there.
 
 == Run time
 
@@ -37,6 +47,11 @@ TypeScript support is under development. This is what an application cannot do t
 * A bean initialized listener cannot call a method of the bean that returns a value, as the bean has no event loops yet.
 * A tracer of bean resolution and its provider are written in Java (<<beanResolutionTracers, Custom Bean Resolution Tracers>>).
 * Advice around a constructor, and around the methods Micronaut calls as it creates a bean, runs before the bean has event loops: an interceptor written in TypeScript cannot call the bean that `proceed()` made or that `getTarget()` gives (<<lifecycleAdvice, Bean Life Cycle Advice>>).
+* Advice on a private method, and on a protected one that overrides no method of a Java class, does not run. Advice on an accessor runs where Java calls it, and not where TypeScript reads or assigns the property.
+* An interceptor of a method that runs after injection does not see that the method failed: it runs on the event loops once the advice is done. The bean fails as it would in Java.
+* A constructor runs when an event loop first calls the bean, so a `DisabledBeanException` it throws does not disable the bean, and a dependency with `@InjectScope` is destroyed before the constructor is given it.
+* A default method of a Java interface can be called on a bean, and not on an object that TypeScript creates of a class that is no bean.
+* An application that has configuration classes and no other bean written in TypeScript has no event loops to call their methods on.
 
 == Tests
 

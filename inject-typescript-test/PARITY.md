@@ -1,8 +1,9 @@
 # TypeScript parity inventory: compiler specs
 
 Every compiler spec of Java, Groovy, Kotlin and Python in this repository, and what answers it on the TypeScript side.
-Generated on 16 November 2026 from the checkout; the study of the TypeScript support holds the plan this file belongs to.
-Keep it current: an entry changes in the commit that ports or settles it.
+Listed on 16 November 2026 and worked through on 23 November 2026; the study of the TypeScript support holds the plan this
+file belongs to. Keep it current: an entry changes in the commit that ports or settles it. `checkTypeScriptParity` fails for a
+spec that is in no entry, for an entry whose answer does not exist, and where the counts below are not those of the entries.
 
 - `covered`: a TypeScript spec exercises the scenario.
 - `partial`: a TypeScript spec exercises part of it; the note says what is missing.
@@ -13,10 +14,44 @@ Keep it current: an entry changes in the commit that ports or settles it.
 
 | Corpus | Specs | Features | covered | partial | candidate | by-reference | not-applicable | unsupported |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Java | 438 | 2307 | 8 | 51 | 266 | 0 | 102 | 11 |
-| Groovy | 157 | 748 | 2 | 6 | 5 | 135 | 9 | 0 |
-| Kotlin | 84 | 428 | 0 | 4 | 3 | 59 | 18 | 0 |
-| Python | 198 | 1023 | 6 | 49 | 82 | 0 | 51 | 10 |
+| Java | 438 | 2307 | 301 | 24 | 0 | 0 | 102 | 11 |
+| Groovy | 157 | 748 | 13 | 0 | 0 | 135 | 9 | 0 |
+| Kotlin | 84 | 428 | 7 | 0 | 0 | 59 | 18 | 0 |
+| Python | 198 | 1023 | 124 | 11 | 0 | 0 | 53 | 10 |
+
+## What is TypeScript's own
+
+The constructs of the language that no other corpus asks about, and the spec that has each. Where a construct does not
+work, the spec says so: `pending` marks a feature that asserts what Java does.
+
+| Construct | Spec | Remark |
+| --- | --- | --- |
+| A union with null, an optional property | DataSpec, ShapeSpec, BeanDefinitionSpec | |
+| A parameter property of a constructor | DataSpec, FieldInjectionSpec, CreatedByJavaSpec | |
+| A parameter with a default value | InjectionPointSpec, ConstructorSpec, AdvisedCallSpec | required where Micronaut calls; the call of an advised method that leaves it out is pending |
+| A rest parameter | RestParameterSpec, ExecutableMethodSpec, AdvisedCallSpec, JavaOverrideSpec | |
+| An accessor, and one with advice | InferenceSpec, ElementTypesSpec, AdvisedMethodSpec | advice where TypeScript reads the property is pending |
+| `private`, `protected` and `#` members that generated code calls | LifecycleMethodSpec, AdvisedMethodSpec, FieldInjectionSpec | advice on a protected method is pending, and so is refusing it on a private one |
+| A static member | ElementTypesSpec, StaticMethodSpec | |
+| A getter named `isX` | ElementTypesSpec | |
+| An `async` method and an async generator, against the rules for routes | RouteValidationSpec, FilterValidationSpec, ReactiveMethodSpec, HttpSpec | |
+| A generic alias, an alias of an array | ElementTypesSpec | |
+| An alias at an injection point | GenericArgumentsSpec | |
+| An overloaded method, overload signatures of a constructor | ElementTypesSpec, ConstructorSpec | |
+| An abstract class | ClassElementSpec, IntrospectedTypesSpec, IntroductionAdviceSpec | |
+| A class without a name | ElementTypesSpec | it has no element |
+| An `enum`, a union of string literals | EnumSpec, AnnotationElementSpec, AnnotationMemberKindSpec | |
+| A tuple, a template literal type, `readonly` | ElementTypesSpec | a tuple is an Object |
+| An index signature | ElementTypesSpec | one beside properties is pending |
+| `bigint`, `Date` | ElementTypesSpec, ExecutableCallSpec | |
+| A route inherited from a base class | RouteValidationSpec, ClassElementSpec | |
+| What a module exports again from another | GenericArgumentsSpec, LibraryJarSpec | |
+| The members the build adds to a Java type | ElementTypesSpec | |
+| A default of an annotation that names a constant | AnnotationDefaultSpec | |
+| An empty array, or a number for a `byte`, `long` or `float` member, in a decorator | AnnotationValueSpec | |
+| A decorator written twice | RepeatableDecoratorSpec | |
+| A class a function returns, as a mixin does | ClassMixinSpec | what it has in Java is pending |
+| An intersection as the bound of a type variable | GenericArgumentsSpec | the bounds after the first are pending |
 
 ## Java
 
@@ -242,7 +277,7 @@ Keep it current: an entry changes in the commit that ports or settles it.
 - `inject-java/src/test/groovy/io/micronaut/inject/qualifiers/secondary/SecondaryOrderSpec.groovy` (3, P1) - covered: QualifierSpec. Order among secondary candidates, a regular candidate, and ambiguity.
 - `inject-java/src/test/groovy/io/micronaut/inject/records/CompiledRecordPropertiesSpec.groovy` (2, P1) - not-applicable. Java records with covariant accessors.
 - `inject-java/src/test/groovy/io/micronaut/inject/records/RecordBeansSpec.groovy` (5, P1) - not-applicable. Records as beans and configuration. Counterpart: data and configuration classes with readonly constructor parameters, in DataSpec and FrameworkSpec.
-- `inject-java/src/test/groovy/io/micronaut/inject/requires/RequiresBeanPropertiesSpec.groovy` (19, P1) - partial: RequiresSpec. Properties of configuration classes, of constructor properties, of other beans by a getter, on factory methods. Left as a pending feature: a property that a Java interface gives a TypeScript interface. @AccessorsStyle changes nothing for a data class (tsLimitations).
+- `inject-java/src/test/groovy/io/micronaut/inject/requires/RequiresBeanPropertiesSpec.groovy` (19, P1) - covered: RequiresSpec. Properties of configuration classes, of constructor properties, of other beans by a getter, on factory methods. A property that a Java interface gives a TypeScript interface is there too. @AccessorsStyle changes nothing for a data class (tsLimitations).
 - `inject-java/src/test/groovy/io/micronaut/inject/requires/RequiresSpec.groovy` (35, P1) - covered: RequiresSpec. Each requirement met and unmet, meta-annotations, and the messages. The scenario of the metadata alone is Java's.
 - `inject-java/src/test/groovy/io/micronaut/inject/typed/PrimitiveExposedTypeSpec.groovy` (7, P1) - not-applicable: BeanDefinitionSpec. Exposing double versus Double; TypeScript has no primitive class literal. Counterpart: limit the exposed bean types.
 - `inject-java/src/test/groovy/io/micronaut/inject/value/factorywithvalue/FactoryWithValueSpec.groovy` (2, P1) - covered: FactoryBeanSpec. "a value of the configuration is the parameter of a method".
@@ -766,7 +801,7 @@ Keep it current: an entry changes in the commit that ports or settles it.
 - `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/BeanImportSpec.groovy` (3, P1) - covered: BeanImportSpec. Classes, packages, and bytes in a constructor.
 - `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/BeanIntrospectionSpec.groovy` (21, P1) - partial: BeanIntrospectionSpec, IntrospectedTypesSpec, DataSpec, EnumSpec, HttpSpec. Java values of java.time and UUID, boxed ids, inherited properties, excludes, placeholders, serde and enums. Pending in IntrospectedTypesSpec: data that holds itself, whose copy does not end. Left out because Java does not write them for a data class: equals and hashCode of the values. No form: accessors as properties without @JsonProperty, dataclass factories.
 - `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/BeanRegistrationSpec.groovy` (2, P1) - covered: BeanElementSpec. "the registrations of beans are injected, one, all and by a qualifier".
-- `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/BeanTypeHierarchySpec.groovy` (7, P1) - partial: BeanIntrospectionDetailsSpec. Java and TypeScript interfaces, also those a class adds to an inherited method. A data class that extends a Java class is pending in IntrospectedTypesSpec: its Java type does not extend it.
+- `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/BeanTypeHierarchySpec.groovy` (7, P1) - partial: BeanIntrospectionDetailsSpec. Java and TypeScript interfaces, also those a class adds to an inherited method. A data class that extends a Java class is refused by the build (IntrospectedTypesSpec), and stays so: no copy keeps the state of the Java class.
 - `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/ClassImportSpec.groovy` (1, P1) - covered: InjectedValueSpec. "a class imports Java classes and has them annotated", by class and by name, as an introspection and as a bean.
 - `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/ConfigurationBuilderSpec.groovy` (6, P1) - covered: ConfigurationBuilderSpec. Beside constructor properties, several prefixes, includes, inherited methods of the builder.
 - `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/ConfigurationPropertiesSpec.groovy` (24, P1) - partial: BoundConfigurationSpec, FrameworkSpec. Left: a configuration inside one that is bound for each name (prefix foo.bar.*.baz, lists of it), which needs a nested class and TypeScript has none; binding through an accessor, as an accessor of a data class runs in TypeScript and is no property, which the guide says.
@@ -784,7 +819,7 @@ Keep it current: an entry changes in the commit that ports or settles it.
 - `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/IntrospectionTypeArgumentsSpec.groovy` (6, P1) - covered: TypeArgumentsSpec. Variables bound by their position through Java interfaces and TypeScript classes; a data class cannot extend a Java class.
 - `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/JavaBaseClassSpec.groovy` (14, P1) - covered: JavaHandoverSpec, JavaOverrideSpec, JavaBaseClassSpec. Nested, generic and bounded bases, varargs, boxed constructor parameters; a method called in the constructor of a bean and computed arguments of super() are refused, which the guide says, and __new__ and local classes are Python's.
 - `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/JavaBaseOverloadSpec.groovy` (3, P1) - covered: JavaOverrideSpec. The parameter types choose the overload, a name with $, a class where an overload takes one. A method with a parameter of any overrides the first one, where Python reports an error.
-- `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/MethodOverloadSpec.groovy` (7, P1) - partial: JavaHandoverSpec, JavaOverrideSpec, JavaCallSpec. Left, as a pending feature: a rest parameter as the varargs of Java, declared or implemented.
+- `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/MethodOverloadSpec.groovy` (7, P1) - covered: JavaHandoverSpec, JavaOverrideSpec, JavaCallSpec. Overloads of Java by their types, and a rest parameter as the varargs of the Java method it implements or the list where the class alone declares it.
 - `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/MixinSpec.groovy` (1, P1) - covered: ClassImportSpec. The target is data already: a mixin that is the first to mark a class as introspected comes after its Java type is written, as any visitor does.
 - `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/OptionalPropertySpec.groovy` (4, P1) - covered: ConfigurationValueSpec. "a value that may be absent", in a constructor and in fields.
 - `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/PropertyAnnotationSpec.groovy` (5, P1) - covered: ConfigurationValueSpec. "values of the configuration in a constructor, in fields and in methods, with a default and as a map".
@@ -829,7 +864,7 @@ Keep it current: an entry changes in the commit that ports or settles it.
 - `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/ProxiedPrototypeConcurrencySpec.groovy` (1, P2) - covered: AdvisedCallSpec. "concurrent calls of an advised prototype all reach a target".
 - `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/ProxyCallArgumentsSpec.groovy` (5, P2) - not-applicable. Keyword and defaulted arguments through a Python proxy; JavaScript calls have no keyword arguments.
 - `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/RepeatableBindingSelectionSpec.groovy` (1, P2) - covered: InterceptorBindingSpec. "a repeatable annotation binds by every occurrence only where it says so".
-- `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/SelfInvocationAdviceSpec.groovy` (8, P2) - partial: AdvisedCallSpec. Left, as pending features: a call of an advised method that leaves out defaulted arguments, and one that passes values to a rest parameter; a field and a method of one name is no TypeScript.
+- `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/SelfInvocationAdviceSpec.groovy` (8, P2) - partial: AdvisedCallSpec. Left, as a pending feature: a call of an advised method that leaves out defaulted arguments. A field and a method of one name is no TypeScript.
 - `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/SynchronousAdviceExceptionSpec.groovy` (1, P2) - covered: AdvisedCallSpec. Type and identity for TypeScript, the exception of the class for Java.
 - `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/ValidationAdviceSpec.groovy` (2, P2) - covered: ValidationAdviceSpec. A class the framework implements, and an inherited constrained method.
 - `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/ValidationAnnotationSpec.groovy` (11, P2) - covered: DataConstraintSpec, ValidationSpec, SourceElementSpec. Parameters, returns, constructors and properties; a class with constraints alone is no bean; the spellings of Annotated are Python's.

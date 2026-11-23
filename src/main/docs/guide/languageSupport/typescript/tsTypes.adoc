@@ -16,6 +16,14 @@ The build maps the types of a signature to Java types:
 |`BigInteger`
 |
 
+|`Date`
+|`Instant`
+|
+
+|A tuple, such as `[string, int]`
+|`Object`
+|A build error where a precise type is needed
+
 |`T \| null`, `T \| undefined`, `x?: T`
 |`T`, nullable
 |A primitive is boxed

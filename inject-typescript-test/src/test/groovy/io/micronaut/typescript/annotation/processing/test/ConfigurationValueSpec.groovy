@@ -16,14 +16,12 @@
 package io.micronaut.typescript.annotation.processing.test
 
 import io.micronaut.context.ApplicationContext
-import spock.lang.PendingFeature
 
 /**
  * The values of the configuration that a class is injected with.
  */
 class ConfigurationValueSpec extends AbstractTypeScriptTypeElementSpec {
 
-    @PendingFeature(reason = "The field of the Java type has a name of its own, and the definition sets the one of the source")
     void "an injected field has a name that is a word of Java"() {
         given:
         ApplicationContext context = buildContext('''
