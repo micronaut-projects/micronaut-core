@@ -94,11 +94,11 @@ final class DecoratorMirrors {
         Object value = declared == null ? written : declared;
         Object converted = switch (type.getKind()) {
             case BOOLEAN -> value instanceof Boolean ? value : null;
-            case BYTE -> value instanceof Number number ? (Object) number.byteValue() : null;
-            case SHORT -> value instanceof Number number ? (Object) number.shortValue() : null;
-            case INT -> value instanceof Number number ? (Object) number.intValue() : null;
-            case LONG -> value instanceof Number number ? (Object) number.longValue() : null;
-            case FLOAT -> value instanceof Number number ? (Object) number.floatValue() : null;
+            case BYTE -> value instanceof Number number && isWhole(number, Byte.MIN_VALUE, Byte.MAX_VALUE) ? (Object) number.byteValue() : null;
+            case SHORT -> value instanceof Number number && isWhole(number, Short.MIN_VALUE, Short.MAX_VALUE) ? (Object) number.shortValue() : null;
+            case INT -> value instanceof Number number && isWhole(number, Integer.MIN_VALUE, Integer.MAX_VALUE) ? (Object) number.intValue() : null;
+            case LONG -> value instanceof Number number && isWhole(number, Long.MIN_VALUE, Long.MAX_VALUE) ? (Object) number.longValue() : null;
+            case FLOAT -> value instanceof Number number && !Float.isInfinite(number.floatValue()) ? (Object) number.floatValue() : null;
             case DOUBLE -> value instanceof Number number ? (Object) number.doubleValue() : null;
             case CHAR -> value instanceof Character ? value : value instanceof String text && text.length() == 1 ? (Object) text.charAt(0) : null;
             case DECLARED -> declared(value, (DeclaredType) type);
@@ -109,6 +109,11 @@ final class DecoratorMirrors {
                 + " of the member " + member.getSimpleName() + " of @" + decorator.name() + " is not a " + type);
         }
         return new Value(converted);
+    }
+
+    // Whether an integer type that holds the numbers between two has this one, which Java would not narrow either
+    private static boolean isWhole(Number number, long smallest, long largest) {
+        return number.doubleValue() == Math.rint(number.doubleValue()) && number.doubleValue() >= smallest && number.doubleValue() <= largest;
     }
 
     // The value of a constant a Java type declares: a static final field the compiler knows the value of. Null for

@@ -143,11 +143,15 @@ final class TypeScriptAnnotationStubs {
             TypeReference component = reference.arguments().get(0);
             List<?> items = value instanceof List<?> list ? list : List.of(value);
             Object[] converted = new Object[items.size()];
+            boolean constants = false;
             for (int i = 0; i < converted.length; i++) {
-                converted[i] = memberValue(items.get(i), component.name());
+                // a constant of an enum by its name, which is written as it is; a class is written as a class literal
+                constants |= items.get(i) instanceof EnumValue;
+                converted[i] = items.get(i) instanceof EnumValue constant ? component.name().replace('$', '.') + "." + constant.constant()
+                    : memberValue(items.get(i), component.name());
             }
             // an annotation default is written as an array initializer, which is how an array constant is rendered
-            return new ExpressionDef.Constant(arrayType, converted);
+            return new ExpressionDef.Constant(constants ? ClassTypeDef.of(component.name()).array() : arrayType, converted);
         }
         Object converted = memberValue(value, reference.name());
         if (converted instanceof ExpressionDef expression) {

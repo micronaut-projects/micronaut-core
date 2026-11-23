@@ -182,6 +182,14 @@ final class TypeScriptStubs {
     }
 
     /**
+     * @return The decorators of the TypeScript declarations, by the Java elements that stand for those
+     */
+    Map<Element, List<Annotation>> decorators() {
+        index();
+        return decorators;
+    }
+
+    /**
      * @param element A Java element
      * @return Whether the TypeScript declaration the element stands for has a type that includes null
      */

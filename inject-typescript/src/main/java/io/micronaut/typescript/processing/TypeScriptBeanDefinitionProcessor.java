@@ -208,6 +208,12 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             return false;
         }
         processed = true;
+        List<String> invalidDecorators = current.metadataBuilder().invalidDecorators(current::position);
+        if (!invalidDecorators.isEmpty()) {
+            // the metadata of the declarations cannot be read
+            invalidDecorators.forEach(message -> javaVisitorContext.fail(message, null));
+            return false;
+        }
         TypeScriptVisitorContext visitorContext = current.visitorContext();
         for (TypeScriptClassElement classElement : current.classElements()) {
             if (classElement.isData()) {

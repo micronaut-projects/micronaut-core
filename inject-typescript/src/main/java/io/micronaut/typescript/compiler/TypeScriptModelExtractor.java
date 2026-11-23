@@ -80,6 +80,8 @@ final class TypeScriptModelExtractor {
         Map.entry("long", "long"),
         Map.entry("bytes", "byte[]"),
         Map.entry("JavaClass", "java.lang.Class"),
+        Map.entry("JavaClassOf", "java.lang.Class"),
+        Map.entry("JavaClassLiteral", "java.lang.Class"),
         Map.entry("JavaIterable", "java.lang.Iterable"),
         Map.entry("JavaCollection", "java.util.Collection"),
         Map.entry("JavaList", "java.util.List"),
@@ -1519,12 +1521,35 @@ final class TypeScriptModelExtractor {
                 if (!file.is(modifier, "Decorator")) {
                     continue;
                 }
-                Annotation annotation = annotation(file.child(modifier, "expression"));
+                int expression = file.child(modifier, "expression");
+                Annotation annotation = annotation(expression);
                 if (annotation != null) {
                     annotations.add(annotation);
+                } else {
+                    refuseBoundAnnotation(expression);
                 }
             }
             return annotations;
+        }
+
+        // A constant that holds an annotation called with its members, const MAIN = Named("main"), runs as a decorator and
+        // says nothing to the build, which reads annotations where they are written
+        private void refuseBoundAnnotation(int expression) {
+            String name = file.is(expression, "Identifier") ? file.text(expression) : null;
+            if (name == null) {
+                return;
+            }
+            for (int statement : file.list(file.root(), "statements")) {
+                for (int declaration : file.is(statement, "VariableStatement") ? file.list(file.child(statement, "declarationList"), "declarations") : List.<Integer>of()) {
+                    int initializer = file.child(declaration, "initializer");
+                    String called = file.is(initializer, "CallExpression") ? file.text(file.child(initializer, "expression")) : null;
+                    Resolved callee = name.equals(file.text(file.child(declaration, "name"))) && called != null ? typeWithoutValue(called) : null;
+                    if (callee != null && annotationName(callee.qualifiedName()) != null) {
+                        throw new TypeScriptCompilationException(List.of(file.fileName() + ": the decorator @" + name + " is an annotation that is bound to a name, which the build does "
+                            + "not read. Write the annotation where it applies: @" + file.sourceText(initializer).strip()));
+                    }
+                }
+            }
         }
 
         /** The annotation an expression applies: its name alone, or a call with its members. Null for any other decorator. */

@@ -29,10 +29,14 @@ import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.element.AnnotationMirror;
 import javax.lang.model.element.Element;
+import javax.lang.model.element.ElementKind;
+import javax.lang.model.element.TypeElement;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.function.BiFunction;
 
 /**
  * Builds annotation metadata from decorators. A TypeScript declaration is addressed by the Java element that stands
@@ -87,6 +91,29 @@ final class TypeScriptAnnotationMetadataBuilder extends JavaAnnotationMetadataBu
             return super.getAnnotationsForType(element);
         }
         return annotations.computeIfAbsent(element, ignored -> mirrors.mirrors(decorators));
+    }
+
+    /**
+     * @param position Gives the place of a declaration in the sources by the name of its type and of the member
+     * @return What is wrong with the decorators that give a member of an annotation a value it cannot have
+     */
+    List<String> invalidDecorators(BiFunction<String, @Nullable String, @Nullable String> position) {
+        List<String> invalid = new ArrayList<>();
+        stubs.decorators().forEach((element, decorators) -> {
+            try {
+                getAnnotationsForType(element);
+            } catch (IllegalStateException e) {
+                Element declaration = element;
+                while (declaration.getKind() == ElementKind.PARAMETER) {
+                    declaration = Objects.requireNonNull(declaration.getEnclosingElement());
+                }
+                String place = declaration instanceof TypeElement type ? position.apply(type.getQualifiedName().toString(), null)
+                    : position.apply(String.valueOf(declaration.getEnclosingElement()), declaration.getKind() == ElementKind.CONSTRUCTOR ? "constructor"
+                        : declaration.getSimpleName().toString());
+                invalid.add(place == null ? e.getMessage() : place + ": " + e.getMessage());
+            }
+        });
+        return invalid;
     }
 
     @Override
