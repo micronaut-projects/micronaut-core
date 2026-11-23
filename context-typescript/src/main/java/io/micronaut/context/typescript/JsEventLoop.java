@@ -844,6 +844,11 @@ public final class JsEventLoop implements AutoCloseable {
         return executor instanceof JsWorkerExecutor entered ? entered : null;
     }
 
+    // Whether an executor runs this loop
+    boolean isRunBy(Executor other) {
+        return executor == other;
+    }
+
     // Stops what runs in the contexts and closes them, from a thread that is not in them
     void cancel() {
         ownedContexts.forEach(owned -> owned.close(true));

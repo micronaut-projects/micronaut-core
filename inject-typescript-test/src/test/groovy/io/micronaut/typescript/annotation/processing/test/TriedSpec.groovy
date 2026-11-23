@@ -25,6 +25,8 @@ import io.micronaut.runtime.server.EmbeddedServer
 import io.micronaut.typescript.annotation.processing.test.fixture.Recorder
 import spock.util.concurrent.PollingConditions
 
+import java.time.Duration
+
 /**
  * Features of Micronaut that nothing about TypeScript should get in the way of, each tried once.
  */
@@ -216,6 +218,86 @@ export class Asker {
 
         cleanup:
         context.close()
+    }
+
+    void "a context closes while a method that runs after injection asks it for a bean on another event loop"() {
+        given:
+        java('''
+package gate;
+
+import java.util.concurrent.CountDownLatch;
+
+public class Gate {
+    private static final CountDownLatch OPEN = new CountDownLatch(1);
+    private static volatile Thread asking;
+
+    public static void asks() {
+        asking = Thread.currentThread();
+    }
+
+    public static void others() throws InterruptedException {
+        if (Thread.currentThread() != asking) {
+            OPEN.await();
+        }
+    }
+
+    public static void open() {
+        OPEN.countDown();
+    }
+}
+''')
+        ApplicationContext context = buildContext('''\
+import { PostConstruct } from "java:jakarta.annotation";
+import { Inject, Singleton } from "java:jakarta.inject";
+import { ApplicationContext, BeanProvider } from "java:io.micronaut.context";
+import { Gate } from "java:gate";
+
+@Singleton
+export class Late {
+    name(): string {
+        return "late";
+    }
+}
+
+@Singleton
+export class Early {
+    @Inject
+    private readonly context!: ApplicationContext;
+
+    private found = "nothing";
+
+    @PostConstruct
+    start(): void {
+        Gate.others();
+        this.found = this.context.getBean(Late).name();
+    }
+
+    describe(): string {
+        return this.found;
+    }
+}
+
+@Singleton
+export class Asker {
+    constructor(private readonly early: BeanProvider<Early>) {
+    }
+
+    ask(): string {
+        Gate.asks();
+        return this.early.get().describe();
+    }
+}
+''')
+
+        when: "one event loop has its object, and the method that runs after injection waits on the others"
+        String found = getBean(context, "app.Asker").ask()
+        Thread closing = Thread.startVirtualThread { context.close() }
+        Thread.sleep(200)
+        context.classLoader.loadClass("gate.Gate").getMethod("open").invoke(null)
+
+        then:
+        found == "late"
+        closing.join(Duration.ofSeconds(20))
     }
 
     void "the type arguments of a generic data class are those of its introspection"() {
