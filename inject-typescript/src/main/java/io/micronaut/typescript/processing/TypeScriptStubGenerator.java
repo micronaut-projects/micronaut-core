@@ -857,8 +857,11 @@ final class TypeScriptStubGenerator {
                     List<StatementDef> statements = new ArrayList<>();
                     for (DataProperty property : properties) {
                         if (!property.field().readonly()) {
-                            statements.add(aThis.field(property.javaName(), JavaSignatures.sourceSignatureType(property.type()))
-                                .assign(read(parameters.get(0), property.field().name(), property.type(), converters)));
+                            TypeDef fieldType = JavaSignatures.sourceSignatureType(property.type());
+                            ExpressionDef value = read(parameters.get(0), property.field().name(), property.type(), converters);
+                            // a field of a type variable of the class takes the value as one of it
+                            statements.add(aThis.field(property.javaName(), fieldType).assign(property.type() instanceof GenericPlaceholderElement
+                                ? value.cast(JavaSignatures.typeVariableReferencesAsClassNames(fieldType)) : value));
                         }
                     }
                     return StatementDef.multi(statements);
@@ -893,7 +896,7 @@ final class TypeScriptStubGenerator {
                             ExpressionDef field = aThis.field(property.javaName(), JavaSignatures.sourceSignatureType(property.type()));
                             StatementDef assign = object.invoke("putMember", TypeDef.VOID, ExpressionDef.constant(property.field().name()), written(loop, field, property.type(), property.field().type().propertyPlan()));
                             // what Java does not have is left as the class starts it
-                            statements.add(property.type().isPrimitive() ? assign : field.isNonNull().doIf(assign));
+                            statements.add(property.type().isPrimitive() && !property.type().isArray() ? assign : field.isNonNull().doIf(assign));
                         }
                         statements.add(object.returning());
                         return StatementDef.multi(statements);
@@ -1337,7 +1340,7 @@ final class TypeScriptStubGenerator {
 
     // Keeps the converter of a property or a constructor parameter in a static field of the generated type
     private void addConverter(ClassDef.ClassDefBuilder builder, ClassTypeDef owner, Map<String, ExpressionDef> converters, String name, ClassElement type) {
-        if (type.isPrimitive() || converters.containsKey(name)) {
+        if (type.isPrimitive() && !type.isArray() || converters.containsKey(name)) {
             return;
         }
         String field = CONVERTER_FIELD + converters.size();
@@ -1348,7 +1351,7 @@ final class TypeScriptStubGenerator {
     // The member of a JavaScript object, as the Java value of the declared type
     private static ExpressionDef read(ExpressionDef object, String name, ClassElement type, Map<String, ExpressionDef> converters) {
         ExpressionDef member = object.invoke("getMember", VALUE, ExpressionDef.constant(name));
-        if (type.isPrimitive()) {
+        if (type.isPrimitive() && !type.isArray()) {
             // the accessor the guest languages share, where the run time has one that also answers for no value
             String accessor = GuestConversions.valueAccessor(type.getName());
             String conversion = accessor != null && NULL_SAFE_ACCESSORS.contains(accessor) ? accessor : "asDouble";

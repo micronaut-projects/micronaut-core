@@ -29,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -138,6 +139,11 @@ final class TypeScriptGenericPlaceholderElement implements GenericPlaceholderEle
         Map<String, ClassElement> scope = new LinkedHashMap<>(variables.get());
         scope.put(parameter.name(), new TypeScriptGenericPlaceholderElement(environment, parameter, declaringElement, variables, 0, true));
         return environment.resolve(declared, scope, true).getTypeArguments();
+    }
+
+    @Override
+    public @Nullable ClassElement foldBoundGenericTypes(Function<ClassElement, @Nullable ClassElement> fold) {
+        return fold.apply(this);
     }
 
     @Override
