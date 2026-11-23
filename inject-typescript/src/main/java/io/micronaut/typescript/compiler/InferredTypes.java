@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 
 /**
  * Writes the types TypeScript infers into a copy of the sources. A method may leave out what it returns and a field
@@ -44,7 +45,8 @@ import java.util.function.Function;
  *
  * <p>To the checker an {@code int} is a {@code number}, so what it prints for a field that starts as what a method
  * declared as {@code int} returns is {@code number}. Where it prints that, the declaration the value comes from is
- * looked up, and if that one says {@code int} or {@code long}, so does the annotation.</p>
+ * looked up, and if that one says {@code int} or {@code long}, so does the annotation. The length of an array or of a
+ * string and the size of a {@code Map} or a {@code Set} are whole numbers by nature, and an {@code int}.</p>
  */
 @Internal
 final class InferredTypes {
@@ -59,6 +61,9 @@ final class InferredTypes {
     private static final Set<String> TYPED = Set.of("PropertyDeclaration", "PropertySignature", "Parameter", "VariableDeclaration", "GetAccessor");
     // the numbers of Java that are a number to TypeScript, as the helper module names them
     private static final Set<String> NUMBERS = Set.of("int", "long");
+    // the properties of the types of JavaScript that count what is in them, and the files that declare those types
+    private static final Set<String> LENGTHS = Set.of("length", "size");
+    private static final Pattern LIBRARY = Pattern.compile("[/\\\\]lib\\.es[\\w.]*\\.d\\.ts$");
     private static final String NUMBER = "number";
     private static final String PROMISE = "Promise<";
     private static final String PROMISED = PROMISE + NUMBER + ">";
@@ -334,6 +339,12 @@ final class InferredTypes {
             int kind = handle.indexOf('.');
             int path = handle.indexOf('.', kind + 1);
             if (kind < 0 || path < 0) {
+                continue;
+            }
+            Origin named = names.get(i);
+            if (named.file.is(named.expression, "PropertyAccessExpression") && LIBRARY.matcher(handle).find()
+                && LENGTHS.contains(String.valueOf(named.file.text(named.file.child(named.expression, "name"))))) {
+                named.type = "int";
                 continue;
             }
             TscSourceFile file = sources.apply(handle.substring(path + 1));

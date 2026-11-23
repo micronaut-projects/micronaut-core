@@ -161,7 +161,7 @@ export class Shelf {
         then: "a method returns what the compiler worked out, an async one a stage of it, and one that returns nothing is void"
         shelf.contains("public Book first()")
         shelf.contains("public List<String> titles()")
-        shelf.contains("public double count()")
+        shelf.contains("public int count()")
         shelf.contains("public boolean has(String title)")
         shelf.contains("public CompletionStage<Book> later(String title)")
         shelf.contains("public void clear()")
@@ -580,6 +580,62 @@ export class Counter {
         counter.contains("public CompletionStage<Long> awaited()")
         counter.contains("public CompletionStage<Integer> counted()")
         counter.contains("public CompletionStage<Double> halved()")
+    }
+
+    void "the length of an array or a string and the size of a map are an int (BL94)"() {
+        when:
+        Map<String, String> sources = buildStubSources("app", '''\
+import { Singleton } from "java:jakarta.inject";
+
+@Singleton
+export class Lengths {
+    private readonly books = ["Dune", "Emma"];
+    private readonly byTitle = new Map<string, number>();
+    private readonly seen = new Set<string>();
+    private readonly bytes = new Uint8Array(3);
+
+    array() {
+        return this.books.length;
+    }
+
+    text(title: string) {
+        const length = title.length;
+        return length;
+    }
+
+    map() {
+        return this.byTitle.size;
+    }
+
+    either(all: boolean) {
+        return all ? this.seen.size : this.bytes.length;
+    }
+
+    async later() {
+        await Promise.resolve();
+        return this.books.length;
+    }
+
+    half() {
+        return this.books.length / 2;
+    }
+
+    ratio(first: boolean) {
+        return first ? this.books.length : 0.5;
+    }
+}
+''')
+
+        then:
+        sources["app.Lengths"].contains("public int array()")
+        sources["app.Lengths"].contains("public int text(String title)")
+        sources["app.Lengths"].contains("public int map()")
+        sources["app.Lengths"].contains("public int either(boolean all)")
+        sources["app.Lengths"].contains("public CompletionStage<Integer> later()")
+
+        and: "but not what is worked out from it"
+        sources["app.Lengths"].contains("public double half()")
+        sources["app.Lengths"].contains("public double ratio(boolean first)")
     }
 
     void "a property written as an accessor is a getter and a setter to Java"() {

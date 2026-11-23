@@ -77,7 +77,7 @@ snippet::docs.types.types[tags="inferred", indent=0, source="main", language="ty
 <2> `int most(int limit)`: it holds by way of a method that leaves its type out too.
 <3> `double half()`: a number that is worked out is a number.
 
-A number is an `int` or a `long` where it is the result of a call to a method declared so, or a field, a parameter or a property declared so, in this module, in another one, or in Java. A `const` is what it starts as, a condition with `?` is either of its two values, and what is awaited is what the promise is of. A method has to return such a value at every `return`, and the same of the two each time; an `async` method then returns a promise of it. Anything else is a `double`: arithmetic, a variable declared with `let`, the `length` of an array, and a number inside an array or an object.
+A number is an `int` or a `long` where it is the result of a call to a method declared so, or a field, a parameter or a property declared so, in this module, in another one, or in Java. A `const` is what it starts as, a condition with `?` is either of its two values, and what is awaited is what the promise is of. The `length` of an array or a string and the `size` of a `Map` or a `Set` are an `int`. A method has to return such a value at every `return`, and the same of the two each time; an `async` method then returns a promise of it. Anything else is a `double`: arithmetic, a variable declared with `let`, and a number inside an array or an object.
 
 The compiler does not tell an `int` from any other number, so nothing stops a later assignment of `0.5` to a field that Java took for an `int`, as nothing stops it where the field says `int` itself. Write `: number` where a fraction is meant. A signature that other code depends on is clearer with its type written out in any case.
 
@@ -90,7 +90,7 @@ snippet::docs.types.types[tags="accessors", indent=0, source="main", language="t
 <1> `getName()` in Java. A getter of a `boolean` is `isName()`.
 <2> `setName(String)` in Java.
 
-So a class can implement the getter of a Java interface with an accessor. On a class whose objects are data an accessor runs in TypeScript, as a method of the class does, and it is not one of the properties that are copied or written as JSON. `JSON.stringify` leaves an accessor of a class out as well.
+So a class can implement the getter of a Java interface with an accessor. On a class whose objects are data an accessor runs in TypeScript, as a method of the class does, and it is not one of the properties that are copied. A getter that carries `@JsonProperty` is written as JSON, under the name the annotation gives; another is left out, as `JSON.stringify` leaves it out.
 
 [[tsEnums]]
 == Enums

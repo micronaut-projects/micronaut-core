@@ -10,6 +10,12 @@ import type { int } from "micronaut";
 export class Profile {
     constructor(@JsonProperty("display_name") readonly displayName: string, readonly visits: int) {
     }
+
+    // an accessor is written as JSON where it says how JSON names it
+    @JsonProperty("first_name")
+    get firstName(): string {
+        return this.displayName.split(" ")[0];
+    }
 }
 
 // A route that asks who is calling. It stands in for a secured route: it reads a token from a header and answers

@@ -68,6 +68,7 @@ import java.util.Set;
 class TypeScriptClassElement extends AbstractTypeScriptElement implements ArrayableClassElement, GuestClassElement {
 
     static final String JS_BEAN_HOLDER = "io.micronaut.context.typescript.JsBeanHolder";
+    private static final String JSON_PROPERTY = "com.fasterxml.jackson.annotation.JsonProperty";
 
     private static final Method IMPLICIT_CONSTRUCTOR = new Method("constructor", false, false, List.of(), List.of(), TypeReference.VOID, List.of());
 
@@ -323,6 +324,14 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
             for (Field field : current.fields()) {
                 if (TypeScriptStubs.isProperty(field)) {
                     declared.put(field.name(), new TypeScriptPropertyElement(environment, new FieldMember(current, field), declaring, this));
+                }
+            }
+            for (Method method : current.methods()) {
+                // an accessor that says how JSON names it is a property that is read and not written (BL94)
+                if (method.property() != null && !method.isStatic() && method.parameters().isEmpty()
+                    && method.annotations().stream().anyMatch(annotation -> annotation.name().equals(JSON_PROPERTY))) {
+                    declared.putIfAbsent(method.property(), new TypeScriptGetterPropertyElement(environment,
+                        new TypeScriptMethodElement(environment, new TypeScriptMethodElement.Member(current, method, false), declaring, this), method.property()));
                 }
             }
         }

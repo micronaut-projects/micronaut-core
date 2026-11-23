@@ -173,7 +173,7 @@ class BrowserClientTest {
             + "\"missing\":\"404 no book called Ulysses\",\"greeting\":\"Hello Sam & Ada from TypeScript\"}", lines[lines.length - 4], output);
         // a header that changes between requests, and a request sent again after a 401 the page could answer
         assertEquals("{\"name\":\"Sam\",\"asked\":1,\"refused\":401,\"displayName\":\"Sam of Arrakis\","
-            + "\"profile\":{\"display_name\":\"Sam of Arrakis\",\"visits\":3}}", lines[lines.length - 3], output);
+            + "\"profile\":{\"display_name\":\"Sam of Arrakis\",\"visits\":3,\"first_name\":\"Sam\"}}", lines[lines.length - 3], output);
         // events arrive one by one, an object in an event is read as JSON, and leaving the loop ends an endless stream
         assertEquals("{\"words\":[\"a\",\"stream\",\"of\",\"words\"],\"arrivals\":[\"arrived Dune: Dune (412)\",\"arrived Emma: Emma (474)\"],"
             + "\"ticks\":[\"tick 1\",\"tick 2\"]}", lines[lines.length - 2], output);

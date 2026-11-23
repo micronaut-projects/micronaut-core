@@ -11,7 +11,7 @@
 
 reason.python-chapter = The example belongs to the chapter on Python and shows what Python writes in its own way; the chapter on TypeScript shows TypeScript's.
 reason.kotlin-chapter = The example belongs to the chapter on Kotlin and shows its coroutines; TypeScript writes the same with promises (tsAsync).
-reason.entry-point = An application written in TypeScript has no main class or other entry point of its own yet (limitation, Tooling).
+reason.entry-point = The main class of an application is Java: the run time has one that starts an application written in TypeScript (limitation, Tooling).
 reason.lifecycle-advice = Advice around a constructor and around the lifecycle methods runs before the bean has event loops, so an interceptor written in TypeScript cannot call the bean it is around (limitation, Run time).
 reason.reactor = The operators of Reactor are not declared to TypeScript (limitation, Data and exceptions).
 reason.tracer = A tracer of bean resolution and its provider are written in Java (limitation, Run time).
