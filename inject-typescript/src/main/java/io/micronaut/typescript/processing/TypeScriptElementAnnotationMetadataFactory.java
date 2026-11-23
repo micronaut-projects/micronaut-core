@@ -28,6 +28,7 @@ import io.micronaut.inject.ast.annotation.ElementAnnotationMetadataFactory;
 
 import javax.lang.model.element.AnnotationMirror;
 import javax.lang.model.element.Element;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -81,17 +82,36 @@ final class TypeScriptElementAnnotationMetadataFactory extends AbstractElementAn
     protected AbstractAnnotationMetadataBuilder.CachedAnnotationMetadata lookupForParameter(ParameterElement parameterElement) {
         MethodElement methodElement = parameterElement.getMethodElement();
         Element parameter = getNativeElement(parameterElement);
-        return metadataBuilder.lookupOrBuild(
-            new Key(List.of(getNativeElement(methodElement.getOwningType()), getNativeElement(methodElement), parameter)), parameter);
+        Element method = getNativeElement(methodElement);
+        return lookup(methodElement.getOwningType(), methodElement.getDeclaringType(), List.of(method, parameter), false);
     }
 
     @Override
     protected AbstractAnnotationMetadataBuilder.CachedAnnotationMetadata lookupForField(FieldElement fieldElement, boolean propertyComponent) {
-        Element field = getNativeElement(fieldElement);
-        return metadataBuilder.lookupOrBuild(new Key(List.of(getNativeElement(fieldElement.getOwningType()), field)), field);
+        return lookup(fieldElement.getOwningType(), fieldElement.getDeclaringType(), List.of(getNativeElement(fieldElement)), propertyComponent);
+    }
+
+    // What is changed through the type that declares a member is seen through every type that inherits it, and what is
+    // changed through one of those through that type alone, as for Java
+    private AbstractAnnotationMetadataBuilder.CachedAnnotationMetadata lookup(ClassElement owningType, ClassElement declaringType, List<Element> member, boolean ofOwner) {
+        Element owner = getNativeElement(owningType);
+        Element declaring = getNativeElement(declaringType);
+        return metadataBuilder.lookupOrBuildForOwner(key(declaring, member), new OwnerKey(key(owner, member)), member.get(member.size() - 1),
+            ofOwner || !owner.equals(declaring));
+    }
+
+    private static Key key(Element type, List<Element> member) {
+        List<Element> path = new ArrayList<>();
+        path.add(type);
+        path.addAll(member);
+        return new Key(path);
     }
 
     // The Java elements of a TypeScript declaration, from its class down to the declaration itself
     private record Key(List<Element> path) {
+    }
+
+    // The key of what is changed of a declaration through a type that inherits it
+    private record OwnerKey(Key key) {
     }
 }
