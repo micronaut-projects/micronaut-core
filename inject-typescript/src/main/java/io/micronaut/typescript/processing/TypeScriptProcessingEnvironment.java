@@ -79,6 +79,7 @@ final class TypeScriptProcessingEnvironment {
     private static final String PARAMETER = "io.micronaut.context.annotation.Parameter";
     private static final String FACTORY = "io.micronaut.context.annotation.Factory";
     private static final String BEAN = "io.micronaut.context.annotation.Bean";
+    private static final String BINDABLE = "io.micronaut.core.bind.annotation.Bindable";
     // injected last by a class that has injected fields: see addInjectionHooks
     private static final Method INJECTION_HOOK = new Method(INJECTION_HOOK_NAME, false, false, List.of(), List.of(), TypeReference.VOID,
         List.of(new Annotation("jakarta.inject.Inject", Map.of())));
@@ -602,6 +603,25 @@ final class TypeScriptProcessingEnvironment {
         return method.annotations().stream().anyMatch(annotation -> annotation.name().equals(POST_CONSTRUCT));
     }
 
+    // A parameter of the constructor that declares a property of a data class carries the decorators of the property. One
+    // that says what is bound to it, as @QueryValue does, belongs to the property alone: a bean of a request is bound by
+    // its properties, and refused where a parameter of its constructor says what is bound to it.
+    private Type withoutBindings(Type type, Method constructor) {
+        boolean changed = false;
+        List<Parameter> parameters = new ArrayList<>();
+        for (Parameter parameter : constructor.parameters()) {
+            boolean property = type.fields().stream().anyMatch(field -> field.parameter() && field.name().equals(parameter.name()));
+            List<Annotation> kept = !property ? parameter.annotations() : parameter.annotations().stream()
+                .filter(annotation -> annotation.name().equals(BINDABLE) || !hasStereotype(List.of(annotation), Set.of(BINDABLE), new HashSet<>())).toList();
+            changed |= kept.size() != parameter.annotations().size();
+            parameters.add(new Parameter(parameter.name(), parameter.type(), kept, parameter.rest()));
+        }
+        return !changed ? type : new Type(type.packageName(), type.name(), type.kind(), type.typeParameters(), type.superclass(), type.interfaces(), type.annotations(),
+            new Method(constructor.name(), constructor.isStatic(), constructor.isAbstract(), constructor.typeParameters(), parameters,
+                constructor.returnType(), constructor.annotations(), constructor.isProtected(), constructor.property()),
+            type.methods(), type.enumConstants(), type.memberDefaults(), type.exportName(), type.fields(), type.otherConstructors());
+    }
+
     /**
      * Gives every class that has injected fields a method Micronaut injects after them, which takes nothing. Micronaut
      * sets a field of the Java type and tells nobody, also when it injects a bean a second time: a bean it refreshes,
@@ -644,6 +664,10 @@ final class TypeScriptProcessingEnvironment {
                     new Method(constructor.name(), constructor.isStatic(), constructor.isAbstract(), constructor.typeParameters(), constructor.parameters(),
                         constructor.returnType(), annotations, constructor.isProtected(), constructor.property()),
                     type.methods(), type.enumConstants(), type.memberDefaults(), type.exportName(), type.fields(), type.otherConstructors());
+                types.put(type.qualifiedName(), type);
+            }
+            if (constructor != null && isData(type) && !isConfiguration(type)) {
+                type = withoutBindings(type, constructor);
                 types.put(type.qualifiedName(), type);
             }
             // A class the configuration is bound to is bound again in place when the configuration changes, which
