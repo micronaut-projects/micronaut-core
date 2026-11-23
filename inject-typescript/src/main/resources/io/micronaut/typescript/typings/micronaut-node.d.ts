@@ -94,8 +94,8 @@ declare module "node:buffer" {
         equals(other: Uint8Array): boolean;
         compare(target: Uint8Array, targetStart?: number, targetEnd?: number, sourceStart?: number, sourceEnd?: number): -1 | 0 | 1;
         copy(target: Uint8Array, targetStart?: number, sourceStart?: number, sourceEnd?: number): number;
-        /** A view of the same bytes, as subarray gives one, and no copy. */
-        slice(start?: number, end?: number): Buffer<TArrayBuffer>;
+        /** A view of the same bytes, as subarray gives one, and no copy. It is declared as the slice of a Uint8Array is, which copies. */
+        slice(start?: number, end?: number): Buffer<ArrayBuffer>;
         subarray(start?: number, end?: number): Buffer<TArrayBuffer>;
         write(text: string, encoding?: BufferEncoding): number;
         write(text: string, offset: number, encoding?: BufferEncoding): number;

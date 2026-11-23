@@ -52,8 +52,9 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * The only file system a JavaScript context sees: the modules the TypeScript compiler emitted, and a module for
- * every {@code java:} specifier an application imports.
+ * The only file system a JavaScript context sees: the modules the TypeScript compiler emitted, a module for
+ * every {@code java:} specifier an application imports, and the few modules of Node.js that are written for the run
+ * time, see {@link JsNodeModules}.
  *
  * <p>The compiler leaves an import such as {@code import { Singleton } from "java:jakarta.inject"} in the emitted
  * JavaScript. At run time that specifier resolves to a module generated here. An annotation is exported as a

@@ -116,6 +116,12 @@ class JsNodeModulesTest extends AbstractJsApiTest {
     }
 
     @Test
+    void theBuildDeclaresTheModulesTheRunTimeHas() {
+        // the compiler is told of a module, and a file in the CommonJS format is given it, where the run time has it
+        assertEquals(new java.util.TreeSet<>(JsNodeModules.names()), new java.util.TreeSet<>(io.micronaut.typescript.typings.NodeTypings.MODULES));
+    }
+
+    @Test
     void aModuleOfTheApplicationOfTheNameOfAModuleOfNodeThatIsNotThereIsFound() {
         modules.module("/os.js", "export const name = 'the application';")
             .module("/app/asks.js", "import { name } from 'os'; export class Asks { run() { return name; } }");

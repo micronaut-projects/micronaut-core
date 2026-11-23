@@ -25,6 +25,7 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -135,6 +136,13 @@ final class JsNodeModules {
      */
     static @Nullable Path bare(String name) {
         return PRESENT.containsKey(name) || ABSENT.containsKey(root(name)) ? path(name) : null;
+    }
+
+    /**
+     * @return The names of the modules that are written for the run time, without the scheme
+     */
+    static Set<String> names() {
+        return PRESENT.keySet();
     }
 
     /**
