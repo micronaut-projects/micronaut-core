@@ -21,6 +21,8 @@ import io.micronaut.core.naming.NameUtils;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.FieldElement;
 import io.micronaut.inject.ast.MethodElement;
+import io.micronaut.inject.ast.ParameterElement;
+import io.micronaut.inject.ast.PrimitiveElement;
 import io.micronaut.inject.ast.PropertyElement;
 import io.micronaut.inject.ast.annotation.ElementAnnotationMetadata;
 import io.micronaut.inject.ast.annotation.MutableAnnotationMetadataDelegate;
@@ -31,21 +33,24 @@ import javax.lang.model.element.Element;
 import java.util.Optional;
 
 /**
- * A property of an interface the configuration is bound to: a getter the framework provides, as Java declares one
- * on an interface. Its annotations are the decorators of the getter.
+ * A property that one method is the accessor of: a getter of an interface the configuration is bound to, which the
+ * framework provides as Java declares one on an interface, or a method a builder is given a value by. Its annotations
+ * are the decorators of the method.
  */
 @Internal
-final class TypeScriptGetterPropertyElement extends AbstractTypeScriptElement implements PropertyElement {
+final class TypeScriptAccessorPropertyElement extends AbstractTypeScriptElement implements PropertyElement {
 
-    private final TypeScriptMethodElement readMethod;
+    private final TypeScriptMethodElement accessor;
+    private final boolean writer;
     private final String name;
     private final PropertyElementAnnotationMetadata annotationMetadata;
 
-    TypeScriptGetterPropertyElement(TypeScriptProcessingEnvironment environment, TypeScriptMethodElement readMethod, String name) {
+    TypeScriptAccessorPropertyElement(TypeScriptProcessingEnvironment environment, TypeScriptMethodElement accessor, boolean writer, String name) {
         super(environment);
-        this.readMethod = readMethod;
+        this.accessor = accessor;
+        this.writer = writer;
         this.name = name;
-        this.annotationMetadata = new PropertyElementAnnotationMetadata(this, readMethod, null, null, null, null, false);
+        this.annotationMetadata = new PropertyElementAnnotationMetadata(this, writer ? null : accessor, writer ? accessor : null, null, null, null, false);
     }
 
     /**
@@ -65,27 +70,31 @@ final class TypeScriptGetterPropertyElement extends AbstractTypeScriptElement im
 
     @Override
     public Method getNativeType() {
-        return readMethod.getNativeType();
+        return accessor.getNativeType();
     }
 
     @Override
     public ClassElement getType() {
-        return readMethod.getReturnType();
+        if (writer) {
+            ParameterElement[] parameters = accessor.getParameters();
+            return parameters.length == 0 ? PrimitiveElement.BOOLEAN : parameters[0].getType();
+        }
+        return accessor.getReturnType();
     }
 
     @Override
     public ClassElement getGenericType() {
-        return readMethod.getGenericReturnType();
+        return writer ? getType() : accessor.getGenericReturnType();
     }
 
     @Override
     public ClassElement getDeclaringType() {
-        return readMethod.getDeclaringType();
+        return accessor.getDeclaringType();
     }
 
     @Override
     public ClassElement getOwningType() {
-        return readMethod.getOwningType();
+        return accessor.getOwningType();
     }
 
     @Override
@@ -95,12 +104,12 @@ final class TypeScriptGetterPropertyElement extends AbstractTypeScriptElement im
 
     @Override
     public Optional<MethodElement> getReadMethod() {
-        return Optional.of(readMethod);
+        return writer ? Optional.empty() : Optional.of(accessor);
     }
 
     @Override
     public Optional<MethodElement> getWriteMethod() {
-        return Optional.empty();
+        return writer ? Optional.of(accessor) : Optional.empty();
     }
 
     @Override
@@ -109,8 +118,13 @@ final class TypeScriptGetterPropertyElement extends AbstractTypeScriptElement im
     }
 
     @Override
+    public AccessKind getWriteAccessKind() {
+        return AccessKind.METHOD;
+    }
+
+    @Override
     public boolean isReadOnly() {
-        return true;
+        return !writer;
     }
 
     @Override
@@ -130,12 +144,12 @@ final class TypeScriptGetterPropertyElement extends AbstractTypeScriptElement im
 
     @Override
     public Element element() {
-        return readMethod.element();
+        return accessor.element();
     }
 
     @Override
-    protected TypeScriptGetterPropertyElement copyThis() {
-        return new TypeScriptGetterPropertyElement(environment, readMethod, name);
+    protected TypeScriptAccessorPropertyElement copyThis() {
+        return new TypeScriptAccessorPropertyElement(environment, accessor, writer, name);
     }
 
     @Override
@@ -145,11 +159,11 @@ final class TypeScriptGetterPropertyElement extends AbstractTypeScriptElement im
 
     @Override
     public boolean equals(Object other) {
-        return other instanceof TypeScriptGetterPropertyElement property && property.readMethod.equals(readMethod);
+        return other instanceof TypeScriptAccessorPropertyElement property && property.writer == writer && property.accessor.equals(accessor);
     }
 
     @Override
     public int hashCode() {
-        return readMethod.hashCode();
+        return accessor.hashCode();
     }
 }

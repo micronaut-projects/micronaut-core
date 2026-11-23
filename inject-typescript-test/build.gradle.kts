@@ -21,6 +21,8 @@ dependencies {
 
     // the Java API the specifications import from TypeScript
     testImplementation(projects.micronautHttp)
+    // renders the type arguments, as for every language
+    testImplementation(projects.micronautInjectTestUtils)
     testImplementation(libs.managed.jakarta.annotation.api)
     // subscribes to what an async generator publishes
     testImplementation(libs.managed.reactor)

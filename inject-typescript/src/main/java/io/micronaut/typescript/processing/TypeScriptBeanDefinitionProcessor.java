@@ -61,6 +61,7 @@ import java.io.OutputStream;
 import java.io.StringWriter;
 import java.lang.annotation.Annotation;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -87,6 +88,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     public static final String LOOP_STATE_MESSAGES = "micronaut.typescript.loop.state.messages";
 
     private static final String INTROSPECTED = "io.micronaut.core.annotation.Introspected";
+    private static final String CONFIGURATION_BUILDER = "io.micronaut.context.annotation.ConfigurationBuilder";
     private static final String SERDEABLE = "io.micronaut.serde.annotation.Serdeable";
     private static final String LOOP_LOCAL = "io.micronaut.context.typescript.LoopLocal";
     private static final String ONE_OBJECT = "io.micronaut.context.typescript.OneObject";
@@ -238,11 +240,17 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         List<ClassElement> imported = new ArrayList<>();
         current.hideAddedMembers(true);
         try {
+            GuestTypeElementVisitors visitors = GuestTypeElementVisitors.load(getClass().getClassLoader(), visitorContext).with(extensions.visitors());
+            // a visitor may change an annotation as it starts, so no class is read before that
+            visitors.start(visitorContext);
             applyMixins(current, visitorContext);
             importedClasses(current, visitorContext, imported);
             List<ClassElement> visited = new ArrayList<>(current.classElements());
             visited.addAll(imported);
-            GuestTypeElementVisitors.load(getClass().getClassLoader(), visitorContext).with(extensions.visitors()).visit(visited, visitorContext);
+            visitors.visitClasses(visited, visitorContext, element -> { });
+            visitors.finishRound(visitorContext);
+            visitors.finishCompilation(visitorContext);
+            visitors.finish(visitorContext, visitor -> true);
         } catch (ProcessingException e) {
             // how a visitor says what is wrong with an element
             visitorContext.fail(String.valueOf(e.getMessage()), e.getElement());
@@ -646,6 +654,10 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
                 visitorContext.warn("The field [" + field.name() + "] of [" + classElement.getName() + "] is readonly, so the configuration is not bound to it. "
                     + "Declare it as a parameter of the constructor, which is given the configuration, or leave out readonly", classElement);
             }
+            if (!field.isPublic() && field.annotations().stream().anyMatch(annotation -> annotation.name().equals(CONFIGURATION_BUILDER))) {
+                visitorContext.fail("The field [" + field.name() + "] of [" + classElement.getName() + "] is a builder the configuration is bound to, but it is private or protected, "
+                    + "so Java cannot reach it. Declare it public", classElement);
+            }
         }
     }
 
@@ -805,7 +817,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     }
 
     /** Writes the bean definitions of a class, and says whether it had any. */
-    private boolean process(ClassElement classElement, TypeScriptVisitorContext visitorContext) {
+    private boolean process(ClassElement classElement, VisitorContext visitorContext) {
         if (classElement.hasAnnotation(Generated.class) || classElement.hasAnnotation(Vetoed.class)) {
             return false;
         }
@@ -826,7 +838,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         return bean;
     }
 
-    private void write(OutputObjectDef output, TypeScriptVisitorContext visitorContext) {
+    private void write(OutputObjectDef output, VisitorContext visitorContext) {
         ObjectDef objectDef = output.objectDef();
         io.micronaut.inject.ast.Element[] originatingElements = output.originatingElements().getOriginatingElements();
         Class<?> serviceClass = output.serviceClass();

@@ -23,6 +23,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -532,6 +533,24 @@ public final class JsConversions {
     }
 
     /**
+     * The arguments of a method whose last parameter takes the arguments that are left, as {@code ...names} does. Java
+     * has one parameter for them, a list or an array.
+     *
+     * @param arguments The arguments of the Java method
+     * @return The arguments of the call, where each element of the last one is an argument
+     */
+    public static @Nullable Object[] spread(@Nullable Object[] arguments) {
+        Object last = arguments[arguments.length - 1];
+        if (!(last instanceof Collection<?>) && !(last instanceof Object[])) {
+            return last == null ? Arrays.copyOf(arguments, arguments.length - 1) : arguments;
+        }
+        Object[] rest = last instanceof Collection<?> collection ? collection.toArray() : (Object[]) last;
+        Object[] spread = Arrays.copyOf(arguments, arguments.length - 1 + rest.length);
+        System.arraycopy(rest, 0, spread, arguments.length - 1, rest.length);
+        return spread;
+    }
+
+    /**
      * Copies a Java value and what it holds for JavaScript as the source declares it. Java has one map where
      * TypeScript tells a {@code Map} from an object that is used as one, so the build says which is meant. To be
      * called on the loop's thread.
@@ -539,8 +558,8 @@ public final class JsConversions {
      * @param loop The loop
      * @param value A Java value
      * @param plan What the build knows of the declared type: {@code M} for a {@code Map} of JavaScript, {@code R}
-     *     for an object used as a map, {@code L} for a list and {@code O} for a value that may be absent, each
-     *     followed by the plan of what it holds in parentheses, and a dot for anything else
+     *     for an object used as a map, {@code L} for a list, {@code S} for a {@code Set} of JavaScript and {@code O} for a value
+     *     that may be absent, each followed by the plan of what it holds in parentheses, and a dot for anything else
      * @return The copy
      */
     public static @Nullable Object copyToJs(JsEventLoop loop, @Nullable Object value, String plan) {
@@ -569,6 +588,13 @@ public final class JsConversions {
                 object.putMember(memberName(entry.getKey()), copyToJs(loop, entry.getValue(), held));
             }
             return object;
+        }
+        if (value instanceof Collection<?> collection && plan.kind() == 'S') {
+            Value copy = loop.newSet();
+            for (Object element : collection) {
+                copy.invokeMember("add", copyToJs(loop, element, held));
+            }
+            return copy;
         }
         if (value instanceof Collection<?> collection && plan.kind() == 'L') {
             Value array = loop.newArray();

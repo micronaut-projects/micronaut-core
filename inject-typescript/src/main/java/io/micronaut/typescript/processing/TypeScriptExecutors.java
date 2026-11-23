@@ -16,12 +16,17 @@
 package io.micronaut.typescript.processing;
 
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.inject.ast.ClassElement;
+import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.MethodElement;
+import io.micronaut.polyglot.processing.JavaSignatures;
 import io.micronaut.sourcegen.model.ClassTypeDef;
 import io.micronaut.sourcegen.model.ExpressionDef;
 import io.micronaut.typescript.compiler.TypeScriptModel.Annotation;
+import io.micronaut.typescript.compiler.TypeScriptModel.ClassValue;
 import io.micronaut.typescript.compiler.TypeScriptModel.EnumValue;
 import io.micronaut.typescript.compiler.TypeScriptModel.Method;
+import io.micronaut.typescript.compiler.TypeScriptModel.StaticCall;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
 import org.jspecify.annotations.Nullable;
 
@@ -123,12 +128,47 @@ final class TypeScriptExecutors {
     }
 
     /**
+     * The builder of Java a field starts as, which Java creates too: with its constructor, or with the static method
+     * that the class calls. Anything else the class starts the field as only JavaScript knows.
+     *
+     * @param environment The types of the compilation
+     * @param written What the class starts the field as, as the model has it
+     * @param type The type of the field
+     * @return What the field of the Java type starts as, or null if Java cannot create it
+     */
+    static @Nullable ExpressionDef javaBuilder(TypeScriptProcessingEnvironment environment, @Nullable Object written, ClassElement type) {
+        if (type instanceof TypeScriptClassElement || !(JavaSignatures.sourceSignatureType(type) instanceof ClassTypeDef builder)) {
+            return null;
+        }
+        if (written instanceof ClassValue created && created.name().replace('$', '.').equals(type.getName().replace('$', '.'))) {
+            return type.isAbstract() || type.getDefaultConstructor().filter(constructor -> constructor.isPublic()).isEmpty() ? null : builder.instantiate();
+        }
+        if (written instanceof StaticCall call) {
+            ClassElement owner = environment.findJavaType(call.type()).orElse(null);
+            if (owner != null && owner.getEnclosedElement(ElementQuery.ALL_METHODS.onlyStatic().named(call.method())
+                .filter(method -> method.getParameters().length == 0 && method.getReturnType().isAssignable(type))).isPresent()
+                && JavaSignatures.sourceSignatureType(owner) instanceof ClassTypeDef declaring) {
+                return declaring.invokeStatic(call.method(), builder);
+            }
+        }
+        return null;
+    }
+
+    /**
      * @param method A static method
      * @return Whether Micronaut creates the bean with it: what it returns is the object of the bean, as what a
      *     method of a factory returns is
      */
     static boolean isCreator(MethodElement method) {
         return method.getNativeType() instanceof Method declared && declared.annotations().stream().anyMatch(annotation -> annotation.name().equals(CREATOR));
+    }
+
+    /**
+     * @param method A method
+     * @return Whether its last parameter takes the arguments that are left, each of which is one to JavaScript
+     */
+    static boolean isRest(MethodElement method) {
+        return method.getNativeType() instanceof Method declared && !declared.parameters().isEmpty() && declared.parameters().get(declared.parameters().size() - 1).rest();
     }
 
     private static @Nullable String executor(List<Annotation> annotations, Elements elements) {

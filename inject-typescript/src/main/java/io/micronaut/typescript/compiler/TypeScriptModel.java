@@ -378,15 +378,25 @@ public final class TypeScriptModel {
     }
 
     /**
+     * A call of a static method of a Java type, without arguments, as what a field starts as.
+     *
+     * @param type The name of the Java type
+     * @param method The method
+     */
+    public record StaticCall(String type, String method) {
+    }
+
+    /**
      * A type as Java sees it.
      *
      * @param name The name of the Java type, of a primitive, or of a type variable
      * @param arguments The type arguments
      * @param typeVariable Whether the name is that of a type variable
      * @param nullable Whether the type includes null or undefined
-     * @param keyed Whether it is the {@code Map} of JavaScript. Java has one type for it and for an object that is
-     *     used as a map, which TypeScript writes as a {@code Record}: what is handed to TypeScript has to be the one
-     *     the source declares. In the same way a {@code bigint} is told from a {@code BigInteger} imported from Java.
+     * @param keyed Whether it is the {@code Map} or the {@code Set} of JavaScript. Java has one type for a map and for an
+     *     object that is used as one, which TypeScript writes as a {@code Record}, and one for a set of either
+     *     language: what is handed to TypeScript has to be the one the source declares. In the same way a
+     *     {@code bigint} is told from a {@code BigInteger} imported from Java.
      */
     public record TypeReference(String name, List<TypeReference> arguments, boolean typeVariable, boolean nullable, boolean keyed) {
 
@@ -406,7 +416,7 @@ public final class TypeScriptModel {
         public static final TypeReference BIGINT = new TypeReference("java.math.BigInteger", List.of(), false, false, true);
 
         /**
-         * A type that is not the {@code Map} of JavaScript.
+         * A type that is not the {@code Map} or the {@code Set} of JavaScript.
          *
          * @param name The name of the Java type, of a primitive, or of a type variable
          * @param arguments The type arguments
@@ -418,30 +428,32 @@ public final class TypeScriptModel {
         }
 
         /**
-         * @return How a value of the type is copied for JavaScript where the type holds a {@code Map} of JavaScript
-         *     somewhere, or null where it holds none and the value says all there is to know: {@code M} for such a
-         *     map, {@code R} for an object used as one, {@code L} for a list, {@code O} for a value that may be
-         *     absent, each followed by what it holds in parentheses, and a dot for anything else
+         * @return How a value of the type is copied for JavaScript where the type holds a {@code Map} or a {@code Set}
+         *     of JavaScript somewhere, or null where it holds none and the value says all there is to know: {@code M}
+         *     for such a map, {@code R} for an object used as one, {@code S} for such a set, {@code L} for a list,
+         *     {@code O} for a value that may be absent, each followed by what it holds in parentheses,
+         *     and a dot for anything else
          */
         public @Nullable String copyPlan() {
             String plan = plan();
-            return plan.contains("M") || plan.contains("B") ? plan : null;
+            return plan.contains("M") || plan.contains("S") || plan.contains("B") ? plan : null;
         }
 
         /**
          * @return How a value of the type is copied for JavaScript where it is always copied, as a property of data
-         *     is, and the type holds a map of either kind: the copy of a {@code Map} remembers what it was, and the
-         *     declared type decides all the same. Null where the type holds no map.
+         *     is, and the type holds a map of either kind, or a {@code Set} of JavaScript: the copy of a {@code Map}
+         *     remembers what it was, and the declared type decides all the same. Null where the type holds no map.
          */
         public @Nullable String propertyPlan() {
             String plan = plan();
-            return plan.contains("M") || plan.contains("R") || plan.contains("B") ? plan : null;
+            return plan.contains("M") || plan.contains("R") || plan.contains("S") || plan.contains("B") ? plan : null;
         }
 
         private String plan() {
             return switch (name) {
                 case "java.util.Map" -> (keyed ? "M(" : "R(") + (arguments.size() > 1 ? arguments.get(1).plan() : ".") + ")";
-                case "java.util.List", "java.util.Set", "java.util.Collection", "java.lang.Iterable" -> "L(" + (arguments.isEmpty() ? "." : arguments.get(0).plan()) + ")";
+                case "java.util.Set" -> (keyed ? "S(" : "L(") + (arguments.isEmpty() ? "." : arguments.get(0).plan()) + ")";
+                case "java.util.List", "java.util.Collection", "java.lang.Iterable" -> "L(" + (arguments.isEmpty() ? "." : arguments.get(0).plan()) + ")";
                 case "java.math.BigInteger" -> keyed ? "B" : ".";
                 case "java.util.Optional" -> "O(" + (arguments.isEmpty() ? "." : arguments.get(0).plan()) + ")";
                 default -> ".";

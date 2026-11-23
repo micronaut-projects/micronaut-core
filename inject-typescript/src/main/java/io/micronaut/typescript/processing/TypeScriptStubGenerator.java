@@ -79,6 +79,7 @@ final class TypeScriptStubGenerator {
     private static final String TEST_INSTANCE = "org.junit.jupiter.api.TestInstance";
     private static final ClassTypeDef JS_BEAN = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBean");
     private static final ClassTypeDef JS_INJECTED_FIELDS = ClassTypeDef.of(RUNTIME_PACKAGE + "JsInjectedFields");
+    private static final String CONFIGURATION_BUILDER = "io.micronaut.context.annotation.ConfigurationBuilder";
     private static final ClassTypeDef JS_BEAN_HOLDER = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBeanHolder");
     private static final ClassTypeDef JS_SHARED_DATA = ClassTypeDef.of(RUNTIME_PACKAGE + "JsSharedData");
     private static final ClassTypeDef JS_DATA_OBJECT = ClassTypeDef.of(RUNTIME_PACKAGE + "JsDataObject");
@@ -750,6 +751,7 @@ final class TypeScriptStubGenerator {
             ExpressionDef initial = written instanceof ClassValue created && created.name().equals(property.type().getName())
                 && property.type() instanceof TypeScriptClassElement declared && declared.isData() && !declared.isAbstract()
                 ? ClassTypeDef.of(created.name()).instantiate()
+                : field.annotations().stream().anyMatch(annotation -> annotation.name().equals(CONFIGURATION_BUILDER)) ? TypeScriptExecutors.javaBuilder(environment, written, property.type())
                 : TypeScriptExecutors.initialValue(written, property.type().getName());
             // what the class writes as a literal is what the field starts as in Java too, which creates such an
             // object where it binds the configuration or instantiates one through its introspection

@@ -290,10 +290,10 @@ export class Factory {
             def types = { String name -> factory.findMethod(name).get().returnType }
             ClassElement sorted = types("sorted")
             assert sorted.declaredGenericPlaceholders[0].name == "java.lang.Comparable"
-            assert sorted.declaredGenericPlaceholders[0].typeArguments.T.name == "java.lang.Object"
+            assert sorted.declaredGenericPlaceholders[0].typeArguments.T.name == "java.lang.Comparable"
             ClassElement test = types("test")
             assert test.declaredGenericPlaceholders[0].name == "app.Test"
-            assert test.declaredGenericPlaceholders[0].typeArguments.T.name == "java.lang.Object"
+            assert test.declaredGenericPlaceholders[0].typeArguments.T.name == "app.Test"
             assert types("bean").declaredGenericPlaceholders[0].name == "app.MyBuilder"
             def own = types("bean").findMethod("own").get().returnType
             assert own.name == "app.MyBuilder"

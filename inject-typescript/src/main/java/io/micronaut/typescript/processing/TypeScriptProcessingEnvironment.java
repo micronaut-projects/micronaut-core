@@ -107,7 +107,8 @@ final class TypeScriptProcessingEnvironment {
     );
 
     private static final String BYTES = "byte[]";
-    private static final String CONFIGURATION_PROPERTIES = "io.micronaut.context.annotation.ConfigurationProperties";
+    // what the configuration is bound to an interface of getters by
+    private static final Set<String> CONFIGURATION_INTERFACES = Set.of("io.micronaut.context.annotation.ConfigurationProperties", "io.micronaut.context.annotation.EachProperty");
 
     private final JavaVisitorContext java;
     private final Map<String, Type> types = new LinkedHashMap<>();
@@ -198,6 +199,7 @@ final class TypeScriptProcessingEnvironment {
         // A shape has a Java type from the moment a signature names it. One that the sources compiled before declare
         // and that only these sources name has none yet, so it is written with the types of these sources.
         compiledBefore.removeIf(name -> (shapes.contains(name) || unions.contains(name)) && java.getElements().getTypeElement(name) == null);
+        TypeScriptOverrides.apply(types, BOXED);
         // a type whose Java type is not where it should be is left to the Java compiler to miss, where it is named
         this.stubs = new TypeScriptStubs(java.getElements(), types, this::isData, this::isInjected, this::isInjection, this::isConfiguration, this::isDataMethod,
             type -> hasJavaType(type) && (!compiledBefore.contains(type.qualifiedName()) || java.getElements().getTypeElement(type.qualifiedName()) != null));
@@ -379,7 +381,7 @@ final class TypeScriptProcessingEnvironment {
 
     /**
      * Whether a class is the TypeScript form of an interface the configuration is bound to: an abstract class marked
-     * with {@code @ConfigurationProperties} that has no fields, no superclass and no constructor that takes anything,
+     * with {@code @ConfigurationProperties} or {@code @EachProperty} that has no fields, no superclass and no constructor that takes anything,
      * and only methods the framework provides. Micronaut implements such a type when it is an interface, which is
      * what the build writes for it, and the class is never created.
      *
@@ -391,7 +393,7 @@ final class TypeScriptProcessingEnvironment {
             || type.constructor() != null && !type.constructor().parameters().isEmpty()) {
             return false;
         }
-        return type.annotations().stream().anyMatch(annotation -> annotation.name().equals(CONFIGURATION_PROPERTIES))
+        return type.annotations().stream().anyMatch(annotation -> CONFIGURATION_INTERFACES.contains(annotation.name()))
             && type.methods().stream().allMatch(method -> !method.isStatic() && method.isAbstract());
     }
 
