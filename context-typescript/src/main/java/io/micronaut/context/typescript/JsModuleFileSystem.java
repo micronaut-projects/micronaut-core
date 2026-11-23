@@ -273,6 +273,9 @@ public final class JsModuleFileSystem implements FileSystem {
         if ("java".equals(uri.getScheme())) {
             return javaModulePath(uri.getSchemeSpecificPart());
         }
+        if ("node".equals(uri.getScheme())) {
+            return JsNodeModules.path(uri.getSchemeSpecificPart());
+        }
         if ("file".equals(uri.getScheme())) {
             return Path.of(uri.getPath());
         }
@@ -286,6 +289,10 @@ public final class JsModuleFileSystem implements FileSystem {
         if (scheme >= 0) {
             return javaModulePath(path.substring(scheme + JAVA_SCHEME.length()));
         }
+        String node = JsNodeModules.schemeName(path);
+        if (node != null) {
+            return JsNodeModules.path(node);
+        }
         if (path.equals(HELPER_MODULE) || path.endsWith("/" + HELPER_MODULE)) {
             return HELPER_MODULE_PATH;
         }
@@ -297,7 +304,9 @@ public final class JsModuleFileSystem implements FileSystem {
         if (modes.contains(AccessMode.WRITE)) {
             throw new IOException("The module file system is read-only: " + path);
         }
-        content(path);
+        if (!isAbsentNodeModule(path)) {
+            content(path);
+        }
     }
 
     @Override
@@ -322,13 +331,17 @@ public final class JsModuleFileSystem implements FileSystem {
 
     @Override
     public Path toAbsolutePath(Path path) {
-        return path.isAbsolute() ? path : ROOT.resolve(path);
+        return path.isAbsolute() || JsNodeModules.name(path) != null ? path : ROOT.resolve(path);
     }
 
     @Override
     public Path toRealPath(Path path, LinkOption... linkOptions) {
+        if (JsNodeModules.name(path) != null) {
+            return path;
+        }
         Path real = toAbsolutePath(path).normalize();
         Path name = real.getFileName();
+        Path node = null;
         if (!path.isAbsolute()) {
             // The loader hands over an import by the name of a package as the name, and a relative import resolved
             // against the importing module. So a name a package is imported by is the package, before a module of
@@ -336,6 +349,12 @@ public final class JsModuleFileSystem implements FileSystem {
             String bare = packageImports.get(key(real).substring(1));
             if (bare != null) {
                 return Path.of(bare);
+            }
+            // and then a module of Node.js, where no package of the name is installed
+            String bareName = key(real).substring(1);
+            node = JsNodeModules.bare(bareName);
+            if (node != null && !JsNodeModules.isAbsent(bareName)) {
+                return node;
             }
         }
         if (name == null || real.startsWith(JAVA_ROOT) || exists(real)) {
@@ -360,7 +379,12 @@ public final class JsModuleFileSystem implements FileSystem {
                 imported = specifier;
             }
         }
-        return imported == null ? real : Path.of(packageImports.get(imported));
+        if (imported != null) {
+            return Path.of(packageImports.get(imported));
+        }
+        // a module of Node.js that is not there, where the application has no module of the name either: reading it
+        // says what to use in its place
+        return node != null ? node : real;
     }
 
     // Whether a module of the application has this path
@@ -382,7 +406,7 @@ public final class JsModuleFileSystem implements FileSystem {
 
     @Override
     public Map<String, Object> readAttributes(Path path, String attributes, LinkOption... options) throws IOException {
-        byte[] content = content(path);
+        byte[] content = isAbsentNodeModule(path) ? new byte[0] : content(path);
         FileTime epoch = FileTime.fromMillis(0);
         Map<String, Object> result = new HashMap<>();
         result.put("lastModifiedTime", epoch);
@@ -396,11 +420,20 @@ public final class JsModuleFileSystem implements FileSystem {
         return result;
     }
 
-    private byte[] content(Path path) throws NoSuchFileException {
+    // A module of Node.js that is not there is found, and fails where it is read: the reason then reaches the import
+    private boolean isAbsentNodeModule(Path path) {
+        String node = JsNodeModules.name(toRealPath(path));
+        return node != null && JsNodeModules.isAbsent(node);
+    }
+
+    private byte[] content(Path path) throws IOException {
         Path real = toRealPath(path);
+        String node = JsNodeModules.name(real);
         byte @Nullable [] content;
         if (real.equals(HELPER_MODULE_PATH)) {
             content = HELPER_MODULE_SOURCE.getBytes(StandardCharsets.UTF_8);
+        } else if (node != null) {
+            content = JsNodeModules.content(node);
         } else if (real.startsWith(JAVA_ROOT)) {
             String file = real.getFileName().toString();
             JavaModule module = javaModules.get(file.substring(0, file.length() - JAVA_MODULE_SUFFIX.length()));
