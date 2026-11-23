@@ -632,6 +632,12 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
                 + "but its module does not export the class. Declare it with export", classElement);
             return;
         }
+        TypeReference extended = type.superclass();
+        if (type.isClass() && extended != null && !current.types().containsKey(extended.name()) && !current.isException(type)) {
+            visitorContext.fail("The objects of [" + classElement.getName() + "] are data, which is copied as it passes between Java and TypeScript, so the class cannot extend the Java class ["
+                + extended.name() + "]: an object of that class has no copy", classElement);
+            return;
+        }
         Set<String> properties = new LinkedHashSet<>();
         for (PropertyElement property : classElement.getBeanProperties()) {
             properties.add(property.getName());

@@ -325,6 +325,16 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
         return environment.java().addAssociatedBean(this, type);
     }
 
+    /**
+     * @param method A method
+     * @return Whether its last parameter takes the rest of the arguments of a call. Java has a list of them, or the array
+     *     of a Java method that the method implements.
+     */
+    static boolean hasRest(MethodElement method) {
+        return method.getNativeType() instanceof Method declared && !declared.parameters().isEmpty()
+            && declared.parameters().get(declared.parameters().size() - 1).rest();
+    }
+
     @Override
     public boolean equals(Object other) {
         return other instanceof TypeScriptMethodElement method && method.member.equals(member) && method.owningType.getName().equals(owningType.getName());

@@ -64,6 +64,7 @@ What follows from that:
 * `instanceof` with the Java class is `false` for an object of the TypeScript class in TypeScript. Java sees the bean as an object of the Java class.
 * The fields of the Java class are reached through its methods only.
 * A protected method of the Java class is called and overridden as in Java, and the override may be `protected` too.
+* A data class cannot extend a Java class, whose objects are not copied.
 * A final class, an inner class and a Java exception cannot be extended. An exception of TypeScript extends `Error`; see <<tsExceptions, Exceptions>>.
 
 The members of the Java class are members of the bean, as they are for a Java subclass: a route it declares is served, and a field or a method Micronaut injects is injected. What a method of the Java class returns arrives as TypeScript declares it, data as an object of its class.

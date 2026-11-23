@@ -1743,16 +1743,9 @@ final class TypeScriptStubGenerator {
         return name.equals(COMPLETION_STAGE) || name.equals(COMPLETABLE_FUTURE) || name.equals(PUBLISHER) ? itemType(returnType) : returnType;
     }
 
-    // Whether the last parameter of a method takes the rest of the arguments of a call. Java has a list of them, or the
-    // array of a Java method that the method implements.
-    private static boolean hasRest(MethodElement method) {
-        return method.getNativeType() instanceof Method declared && !declared.parameters().isEmpty()
-            && declared.parameters().get(declared.parameters().size() - 1).rest();
-    }
-
     private static ExpressionDef arguments(MethodElement method, List<ExpressionDef> given) {
         ExpressionDef arguments = OBJECT_ARRAY.instantiate(given);
-        return hasRest(method) && given.size() == method.getParameters().length ? JS_BEAN.invokeStatic("spread", OBJECT_ARRAY, arguments) : arguments;
+        return TypeScriptMethodElement.hasRest(method) && given.size() == method.getParameters().length ? JS_BEAN.invokeStatic("spread", OBJECT_ARRAY, arguments) : arguments;
     }
 
     // The arguments as JavaScript is given them. An object that is data is copied by the run time wherever it is an
@@ -1765,7 +1758,7 @@ final class TypeScriptStubGenerator {
         }
         List<ExpressionDef> given = given(types, parameters);
         for (int i = 0; i < parameters.size(); i++) {
-            if (i == declared.length - 1 && hasRest(method)) {
+            if (i == declared.length - 1 && TypeScriptMethodElement.hasRest(method)) {
                 // each of what it takes is an argument itself, which the run time copies where it is data
                 given.set(i, parameters.get(i));
                 continue;

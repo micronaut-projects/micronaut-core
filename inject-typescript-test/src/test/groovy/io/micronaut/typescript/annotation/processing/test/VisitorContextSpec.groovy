@@ -388,6 +388,19 @@ export class Sub extends JavaFields {
         ]
     }
 
+    void "a class whose objects are data cannot extend a Java class"() {
+        expect:
+        buildErrors("app", '''
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { ArrayList } from "java:java.util";
+
+@Introspected
+export class Names extends ArrayList<string> {
+    own = "";
+}
+''').any { it.startsWith("app/source.ts:6: ") && it.contains("so the class cannot extend the Java class [java.util.ArrayList]") }
+    }
+
     void "the public field and the private methods of a Java superclass are injected"() {
         given:
         java('''
