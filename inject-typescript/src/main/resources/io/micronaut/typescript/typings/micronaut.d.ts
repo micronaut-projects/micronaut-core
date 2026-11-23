@@ -143,6 +143,14 @@ declare module "micronaut" {
     type SoleAnnotationValue<M> = M extends { value?: infer V }
         ? ([Exclude<RequiredAnnotationMembers<M>, "value">] extends [never] ? Exclude<V, undefined> : never) : never;
 
+    // What is written for a member: an annotation where the member is an annotation, and for a class also the
+    // declaration of a Java type or a class of the application
+    type AnnotationMember<V> = V extends JavaClass & ((...args: any[]) => unknown) ? AnnotationDecorator
+        : V extends JavaClass ? JavaClassLiteral
+        : V extends readonly (infer E)[] ? AnnotationMember<E>[]
+        : V;
+    type AnnotationMembers<M> = { [K in keyof M]: AnnotationMember<M[K]> };
+
     /**
      * An annotation declared in TypeScript. It is applied by its name where no member is required, and called with
      * its members otherwise, as an annotation of the Java API is. Where it requires no member but `value`, it is
@@ -151,7 +159,7 @@ declare module "micronaut" {
      */
     export type DeclaredAnnotation<M> =
         ([RequiredAnnotationMembers<M>] extends [never] ? AnnotationDecorator & (() => AnnotationDecorator) : unknown)
-        & ((members: M | SoleAnnotationValue<M>) => AnnotationDecorator)
+        & ((members: AnnotationMembers<M> | AnnotationMember<SoleAnnotationValue<M>>) => AnnotationDecorator)
         & JavaClass;
 
     /**
