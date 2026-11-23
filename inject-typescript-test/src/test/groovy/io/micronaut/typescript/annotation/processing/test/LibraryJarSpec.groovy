@@ -505,6 +505,34 @@ export class Named implements Supplier<string> {
         noExceptionThrown()
     }
 
+    void "the values a property of the configuration may have are in its schema (BL130)"() {
+        when:
+        Path output = compile("configured", ["app/engine.ts": '''\
+import { ConfigurationProperties } from "java:io.micronaut.context.annotation";
+import { AllowedValues } from "java:io.micronaut.core.annotation";
+import type { int } from "micronaut";
+
+/** The engine of the application. */
+@ConfigurationProperties("engine")
+export class EngineConfiguration {
+    /** How it is fuelled. */
+    @AllowedValues(["petrol", "electric"])
+    fuel = "petrol";
+
+    /** How many cylinders it has. */
+    cylinders: int = 4;
+}
+'''], [])
+        String schemas = Files.walk(output).withCloseable { files ->
+            files.filter { it.toString().endsWith(".json") && it.toString().contains("META-INF") }.collect { it.fileName.toString() + "\n" + Files.readString(it) }.join("\n")
+        }
+
+        then:
+        schemas.contains('"petrol"')
+        schemas.contains('"electric"')
+        schemas.contains("How many cylinders it has.")
+    }
+
     // Runs the compiler on the project of a tsconfig.json, writing nothing, and returns what it reports
     private static String check(Path project, String... options) {
         Process process = new ProcessBuilder([System.getProperty("micronaut.typescript.tsc"), "-p", project.resolve("tsconfig.json").toString(), "--pretty", "false"] + options.toList())
