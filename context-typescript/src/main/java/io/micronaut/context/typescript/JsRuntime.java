@@ -139,7 +139,8 @@ public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListen
         }
         List<JsBlockedLoopWatch.Loop> watched = new ArrayList<>();
         for (JsEventLoop loop : group.loops()) {
-            watched.add(new JsBlockedLoopWatch.Loop("#" + loop.index(), loop::execute));
+            // behind a wait as well: a loop that waits for another has not come back
+            watched.add(new JsBlockedLoopWatch.Loop("#" + loop.index(), loop::queue));
         }
         return new JsBlockedLoopWatch(watched, limit);
     }

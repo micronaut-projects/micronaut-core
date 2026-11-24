@@ -399,10 +399,12 @@ public final class JsEventLoop implements AutoCloseable {
     private static final HostAccess DEFAULT_HOST_ACCESS = hostAccess(List.of());
 
     private final ScheduledExecutorService executor;
-    // what other loops hand this one while it waits for one of them, which it runs as it waits
+    // what other threads hand this loop while it waits for another loop, which it runs as it waits
     private final Object waiting = new Object();
     private final java.util.ArrayDeque<Runnable> handedWhileWaiting = new java.util.ArrayDeque<>();
-    private int waits;
+    // how many waits the loop is in, one inside the other: written under the lock, and read without it by a thread
+    // that hands a task over, which takes the lock only where the loop waits
+    private volatile int waits;
     private final JsModuleFileSystem modules;
     private final Context context;
     private final Engine engine;
@@ -1019,11 +1021,17 @@ public final class JsEventLoop implements AutoCloseable {
         dispatch(() -> guarded(carried));
     }
 
-    // Hands a task to the loop's thread. Where another loop hands it over while this one waits for a call it
-    // carried to that loop, the waiting loop runs it as it waits: that loop may need it to answer.
+    // Queues a task behind what the loop is doing, a wait included: the watch of blocked loops asks with it whether
+    // the loop has come back
+    void queue(Runnable task) {
+        executor.execute(task);
+    }
+
+    // Hands a task to the loop's thread. A loop that waits for a call it carried to another loop runs the task as
+    // it waits, whichever thread hands it over: the other loop may need it to answer, or a thread which that loop
+    // waits for in turn, as it does in a blocking call of Java.
     private void dispatch(Runnable task) {
-        JsEventLoop from = CURRENT.get();
-        if (from != null && from != this) {
+        if (waits > 0 && CURRENT.get() != this) {
             synchronized (waiting) {
                 if (waits > 0) {
                     handedWhileWaiting.add(task);
@@ -1037,8 +1045,11 @@ public final class JsEventLoop implements AutoCloseable {
 
     /**
      * Waits for what a call carried to another loop gives. An event loop that waits runs, as it waits, what other
-     * loops hand it, so that two loops that need each other to answer do not wait for ever: an object of one loop
+     * threads hand it, so that two loops that need each other to answer do not wait for ever: an object of one loop
      * is read on its loop by the call the other loop carried there. Any other thread just waits.
+     *
+     * <p>The wait of an event loop ends when its thread is interrupted, with an {@link IllegalStateException}: the
+     * call goes on where it was carried to.</p>
      *
      * @param future What the call gives
      * @param <T> The type of the value
@@ -1062,9 +1073,11 @@ public final class JsEventLoop implements AutoCloseable {
             while (true) {
                 Runnable next;
                 synchronized (waiting) {
-                    while ((next = handedWhileWaiting.poll()) == null && !future.isDone()) {
+                    while (!future.isDone() && handedWhileWaiting.isEmpty()) {
                         waiting.wait();
                     }
+                    // the loop goes on as soon as it has its answer: what it was handed since is left for later
+                    next = future.isDone() ? null : handedWhileWaiting.poll();
                 }
                 if (next == null) {
                     break;
@@ -1073,6 +1086,10 @@ public final class JsEventLoop implements AutoCloseable {
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            if (!future.isDone()) {
+                // to wait on without running what is handed over could wait for ever
+                throw new IllegalStateException("Interrupted while waiting for a call that was carried to another event loop", e);
+            }
         } finally {
             List<Runnable> left = new ArrayList<>();
             synchronized (waiting) {
