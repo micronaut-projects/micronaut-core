@@ -57,7 +57,6 @@ final class CommonJsModules {
     private static final Pattern HANDED_ON = Pattern.compile("(?:__exportStar\\s*\\(\\s*|__export\\s*\\(\\s*|(?<![\\w$.])module\\s*\\.\\s*exports\\s*=\\s*)require\\s*\\(\\s*[\"']([^\"'\\n]+)[\"']\\s*\\)");
     private static final Pattern LITERAL = Pattern.compile("(?<![\\w$.])module\\s*\\.\\s*exports\\s*=\\s*\\{([^{}]*)}");
     private static final Pattern LITERAL_NAME = Pattern.compile("^\\s*(?:get\\s+)?[\"']?([A-Za-z_$][\\w$]*)[\"']?\\s*(?::|\\(|$)");
-    private static final Pattern COMMENT = Pattern.compile("/\\*.*?\\*/|(?<![:\"'`\\\\])//[^\\n]*", Pattern.DOTALL);
     private static final List<String> ENDINGS = List.of("", ".js", ".cjs", ".json", "/index.js", "/index.cjs", "/index.json");
     // the module an ECMAScript module imports, beside the one that holds the source
     private static final String FACADE = ".module.js";
@@ -66,6 +65,7 @@ final class CommonJsModules {
     private final Path directory;
     private final String base;
     private final Map<Path, String> sources = new HashMap<>();
+    private final Map<Path, JavaScriptCode> codes = new HashMap<>();
 
     /**
      * @param directory The directory of the package
@@ -139,7 +139,7 @@ final class CommonJsModules {
         StringBuilder imports = new StringBuilder();
         StringBuilder cases = new StringBuilder();
         Set<String> seen = new LinkedHashSet<>();
-        Matcher required = REQUIRE.matcher(code(file));
+        Matcher required = REQUIRE.matcher(code(file).text());
         while (required.find()) {
             String name = required.group(1) != null ? required.group(1) : required.group(2);
             if (!seen.add(name)) {
@@ -218,7 +218,7 @@ final class CommonJsModules {
         if (!visited.add(file) || file.toString().endsWith(".json")) {
             return names;
         }
-        String code = code(file);
+        String code = code(file).text();
         for (Pattern pattern : List.of(EXPORTED, DEFINED)) {
             Matcher exported = pattern.matcher(code);
             while (exported.find()) {
@@ -266,9 +266,14 @@ final class CommonJsModules {
         return source;
     }
 
-    // The source without its comments, in which names are looked for
-    private String code(Path file) throws IOException {
-        return COMMENT.matcher(source(file)).replaceAll(" ");
+    // The source as it is read to tell its code from its comments, in which names are looked for
+    private JavaScriptCode code(Path file) throws IOException {
+        JavaScriptCode code = codes.get(file);
+        if (code == null) {
+            code = JavaScriptCode.read(source(file));
+            codes.put(file, code);
+        }
+        return code;
     }
 
     // A text as a literal of JavaScript
