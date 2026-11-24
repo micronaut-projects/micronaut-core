@@ -738,9 +738,11 @@ public final class TypeScriptCompile {
         // the Java sources of the generated types are kept beside the other work, out of what is packaged
         Path generated = Files.createDirectories(work.resolve("java"));
         List<Processor> processors = new ArrayList<>();
-        TypeScriptBeanDefinitionProcessor processor = new TypeScriptBeanDefinitionProcessor(compiled, null).functionTypes(functionTypes);
+        TypeScriptBeanDefinitionProcessor processor = new TypeScriptBeanDefinitionProcessor(compiled, null).functionTypes(functionTypes).output(into);
         if (increment == null || !increment.modulesOnly()) {
-            ServiceLoader.load(Processor.class, TypeScriptCompile.class.getClassLoader()).forEach(processors::add);
+            // those of Micronaut write their class files to the output themselves, see DirectOutput
+            ServiceLoader.load(Processor.class, TypeScriptCompile.class.getClassLoader()).stream()
+                .forEach(found -> processors.add(DirectOutput.of(found.get(), found.type().getName(), into)));
         }
         if (increment != null) {
             processor.increment(increment);

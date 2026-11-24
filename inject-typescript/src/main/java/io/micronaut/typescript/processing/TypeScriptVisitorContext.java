@@ -35,6 +35,8 @@ import org.jspecify.annotations.Nullable;
 import javax.tools.Diagnostic;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -55,6 +57,11 @@ public final class TypeScriptVisitorContext implements VisitorContext {
     private final MutableConvertibleValues<Object> attributes = new MutableConvertibleValuesMap<>();
     // where the files that are written through this context are noted, by their path below the class output
     private @Nullable Set<String> written;
+    // The directory the classes and resources are written to, where the build names it: they are then written there
+    // and not handed to the Java compiler, which for every file it is handed looks the name up on the whole class
+    // path, and through every file handed to it before
+    private @Nullable Path output;
+    private final Set<Path> directories = new java.util.HashSet<>();
 
     TypeScriptVisitorContext(TypeScriptProcessingEnvironment environment) {
         this.environment = environment;
@@ -208,6 +215,42 @@ public final class TypeScriptVisitorContext implements VisitorContext {
         written = into;
     }
 
+    /**
+     * @param directory The class output of the build, which the classes and the resources are written to from
+     *     now on; null to hand them to the Java compiler
+     */
+    void writeTo(@Nullable Path directory) {
+        output = directory;
+    }
+
+    // The file of the class output a path names, with its directory there
+    private Path file(Path directory, String path) throws IOException {
+        Path file = directory.resolve(path);
+        Path parent = file.getParent();
+        if (parent != null && directories.add(parent)) {
+            Files.createDirectories(parent);
+        }
+        return file;
+    }
+
+    private OutputStream classFile(Path directory, String classname) throws IOException {
+        return new java.io.BufferedOutputStream(Files.newOutputStream(file(directory, classname.replace('.', '/') + ".class")));
+    }
+
+    // An entry of an index: a file that is named by the class, with nothing in it
+    private boolean serviceEntry(String type, String classname) {
+        Path directory = output;
+        if (directory == null) {
+            return false;
+        }
+        try {
+            Files.write(file(directory, "META-INF/micronaut/" + type + "/" + classname), new byte[0]);
+            return true;
+        } catch (IOException e) {
+            throw new java.io.UncheckedIOException("Unable to write the entry of " + classname + " for " + type, e);
+        }
+    }
+
     private void wrote(String path) {
         Set<String> into = written;
         if (into != null) {
@@ -217,27 +260,49 @@ public final class TypeScriptVisitorContext implements VisitorContext {
 
     @Override
     public OutputStream visitClass(String classname, @Nullable Element originatingElement) throws IOException {
+        Path directory = output;
+        if (directory != null) {
+            return classFile(directory, classname);
+        }
         return java.visitClass(classname, originatingElement);
     }
 
     @Override
     public OutputStream visitClass(String classname, Element... originatingElements) throws IOException {
+        Path directory = output;
+        if (directory != null) {
+            return classFile(directory, classname);
+        }
         return java.visitClass(classname, originatingElements);
     }
 
     @Override
     public void visitServiceDescriptor(String type, String classname) {
+        if (serviceEntry(type, classname)) {
+            return;
+        }
         java.visitServiceDescriptor(type, classname);
     }
 
     @Override
     public void visitServiceDescriptor(String type, String classname, Element originatingElement) {
+        if (serviceEntry(type, classname)) {
+            return;
+        }
         java.visitServiceDescriptor(type, classname, originatingElement);
     }
 
     @Override
     public Optional<GeneratedFile> visitMetaInfFile(String path, Element... originatingElements) {
         wrote("META-INF/" + path);
+        Path directory = output;
+        if (directory != null) {
+            try {
+                return Optional.of(new WrittenFile(file(directory, "META-INF/" + path), "META-INF/" + path));
+            } catch (IOException e) {
+                throw new java.io.UncheckedIOException("Unable to write META-INF/" + path, e);
+            }
+        }
         return java.visitMetaInfFile(path, originatingElements);
     }
 
@@ -291,5 +356,49 @@ public final class TypeScriptVisitorContext implements VisitorContext {
     @Override
     public <T> Optional<T> get(CharSequence name, ArgumentConversionContext<T> conversionContext) {
         return attributes.get(name, conversionContext);
+    }
+
+    /**
+     * A file of the class output that is written where it is.
+     *
+     * @param file The file
+     * @param name Its path below the class output
+     */
+    private record WrittenFile(Path file, String name) implements GeneratedFile {
+
+        @Override
+        public java.net.URI toURI() {
+            return file.toUri();
+        }
+
+        @Override
+        public String getName() {
+            return name;
+        }
+
+        @Override
+        public java.io.InputStream openInputStream() throws IOException {
+            return Files.newInputStream(file);
+        }
+
+        @Override
+        public OutputStream openOutputStream() throws IOException {
+            return new java.io.BufferedOutputStream(Files.newOutputStream(file));
+        }
+
+        @Override
+        public java.io.Reader openReader() throws IOException {
+            return Files.newBufferedReader(file);
+        }
+
+        @Override
+        public CharSequence getTextContent() throws IOException {
+            return Files.readString(file);
+        }
+
+        @Override
+        public java.io.Writer openWriter() throws IOException {
+            return Files.newBufferedWriter(file);
+        }
     }
 }

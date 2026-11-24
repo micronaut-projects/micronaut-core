@@ -60,6 +60,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.io.StringWriter;
 import java.lang.annotation.Annotation;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -154,6 +155,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     private final Map<String, Set<String>> stubsOf = new HashMap<>();
     private Map<String, Set<String>> viewedBy = Map.of();
     private boolean aggregatesUnchanged;
+    private @Nullable Path output;
 
     /**
      * @param modules The model of the TypeScript sources
@@ -205,6 +207,21 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     }
 
     /**
+     * Names the class output of the build. The bean definitions, the modules and the other resources are then
+     * written there as files, and not handed to the Java compiler: for every file it is handed, the compiler looks
+     * the name up on the whole class path and through every file handed to it before, which is a fifth of a
+     * compilation of several hundred sources. The Java types of the TypeScript ones are still handed to it, since
+     * it compiles them.
+     *
+     * @param classOutput The directory the Java compiler writes its classes to
+     * @return This processor
+     */
+    public TypeScriptBeanDefinitionProcessor output(Path classOutput) {
+        this.output = classOutput;
+        return this;
+    }
+
+    /**
      * Has the processor compile some of the sources of a compilation: it writes the Java types and the bean
      * definitions of the sources of the result it was given, and what is written from every source it writes from
      * all of them.
@@ -248,6 +265,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         if (current == null) {
             current = new TypeScriptProcessingEnvironment(javaVisitorContext, modules, library, extensions);
             environment = current;
+            current.visitorContext().writeTo(output);
             if (!current.conflicts().isEmpty()) {
                 processed = true;
                 current.conflicts().forEach(message -> javaVisitorContext.fail(message, null));
@@ -532,12 +550,9 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
 
     // JavaScript cannot extend a Java class. Where a class names one, the module is made to extend what stands in for
     // it at run time: the build knows the name of the class, and wraps what the emitted class declaration extends.
-    private String extendingJavaBases(String path, String source, TypeScriptProcessingEnvironment current) {
+    private String extendingJavaBases(String path, String source, List<TypeScriptClassElement> classes, TypeScriptProcessingEnvironment current) {
         String module = source;
-        for (TypeScriptClassElement element : current.classElements()) {
-            if (element.directJavaBase() == null || !current.modulePath(element.getName()).equals(path)) {
-                continue;
-            }
+        for (TypeScriptClassElement element : classes) {
             java.util.regex.Matcher declaration = java.util.regex.Pattern
                 .compile("\\bclass\\s+" + java.util.regex.Pattern.quote(element.getSimpleName()) + "\\s+extends\\s+([^{]+?)\\s*\\{")
                 .matcher(module);
@@ -557,12 +572,12 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     // An annotation that TypeScript declares is a function at run time. Its module tells it the Java type the build
     // wrote for it, which is what the annotation is where a Java method takes a class. So is an interface declared
     // with javaInterface.
-    private static String namingAnnotations(String path, String source, TypeScriptProcessingEnvironment current) {
+    private static String namingAnnotations(String source, List<Type> types) {
         StringBuilder named = new StringBuilder();
-        for (Type type : current.types().values()) {
+        for (Type type : types) {
             boolean declaredInterface = type.kind() == TypeScriptModel.TypeKind.INTERFACE && type.methods().isEmpty() && type.fields().isEmpty()
                 && JAVA_INTERFACE_CONSTANT.matcher(source).results().anyMatch(found -> found.group(1).equals(type.name()));
-            if ((type.isAnnotation() || declaredInterface) && path.equals(current.modulePath(type.qualifiedName()))) {
+            if (type.isAnnotation() || declaredInterface) {
                 named.append("typeof ").append(JAVA_TYPE_FUNCTION).append(" === \"function\" && ").append(JAVA_TYPE_FUNCTION).append('(')
                     .append(type.name()).append(", \"").append(type.qualifiedName()).append("\");\n");
             }
@@ -574,10 +589,10 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     // module hands the run time the prototype of the class and the names of such methods, which it sends to the Java
     // object of the bean (BL21). A static method goes through what calls the static methods of the class, which the
     // module and the export name of the class tell the run time of; a class its module does not export has none.
-    private static String everyLoopMethods(String path, String source, TypeScriptProcessingEnvironment current) {
+    private static String everyLoopMethods(String path, String source, List<Type> types) {
         StringBuilder marked = new StringBuilder();
-        for (Type type : current.types().values()) {
-            if (!type.isClass() || !path.equals(current.modulePath(type.qualifiedName()))) {
+        for (Type type : types) {
+            if (!type.isClass()) {
                 continue;
             }
             String names = everyLoopNames(type, false);
@@ -684,8 +699,18 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             return;
         }
         Set<String> emittedImports = new HashSet<>();
+        // the types each module declares, and of its classes those that extend a Java class
+        Map<String, List<Type>> typesOf = new HashMap<>();
+        current.types().values().forEach(type -> typesOf.computeIfAbsent(current.modulePath(type.qualifiedName()), ignored -> new ArrayList<>()).add(type));
+        Map<String, List<TypeScriptClassElement>> javaBasesOf = new HashMap<>();
+        for (TypeScriptClassElement element : current.classElements()) {
+            if (element.directJavaBase() != null) {
+                javaBasesOf.computeIfAbsent(current.modulePath(element.getName()), ignored -> new ArrayList<>()).add(element);
+            }
+        }
         javaScript.forEach((path, source) -> {
-            String written = everyLoopMethods(path, namingAnnotations(path, convertingCaught(path, extendingJavaBases(path, source, current)), current), current);
+            List<Type> types = typesOf.getOrDefault(path, List.of());
+            String written = everyLoopMethods(path, namingAnnotations(convertingCaught(path, extendingJavaBases(path, source, javaBasesOf.getOrDefault(path, List.of()), current)), types), types);
             Set<String> imports = emittedJavaImports(written);
             Set<String> members = TypeScriptNativeImage.memberNames(written);
             emittedImportsOf.put(path, imports);
@@ -828,7 +853,8 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
 
     private void writeResource(String path, String content) {
         try {
-            Optional<GeneratedFile> file = javaVisitorContext.visitMetaInfFile(path, io.micronaut.inject.ast.Element.EMPTY_ELEMENT_ARRAY);
+            TypeScriptProcessingEnvironment current = environment;
+            Optional<GeneratedFile> file = (current == null ? javaVisitorContext : current.visitorContext()).visitMetaInfFile(path, io.micronaut.inject.ast.Element.EMPTY_ELEMENT_ARRAY);
             if (file.isPresent()) {
                 file.get().write(writer -> writer.write(content));
             }
