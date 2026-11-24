@@ -24,6 +24,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -136,6 +137,24 @@ class JsWorkersShutdownTest {
         assertEquals("slept", first.get(20, TimeUnit.SECONDS));
         ExecutionException refused = assertThrows(ExecutionException.class, () -> second.get(20, TimeUnit.SECONDS));
         assertEquals(CLOSED, assertInstanceOf(IllegalStateException.class, refused.getCause()).getMessage());
+    }
+
+    // A computation handed to a worker that a thread is in, which is closed before it comes to the computation
+    @Test
+    void whatAWorkerWasHandedAndDidNotRunIsRefusedWhenTheContextsAreClosed() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        Future<String> first = io.submit(() -> bean.call("slow", String.class, new Object[] {entered, 600}));
+        assertTrue(entered.await(20, TimeUnit.SECONDS));
+        JsEventLoop worker = group.workers("io").workers().get(0);
+        CompletableFuture<String> handed = worker.submit(() -> "ran");
+
+        group.close();
+
+        assertEquals("slept", first.get(20, TimeUnit.SECONDS));
+        ExecutionException refused = assertThrows(ExecutionException.class, () -> handed.get(5, TimeUnit.SECONDS));
+        assertEquals(CLOSED, assertInstanceOf(RejectedExecutionException.class, refused.getCause()).getMessage());
+        // and nothing is taken after it
+        assertThrows(RejectedExecutionException.class, () -> worker.submit(() -> "late"));
     }
 
     // What creates a worker enters it first. If the context cannot be created the thread is in no worker afterwards.

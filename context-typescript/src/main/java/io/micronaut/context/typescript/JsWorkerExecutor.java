@@ -62,6 +62,8 @@ final class JsWorkerExecutor extends AbstractExecutorService implements Schedule
     // held by the thread that is in the context
     private final ReentrantLock entered = new ReentrantLock();
     private final Queue<Runnable> tasks = new ConcurrentLinkedQueue<>();
+    // held to take a task and to shut down, so that a task is taken before the shutdown or refused
+    private final Object accepting = new Object();
     // whether the executor has been asked for a thread to run what is kept
     private final AtomicBoolean asked = new AtomicBoolean();
     private volatile @Nullable JsEventLoop worker;
@@ -160,13 +162,13 @@ final class JsWorkerExecutor extends AbstractExecutorService implements Schedule
 
     @Override
     public void execute(Runnable task) {
-        if (shutdown) {
-            throw new RejectedExecutionException(CLOSED);
-        }
-        tasks.add(task);
-        if (shutdown && tasks.remove(task)) {
-            // shut down meanwhile, after what was kept had been taken away
-            throw new RejectedExecutionException(CLOSED);
+        // with what shuts the worker down: a task is refused here, or it is among those the shutdown hands back,
+        // and never kept by a worker that runs nothing any more
+        synchronized (accepting) {
+            if (shutdown) {
+                throw new RejectedExecutionException(CLOSED);
+            }
+            tasks.add(task);
         }
         ask();
     }
@@ -226,16 +228,20 @@ final class JsWorkerExecutor extends AbstractExecutorService implements Schedule
 
     @Override
     public void shutdown() {
-        shutdown = true;
+        synchronized (accepting) {
+            shutdown = true;
+        }
     }
 
     @Override
     public List<Runnable> shutdownNow() {
-        shutdown = true;
         List<Runnable> left = new ArrayList<>();
-        Runnable task;
-        while ((task = tasks.poll()) != null) {
-            left.add(task);
+        synchronized (accepting) {
+            shutdown = true;
+            Runnable task;
+            while ((task = tasks.poll()) != null) {
+                left.add(task);
+            }
         }
         return left;
     }

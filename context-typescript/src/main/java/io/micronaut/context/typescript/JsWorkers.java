@@ -147,8 +147,13 @@ final class JsWorkers implements AutoCloseable {
             if (executor == null) {
                 continue;
             }
-            // from here on no thread enters the worker but this one
-            executor.shutdownNow();
+            // from here on no thread enters the worker but this one. A computation it was handed and did not come
+            // to is told so: whoever waits for its value would wait for ever
+            for (Runnable left : executor.shutdownNow()) {
+                if (left instanceof JsEventLoop.Submitted<?> submitted) {
+                    submitted.refuse(JsWorkerExecutor.CLOSED);
+                }
+            }
             boolean idle = false;
             try {
                 idle = executor.enterToClose(2, TimeUnit.SECONDS);

@@ -15,6 +15,8 @@
  */
 package io.micronaut.context.typescript;
 
+import io.micronaut.core.propagation.PropagatedContext;
+import io.micronaut.core.propagation.PropagatedContextElement;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.nio.NioIoHandler;
@@ -31,6 +33,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -77,6 +80,31 @@ class JsEventLoopWaitTest {
             }
         })));
         assertEquals("answered by the waiting loop", answered.get(20, TimeUnit.SECONDS));
+    }
+
+    // What a waiting loop runs meanwhile is no part of the call that waits
+    @Test
+    void whatAWaitingLoopIsHandedRunsWithoutTheContextOfTheCallThatWaits() throws Exception {
+        CompletableFuture<String> held = new CompletableFuture<>();
+        Supplier<String> named = () -> PropagatedContext.getOrEmpty().find(Named.class).map(Named::name).orElse("none");
+        CompletableFuture<String> ended = PropagatedContext.empty().plus(new Named("the call that waits")).propagate(
+            () -> waits.submit(() -> JsEventLoop.waitFor(held) + " with " + named.get()));
+        try {
+            awaitTheWait();
+            // handed over by a thread that has no context, and by one that has another
+            assertEquals("none", waits.submit(named).get(10, TimeUnit.SECONDS));
+            assertEquals("another call", PropagatedContext.empty().plus(new Named("another call")).propagate(() -> waits.submit(named)).get(10, TimeUnit.SECONDS));
+            CompletableFuture<String> executed = new CompletableFuture<>();
+            waits.execute(() -> executed.complete(named.get()));
+            assertEquals("none", executed.get(10, TimeUnit.SECONDS));
+        } finally {
+            held.complete("ended");
+        }
+        // and the call that waited goes on with its own
+        assertEquals("ended with the call that waits", ended.get(10, TimeUnit.SECONDS));
+    }
+
+    private record Named(String name) implements PropagatedContextElement {
     }
 
     @Test

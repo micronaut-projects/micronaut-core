@@ -47,6 +47,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
@@ -1110,7 +1111,13 @@ public final class JsEventLoop implements AutoCloseable {
                 if (next == null) {
                     break;
                 }
-                next.run();
+                // no part of the call that waits: it runs without the context of that call, and with its own
+                // where it carries one
+                if (PropagatedContext.exists()) {
+                    PropagatedContext.empty().propagate(next);
+                } else {
+                    next.run();
+                }
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -1141,16 +1148,33 @@ public final class JsEventLoop implements AutoCloseable {
      * @return The value, completed on the loop's thread
      */
     public <T> CompletableFuture<T> submit(Supplier<T> task) {
-        Supplier<T> carried = PropagatedContext.wrapCurrent(task);
-        CompletableFuture<T> result = new CompletableFuture<>();
-        dispatch(() -> {
+        Submitted<T> submitted = new Submitted<>(PropagatedContext.wrapCurrent(task), new CompletableFuture<>());
+        dispatch(submitted);
+        return submitted.result();
+    }
+
+    /**
+     * A computation that was handed to a loop, with what waits for its value. A loop that closes before it came to
+     * the computation refuses it, so that nobody waits for a value that never comes.
+     *
+     * @param task The computation
+     * @param result Its value
+     * @param <T> The type of the value
+     */
+    record Submitted<T>(Supplier<T> task, CompletableFuture<T> result) implements Runnable {
+
+        @Override
+        public void run() {
             try {
-                result.complete(carried.get());
+                result.complete(task.get());
             } catch (Throwable e) {
                 result.completeExceptionally(e);
             }
-        });
-        return result;
+        }
+
+        void refuse(String reason) {
+            result.completeExceptionally(new RejectedExecutionException(reason));
+        }
     }
 
     /**
