@@ -450,7 +450,8 @@ public final class JsEventLoop implements AutoCloseable {
             .engine(engine)
             .allowIO(IOAccess.newBuilder().fileSystem(modules).build())
             .allowHostAccess(hostAccess)
-            .allowHostClassLookup(className -> true)
+            // every class by default, or those the build listed: what the configuration says, see JsAccess
+            .allowHostClassLookup(modules.access()::allowsHostClass)
             .option("js.esm-eval-returns-exports", "true");
         ClassLoader application = modules.classLoader();
         if (application != null) {
@@ -586,7 +587,7 @@ public final class JsEventLoop implements AutoCloseable {
         target.eval("js", JsStreams.SOURCE).executeVoid();
         target.eval("js", JsCrypto.SOURCE).executeVoid((ProxyExecutable) JsCrypto::call);
         target.eval("js", JsProcess.SOURCE).executeVoid(
-            (ProxyExecutable) arguments -> JsProcess.environment(),
+            (ProxyExecutable) arguments -> modules.access().environment(),
             JsProcess.platform(), JsProcess.arch(), ProcessHandle.current().pid(), System.getProperty("user.dir", "/"),
             (ProxyExecutable) arguments -> {
                 uncaught(rejection(arguments.length == 0 ? null : arguments[0]));

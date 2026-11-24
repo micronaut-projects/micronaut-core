@@ -103,6 +103,8 @@ The module node:fs of Node.js is not supported: Micronaut runs TypeScript on Gra
 
 A package from npm can be loaded when it needs no more of Node.js than the modules above. The build reads the packages from the `node_modules` directory of the project and decides which module each name stands for, from the `exports` of the package, a pattern such as `"./utils/*"` included; the run time resolves nothing itself. A name a package is imported by always means the package, even where a module of the application has that name as its path.
 
+The JavaScript of a package runs in the contexts of the application, with the access to Java that the application has: it can look up a Java class by its name and call it, and it reads `process.env`. Nothing isolates a package, and one that is installed below another is no different. A package is trusted as a Java library on the class path is. <<tsRuntime, What JavaScript may reach>> has the two options that narrow what a package reaches, and says why neither is a sandbox.
+
 == Compiling the sources that changed
 
 The compile tool compiles every source each time it runs, unless it is told to keep its output: `--incremental true` on the command line, or `incremental(true)` where it is used as a class. It then leaves a record in its work directory of what each file of the output was written for, and the next run compiles what changed since:

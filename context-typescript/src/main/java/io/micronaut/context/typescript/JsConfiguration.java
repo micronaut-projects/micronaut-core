@@ -20,6 +20,7 @@ import io.micronaut.core.annotation.Experimental;
 import org.jspecify.annotations.Nullable;
 
 import java.time.Duration;
+import java.util.List;
 
 /**
  * How the TypeScript of an application runs.
@@ -39,6 +40,8 @@ public final class JsConfiguration {
     private @Nullable String inspect;
     private boolean inspectSuspend;
     private @Nullable Duration blockedLoopWarning;
+    private HostClassLookup hostClassLookup = HostClassLookup.ALL;
+    private @Nullable List<String> processEnv;
 
     /**
      * @return How many event loops run JavaScript when the application has no server whose event loops it shares
@@ -122,6 +125,46 @@ public final class JsConfiguration {
     }
 
     /**
+     * @return Which Java classes JavaScript may look up by name
+     */
+    public HostClassLookup getHostClassLookup() {
+        return hostClassLookup;
+    }
+
+    /**
+     * Sets which Java classes JavaScript may look up by name, with {@code Java.type} or through an import with the
+     * {@code java:} scheme. The JavaScript of an application and of the npm packages it uses runs in one context, so
+     * what is allowed is allowed to both. By default it is every class the application can load. With
+     * {@link HostClassLookup#DECLARED} it is the Java types the build listed for the TypeScript of the application.
+     *
+     * <p>This narrows what a package reaches by a name, and is no sandbox: JavaScript calls every public method of a
+     * Java object it holds, those of reflection included.</p>
+     *
+     * @param hostClassLookup Which classes may be looked up
+     */
+    public void setHostClassLookup(HostClassLookup hostClassLookup) {
+        this.hostClassLookup = hostClassLookup;
+    }
+
+    /**
+     * @return The names of the variables of the environment that {@code process.env} has, or null for all of them
+     */
+    public @Nullable List<String> getProcessEnv() {
+        return processEnv;
+    }
+
+    /**
+     * Sets the names of the variables of the environment that {@code process.env} has. By default it has every
+     * variable of the environment of the JVM, which the npm packages of the application read as the application
+     * does. An empty list leaves {@code process.env} empty.
+     *
+     * @param processEnv The names, or null for every variable
+     */
+    public void setProcessEnv(@Nullable List<String> processEnv) {
+        this.processEnv = processEnv == null ? null : processEnv.stream().map(String::strip).filter(name -> !name.isEmpty()).toList();
+    }
+
+    /**
      * @return The port, or the host and the port, a debugger attaches to, or null where none can
      */
     public @Nullable String getInspect() {
@@ -156,5 +199,22 @@ public final class JsConfiguration {
      */
     public void setInspectSuspend(boolean inspectSuspend) {
         this.inspectSuspend = inspectSuspend;
+    }
+
+    /**
+     * Which Java classes JavaScript may look up by name.
+     */
+    public enum HostClassLookup {
+        /**
+         * Every class the application can load.
+         */
+        ALL,
+        /**
+         * The Java types the build listed for the TypeScript of the application, in
+         * {@code META-INF/micronaut/typescript/java.imports}: what its modules import with the {@code java:} scheme.
+         * The run time adds the few classes its own JavaScript looks up, and the Java types that the modules of the
+         * application name for the annotations and interfaces they declare.
+         */
+        DECLARED
     }
 }

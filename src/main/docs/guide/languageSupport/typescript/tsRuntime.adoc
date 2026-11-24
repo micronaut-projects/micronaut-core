@@ -8,6 +8,27 @@ Truffle compiles JavaScript to native code at run time only when the JVM provide
 
 GraalJS is the language and nothing else. There is no `require`, and the modules of Node.js that read files, open sockets or start processes (`node:fs`, `node:http`, `node:net` and the others) do not exist: an import of one fails with a message that names what an application uses in its place, and an npm package that needs one does not load. Five modules that need nothing but the language are written for the run time, each as a subset: `node:events`, `node:buffer`, `node:path`, `node:util` and `node:assert`; see <<tsModules, Modules, Packages and npm>>. A package that is written as ECMAScript modules and uses only the language, those modules and the web APIs below can be loaded.
 
+== What JavaScript may reach
+
+The JavaScript of an application runs with the access to Java that the application has, and so does the JavaScript of every npm package the application loads: all of it runs in the same contexts. That there is no `node:fs` and no `node:child_process` is no sandbox. A module looks up any Java class the application can load by its name, with `Java.type`, and calls every public method of a Java object it holds. It can therefore read and write files, open sockets, start processes and use reflection, and `process.env` has every variable of the environment of the JVM. Take an npm package into an application as you would take a Java library: only one you trust.
+
+Two options narrow what a package reaches. Neither is set by default:
+
+[configuration]
+----
+micronaut:
+  typescript:
+    host-class-lookup: declared
+    process-env:
+      - TZ
+      - LANG
+----
+
+* `host-class-lookup` is `all` by default. With `declared`, `Java.type` gives only the Java types the build listed for the application: the classes and annotations its sources import with the `java:` scheme and use as a value, which each entry of the class path names in `META-INF/micronaut/typescript/java.imports`, the Java types the build wrote for the annotations and interfaces the sources declare, and the few classes the run time looks up itself. To look up another class is a `TypeError`. A type that a source names only as a type is not looked up, and needs no entry.
+* `process-env` names the variables that `process.env` has. Without it `process.env` has every variable, and with an empty list, `process-env: []`, it has none. The configuration of the application is read from the environment as before: the option changes what JavaScript is shown, and nothing else.
+
+`declared` is no sandbox either. It stops a package from asking for `java.lang.Runtime` by its name. It does not stop code that holds a Java object, or a class the application imports, from calling its public methods, `getClass()` among them, and reflection reaches every class from there. What a source of the application imports from Java, every module of the application and of its packages can import.
+
 == Web APIs
 
 An event loop defines these web APIs:
@@ -85,7 +106,7 @@ Where SLF4J has nothing to log with, the console of GraalJS stays, which writes 
 
 `process` tells where the code runs, and is no process of Node.js:
 
-* `process.env` has the variables of the environment of the JVM. What is assigned to it is seen on the event loop that assigned it, and changes nothing of the JVM
+* `process.env` has the variables of the environment of the JVM, or those that `micronaut.typescript.process-env` names, as said above under what JavaScript may reach. What is assigned to it is seen on the event loop that assigned it, and changes nothing of the JVM
 * `process.platform` and `process.arch` name the operating system and the processor as Node.js names them, such as `linux` and `x64`
 * `process.pid` is the identifier of the process of the JVM, and `process.cwd()` its working directory
 * `process.versions.graalvm` is the version of GraalVM. There is no `process.versions.node`, so that a package which asks whether it runs on Node.js is told that it does not

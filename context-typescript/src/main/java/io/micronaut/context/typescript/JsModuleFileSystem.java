@@ -84,6 +84,11 @@ public final class JsModuleFileSystem implements FileSystem {
     private static final String PACKAGE_IMPORTS = "META-INF/micronaut/typescript/package.imports";
     // a frame of the stack of an error, as V8 and GraalJS write it: at name (path:line:column), or at path:line:column
     private static final Pattern STACK_FRAME = Pattern.compile("^\\s*at (?:(.*?) \\()?([^()\\s]+):(\\d+):(\\d+)\\)?\\s*$");
+    // the line a module ends with for an annotation or an interface it declares, which names the Java type of it
+    private static final Pattern NAMED_JAVA_TYPE = Pattern.compile(
+        "^typeof " + JAVA_TYPE_MEMBER + " === \"function\" && " + JAVA_TYPE_MEMBER + "\\([\\w$]+, \"([\\w.$]+)\"\\);$", Pattern.MULTILINE);
+    // where the modules of the packages of npm are
+    private static final String PACKAGES = "/node_modules/";
     private static final Path JAVA_ROOT = JsModulePath.of("/micronaut-java");
     private static final String JAVA_MODULE_SUFFIX = ".mjs";
     private static final String MODULE_MIME_TYPE = "application/javascript+module";
@@ -119,6 +124,12 @@ public final class JsModuleFileSystem implements FileSystem {
     private volatile boolean patchable;
     // how many times each module was given other JavaScript, which is the time the file system says it was written
     private final Map<String, Long> replaced = new ConcurrentHashMap<>();
+    // what the contexts that read these modules may reach of Java and of the environment
+    private volatile JsAccess access = JsAccess.ALL;
+    // the Java types that the modules of the application name for what they declare, and the modules, as they were
+    // read, whose lines were looked at for them
+    private final Set<String> named = ConcurrentHashMap.newKeySet();
+    private final Map<String, byte[]> namesRead = new ConcurrentHashMap<>();
 
     /**
      * Creates a file system with the modules that are added to it.
@@ -183,6 +194,49 @@ public final class JsModuleFileSystem implements FileSystem {
         sourceLines.remove(key);
         // the engine keeps what it read of a file for the contexts to come, for as long as the file is not written again
         replaced.merge(key, 1L, Long::sum);
+    }
+
+    /**
+     * @return What the contexts that read these modules may look up of Java and read of the environment
+     */
+    JsAccess access() {
+        return access;
+    }
+
+    /**
+     * Sets what the contexts may reach that are created from now on. It is kept here because every context of an
+     * application is created with its modules.
+     *
+     * @param access What a context may look up of Java and read of the environment
+     */
+    void access(JsAccess access) {
+        this.access = access;
+    }
+
+    /**
+     * @param className The name of a Java class, with a {@code $} before the name of a nested one
+     * @return Whether a module of a {@code java:} specifier exports the type, which the build listed for the modules
+     *     of the application, or a module of the application names it as the Java type of what it declares
+     */
+    boolean declares(String className) {
+        int simpleName = className.lastIndexOf('.');
+        JavaModule module = simpleName < 0 ? null : javaModules.get(className.substring(0, simpleName));
+        return module != null && module.declares(className.substring(simpleName + 1)) || names(className);
+    }
+
+    // Whether a module that was read names the class as the Java type of an annotation or an interface that
+    // TypeScript declares. The build writes such a line at the end of the module, and the run time looks the class
+    // up when the annotation is handed to Java as a class. A package of npm is not asked: it would name any class.
+    private boolean names(String className) {
+        modules.forEach((path, content) -> {
+            if (!path.contains(PACKAGES) && namesRead.put(path, content) != content) {
+                Matcher line = NAMED_JAVA_TYPE.matcher(new String(content, StandardCharsets.UTF_8));
+                while (line.find()) {
+                    named.add(line.group(1));
+                }
+            }
+        });
+        return named.contains(className);
     }
 
     /**
@@ -656,6 +710,16 @@ public final class JsModuleFileSystem implements FileSystem {
             };
             nested.computeIfAbsent(annotation, ignored -> new LinkedHashMap<>()).put(simpleName, expression);
             return this;
+        }
+
+        // Whether this module exports a type, or a type that an exported annotation declares, as Mapper$Mapping
+        private synchronized boolean declares(String simpleName) {
+            if (exports.containsKey(simpleName)) {
+                return true;
+            }
+            int declaring = simpleName.indexOf('$');
+            Map<String, String> declared = declaring < 0 ? null : nested.get(simpleName.substring(0, declaring));
+            return declared != null && declared.containsKey(simpleName.substring(declaring + 1));
         }
 
         private synchronized JavaModule export(String exported, String expression) {

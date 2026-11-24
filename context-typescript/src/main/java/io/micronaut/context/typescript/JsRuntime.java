@@ -89,6 +89,8 @@ public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListen
             }
         }
         JsModuleFileSystem modules = JsModuleFileSystem.ofClassPath(beanContext.getClassLoader());
+        // the Java classes the contexts may look up, and the variables of the environment they are given
+        modules.access(JsAccess.of(configuration, modules));
         if (beanContext instanceof ApplicationContext application && application.getEnvironment().isDevelopmentMode()) {
             // a development mode gives a module that is running what its methods do after an edit
             modules.patchable();
