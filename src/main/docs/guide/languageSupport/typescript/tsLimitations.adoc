@@ -34,7 +34,8 @@ TypeScript support is under development. This is what an application cannot do t
 == Run time
 
 * Of Node.js there are five modules, each a subset, and a `process` with the environment (<<tsModules, Modules of Node.js>>). There is no `require`, no global `Buffer`, and no module that reads files, opens sockets or starts processes: an import of one fails and names what to use instead. Of the web APIs there are only those listed in <<tsRuntime, Runtime Requirements>>.
-* An npm package that needs another module of Node.js, as `fs`, fails where it asks for it.
+* An npm package that needs another module of Node.js, as `fs`, fails where it asks for it. The build warns of the files that do, and does not fail.
+* An ECMAScript module that a file of an npm package in the CommonJS format requires in an `if`, a `try` or a function is loaded when the file is, whether the file comes to require it or not, and an error it throws as it loads is not caught by the file (<<tsModules, npm packages>>). The build warns of it.
 * `crypto.subtle` has digests, HMAC, AES-GCM, AES-CBC, PBKDF2 and HKDF. It has no keys of RSA or of elliptic curves, so a signature of those is verified with a Java library.
 * The streams of the web have no stream of bytes whose reader fills a buffer of the caller, and there is no `CompressionStream`.
 * Everything `console` logs has one logger, `micronaut.typescript.console`, whichever module logs it.

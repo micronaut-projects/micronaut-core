@@ -42,7 +42,10 @@ import java.util.regex.Pattern;
  * not when it is imported, so files that require each other find what the other has exported so far, as in Node.js.
  * What a file requires is found in its source, as a literal, and imported by its module. Of the modules of Node.js
  * itself, the few the run time has are imported, as {@code events}, where no package of the name is installed. Another,
- * as {@code fs}, is not there: to require it fails, which a package may catch.</p>
+ * as {@code fs}, is not there: to require it fails, which a package may catch, and the build is told of the file that does.
+ * A package of ECMAScript modules that a file requires is imported with the module of the file, whether the file comes to
+ * require it or not, since nothing loads such a module at the place of a call. The build is told of a file that requires
+ * one where it may never come to.</p>
  *
  * <p>An ECMAScript module imports a package through a module of its own, which runs the file: it has what the file
  * exports as its default export, and by the names found in the source, in the forms Node.js finds them by.</p>
@@ -57,21 +60,24 @@ final class CommonJsModules {
     private static final Pattern HANDED_ON = Pattern.compile("(?:__exportStar\\s*\\(\\s*|__export\\s*\\(\\s*|(?<![\\w$.])module\\s*\\.\\s*exports\\s*=\\s*)require\\s*\\(\\s*[\"']([^\"'\\n]+)[\"']\\s*\\)");
     private static final Pattern LITERAL = Pattern.compile("(?<![\\w$.])module\\s*\\.\\s*exports\\s*=\\s*\\{([^{}]*)}");
     private static final Pattern LITERAL_NAME = Pattern.compile("^\\s*(?:get\\s+)?[\"']?([A-Za-z_$][\\w$]*)[\"']?\\s*(?::|\\(|$)");
-    private static final Pattern COMMENT = Pattern.compile("/\\*.*?\\*/|(?<![:\"'`\\\\])//[^\\n]*", Pattern.DOTALL);
     private static final List<String> ENDINGS = List.of("", ".js", ".cjs", ".json", "/index.js", "/index.cjs", "/index.json");
     // the module an ECMAScript module imports, beside the one that holds the source
     private static final String FACADE = ".module.js";
     private static final Set<String> NOT_EXPORTED = Set.of("default", "__esModule");
 
+    private final String packageName;
     private final Path directory;
     private final String base;
     private final Map<Path, String> sources = new HashMap<>();
+    private final Map<Path, JavaScriptCode> codes = new HashMap<>();
 
     /**
+     * @param name The name of the package
      * @param directory The directory of the package
      * @param base The path of the package to the run time, with a slash at its end
      */
-    CommonJsModules(Path directory, String base) {
+    CommonJsModules(String name, Path directory, String base) {
+        this.packageName = name;
         this.directory = directory;
         this.base = base;
     }
@@ -110,10 +116,12 @@ final class CommonJsModules {
      * @param packages The modules by the names a package can be imported by. To require any other name fails when it
      *     is done.
      * @param scope The paths of the packages that are given by a name in place of those
+     * @param warnings Receives what the build is to be told of a file: that it requires a module of Node.js the run
+     *     time does not have, or an ECMAScript module where it may never come to
      * @return The modules of the files and of every file they require, by their paths to the run time
      * @throws IOException If a file cannot be read
      */
-    Map<String, String> convert(Iterable<Path> entries, Map<String, String> packages, Map<String, String> scope) throws IOException {
+    Map<String, String> convert(Iterable<Path> entries, Map<String, String> packages, Map<String, String> scope, List<String> warnings) throws IOException {
         Map<String, String> modules = new LinkedHashMap<>();
         Deque<Path> pending = new ArrayDeque<>();
         for (Path entry : entries) {
@@ -125,7 +133,7 @@ final class CommonJsModules {
             if (modules.containsKey(modulePath(file))) {
                 continue;
             }
-            modules.put(modulePath(file), file.toString().endsWith(".json") ? json(file) : module(file, packages, scope, pending));
+            modules.put(modulePath(file), file.toString().endsWith(".json") ? json(file) : module(file, packages, scope, pending, warnings));
         }
         return modules;
     }
@@ -135,17 +143,31 @@ final class CommonJsModules {
             + ");\n        read = true;\n    }\n    return value;\n}\n";
     }
 
-    private String module(Path file, Map<String, String> packages, Map<String, String> scope, Deque<Path> pending) throws IOException {
+    private String module(Path file, Map<String, String> packages, Map<String, String> scope, Deque<Path> pending, List<String> warnings) throws IOException {
         StringBuilder imports = new StringBuilder();
         StringBuilder cases = new StringBuilder();
-        Set<String> seen = new LinkedHashSet<>();
-        Matcher required = REQUIRE.matcher(code(file));
-        while (required.find()) {
-            String name = required.group(1) != null ? required.group(1) : required.group(2);
-            if (!seen.add(name)) {
-                continue;
+        String path = modulePath(file);
+        JavaScriptCode code = code(file);
+        // what the file requires, and of what its code requires whether every call is one the file may never make. A
+        // call that a string or a regular expression holds is taken for one as well, since to import what is not
+        // needed is the lesser error where the source was read wrongly. The build is told nothing of such a call.
+        Set<String> required = new LinkedHashSet<>();
+        Map<String, Boolean> calls = new HashMap<>();
+        Matcher call = REQUIRE.matcher(code.text());
+        while (call.find()) {
+            String name = call.group(1) != null ? call.group(1) : call.group(2);
+            required.add(name);
+            if (!code.isQuoted(call.start())) {
+                calls.merge(name, code.isGuarded(call.start()), Boolean::logicalAnd);
             }
-            String imported = "__required" + seen.size();
+        }
+        List<String> hoisted = new ArrayList<>();
+        List<String> absent = new ArrayList<>();
+        List<String> absentGuarded = new ArrayList<>();
+        int count = 0;
+        for (String name : required) {
+            Boolean guarded = calls.get(name);
+            String imported = "__required" + ++count;
             if (name.startsWith(".")) {
                 Path other = resolve(file.resolveSibling(name));
                 if (other != null) {
@@ -167,11 +189,29 @@ final class CommonJsModules {
                 imports.append("import { __require as ").append(imported).append(" } from ").append(literal(target.substring(0, target.length() - FACADE.length()))).append(";\n");
                 cases.append("        case ").append(literal(name)).append(": return ").append(imported).append("();\n");
             } else if (target != null) {
+                // an ECMAScript module, which nothing loads at the place of a call: it is imported with this module,
+                // also where the file would not have required it, and what it throws as it loads is not thrown by the call
                 imports.append("import * as ").append(imported).append(" from ").append(literal(scope.containsKey(name) ? target : name)).append(";\n");
                 cases.append("        case ").append(literal(name)).append(": return ").append(imported).append(";\n");
+                if (Boolean.TRUE.equals(guarded)) {
+                    hoisted.add(name);
+                }
+            } else if (guarded != null && NodeBuiltIns.isAbsent(name)) {
+                (guarded ? absentGuarded : absent).add(name);
             }
         }
-        String path = modulePath(file);
+        String subject = packageName + ": " + path + " requires ";
+        if (!absent.isEmpty()) {
+            warnings.add(subject + "modules of Node.js the run time does not have (" + String.join(", ", absent) + "): the file fails when it runs");
+        }
+        if (!absentGuarded.isEmpty()) {
+            warnings.add(subject + "modules of Node.js the run time does not have in a block or after a condition (" + String.join(", ", absentGuarded)
+                + "): such a call fails if the file makes it");
+        }
+        if (!hoisted.isEmpty()) {
+            warnings.add(subject + "ECMAScript modules in a block or after a condition (" + String.join(", ", hoisted) + "): they are imported when the file is loaded, "
+                + "whether or not the file comes to require them, and an error of one is not caught by the file");
+        }
         StringBuilder module = new StringBuilder(imports);
         module.append("""
             // a variable and functions, which are there before the module runs: files that require each other need them
@@ -218,7 +258,7 @@ final class CommonJsModules {
         if (!visited.add(file) || file.toString().endsWith(".json")) {
             return names;
         }
-        String code = code(file);
+        String code = code(file).text();
         for (Pattern pattern : List.of(EXPORTED, DEFINED)) {
             Matcher exported = pattern.matcher(code);
             while (exported.find()) {
@@ -266,9 +306,14 @@ final class CommonJsModules {
         return source;
     }
 
-    // The source without its comments, in which names are looked for
-    private String code(Path file) throws IOException {
-        return COMMENT.matcher(source(file)).replaceAll(" ");
+    // The source as it is read to tell its code from its comments, in which names are looked for
+    private JavaScriptCode code(Path file) throws IOException {
+        JavaScriptCode code = codes.get(file);
+        if (code == null) {
+            code = JavaScriptCode.read(source(file));
+            codes.put(file, code);
+        }
+        return code;
     }
 
     // A text as a literal of JavaScript

@@ -23,6 +23,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
@@ -77,7 +78,10 @@ public final class NpmPackages {
     private final Map<String, String> imports = new LinkedHashMap<>();
     // the packages installed below others, by the path of what they are installed below
     private final Map<String, Map<String, String>> scopes = new LinkedHashMap<>();
+    // the names of the packages by their paths to the run time
+    private final Map<String, String> packageNames = new LinkedHashMap<>();
     private final List<String> leftOut = new ArrayList<>();
+    private final List<String> warnings = new ArrayList<>();
 
     private NpmPackages() {
     }
@@ -117,13 +121,16 @@ public final class NpmPackages {
             }
             // once every package is known, since a file may require one
             for (Map.Entry<CommonJsModules, Collection<Path>> entries : read.commonJs.entrySet()) {
-                read.converted.putAll(entries.getKey().convert(entries.getValue(), read.imports, read.scope(entries.getKey().base())));
+                read.converted.putAll(entries.getKey().convert(entries.getValue(), read.imports, read.scope(entries.getKey().base()), read.warnings));
             }
             for (Map.Entry<String, Path> file : List.copyOf(read.files.entrySet())) {
                 Map<String, String> scope = read.scope(file.getKey());
+                // a module that is copied as it is is read for what it imports alone, whatever its bytes are
+                String source = scope.isEmpty() ? new String(Files.readAllBytes(file.getValue()), StandardCharsets.UTF_8) : Files.readString(file.getValue());
+                read.warnOfNodeModules(file.getKey(), source, scope);
                 if (!scope.isEmpty()) {
                     read.files.remove(file.getKey());
-                    read.converted.put(file.getKey(), withPaths(Files.readString(file.getValue()), scope));
+                    read.converted.put(file.getKey(), withPaths(source, scope));
                 }
             }
         } catch (IOException e) {
@@ -159,6 +166,18 @@ public final class NpmPackages {
      */
     public List<String> leftOut() {
         return leftOut;
+    }
+
+    /**
+     * Gives what the build is to be told of the packages, each with the package and the file it is about: that a file
+     * imports or requires a module of Node.js the run time does not have, which fails when the file does so, and that
+     * a file in the CommonJS format requires an ECMAScript module where it may never come to, which is imported
+     * all the same.
+     *
+     * @return The warnings
+     */
+    public List<String> warnings() {
+        return warnings;
     }
 
     /**
@@ -200,6 +219,7 @@ public final class NpmPackages {
         NpmPackages packages = read(Path.of(args[0]), List.of(args).subList(2, args.length));
         packages.writeTo(Path.of(args[1]));
         packages.leftOut().forEach(reason -> System.err.println("Left out " + reason));
+        packages.warnings().forEach(warning -> System.err.println("warning: " + warning));
     }
 
     // Takes the packages installed below another one, each a version that package needs and that differs from the one
@@ -211,15 +231,20 @@ public final class NpmPackages {
             return outer;
         }
         Map<String, String> scope = new LinkedHashMap<>(outer);
+        Map<String, JsonNode> descriptions = new LinkedHashMap<>();
         for (String nested : installed(below)) {
             JsonNode description = manifest(below.resolve(nested));
             if (description == null || nested.startsWith("@types/")) {
                 continue;
             }
-            String nestedBase = base + NODE_MODULES + "/" + nested + "/";
-            add(nested, below.resolve(nested), description, nestedBase, scope);
-            List<String> neededBelow = dependencies(description);
-            scopes.put(nestedBase, nested(below.resolve(nested), nestedBase, scope, neededBelow));
+            add(nested, below.resolve(nested), description, base + NODE_MODULES + "/" + nested + "/", scope);
+            descriptions.put(nested, description);
+        }
+        // once every package installed here is known: each is given the others, and so is what is installed below it
+        for (Map.Entry<String, JsonNode> nested : descriptions.entrySet()) {
+            String nestedBase = base + NODE_MODULES + "/" + nested.getKey() + "/";
+            List<String> neededBelow = dependencies(nested.getValue());
+            scopes.put(nestedBase, nested(below.resolve(nested.getKey()), nestedBase, scope, neededBelow));
             needed.addAll(neededBelow);
         }
         // what is installed here is not needed at the top
@@ -235,6 +260,52 @@ public final class NpmPackages {
             if (path.startsWith(scope.getKey()) && scope.getKey().length() > length) {
                 found = scope.getValue();
                 length = scope.getKey().length();
+            }
+        }
+        return found;
+    }
+
+    // Tells the build of the modules of Node.js that a module of a package imports and the run time does not have. A
+    // bare name means a package where one of the name is installed.
+    private void warnOfNodeModules(String path, String source, Map<String, String> scope) {
+        if (absentNodeModules(source, null, scope).isEmpty()) {
+            return;
+        }
+        // what a comment or a string says is nothing the module imports
+        JavaScriptCode code = JavaScriptCode.read(source);
+        List<String> loaded = new ArrayList<>();
+        List<String> asked = new ArrayList<>();
+        absentNodeModules(code.text(), code, scope).forEach((name, dynamic) -> (dynamic ? asked : loaded).add(name));
+        String subject = packageOf(path) + ": " + path + " imports modules of Node.js the run time does not have ";
+        if (!loaded.isEmpty()) {
+            warnings.add(subject + "(" + String.join(", ", loaded) + "): the module fails when it is loaded");
+        }
+        if (!asked.isEmpty()) {
+            warnings.add(subject + "with import() (" + String.join(", ", asked) + "): such an import fails if the module makes it");
+        }
+    }
+
+    // The modules of Node.js the run time does not have that a text imports, each with whether it does so with import() alone
+    private Map<String, Boolean> absentNodeModules(String text, @Nullable JavaScriptCode code, Map<String, String> scope) {
+        Map<String, Boolean> absent = new LinkedHashMap<>();
+        Matcher imported = IMPORTED.matcher(text);
+        while (imported.find()) {
+            String name = imported.group(3);
+            if (!scope.containsKey(name) && !imports.containsKey(name) && NodeBuiltIns.isAbsent(name) && (code == null || !code.isQuoted(imported.start()))) {
+                absent.merge(name, imported.group(1).indexOf('(') >= 0, Boolean::logicalAnd);
+            }
+        }
+        return absent;
+    }
+
+    // The name of the package a module is of
+    private String packageOf(String path) {
+        String found = "";
+        int length = 0;
+        for (Map.Entry<String, String> named : packageNames.entrySet()) {
+            if (path.startsWith(named.getKey()) && named.getKey().length() > length) {
+                found = named.getValue();
+                length = named.getKey().length();
             }
         }
         return found;
@@ -284,6 +355,7 @@ public final class NpmPackages {
     }
 
     private void add(String name, Path directory, JsonNode description, String base, Map<String, String> names) throws IOException {
+        packageNames.put(base, name);
         boolean module = "module".equals(text(description.get("type")));
         List<String> moduleFiles = new ArrayList<>();
         try (Stream<Path> walk = Files.walk(directory)) {
@@ -348,7 +420,7 @@ public final class NpmPackages {
 
     // Takes a package whose entries are files in the CommonJS format, with the files they require
     private boolean addCommonJs(String name, Path directory, JsonNode description, String base, Map<String, String> names) throws IOException {
-        CommonJsModules modules = new CommonJsModules(directory, base);
+        CommonJsModules modules = new CommonJsModules(name, directory, base);
         Map<String, String> entries = new LinkedHashMap<>();
         JsonNode exports = description.get("exports");
         if (exports != null && exports.isObject() && exports.entries().iterator().hasNext() && exports.entries().iterator().next().getKey().startsWith(".")) {
