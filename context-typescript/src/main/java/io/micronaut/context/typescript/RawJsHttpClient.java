@@ -33,7 +33,6 @@ import org.graalvm.polyglot.proxy.ProxyArray;
 import org.graalvm.polyglot.proxy.ProxyExecutable;
 import org.graalvm.polyglot.proxy.ProxyObject;
 import org.jspecify.annotations.Nullable;
-import org.reactivestreams.Publisher;
 import org.reactivestreams.Subscriber;
 import org.reactivestreams.Subscription;
 
@@ -79,7 +78,8 @@ final class RawJsHttpClient implements JsHttpClient {
         }
         return ProxyObject.fromMap(Map.of(
             "pull", (ProxyExecutable) arguments -> exchange.pull(),
-            "cancel", (ProxyExecutable) arguments -> exchange.cancel()));
+            "cancel", (ProxyExecutable) arguments -> exchange.cancel(),
+            "unread", exchange.unread));
     }
 
     private RawHttpClient client() {
@@ -88,7 +88,8 @@ final class RawJsHttpClient implements JsHttpClient {
             synchronized (this) {
                 known = client;
                 if (known == null) {
-                    // one for the application: the provider gives another each time
+                    // Asked for once. It is the client the application has for no service in particular, which
+                    // the registry of clients keeps and closes with the application: it is not closed here.
                     known = clients.get();
                     client = known;
                 }
@@ -104,9 +105,13 @@ final class RawJsHttpClient implements JsHttpClient {
     private static final class Exchange implements Subscriber<HttpResponse<?>> {
         private final JsEventLoop loop;
         private final Value listener;
+        // the response while no part of its body was asked for, which JavaScript is handed
+        private final Unread unread = new Unread();
+        // the subscription of the response, which the client hands over on a thread of its own, and whether the
+        // request was given up are read and written with the lock of this object
         private @Nullable Subscription response;
+        private boolean cancelled;
         private @Nullable HttpResponse<?> received;
-        private @Nullable Publisher<ReadBuffer> body;
         private @Nullable Subscription parts;
         private int asked;
         private boolean subscribed;
@@ -119,6 +124,11 @@ final class RawJsHttpClient implements JsHttpClient {
 
         @Override
         public synchronized void onSubscribe(Subscription subscription) {
+            if (cancelled) {
+                // the request was given up before the client was ready to send it
+                subscription.cancel();
+                return;
+            }
             response = subscription;
             subscription.request(1);
         }
@@ -164,22 +174,28 @@ final class RawJsHttpClient implements JsHttpClient {
             }));
             boolean hasBody = answered instanceof ByteBodyHttpResponse<?> bytes && bytes.hasByteBody();
             if (hasBody) {
-                body = ((ByteBodyHttpResponse<?>) answered).byteBody().toReadBufferPublisher();
+                // The body is not taken for reading before a part of it is asked for. Once it is, closing the
+                // response discards nothing, and a body cancelled before its first part would wait for a reader.
+                unread.response = (ByteBodyHttpResponse<?>) answered;
             }
             listener.invokeMember("head", answered.code(), answered.reason(), ProxyArray.fromList(headers), hasBody);
         }
 
         @Nullable Object pull() {
-            if (over || body == null) {
+            if (over) {
                 return null;
             }
-            asked++;
             if (!subscribed) {
-                subscribed = true;
-                body.subscribe(new Parts());
+                ByteBodyHttpResponse<?> answered = unread.take();
+                if (answered != null) {
+                    subscribed = true;
+                    asked++;
+                    answered.byteBody().toReadBufferPublisher().subscribe(new Parts());
+                }
             } else if (parts != null) {
-                asked--;
                 parts.request(1);
+            } else {
+                asked++;
             }
             return null;
         }
@@ -187,14 +203,17 @@ final class RawJsHttpClient implements JsHttpClient {
         @Nullable Object cancel() {
             over = true;
             synchronized (this) {
+                cancelled = true;
                 if (received == null && response != null) {
                     response.cancel();
                 }
             }
             if (parts != null) {
                 parts.cancel();
-            } else if (received != null) {
-                close(received);
+            } else {
+                // A body that was asked for nothing is discarded. One whose first part is on its way is cancelled
+                // by what reads it, once that is told where the parts come from.
+                unread.discard();
             }
             return null;
         }
@@ -216,6 +235,35 @@ final class RawJsHttpClient implements JsHttpClient {
                 } catch (Exception e) {
                     // nothing more is read of it
                 }
+            }
+        }
+
+        /**
+         * The response of a request for as long as no part of its body was asked for. It holds nothing else of the
+         * request, so JavaScript can keep it until nothing holds the body any more, and call it then: a body that is
+         * neither read nor cancelled would keep its connection. Read and written on the thread of the loop.
+         */
+        private static final class Unread implements ProxyExecutable {
+            private @Nullable ByteBodyHttpResponse<?> response;
+
+            // The response, which is the caller's to read or to close from here on
+            @Nullable ByteBodyHttpResponse<?> take() {
+                ByteBodyHttpResponse<?> answered = response;
+                response = null;
+                return answered;
+            }
+
+            void discard() {
+                ByteBodyHttpResponse<?> answered = take();
+                if (answered != null) {
+                    close(answered);
+                }
+            }
+
+            @Override
+            public @Nullable Object execute(Value... arguments) {
+                discard();
+                return null;
             }
         }
 

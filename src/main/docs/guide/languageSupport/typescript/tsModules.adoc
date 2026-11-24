@@ -105,6 +105,8 @@ A package from npm can be loaded when it needs no more of Node.js than the modul
 
 The build warns of a file of a package that imports or requires a module of Node.js the run time does not have, and names the package, the file and the module. It is a warning and no error: a package may ask for such a module in code that never runs, or catch that the module is not there. The warning changes nothing of what happens: where the file does ask for the module, that fails.
 
+The JavaScript of a package runs in the contexts of the application, with the access to Java that the application has: it can look up a Java class by its name and call it, and it reads `process.env`. Nothing isolates a package, and one that is installed below another is no different. A package is trusted as a Java library on the class path is. <<tsRuntime, What JavaScript may reach>> has the two options that narrow what a package reaches, and says why neither is a sandbox.
+
 == Compiling the sources that changed
 
 The compile tool compiles every source each time it runs, unless it is told to keep its output: `--incremental true` on the command line, or `incremental(true)` where it is used as a class. It then leaves a record in its work directory of what each file of the output was written for, and the next run compiles what changed since:

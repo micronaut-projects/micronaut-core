@@ -140,6 +140,39 @@ export class WebCrypto {
         });
     }
 
+    async derivationLimits() {
+        const message = (promise) => promise.then(() => "resolved", (e) => e.name + ": " + e.message);
+        const password = await subtle.importKey("raw", utf8("password"), "PBKDF2", false, ["deriveBits", "deriveKey"]);
+        const pbkdf2 = (iterations, length) => subtle.deriveBits({ name: "PBKDF2", salt: utf8("salt"), iterations, hash: "SHA-256" }, password, length);
+        const input = await subtle.importKey("raw", new Uint8Array(22).fill(0x0b), "HKDF", false, ["deriveBits"]);
+        const hkdf = (length) => subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info: new Uint8Array(0) }, input, length);
+        return JSON.stringify({
+            negative: await message(pbkdf2(1, -8)),
+            negativeHkdf: await message(hkdf(-8)),
+            tooMany: await message(pbkdf2(1, 2 ** 40)),
+            none: hex(await pbkdf2(1, 0)),
+            // the iterations are an unsigned long of WebIDL: the integer part of a number, and no number out of its range
+            fraction: hex(await pbkdf2(2.9, 256)) === hex(await pbkdf2(2, 256)),
+            belowOne: await message(pbkdf2(0.5, 256)),
+            negativeIterations: await message(pbkdf2(-1, 256)),
+            noIterations: await message(pbkdf2(undefined, 256)),
+            endless: await message(pbkdf2(Infinity, 256)),
+            tooManyIterations: await message(pbkdf2(2 ** 32, 256))
+        });
+    }
+
+    // What takes long is computed off the event loop, whose timers go on in the meantime
+    async derivationLeavesTheLoop() {
+        const password = await subtle.importKey("raw", utf8("password"), "PBKDF2", false, ["deriveBits"]);
+        let turns = 0;
+        const timer = setInterval(() => turns++, 1);
+        const started = performance.now();
+        const derived = await subtle.deriveBits({ name: "PBKDF2", salt: utf8("salt"), iterations: 400000, hash: "SHA-512" }, password, 512);
+        const took = performance.now() - started;
+        clearInterval(timer);
+        return JSON.stringify({ bytes: derived.byteLength, turned: turns > 0 || "the loop did not turn in " + took + " ms" });
+    }
+
     async unsupported() {
         const message = (promise) => promise.then(() => "resolved", (e) => e.name + ": " + e.message);
         const key = await subtle.generateKey({ name: "AES-GCM", length: 128 }, true, ["encrypt", "wrapKey"]);

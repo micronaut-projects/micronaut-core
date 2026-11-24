@@ -25,6 +25,7 @@ import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.net.URI;
 import java.net.URL;
+import java.net.URLDecoder;
 import java.nio.ByteBuffer;
 import java.nio.channels.ClosedChannelException;
 import java.nio.channels.NonWritableChannelException;
@@ -85,8 +86,12 @@ public final class JsModuleFileSystem implements FileSystem {
     private static final String PACKAGE_IMPORTS = "META-INF/micronaut/typescript/package.imports";
     // a frame of the stack of an error, as V8 and GraalJS write it: at name (path:line:column), or at path:line:column
     private static final Pattern STACK_FRAME = Pattern.compile("^\\s*at (?:(.*?) \\()?([^()\\s]+):(\\d+):(\\d+)\\)?\\s*$");
-    private static final Path ROOT = Path.of("/");
-    private static final Path JAVA_ROOT = Path.of("/micronaut-java");
+    // the line a module ends with for an annotation or an interface it declares, which names the Java type of it
+    private static final Pattern NAMED_JAVA_TYPE = Pattern.compile(
+        "^typeof " + JAVA_TYPE_MEMBER + " === \"function\" && " + JAVA_TYPE_MEMBER + "\\([\\w$]+, \"([\\w.$]+)\"\\);$", Pattern.MULTILINE);
+    // where the modules of the packages of npm are
+    private static final String PACKAGES = "/node_modules/";
+    private static final Path JAVA_ROOT = JsModulePath.of("/micronaut-java");
     private static final String JAVA_MODULE_SUFFIX = ".mjs";
     private static final String MODULE_MIME_TYPE = "application/javascript+module";
     // The module an application imports `annotation` from, to declare annotations of its own
@@ -121,6 +126,12 @@ public final class JsModuleFileSystem implements FileSystem {
     private volatile boolean patchable;
     // how many times each module was given other JavaScript, which is the time the file system says it was written
     private final Map<String, Long> replaced = new ConcurrentHashMap<>();
+    // what the contexts that read these modules may reach of Java and of the environment
+    private volatile JsAccess access = JsAccess.ALL;
+    // the Java types that the modules of the application name for what they declare, and the modules, as they were
+    // read, whose lines were looked at for them
+    private final Set<String> named = ConcurrentHashMap.newKeySet();
+    private final Map<String, byte[]> namesRead = new ConcurrentHashMap<>();
 
     /**
      * Creates a file system with the modules that are added to it.
@@ -200,6 +211,49 @@ public final class JsModuleFileSystem implements FileSystem {
         sourceLines.remove(key);
         // the engine keeps what it read of a file for the contexts to come, for as long as the file is not written again
         replaced.merge(key, 1L, Long::sum);
+    }
+
+    /**
+     * @return What the contexts that read these modules may look up of Java and read of the environment
+     */
+    JsAccess access() {
+        return access;
+    }
+
+    /**
+     * Sets what the contexts may reach that are created from now on. It is kept here because every context of an
+     * application is created with its modules.
+     *
+     * @param access What a context may look up of Java and read of the environment
+     */
+    void access(JsAccess access) {
+        this.access = access;
+    }
+
+    /**
+     * @param className The name of a Java class, with a {@code $} before the name of a nested one
+     * @return Whether a module of a {@code java:} specifier exports the type, which the build listed for the modules
+     *     of the application, or a module of the application names it as the Java type of what it declares
+     */
+    boolean declares(String className) {
+        int simpleName = className.lastIndexOf('.');
+        JavaModule module = simpleName < 0 ? null : javaModules.get(className.substring(0, simpleName));
+        return module != null && module.declares(className.substring(simpleName + 1)) || names(className);
+    }
+
+    // Whether a module that was read names the class as the Java type of an annotation or an interface that
+    // TypeScript declares. The build writes such a line at the end of the module, and the run time looks the class
+    // up when the annotation is handed to Java as a class. A package of npm is not asked: it would name any class.
+    private boolean names(String className) {
+        modules.forEach((path, content) -> {
+            if (!path.contains(PACKAGES) && namesRead.put(path, content) != content) {
+                Matcher line = NAMED_JAVA_TYPE.matcher(new String(content, StandardCharsets.UTF_8));
+                while (line.find()) {
+                    named.add(line.group(1));
+                }
+            }
+        });
+        return named.contains(className);
     }
 
     /**
@@ -303,7 +357,7 @@ public final class JsModuleFileSystem implements FileSystem {
      * @return This file system
      */
     public JsModuleFileSystem module(String path, String source) {
-        modules.put(key(Path.of(path)), source.getBytes(StandardCharsets.UTF_8));
+        modules.put(key(path), source.getBytes(StandardCharsets.UTF_8));
         return this;
     }
 
@@ -325,13 +379,13 @@ public final class JsModuleFileSystem implements FileSystem {
      * @return This file system
      */
     public JsModuleFileSystem sourceLines(String path, String table) {
-        sourceLines.put(key(Path.of(path)), Optional.of(JsSourceLines.parse(table)));
+        sourceLines.put(key(path), Optional.of(JsSourceLines.parse(table)));
         return this;
     }
 
     // The lines of the source of a module, from what was added or from what the build wrote beside the module
     @Nullable JsSourceLines sourceLines(String path) {
-        return sourceLines.computeIfAbsent(key(Path.of(path)), module -> {
+        return sourceLines.computeIfAbsent(key(path), module -> {
             byte[] table = classLoader == null ? null : load(classLoader, module + ".lines");
             return table == null ? Optional.empty() : Optional.of(JsSourceLines.parse(new String(table, StandardCharsets.UTF_8)));
         }).orElse(null);
@@ -358,7 +412,7 @@ public final class JsModuleFileSystem implements FileSystem {
             return JsNodeModules.path(uri.getSchemeSpecificPart());
         }
         if ("file".equals(uri.getScheme())) {
-            return Path.of(uri.getPath());
+            return JsModulePath.of(uri.getPath());
         }
         throw new UnsupportedOperationException("Cannot import from " + uri);
     }
@@ -374,10 +428,11 @@ public final class JsModuleFileSystem implements FileSystem {
         if (node != null) {
             return JsNodeModules.path(node);
         }
-        if (path.equals(HELPER_MODULE) || path.endsWith("/" + HELPER_MODULE)) {
+        // the bare name alone: a package of a scope, or a path, that ends with the name is itself
+        if (path.equals(HELPER_MODULE)) {
             return HELPER_MODULE_PATH;
         }
-        return Path.of(path);
+        return JsModulePath.of(path);
     }
 
     @Override
@@ -411,25 +466,33 @@ public final class JsModuleFileSystem implements FileSystem {
     }
 
     @Override
+    public String getSeparator() {
+        // of the paths of the modules, and not of the files of the machine
+        return "/";
+    }
+
+    @Override
     public Path toAbsolutePath(Path path) {
-        return path.isAbsolute() || JsNodeModules.name(path) != null ? path : ROOT.resolve(path);
+        JsModulePath given = JsModulePath.of(path);
+        return given.isAbsolute() || JsNodeModules.name(given) != null ? given : JsModulePath.ROOT.resolve(given);
     }
 
     @Override
     public Path toRealPath(Path path, LinkOption... linkOptions) {
-        if (JsNodeModules.name(path) != null) {
-            return path;
+        JsModulePath given = JsModulePath.of(path);
+        if (JsNodeModules.name(given) != null) {
+            return given;
         }
-        Path real = toAbsolutePath(path).normalize();
+        Path real = toAbsolutePath(given).normalize();
         Path name = real.getFileName();
         Path node = null;
-        if (!path.isAbsolute()) {
+        if (!given.isAbsolute()) {
             // The loader hands over an import by the name of a package as the name, and a relative import resolved
             // against the importing module. So a name a package is imported by is the package, before a module of
             // the application that has the name as its path.
             String bare = packageImports.get(key(real).substring(1));
             if (bare != null) {
-                return Path.of(bare);
+                return JsModulePath.of(bare);
             }
             // and then a module of Node.js, where no package of the name is installed
             String bareName = key(real).substring(1);
@@ -454,14 +517,16 @@ public final class JsModuleFileSystem implements FileSystem {
         // A name a package is imported by that reaches here as a path: what the path ends with
         String wanted = key(real);
         String imported = null;
+        String answering = null;
         for (Map.Entry<String, String> candidate : packageImports.entrySet()) {
             String specifier = candidate.getKey();
             if ((wanted.equals("/" + specifier) || wanted.endsWith("/" + specifier)) && (imported == null || specifier.length() > imported.length())) {
                 imported = specifier;
+                answering = candidate.getValue();
             }
         }
-        if (imported != null) {
-            return Path.of(packageImports.get(imported));
+        if (answering != null) {
+            return JsModulePath.of(answering);
         }
         // a module of Node.js that is not there, where the application has no module of the name either: reading it
         // says what to use in its place
@@ -549,13 +614,28 @@ public final class JsModuleFileSystem implements FileSystem {
             while (found.hasMoreElements()) {
                 // a class loader of compiled sources may answer with every resource the name begins
                 URL resource = found.nextElement();
-                if (resource.getPath().endsWith(MODULES + path)) {
+                String address = resource.getPath();
+                // an address writes a space and a letter outside ASCII otherwise than the path of the module does
+                if (address.endsWith(MODULES + path) || decoded(address).endsWith(MODULES + path)) {
                     return read(resource);
                 }
             }
             return null;
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to read the module " + path, e);
+        }
+    }
+
+    // The path of an address without its percent escapes, or as it is where they are none
+    private static String decoded(String address) {
+        if (address.indexOf('%') < 0) {
+            return address;
+        }
+        try {
+            // a plus sign is itself in a path
+            return URLDecoder.decode(address.replace("+", "%2B"), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return address;
         }
     }
 
@@ -569,8 +649,13 @@ public final class JsModuleFileSystem implements FileSystem {
         return JAVA_ROOT.resolve(name + JAVA_MODULE_SUFFIX);
     }
 
-    private static String key(Path path) {
-        return (path.isAbsolute() ? path : ROOT.resolve(path)).normalize().toString();
+    // What a module is kept by: its absolute path, with slashes, whatever file system the path was made by
+    static String key(Path path) {
+        return JsModulePath.of(path).toAbsolutePath().normalize().toString();
+    }
+
+    private static String key(String path) {
+        return key(JsModulePath.of(path));
     }
 
     private static String quote(String value) {
@@ -643,6 +728,16 @@ public final class JsModuleFileSystem implements FileSystem {
             };
             nested.computeIfAbsent(annotation, ignored -> new LinkedHashMap<>()).put(simpleName, expression);
             return this;
+        }
+
+        // Whether this module exports a type, or a type that an exported annotation declares, as Mapper$Mapping
+        private synchronized boolean declares(String simpleName) {
+            if (exports.containsKey(simpleName)) {
+                return true;
+            }
+            int declaring = simpleName.indexOf('$');
+            Map<String, String> declared = declaring < 0 ? null : nested.get(simpleName.substring(0, declaring));
+            return declared != null && declared.containsKey(simpleName.substring(declaring + 1));
         }
 
         private synchronized JavaModule export(String exported, String expression) {

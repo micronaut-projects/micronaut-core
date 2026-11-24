@@ -16,15 +16,18 @@
 package io.micronaut.context.typescript;
 
 import io.micronaut.core.annotation.Internal;
+import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Function;
 
 /**
- * What tells JavaScript where it runs: a {@code process} with the environment of the JVM and the few facts of it
- * that are true here, and {@code self}, {@code navigator.userAgent} and {@code reportError} of the web. It is no
+ * What tells JavaScript where it runs: a {@code process} with the environment of the JVM, or the variables of it
+ * that the configuration names, and the few facts of it that are true here, and {@code self}, {@code navigator.userAgent} and {@code reportError} of the web. It is no
  * process of Node.js: there is no {@code argv}, no {@code exit}, no {@code nextTick}, no standard streams and no
  * {@code versions.node}, so that code which asks whether it runs on Node.js is told that it does not.
  */
@@ -93,13 +96,35 @@ final class JsProcess {
     }
 
     /**
+     * @param names The names of the variables that are handed out, or null for all of them
      * @return The variables of the environment of the JVM, each name followed by its value
      */
-    static String[] environment() {
+    static String[] environment(@Nullable Collection<String> names) {
+        if (names != null) {
+            // asked for by its name, which finds a variable of Windows however its name is written there
+            return named(names, System::getenv);
+        }
         List<String> pairs = new ArrayList<>();
         for (Map.Entry<String, String> variable : System.getenv().entrySet()) {
             pairs.add(variable.getKey());
             pairs.add(variable.getValue());
+        }
+        return pairs.toArray(String[]::new);
+    }
+
+    /**
+     * @param names The names of the variables that are handed out
+     * @param environment Gives the value of a variable, or null where the environment has none of the name
+     * @return The variables that are there, each name followed by its value
+     */
+    static String[] named(Collection<String> names, Function<String, @Nullable String> environment) {
+        List<String> pairs = new ArrayList<>();
+        for (String name : names) {
+            String value = environment.apply(name);
+            if (value != null) {
+                pairs.add(name);
+                pairs.add(value);
+            }
         }
         return pairs.toArray(String[]::new);
     }

@@ -888,6 +888,23 @@ final class JsFetch {
                 }
             }
 
+            // A signal may outlive the requests it was given to, as one that ends what an application waits for when it
+            // stops. Once a response has arrived the signal holds its body weakly, and finds here what aborts it: a
+            // response that nothing holds is then not held by the signal of its request.
+            const bodyAborts = new WeakMap();
+            const abortsBody = (weak) => () => {
+                const stream = weak.deref();
+                if (stream !== undefined) {
+                    bodyAborts.get(stream)?.();
+                }
+            };
+            // A body that is neither read nor cancelled keeps its connection. When nothing holds its stream any more,
+            // the client is told that the response is not read, and the signal is listened to no longer.
+            const abandoned = new FinalizationRegistry((held) => {
+                held.signal.removeEventListener("abort", held.aborted);
+                held.unread?.();
+            });
+
             const fetch = async (input, init) => {
                 const request = new Request(input, init);
                 const signal = request.signal;
@@ -903,9 +920,13 @@ final class JsFetch {
                     let controller = null;
                     let pulled = null;
                     let over = false;
+                    let stream = null;
                     const ended = () => {
                         over = true;
                         signal.removeEventListener("abort", aborted);
+                        if (stream !== null) {
+                            abandoned.unregister(stream);
+                        }
                         pulled?.resolve(undefined);
                         pulled = null;
                     };
@@ -920,10 +941,12 @@ final class JsFetch {
                             reject(reason);
                         }
                     };
-                    const aborted = () => {
+                    const abort = () => {
                         failed(signal.reason);
                         control?.cancel();
                     };
+                    // while the request is sent the signal holds it, and after that its body, weakly
+                    let aborted = abort;
                     signal.addEventListener("abort", aborted);
                     control = send(request.method, request.url, [...request.headers].flat(), body, {
                         head(status, reason, names, hasBody) {
@@ -934,7 +957,7 @@ final class JsFetch {
                             for (let i = 0; i < names.length; i += 2) {
                                 headers.append(names[i], names[i + 1]);
                             }
-                            const stream = !hasBody ? null : new ReadableStream({
+                            stream = !hasBody ? null : new ReadableStream({
                                 start(given) {
                                     controller = given;
                                 },
@@ -950,6 +973,12 @@ final class JsFetch {
                             }, { highWaterMark: 0 });
                             if (stream === null) {
                                 ended();
+                            } else {
+                                signal.removeEventListener("abort", aborted);
+                                bodyAborts.set(stream, abort);
+                                aborted = abortsBody(new WeakRef(stream));
+                                signal.addEventListener("abort", aborted);
+                                abandoned.register(stream, { signal, aborted, unread: control?.unread }, stream);
                             }
                             resolve(received(status, reason, headers, request.url.replace(/#.*$/, ""), stream));
                         },
