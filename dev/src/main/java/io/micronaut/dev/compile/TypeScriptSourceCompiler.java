@@ -31,9 +31,11 @@ import java.util.Set;
  * TypeScript one. So no language is compiled jointly, and a change of what a Java class declares compiles the
  * TypeScript sources again. They compile into a class output of their own, which no other language writes to.</p>
  *
- * <p>Every compilation compiles all the sources. One process of the TypeScript compiler serves the compilations of
+ * <p>The first compilation of a project compiles all the sources, and one after an edit those that changed and
+ * those that depend on what changed of them: the tool keeps its output, and a record of what it was written from,
+ * beside the class output. One process of the TypeScript compiler serves the compilations of
  * a session, and the declarations of the Java API are written again only when the classpath changes or the sources
- * import more of Java. The outputs are written beside the class output and replace what changed in it as one
+ * import more of Java. What the tool wrote replaces what changed in the class output as one
  * transaction, so a failed edit leaves the running generation intact. Available when
  * {@code micronaut-inject-typescript} is on the launch classpath; the module does not depend on it.</p>
  *

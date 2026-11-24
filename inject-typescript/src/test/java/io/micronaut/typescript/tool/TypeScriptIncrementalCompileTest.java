@@ -32,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class TypeScriptIncrementalCompileTest {
 
@@ -73,6 +74,31 @@ class TypeScriptIncrementalCompileTest {
         // a class whose own name starts with a dollar, and its bean definition
         assertEquals("#functions", owners.of("io.micronaut.typescript.functions.$JsFunctionTypes$18b6b3780102ba99"));
         assertEquals("#functions", owners.of("io.micronaut.typescript.functions.$$JsFunctionTypes$18b6b3780102ba99$Definition"));
+    }
+
+    @Test
+    void aDirectoryIsMovedAsOneOrFileByFile() throws IOException {
+        Path stage = work.resolve("stage");
+        Files.createDirectories(stage.resolve("shop/inner"));
+        Files.writeString(stage.resolve("shop/Book.class"), "book");
+        Files.writeString(stage.resolve("shop/inner/Page.class"), "page");
+
+        // what a rename does where both are on one file system
+        Path output = work.resolve("output");
+        TypeScriptIncrementalCompile.moveTree(stage, output);
+        assertFalse(Files.exists(stage));
+        assertEquals("book", Files.readString(output.resolve("shop/Book.class")));
+        assertEquals("page", Files.readString(output.resolve("shop/inner/Page.class")));
+
+        // and what is done where they are not, which a rename does not cross
+        Path other = work.resolve("other");
+        TypeScriptIncrementalCompile.copyTree(output, other);
+        assertEquals("book", Files.readString(other.resolve("shop/Book.class")));
+        assertEquals("page", Files.readString(other.resolve("shop/inner/Page.class")));
+
+        // an output that is there is not written into
+        assertThrows(IOException.class, () -> TypeScriptIncrementalCompile.moveTree(output, other));
+        assertEquals("book", Files.readString(output.resolve("shop/Book.class")));
     }
 
     @Test

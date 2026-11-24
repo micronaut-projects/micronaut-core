@@ -28,6 +28,7 @@ import org.jspecify.annotations.Nullable;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -42,6 +43,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
@@ -57,7 +59,9 @@ import java.util.stream.Stream;
  * lines it names. Where both are what they were, no other source can tell the difference, and no Java type or bean
  * definition changes: their modules alone are written again. Where they differ, the sources that import them and
  * those whose model names one of their types are compiled with them, and compared in turn, until nothing more
- * differs.</p>
+ * differs. A source whose declarations are written with those of one that differs, because it exports the other again
+ * or declares something of a type of the other, counts as one that differs for the sources that import it, although
+ * its own declarations read the same.</p>
  *
  * <p>What the Java compiler and the processors write goes to a directory of its own first. Each file there belongs to
  * a source, by the name of a Java type that was written for the source, or is written from every source. A file that
@@ -133,7 +137,7 @@ final class TypeScriptIncrementalCompile {
      * @throws IOException If the output cannot be read or written
      */
     boolean run() throws IOException {
-        String configuration = digest(TscApiClient.COMPILER_VERSION + "\n" + compile.configuration());
+        String configuration = digest(TscApiClient.COMPILER_VERSION + "\n" + compile.configuration() + "\n" + library());
         Map<String, String> hashes = new LinkedHashMap<>();
         sources.forEach((path, text) -> hashes.put(path, digest(text)));
         Kept last = kept();
@@ -158,6 +162,17 @@ final class TypeScriptIncrementalCompile {
             }
         }
         return all(configuration, hashes);
+    }
+
+    // What the class path keeps of the sources compiled before, as the sources of this compilation see it: the
+    // declarations, and the models without the lines they name. A directory of classes can keep other declarations
+    // beside the same classes: an interface that has properties alone has no class, and neither has an alias.
+    private String library() {
+        StringBuilder kept = new StringBuilder();
+        new TreeMap<>(before.declarations()).forEach((path, text) -> kept.append(path).append('\n').append(text).append('\n'));
+        new TreeMap<>(before.model()).forEach((path, module) -> kept.append(TypeScriptModelFile.write(Map.of(path, new TypeScriptModel.Module(module.fileName(), module.packageName(),
+            module.types(), module.reassignedVariables(), module.javaImports(), Map.of(), module.superArguments(), module.documentation())))).append('\n'));
+        return kept.append(new TreeMap<>(before.names())).toString();
     }
 
     // Compiles every source into a directory of its own, which becomes the output where they compile
@@ -188,7 +203,7 @@ final class TypeScriptIncrementalCompile {
         TypeScriptIncrementalRecord.remove(work);
         deleteRecursively(output);
         Files.createDirectories(output.toAbsolutePath().getParent());
-        Files.move(stage, output);
+        moveTree(stage, output);
         TypeScriptIncrementalRecord record = new TypeScriptIncrementalRecord(configuration);
         Owners owners = new Owners();
         outcome.owners().forEach(owners::add);
@@ -301,14 +316,14 @@ final class TypeScriptIncrementalCompile {
                     structural.add(path);
                 }
             }
-            Set<String> affected = new LinkedHashSet<>(structural);
-            affected.addAll(deleted);
-            if (affected.isEmpty()) {
+            Set<String> different = new LinkedHashSet<>(structural);
+            different.addAll(deleted);
+            if (different.isEmpty()) {
                 break;
             }
-            // the types of the affected sources that are not what they were: those that changed, came or went
+            // the types of the sources that declare something else: those that changed, came or went
             Set<String> types = new LinkedHashSet<>();
-            for (String path : affected) {
+            for (String path : different) {
                 String declarations = compiled.declarations().getOrDefault(path, sources.get(path));
                 String declared = keptDeclarations.get(path);
                 if (declarations != null && isGlobal(declarations) || declared != null && isGlobal(declared)) {
@@ -323,6 +338,23 @@ final class TypeScriptIncrementalCompile {
                     }
                 });
                 are.keySet().stream().filter(name -> !were.containsKey(name)).forEach(types::add);
+            }
+            // a source whose declarations are written with those of another declares what the other declares: one
+            // that exports the other again, or returns a type of it, reads the same as it did and means something else
+            Set<String> affected = new LinkedHashSet<>(different);
+            boolean reached = true;
+            while (reached) {
+                reached = false;
+                for (String path : sources.keySet()) {
+                    if (affected.contains(path)) {
+                        continue;
+                    }
+                    String declarations = batch.contains(path) ? compiled.declarations().getOrDefault(path, sources.get(path)) : keptDeclarations.get(path);
+                    if (declarations != null && imports(path, declarations, known).stream().anyMatch(affected::contains)) {
+                        affected.add(path);
+                        reached = true;
+                    }
+                }
             }
             Set<String> more = new LinkedHashSet<>();
             for (String path : sources.keySet()) {
@@ -722,6 +754,39 @@ final class TypeScriptIncrementalCompile {
             walk.filter(Files::isRegularFile).forEach(file -> files.add(directory.relativize(file).toString().replace(File.separatorChar, '/')));
         }
         return files;
+    }
+
+    /**
+     * Moves a directory to where there is none: as one rename, or file by file where the two are not on the same
+     * file system, which a rename does not cross.
+     *
+     * @param from The directory
+     * @param to Where it goes
+     * @throws IOException If a file cannot be moved
+     */
+    static void moveTree(Path from, Path to) throws IOException {
+        try {
+            Files.move(from, to);
+        } catch (FileAlreadyExistsException e) {
+            throw e;
+        } catch (IOException e) {
+            copyTree(from, to);
+            deleteRecursively(from);
+        }
+    }
+
+    /**
+     * @param from A directory
+     * @param to Where its files are copied to, by their path in the directory
+     * @throws IOException If a file cannot be copied
+     */
+    static void copyTree(Path from, Path to) throws IOException {
+        Files.createDirectories(to);
+        for (String file : relativeFiles(from)) {
+            Path target = to.resolve(file);
+            Files.createDirectories(target.getParent());
+            Files.copy(from.resolve(file), target, StandardCopyOption.REPLACE_EXISTING);
+        }
     }
 
     private static void deleteRecursively(Path directory) throws IOException {

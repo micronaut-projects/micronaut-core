@@ -10,8 +10,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -239,6 +242,62 @@ class TypeScriptSourceCompilerTest {
         assertEquals(fixture.hello().toRealPath(), error.file().toRealPath(), error.toString());
         assertEquals(12, error.line(), error.toString());
         assertSameFiles(before, out);
+    }
+
+    @Test
+    void whatCouldNotBeCopiedToTheOutputIsCopiedByTheNextCompilation() throws Exception {
+        assumeTrue(FileSystems.getDefault().supportedFileAttributeViews().contains("posix"));
+        TypeScriptFixture fixture = TypeScriptFixture.create(project);
+        fixture.compileJava();
+        assertTrue(compiler.compile(fixture.request(Set.of(), Set.of()).asFull()).isSuccess());
+        Path module = fixture.module("app/hello.ts");
+        Path directory = module.getParent();
+        Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(directory);
+
+        // the sources compile, and the module cannot be put where the application reads it
+        fixture.writeHello("three");
+        CompilationResult failed;
+        Files.setPosixFilePermissions(directory, PosixFilePermissions.fromString("r-xr-xr-x"));
+        try {
+            failed = compiler.compile(fixture.request(Set.of(fixture.hello()), Set.of()));
+        } finally {
+            Files.setPosixFilePermissions(directory, permissions);
+        }
+        assertEquals(CompilationResult.Status.FAILED, failed.status());
+        assertFalse(Files.readString(module).contains("\" three\""));
+
+        // the next compilation has nothing to compile, and the output is given what the last one compiled
+        CompilationResult next = compiler.compile(fixture.request(Set.of(), Set.of()));
+        assertEquals(CompilationResult.Status.SUCCESS, next.status(), next.diagnostics().toString());
+        assertTrue(Files.readString(module).contains("\" three\""));
+    }
+
+    @Test
+    void theOutputIsComparedInFullUntilACompilationOfTheSessionSucceeded() throws Exception {
+        TypeScriptFixture fixture = TypeScriptFixture.create(project);
+        fixture.compileJava();
+        Path out = fixture.classOutput();
+        assertTrue(compiler.compile(fixture.request(Set.of(), Set.of()).asFull()).isSuccess());
+        Map<String, byte[]> before = classes(out);
+        String lost = before.keySet().iterator().next();
+
+        // another session finds an output that is not what the last one left, and its first compilation fails
+        TypeScriptSourceCompiler second = new TypeScriptSourceCompiler();
+        try {
+            Files.delete(out.resolve(lost));
+            String hello = Files.readString(fixture.hello());
+            fixture.writeTypeScript("app/hello.ts", hello.replace("return Salutation.text() + \" \" + name + \" one\";", "return 1;"));
+            assertEquals(CompilationResult.Status.FAILED, second.compile(fixture.request(Set.of(fixture.hello()), Set.of())).status());
+
+            // the one that succeeds makes all of the output what the sources compile to
+            fixture.writeHello("three");
+            CompilationResult fixed = second.compile(fixture.request(Set.of(fixture.hello()), Set.of()));
+            assertEquals(CompilationResult.Status.SUCCESS, fixed.status(), fixed.diagnostics().toString());
+            assertTrue(Files.exists(out.resolve(lost)), lost);
+            assertEquals(before.keySet(), classes(out).keySet());
+        } finally {
+            second.close();
+        }
     }
 
     @Test

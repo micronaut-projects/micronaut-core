@@ -32,6 +32,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -53,8 +54,11 @@ import java.util.stream.Stream;
  * the environment variable {@value #TSC_ENVIRONMENT}. The processors and visitors are those of the launch
  * classpath, as they are those of the classpath the build runs the tool with.</p>
  *
- * <p>The tool compiles every source, into {@code <output>-typescript} beside the class output, with its own files
- * in {@code <output>-typescript-work} unless {@code --work} names the directory. After a compilation that
+ * <p>The tool keeps its output in {@code <output>-typescript} beside the class output, with its own files in
+ * {@code <output>-typescript-work} unless {@code --work} names the directory, and compiles the sources that changed
+ * since the compilation it kept them from and those that depend on what changed of them: every source where it
+ * kept nothing, where the request is a full one, and where the class path, the options or the compiler are others.
+ * After a compilation that
  * succeeded, the files that differ replace those of the class output and the files it no longer produces are
  * removed, as one {@link OutputTransaction}: the class output holds nothing but what this compiler wrote. A failed
  * compilation leaves it as it was. A request that changes nothing the last compilation of the output read has
@@ -89,7 +93,7 @@ final class TypeScriptCompilation implements AutoCloseable {
     // what the last compilation that succeeded read, by class output
     private final Map<Path, String> compiledInputs = new HashMap<>();
     // the class outputs compiled in this session: the first compilation of each compares every file of the output
-    private final Set<Path> compiledOutputs = new java.util.HashSet<>();
+    private final Set<Path> compiledOutputs = new HashSet<>();
 
     CompilationResult compile(CompilationRequest request) {
         long start = System.nanoTime();
@@ -124,13 +128,17 @@ final class TypeScriptCompilation implements AutoCloseable {
         Set<Path> sources = new LinkedHashSet<>();
         try {
             String inputs = inputs(roots, classpath, request.options(), tsc, arguments.nodeModules(), sources);
-            if (!request.isFull() && Files.isDirectory(classOutput) && inputs.equals(compiledInputs.get(classOutput))) {
+            // one name for the output, however the request writes its path
+            Path compiledInto = classOutput.toAbsolutePath().normalize();
+            if (!request.isFull() && Files.isDirectory(classOutput) && inputs.equals(compiledInputs.get(compiledInto))) {
                 return new CompilationResult(CompilationResult.Status.NOTHING_TO_DO, diagnostics, Set.of(), Set.of(), elapsed(start));
             }
             // The tool compiles the sources that changed against what it kept of the others, also what the last
             // session kept: its record says what it was compiled with, the processors of the class path included.
-            // The class output of a session that starts may be anything, so all of it is compared once.
-            boolean all = compiledOutputs.add(classOutput.toAbsolutePath().normalize()) || request.isFull();
+            // The class output of a session that starts may be anything, so all of it is compared until it has once
+            // been made what the tool keeps: a compilation that fails, or whose output cannot be copied, leaves that
+            // to the next.
+            boolean all = !compiledOutputs.contains(compiledInto) || request.isFull();
             if (request.isFull()) {
                 OutputTransaction.deleteRecursively(kept);
             }
@@ -159,8 +167,18 @@ final class TypeScriptCompilation implements AutoCloseable {
                 }
                 return new CompilationResult(CompilationResult.Status.FAILED, diagnostics, sources, Set.of(), elapsed(start));
             }
-            Mirrored mirrored = mirror(kept, classOutput, all ? null : compile.getOutputChanges());
-            compiledInputs.put(classOutput, inputs);
+            Mirrored mirrored;
+            try {
+                mirrored = mirror(kept, classOutput, all ? null : compile.getOutputChanges());
+            } catch (IOException | RuntimeException e) {
+                // the tool keeps what it compiled, and the class output has none of it: the changes of the next
+                // compilation are changes of what the tool keeps, so the next compares every file
+                compiledOutputs.remove(compiledInto);
+                compiledInputs.remove(compiledInto);
+                throw e;
+            }
+            compiledOutputs.add(compiledInto);
+            compiledInputs.put(compiledInto, inputs);
             // the sources the tool compiled: those that changed, and those that depend on what changed of them
             Set<Path> compiledSources = new LinkedHashSet<>();
             for (String path : compile.getCompiledSources()) {

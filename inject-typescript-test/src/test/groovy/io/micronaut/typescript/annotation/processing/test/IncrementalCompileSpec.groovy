@@ -99,6 +99,24 @@ export class Offers {
 }
 '''
 
+    // what a source reads of another through a module that exports it again
+    private static final String TILL = '''\
+import { Singleton } from "java:jakarta.inject";
+import { Money, Id } from "./index";
+
+@Singleton
+export class Till {
+    total(): number {
+        const money: Money = { amount: 5 };
+        return money.amount;
+    }
+
+    name(): Id {
+        return "till";
+    }
+}
+'''
+
     @TempDir
     Path directory
 
@@ -165,8 +183,8 @@ export class Offers {
         when: "a method of the bean takes another parameter"
         write("shop/items.ts", ITEMS.replace('find(name: string): Item | undefined {', 'find(name: string, fallback?: Item): Item | undefined {'))
 
-        then: "the source that imports it, the one that imports a type of it, and no other"
-        compile() == ["offers/factory.ts", "shop/items.ts", "shop/orders.ts"]
+        then: "the source that imports it, the one that imports a type of it, the one that imports what the second declares with that type, and no other"
+        compile() == ["offers/factory.ts", "offers/offers.ts", "shop/items.ts", "shop/orders.ts"]
         sameAsACompilationOfEverySource()
     }
 
@@ -180,6 +198,111 @@ export class Offers {
         then: "the importers, and the source that returns the type through another"
         compile() == ["offers/factory.ts", "offers/offers.ts", "shop/items.ts", "shop/orders.ts"]
         sameAsACompilationOfEverySource()
+    }
+
+    void "an edit reaches the sources that import what changed through a module that exports it again"() {
+        given: "a module that exports what another declares, and a source that imports from it alone"
+        write("prices/money.ts", '''\
+export interface Money {
+    amount: number;
+}
+
+export type Id = string;
+''')
+        write("prices/index.ts", 'export * from "./money";\n')
+        write("prices/till.ts", TILL)
+        compile()
+
+        when: "a property is of another type, which only what a method of the third source does reads"
+        write("prices/money.ts", '''\
+export interface Money {
+    amount: string;
+}
+
+export type Id = string;
+''')
+
+        then: "the third source is compiled, and says so"
+        !run()
+        messages.contains("till.ts")
+
+        when: "the alias its signatures are written with is another type"
+        write("prices/money.ts", '''\
+export interface Money {
+    amount: number;
+}
+
+export type Id = number;
+''')
+        write("prices/till.ts", TILL.replace('return "till";', 'return 1;'))
+
+        then: "its Java type is written with the other type"
+        compile() == ["prices/index.ts", "prices/money.ts", "prices/till.ts"]
+        sameAsACompilationOfEverySource()
+    }
+
+    void "an edit of an alias reaches a source that imports it through a module that exports it again"() {
+        given:
+        write("prices/money.ts", 'export type Id = string;\n')
+        write("prices/index.ts", 'export * from "./money";\n')
+        write("prices/tags.ts", '''\
+import { Singleton } from "java:jakarta.inject";
+import { Id } from "./index";
+
+@Singleton
+export class Tags {
+    same(id: Id): Id {
+        return id;
+    }
+}
+''')
+        compile()
+
+        when: "the alias is another type, and the source that is written with it compiles as it is"
+        write("prices/money.ts", 'export type Id = number;\n')
+
+        then: "its Java type is written with the other type"
+        compile() == ["prices/index.ts", "prices/money.ts", "prices/tags.ts"]
+        sameAsACompilationOfEverySource()
+    }
+
+    void "an edit reaches the sources that import a type through what another source returns"() {
+        given: "a source that returns a type of another, and one that imports the first alone"
+        write("prices/money.ts", '''\
+export interface Money {
+    amount: number;
+}
+''')
+        write("prices/mint.ts", '''\
+import { Money } from "./money";
+
+export function coin(): Money {
+    return { amount: 1 } as unknown as Money;
+}
+''')
+        write("prices/purse.ts", '''\
+import { Singleton } from "java:jakarta.inject";
+import { coin } from "./mint";
+
+@Singleton
+export class Purse {
+    total(): number {
+        return coin().amount + 1;
+    }
+}
+''')
+        compile()
+
+        when: "the property is a string: the declarations of the source between are what they were"
+        write("prices/money.ts", '''\
+export interface Money {
+    amount: string;
+}
+''')
+
+        then: "the third source returns a string where it says a number"
+        !run()
+        messages.contains("purse.ts")
     }
 
     void "an edit that does not compile leaves the output, and the next one starts from what it was"() {
@@ -199,7 +322,7 @@ export class Offers {
         write("shop/orders.ts", ORDERS.replace('this.stock.find(name)', 'this.stock.lookup(name)'))
 
         then:
-        compile() == ["offers/factory.ts", "shop/items.ts", "shop/orders.ts"]
+        compile() == ["offers/factory.ts", "offers/offers.ts", "shop/items.ts", "shop/orders.ts"]
         sameAsACompilationOfEverySource()
         price("hat") == 5d
     }
@@ -488,6 +611,65 @@ export class Baskets {
         compile([], against) == ["shop/baskets.ts"]
         Files.exists(output.resolve("stock/Basket.class"))
         sameAsACompilationOfEverySource([], against)
+    }
+
+    void "other declarations of a library that has the same classes compile every source"() {
+        given: "a library with an interface that has no Java type, and a source that reads it in what a method does"
+        Path librarySource = directory.resolve("library/src")
+        Files.createDirectories(librarySource.resolve("stock"))
+        String shapes = '''\
+export interface Basket {
+    owner: string;
+    total: number;
+}
+
+export function emptyBasket(owner: string): Basket {
+    // nothing in it
+    return { owner, total: 0 };
+}
+'''
+        Files.writeString(librarySource.resolve("stock/shapes.ts"), shapes)
+        Path library = directory.resolve("library/classes")
+        Closure<Boolean> compileLibrary = {
+            ByteArrayOutputStream told = new ByteArrayOutputStream()
+            assert new TypeScriptCompile(Path.of(System.getProperty("micronaut.typescript.tsc")), [librarySource], classpath(), library, directory.resolve("library/work"),
+                TypeScriptCompile.DEFAULT_PACKAGES, []).session(session).incremental(true).run(new PrintStream(told, true)): told.toString()
+            true
+        }
+        compileLibrary()
+        List<Path> against = [library]
+        write("shop/baskets.ts", '''\
+import { Singleton } from "java:jakarta.inject";
+import { Basket } from "../stock/shapes";
+
+@Singleton
+export class Baskets {
+    total(owner: string): number {
+        const basket: Basket = { owner, total: 0 };
+        return basket.total + 1;
+    }
+}
+''')
+        compile([], against)
+        Map<String, byte[]> classes = files(library).findAll { it.key.endsWith(".class") }
+
+        when: "what a function of the library does is another line longer"
+        Files.writeString(librarySource.resolve("stock/shapes.ts"), shapes.replace('// nothing in it', '// nothing in it\n    // yet'))
+        compileLibrary()
+
+        then: "the library declares what it did, and nothing is compiled"
+        compile([], against) == []
+
+        when: "a property of the interface is of another type"
+        Files.writeString(librarySource.resolve("stock/shapes.ts"), shapes.replace('total: number;', 'total: string;').replace('total: 0', 'total: "0"'))
+        compileLibrary()
+
+        then: "the library has the classes it had"
+        files(library).findAll { it.key.endsWith(".class") }.every { Arrays.equals(it.value, classes[it.key]) }
+
+        and: "the source that reads the property is compiled, and says so"
+        !run([], against)
+        messages.contains("baskets.ts")
     }
 
     void "another class path, another option or an output that is gone compile every source"() {
