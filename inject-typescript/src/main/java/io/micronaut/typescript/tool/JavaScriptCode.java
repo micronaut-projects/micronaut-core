@@ -23,8 +23,8 @@ import java.util.Set;
 /**
  * The JavaScript of a file of an npm package, read as tokens far enough to tell code from strings, templates, comments
  * and regular expressions, the way {@link io.micronaut.typescript.compiler.JavaScriptCatchBlocks} reads what the
- * compiler emitted. It gives the source without its comments, and says of each call of {@code require} whether the
- * file may never make it.
+ * compiler emitted. It gives the source without its comments, says what of it is text and no code, and says of each
+ * call of {@code require} whether the file may never make it.
  *
  * <p>A file is read to its end whatever it holds. Where a quote, a backtick or a slash does not start something that
  * ends, it is taken as code, so that what follows it is still read.</p>
@@ -52,10 +52,12 @@ final class JavaScriptCode {
     private static final char STATEMENT = ';';
 
     private final String text;
+    private final BitSet quoted;
     private final BitSet guarded;
 
-    private JavaScriptCode(String text, BitSet guarded) {
+    private JavaScriptCode(String text, BitSet quoted, BitSet guarded) {
         this.text = text;
+        this.quoted = quoted;
         this.guarded = guarded;
     }
 
@@ -65,6 +67,14 @@ final class JavaScriptCode {
      */
     String text() {
         return text;
+    }
+
+    /**
+     * @param offset A place in the source
+     * @return Whether it is in a string, in the text of a template or in a regular expression, where a word is no code
+     */
+    boolean isQuoted(int offset) {
+        return quoted.get(offset);
     }
 
     /**
@@ -83,6 +93,7 @@ final class JavaScriptCode {
     static JavaScriptCode read(String source) {
         int length = source.length();
         char[] text = source.toCharArray();
+        BitSet quoted = new BitSet();
         BitSet guarded = new BitSet();
         // the braces that are open, the innermost first
         Deque<Integer> braces = new ArrayDeque<>();
@@ -122,6 +133,7 @@ final class JavaScriptCode {
             if (c == '\'' || c == '"') {
                 int end = endOfString(source, i, c);
                 if (end > 0) {
+                    quoted.set(i, end);
                     i = end;
                     last = c;
                     lastWord = "";
@@ -130,6 +142,7 @@ final class JavaScriptCode {
             } else if (c == '`' || (c == '}' && !braces.isEmpty() && braces.peek() >= TEMPLATE)) {
                 int end = endOfTemplateText(source, i + 1);
                 if (end > 0) {
+                    quoted.set(i, end);
                     if (c == '}') {
                         // the end of the code of a template: its text goes on
                         conditional = (braces.pop() & 1) != 0;
@@ -148,6 +161,7 @@ final class JavaScriptCode {
             } else if (c == '/' && startsExpression(last, lastWord)) {
                 int end = endOfRegularExpression(source, i);
                 if (end > 0) {
+                    quoted.set(i, end);
                     i = end;
                     last = '/';
                     lastWord = "";
@@ -195,7 +209,7 @@ final class JavaScriptCode {
                 case '}' -> {
                     if (!braces.isEmpty()) {
                         int brace = braces.pop();
-                        if (brace >> 1 == BLOCK) {
+                        if (brace < OBJECT) {
                             blocks--;
                             conditional = false;
                             // a statement may follow, and so may a regular expression
@@ -234,7 +248,7 @@ final class JavaScriptCode {
             lastWord = "";
             i++;
         }
-        return new JavaScriptCode(new String(text), guarded);
+        return new JavaScriptCode(new String(text), quoted, guarded);
     }
 
     // Whether a brace opens a block and not an object: after the parentheses of a function or a condition, after a

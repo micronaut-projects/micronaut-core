@@ -17,7 +17,11 @@ package io.micronaut.typescript.tool;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The JavaScript of a file of an npm package as the build reads it: what is a comment, and which calls of
@@ -39,6 +43,18 @@ class JavaScriptCodeTest {
         // a string that its line does not close, a slash that starts no regular expression, a template the file does
         // not close, and a brace that closes nothing
         assertComments("a = \"open\nb = 1; ", "// one", "\nc = d } / e; ", "// two", "\nf = `open ${ g ", "/* three */", " h");
+    }
+
+    @Test
+    void aWordInAStringInTheTextOfATemplateOrInARegularExpressionIsQuoted() {
+        String source = "one('two', \"three\", `four ${five + `six`} seven`, /eight/.test(nine), ten / eleven / twelve);";
+        JavaScriptCode code = JavaScriptCode.read(source);
+        for (String word : List.of("two", "three", "four", "six", "seven", "eight")) {
+            assertTrue(code.isQuoted(source.indexOf(word)), word);
+        }
+        for (String word : List.of("one", "five", "test", "nine", "ten", "eleven", "twelve")) {
+            assertFalse(code.isQuoted(source.indexOf(word)), word);
+        }
     }
 
     @Test

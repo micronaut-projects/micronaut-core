@@ -224,6 +224,88 @@ class NpmPackagesTest {
     }
 
     @Test
+    void theBuildIsToldOfAnEcmaScriptModuleThatIsRequiredWhereTheFileMayNeverComeTo() throws IOException {
+        Path nodeModules = directory.resolve("node_modules");
+        write(nodeModules, "tools/package.json", """
+            {"name": "tools", "main": "lib/index.js", "dependencies": {"always": "1", "both": "1", "optional": "1", "pretty": "1", "lazy": "1", "old": "1"}}""");
+        write(nodeModules, "tools/lib/index.js", """
+            var always = require("always");
+            var both = require("both");
+            try { exports.optional = require("optional"); } catch (e) { /* require("always") */ }
+            if (process.env.PRETTY) exports.pretty = require("pretty");
+            exports.lazy = function () { return require("lazy") || require("both"); };
+            try { exports.old = require("old"); } catch (e) {}
+            if (always.more) { exports.more = require("./more"); }
+            """);
+        write(nodeModules, "tools/lib/more.js", "exports.value = 1;");
+        for (String name : List.of("always", "both", "optional", "pretty", "lazy")) {
+            write(nodeModules, name + "/package.json", "{\"name\": \"" + name + "\", \"type\": \"module\", \"exports\": \"./index.js\"}");
+            write(nodeModules, name + "/index.js", "export {};");
+        }
+        write(nodeModules, "old/package.json", "{\"name\": \"old\", \"main\": \"index.js\"}");
+        write(nodeModules, "old/index.js", "exports.value = 1;");
+
+        NpmPackages packages = NpmPackages.read(nodeModules, List.of("tools"));
+
+        // a file of the same format runs where it is required, and so needs no warning; a module that the file
+        // requires in any case is imported no sooner than it would be
+        assertEquals(List.of("tools: /node_modules/tools/lib/index.js requires ECMAScript modules in a block or after a condition (optional, pretty, lazy): they are "
+            + "imported when the file is loaded, whether or not the file comes to require them, and an error of one is not caught by the file"), packages.warnings());
+        // and they are imported as before
+        String index = packages.converted().get("/node_modules/tools/lib/index.js");
+        for (String name : List.of("always", "both", "optional", "pretty", "lazy")) {
+            assertTrue(index.contains(" from \"" + name + "\";\n"), index);
+        }
+        assertEquals(List.of(), packages.leftOut());
+    }
+
+    @Test
+    void theBuildIsToldOfAModuleOfNodeTheRunTimeDoesNotHave() throws IOException {
+        Path nodeModules = directory.resolve("node_modules");
+        write(nodeModules, "tools/package.json", "{\"name\": \"tools\", \"main\": \"index.js\", \"dependencies\": {\"modern\": \"1\", \"url\": \"1\"}}");
+        write(nodeModules, "tools/index.js", """
+            var fs = require("fs"); // require("net")
+            var events = require("events"), util = require("node:util"), url = require("url"), absent = require("absent"), web = require("stream/web");
+            exports.hint = "call require('net') or require(\\"tls\\") first";
+            try { exports.spawn = require("node:child_process").spawn; } catch (e) {}
+            exports.read = function () { return require("./read"); };
+            """);
+        write(nodeModules, "tools/read.js", "module.exports = require('fs/promises').readFile;");
+        write(nodeModules, "tools/unused.js", "require('os');");
+        // a package of the name of a module of Node.js is the package
+        write(nodeModules, "url/package.json", "{\"name\": \"url\", \"main\": \"index.js\"}");
+        write(nodeModules, "url/index.js", "exports.parse = function () {};");
+        write(nodeModules, "modern/package.json", "{\"name\": \"modern\", \"type\": \"module\", \"exports\": \"./index.js\", \"dependencies\": {\"below\": \"1\"}}");
+        write(nodeModules, "modern/index.js", """
+            import { readFileSync } from "node:fs";
+            import path from "path";
+            import { parse } from "url";
+            import "./local.js";
+            // import "net";
+            export const text = "import tls from 'tls'";
+            export const os = () => import("os");
+            export * from 'node:sea';
+            """);
+        write(nodeModules, "modern/local.js", "export {};");
+        write(nodeModules, "modern/node_modules/below/package.json", "{\"name\": \"below\", \"type\": \"module\", \"exports\": \"./index.js\"}");
+        write(nodeModules, "modern/node_modules/below/index.js", "import zlib from 'zlib';");
+
+        NpmPackages packages = NpmPackages.read(nodeModules, List.of("tools"));
+
+        assertEquals(List.of(
+            "tools: /node_modules/tools/index.js requires modules of Node.js the run time does not have (fs, stream/web): the file fails when it runs",
+            "tools: /node_modules/tools/index.js requires modules of Node.js the run time does not have in a block or after a condition (node:child_process): "
+                + "such a call fails if the file makes it",
+            "tools: /node_modules/tools/read.js requires modules of Node.js the run time does not have (fs/promises): the file fails when it runs",
+            "modern: /node_modules/modern/index.js imports modules of Node.js the run time does not have (node:fs, node:sea): the module fails when it is loaded",
+            "modern: /node_modules/modern/index.js imports modules of Node.js the run time does not have with import() (os): such an import fails if the module "
+                + "makes it",
+            "below: /node_modules/modern/node_modules/below/index.js imports modules of Node.js the run time does not have (zlib): the module fails when it is "
+                + "loaded"), packages.warnings());
+        assertEquals(List.of(), packages.leftOut());
+    }
+
+    @Test
     void aPackageInstalledBelowAnotherIsGivenThePackagesInstalledBesideIt() throws IOException {
         Path nodeModules = directory.resolve("node_modules");
         write(nodeModules, "runner/package.json", """

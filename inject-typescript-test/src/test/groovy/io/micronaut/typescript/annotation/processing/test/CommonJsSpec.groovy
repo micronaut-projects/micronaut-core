@@ -39,6 +39,9 @@ class CommonJsSpec extends Specification {
     @TempDir
     Path directory
 
+    // what the build was told of the packages of the last call
+    List<String> warnings
+
     void "a package in the CommonJS format runs as it does on Node.js"() {
         given:
         write("tools/package.json", '{"name": "tools", "main": "lib", "dependencies": {"shared": "1", "modern": "1", "old": "1"}}')
@@ -125,12 +128,68 @@ export class Main {
 ''') == '{"seen":["tick 1","b.txt","6869",true,"MODULE_NOT_FOUND Cannot find module \'fs\', required by /node_modules/tools/index.js: it is no package the build was ' +
             'given, and of the modules of Node.js only events, buffer, path, util and assert are there","' + (System.getenv("NODE_ENV") ?: "production") +
             '","function"],"same":true,"old":"the package"}'
+
+        and: "the build is told of the module of Node.js that is not there"
+        warnings == ["tools: /node_modules/tools/index.js requires modules of Node.js the run time does not have in a block or after a condition (fs): such a call " +
+            "fails if the file makes it"]
+    }
+
+    void "what follows a string that holds the start of a comment is required and exported"() {
+        given:
+        write("tools/package.json", '{"name": "tools", "main": "index.js"}')
+        write("tools/index.js", '''\
+exports.text = "see // here"; exports.after = require("./after").value;
+exports.star = "/* no comment"; exports.last = require("./last").value; exports.end = "*/";
+''')
+        write("tools/after.js", 'exports.value = "after";')
+        write("tools/last.js", 'exports.value = "last";')
+        write("old/package.json", '{"name": "old", "main": "index.js"}')
+        write("old/index.js", 'exports.version = "1";')
+
+        expect:
+        call('''
+import tools, { after, last } from "tools";
+
+export class Main {
+    run() {
+        return [after, last, tools.text, tools.star, tools.end].join(" | ");
+    }
+}
+''') == 'after | last | see // here | /* no comment | */'
+        warnings == []
+    }
+
+    void "an ECMAScript module that a file requires in a function is imported when the file is loaded, and the build says so"() {
+        given: "a file that requires a module when it is asked to, and a module that says when it was loaded"
+        write("tools/package.json", '{"name": "tools", "main": "index.js", "dependencies": {"optional": "1"}}')
+        write("tools/index.js", '''\
+exports.loaded = globalThis.optionalLoaded === true;
+exports.name = function () { return require("optional").name; };
+''')
+        write("optional/package.json", '{"name": "optional", "type": "module", "exports": "./index.js"}')
+        write("optional/index.js", 'globalThis.optionalLoaded = true;\nexport const name = "optional";')
+        write("old/package.json", '{"name": "old", "main": "index.js"}')
+        write("old/index.js", 'exports.version = "1";')
+
+        expect: "the module was loaded before the file ran, which Node.js does when the function is called"
+        call('''
+import tools from "tools";
+
+export class Main {
+    run() {
+        return tools.loaded + " " + tools.name();
+    }
+}
+''') == 'true optional'
+        warnings == ["tools: /node_modules/tools/index.js requires ECMAScript modules in a block or after a condition (optional): they are imported when the file is " +
+            "loaded, whether or not the file comes to require them, and an error of one is not caught by the file"]
     }
 
     private String call(String main) {
         Path classes = directory.resolve("classes")
         NpmPackages packages = NpmPackages.read(directory.resolve("node_modules"), ["tools", "old"])
         assert packages.leftOut() == []
+        warnings = packages.warnings()
         packages.writeTo(classes)
         Path module = classes.resolve("META-INF/micronaut/typescript/modules/app/main.js")
         Files.createDirectories(module.parent)
