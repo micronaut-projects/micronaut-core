@@ -302,6 +302,25 @@ public final class JsEventLoop implements AutoCloseable {
             },
         })
         """;
+    // What is known of the class of an object, by the prototype of the object. Called with an object, it answers the
+    // mapping of its class, false for an object of no class that has one, and nothing where no object of that
+    // prototype was asked about yet. Called with an answer as well, it keeps the answer. A WeakMap keeps a prototype
+    // no longer than the loop has objects of it.
+    private static final String CLASS_MAPPINGS = """
+        (() => {
+            const known = new WeakMap();
+            return (value, answer) => {
+                const prototype = Object.getPrototypeOf(value);
+                if (prototype === null) {
+                    return false;
+                }
+                if (answer === undefined) {
+                    return known.get(prototype);
+                }
+                known.set(prototype, answer);
+            };
+        })()
+        """;
     // GraalJS gives a Java object a prototype of its own, which is where a member the object does not have is looked
     // up. There are two: one for a Java object that implements a functional interface, which JavaScript sees as a
     // function and which some publishers of Reactor are, and one for any other. A `then` there makes a stage awaitable whichever Java call returned it, and an async iterator makes a
@@ -430,8 +449,8 @@ public final class JsEventLoop implements AutoCloseable {
     private @Nullable Value inheritance;
     // the copies made of data that Java handed over as it is, by the Java object, for as long as that is held
     private final Map<Object, Object> standIns = new java.util.WeakHashMap<>();
-    // the mapping of each class an object was handed to Java as, by the constructor of the class
-    private final Map<Value, Optional<JsClassMapping<?>>> classMappings = new HashMap<>();
+    // answers the mapping of the class an object was handed to Java as, evaluated when first needed
+    private @Nullable Value classMappings;
     private final Map<Integer, ScheduledFuture<?>> timers = new HashMap<>();
     private int lastTimer;
     private volatile Consumer<Throwable> uncaughtErrorHandler = Throwable::printStackTrace;
@@ -817,26 +836,35 @@ public final class JsEventLoop implements AutoCloseable {
         return mapping == null ? null : mapping.targetType();
     }
 
-    // The mapping of the class an object is of, found once for each class on each loop
+    // The mapping of the class an object is of, found once on each loop for each prototype. An object is of a class
+    // where instanceof says so, which its prototype decides: a property named constructor says nothing, since
+    // anything can be assigned to it.
     private static @Nullable JsClassMapping<?> classMapping(List<JsClassMapping<?>> classes, Value value) {
         JsEventLoop loop = CURRENT.get();
         if (loop == null) {
             return null;
         }
-        Value constructor = value.getMember("constructor");
-        if (constructor == null || constructor.isNull()) {
+        Value known = loop.classMappings;
+        if (known == null) {
+            known = loop.context.eval("js", CLASS_MAPPINGS);
+            loop.classMappings = known;
+        }
+        Value answer = known.execute(value);
+        if (answer.isHostObject()) {
+            return (JsClassMapping<?>) answer.asHostObject();
+        }
+        if (answer.isBoolean()) {
             return null;
         }
-        return loop.classMappings.computeIfAbsent(constructor, ignored -> {
-            // an object of a class is one of every class it extends: it is known by the most derived of them
-            JsClassMapping<?> found = null;
-            for (JsClassMapping<?> candidate : classes) {
-                if ((found == null || found.targetType().isAssignableFrom(candidate.targetType())) && candidate.isInstance(value)) {
-                    found = candidate;
-                }
+        // an object of a class is one of every class it extends: it is known by the most derived of them
+        JsClassMapping<?> found = null;
+        for (JsClassMapping<?> candidate : classes) {
+            if ((found == null || found.targetType().isAssignableFrom(candidate.targetType())) && candidate.isInstance(value)) {
+                found = candidate;
             }
-            return Optional.ofNullable(found);
-        }).orElse(null);
+        }
+        known.executeVoid(value, found != null ? found : false);
+        return found;
     }
 
     @SuppressWarnings("unchecked")
