@@ -25,6 +25,7 @@ import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.net.URI;
 import java.net.URL;
+import java.net.URLDecoder;
 import java.nio.ByteBuffer;
 import java.nio.channels.ClosedChannelException;
 import java.nio.channels.NonWritableChannelException;
@@ -356,7 +357,8 @@ public final class JsModuleFileSystem implements FileSystem {
         if (node != null) {
             return JsNodeModules.path(node);
         }
-        if (path.equals(HELPER_MODULE) || path.endsWith("/" + HELPER_MODULE)) {
+        // the bare name alone: a package of a scope, or a path, that ends with the name is itself
+        if (path.equals(HELPER_MODULE)) {
             return HELPER_MODULE_PATH;
         }
         return JsModulePath.of(path);
@@ -540,13 +542,28 @@ public final class JsModuleFileSystem implements FileSystem {
             while (found.hasMoreElements()) {
                 // a class loader of compiled sources may answer with every resource the name begins
                 URL resource = found.nextElement();
-                if (resource.getPath().endsWith(MODULES + path)) {
+                String address = resource.getPath();
+                // an address writes a space and a letter outside ASCII otherwise than the path of the module does
+                if (address.endsWith(MODULES + path) || decoded(address).endsWith(MODULES + path)) {
                     return read(resource);
                 }
             }
             return null;
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to read the module " + path, e);
+        }
+    }
+
+    // The path of an address without its percent escapes, or as it is where they are none
+    private static String decoded(String address) {
+        if (address.indexOf('%') < 0) {
+            return address;
+        }
+        try {
+            // a plus sign is itself in a path
+            return URLDecoder.decode(address.replace("+", "%2B"), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return address;
         }
     }
 

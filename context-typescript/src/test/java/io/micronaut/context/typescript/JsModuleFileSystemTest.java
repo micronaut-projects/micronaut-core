@@ -15,18 +15,31 @@
  */
 package io.micronaut.context.typescript;
 
+import io.netty.channel.EventLoopGroup;
+import io.netty.channel.MultiThreadIoEventLoopGroup;
+import io.netty.channel.nio.NioIoHandler;
+import org.graalvm.polyglot.Engine;
+import org.graalvm.polyglot.Value;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.net.URI;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.ByteBuffer;
 import java.nio.channels.SeekableByteChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * The file system of the modules names a module by a path with slashes, on every platform, and reads the modules
@@ -85,6 +98,55 @@ class JsModuleFileSystemTest {
         assertEquals("export const shelf = 1;", read(modules, Path.of("/app/shelf.js")));
         assertEquals("/app/shelf.js", modules.toRealPath(Path.of("/app/shelf")).toString());
         assertEquals("/node_modules/joiner/index.mjs", modules.toRealPath(Path.of("joiner")).toString());
+    }
+
+    @Test
+    void onlyTheBareNameIsTheHelperModule() throws Exception {
+        assertEquals("/micronaut-java/micronaut-helpers.mjs", modules.parsePath("micronaut").toString());
+        // a package of a scope, and a path of the application, that end with the name are themselves
+        assertEquals("@scope/micronaut", modules.parsePath("@scope/micronaut").toString());
+        assertEquals("/app/micronaut", modules.parsePath("/app/micronaut").toString());
+
+        modules.module("/node_modules/@scope/micronaut/index.js", "export const own = 'the package';")
+            .packageImport("@scope/micronaut", "/node_modules/@scope/micronaut/index.js")
+            .module("/app/micronaut.js", "export const local = 'the application';")
+            .module("/app/lib/micronaut/index.js", "export const directory = 'a directory';")
+            .module("/app/uses.js", """
+                import { annotation } from "micronaut";
+                import { own } from "@scope/micronaut";
+                import { local } from "./micronaut";
+                import { directory } from "./lib/micronaut";
+                export class Uses { run() { return [typeof annotation, own, local, directory].join(", "); } }
+                """);
+        Engine engine = Engine.newBuilder("js").option("engine.WarnInterpreterOnly", "false").build();
+        EventLoopGroup netty = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
+        try (JsEventLoopGroup group = JsEventLoopGroup.create(engine, netty, modules, JsEventLoop.hostAccess(List.of()), null)) {
+            assertEquals("function, the package, the application, a directory", new JsBean(group, "/app/uses.js", "Uses").call("run", Value::asString));
+        } finally {
+            netty.shutdownGracefully(0, 1, TimeUnit.SECONDS).get();
+            engine.close();
+        }
+    }
+
+    @Test
+    void aModuleIsReadFromAClassPathWhoseNamesAnAddressEncodes(@TempDir Path temporary) throws IOException {
+        // the root of the class path and the path of a module both have names that are written otherwise in a URL
+        Path root = Files.createDirectories(temporary.resolve("class path"));
+        Path written = Files.createDirectories(root.resolve("META-INF/micronaut/typescript/modules/app/my shelf"));
+        Files.writeString(written.resolve("books.js"), "export const books = 1;");
+        Files.writeString(written.resolve("café 100%25.js"), "export const menu = 2;");
+        Files.writeString(written.resolveSibling("plain.js"), "export const plain = 3;");
+
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {root.toUri().toURL()}, null)) {
+            JsModuleFileSystem ofClassPath = JsModuleFileSystem.ofClassPath(loader);
+
+            assertEquals("export const plain = 3;", read(ofClassPath, ofClassPath.parsePath("/app/plain.js")));
+            assertEquals("export const books = 1;", read(ofClassPath, ofClassPath.parsePath("/app/my shelf/books.js")));
+            assertEquals("export const menu = 2;", read(ofClassPath, ofClassPath.parsePath("/app/my shelf/café 100%25.js")));
+            // an import without the extension finds it as well
+            assertEquals("/app/my shelf/books.js", ofClassPath.toRealPath(ofClassPath.parsePath("/app/my shelf/books")).toString());
+            assertThrows(NoSuchFileException.class, () -> read(ofClassPath, ofClassPath.parsePath("/app/my%20shelf/books.js")));
+        }
     }
 
     static String read(JsModuleFileSystem modules, Path path) throws IOException {
