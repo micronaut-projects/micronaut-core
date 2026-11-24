@@ -32,6 +32,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * An object handed to a Java method that declares no more than {@code Object} arrives as the Java type of its class.
@@ -74,6 +75,18 @@ class JsClassMappingTest {
                 for (let i = 0; i < count; i++) {
                     this.sink.accept(JSON.parse('{"constructor": {"id": ' + i + '}, "title": "parsed"}'));
                 }
+            }
+            // objects of no class that each have a prototype of their own, as those of a class made for one request
+            oneOffs(count) {
+                this.prototypes = [];
+                for (let i = 0; i < count; i++) {
+                    const prototype = { id: i };
+                    this.prototypes.push(new WeakRef(prototype));
+                    this.sink.accept(Object.create(prototype));
+                }
+            }
+            alive() {
+                return this.prototypes.filter((prototype) => prototype.deref() !== undefined).length;
             }
         }
         """;
@@ -134,6 +147,23 @@ class JsClassMappingTest {
         assertEquals(1, mapping.asked.get());
         shelf.callVoid("book", NONE);
         assertEquals(new BookData("a book"), sink.seen.get(500));
+    }
+
+    @Test
+    void aPrototypeIsKeptNoLongerThanItsObjects() throws Exception {
+        int count = 2000;
+        shelf.callVoid("oneOffs", new Object[] {count});
+        assertEquals(count, sink.seen.size());
+        sink.seen.clear();
+        int alive = count;
+        for (int attempt = 0; attempt < 50 && alive > count / 10; attempt++) {
+            System.gc();
+            Thread.sleep(20);
+            Integer counted = shelf.call("alive", Integer.class, NONE);
+            alive = counted == null ? count : counted;
+        }
+        // the engine may hold on to the last few it has seen: what is known of the others went with them
+        assertTrue(alive <= count / 10, alive + " of " + count + " prototypes are still held");
     }
 
     /**
