@@ -133,7 +133,7 @@ class TypeScriptSourceCompilerTest {
             }
             """);
 
-        // the first compilation of a session compiles every source
+        // nothing is kept of the sources yet: every source is compiled
         CompilationResult first = compiler.compile(fixture.request(Set.of(), Set.of()));
         assertEquals(CompilationResult.Status.SUCCESS, first.status(), first.diagnostics().toString());
         assertEquals(Set.of(fixture.hello(), counter, tally), first.compiledSources());
@@ -166,6 +166,19 @@ class TypeScriptSourceCompilerTest {
         assertFalse(Files.exists(out.resolve("app/Tally.class")));
         assertFalse(Files.exists(out.resolve("app/$Tally$Definition.class")));
         assertTrue(Files.exists(out.resolve("app/Counter.class")));
+
+        // another session goes on from what this one kept: an edit compiles its source, and a class output that
+        // lost a file meanwhile is given it again
+        compiler.close();
+        Files.delete(out.resolve("app/Greeter.class"));
+        fixture.writeTypeScript("app/counter.ts", Files.readString(counter).replace("return from + 2;", "return from + by;"));
+        try (TypeScriptSourceCompiler next = new TypeScriptSourceCompiler()) {
+            CompilationResult later = next.compile(fixture.request(Set.of(counter), Set.of()));
+            assertEquals(CompilationResult.Status.SUCCESS, later.status(), later.diagnostics().toString());
+            assertEquals(Set.of(counter), later.compiledSources());
+            assertTrue(Files.exists(out.resolve("app/Greeter.class")));
+            assertTrue(Files.readString(fixture.module("app/counter.ts")).contains("from + by"));
+        }
     }
 
     @Test

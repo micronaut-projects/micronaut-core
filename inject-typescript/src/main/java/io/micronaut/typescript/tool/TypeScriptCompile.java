@@ -424,7 +424,22 @@ public final class TypeScriptCompile {
     // What the output depends on beside the sources: the compiler, the class path as the declarations of the Java
     // API were written from it, the options and the directories
     String configuration() {
-        return tsc + "\n" + declared + "\n" + options + "\n" + packages + "\n" + name + "\n" + nodeModules + "\n" + sourceDirectories + "\n" + tools();
+        return tsc + "\n" + declared + "\n" + options + "\n" + packages + "\n" + name + "\n" + nodeModules + " " + installed() + "\n" + sourceDirectories + "\n" + tools();
+    }
+
+    // What tells one installation of the npm packages from another: the time and the size of the lock npm keeps in
+    // the directory, which it writes whenever it installs
+    private String installed() {
+        Path directory = nodeModules;
+        if (directory == null) {
+            return "";
+        }
+        try {
+            Path lock = directory.resolve(".package-lock.json");
+            return Files.isRegularFile(lock) ? Files.size(lock) + " " + Files.getLastModifiedTime(lock).toMillis() : "";
+        } catch (IOException e) {
+            return "";
+        }
     }
 
     // What compiles the sources, as far as the JVM says: the jars of its class path, each by its size and time. A

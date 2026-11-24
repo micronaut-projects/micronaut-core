@@ -87,7 +87,7 @@ final class TypeScriptCompilation implements AutoCloseable {
     private final TypeScriptCompile.Session session = new TypeScriptCompile.Session();
     // what the last compilation that succeeded read, by class output
     private final Map<Path, String> compiledInputs = new HashMap<>();
-    // the class outputs compiled in this session: the first compilation of each compiles every source
+    // the class outputs compiled in this session: the first compilation of each compares every file of the output
     private final Set<Path> compiledOutputs = new java.util.HashSet<>();
 
     CompilationResult compile(CompilationRequest request) {
@@ -126,11 +126,11 @@ final class TypeScriptCompilation implements AutoCloseable {
             if (!request.isFull() && Files.isDirectory(classOutput) && inputs.equals(compiledInputs.get(classOutput))) {
                 return new CompilationResult(CompilationResult.Status.NOTHING_TO_DO, diagnostics, Set.of(), Set.of(), elapsed(start));
             }
-            // The tool compiles the sources that changed against what it kept of the others. The first compilation of
-            // a session compiles them all: what the last session kept was written by the processors it ran with,
-            // which may not be the ones of this one
+            // The tool compiles the sources that changed against what it kept of the others, also what the last
+            // session kept: its record says what it was compiled with, the processors of the class path included.
+            // The class output of a session that starts may be anything, so all of it is compared once.
             boolean all = compiledOutputs.add(classOutput.toAbsolutePath().normalize()) || request.isFull();
-            if (all) {
+            if (request.isFull()) {
                 OutputTransaction.deleteRecursively(kept);
             }
             TypeScriptCompile compile = new TypeScriptCompile(tsc, roots, classpath, kept, work,
