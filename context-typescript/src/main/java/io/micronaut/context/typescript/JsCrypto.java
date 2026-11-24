@@ -29,6 +29,7 @@ import javax.crypto.spec.SecretKeySpec;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.spec.AlgorithmParameterSpec;
+import java.util.concurrent.RejectedExecutionException;
 
 /**
  * {@code crypto.subtle} of the Web Crypto API, as far as it is written: digests, HMAC, AES in the GCM and CBC
@@ -58,6 +59,20 @@ final class JsCrypto {
                     throw failure("OperationError", String(e?.message ?? e));
                 }
             };
+            // what is made to take long is computed off the event loop, which is told the bytes when they are there
+            const computeLater = (...args) => new Promise((resolve, reject) => {
+                compute(...args, resolve, (message) => reject(failure("OperationError", String(message))));
+            });
+            // an unsigned long of WebIDL whose range is enforced: the integer part of a number, which is in the range
+            const unsignedLong = (value, what) => {
+                const integer = Math.trunc(Number(value));
+                if (!(integer >= 0 && integer <= 4294967295)) {
+                    throw new TypeError(what + " are a number from 0 to 4294967295");
+                }
+                return integer + 0;
+            };
+            // the bits of the longest array of bytes that Java is asked for
+            const MOST_BITS = 2147483640;
             const unsupported = (what) => failure("NotSupportedError", what + " is not supported: crypto.subtle of Micronaut has the digests SHA-1, SHA-256, "
                 + "SHA-384 and SHA-512, HMAC, AES-GCM, AES-CBC, PBKDF2 and HKDF, with keys in the raw and jwk formats");
             // a copy of the bytes, in a buffer of their own, which is what Java reads
@@ -284,16 +299,21 @@ final class JsCrypto {
                 throw unsupported("Deriving a key of " + algorithm.name);
             };
 
+            // the bits, or a promise of them where they are computed off the event loop
             const derive = (algorithm, bytes, length) => {
-                if (length === null || length === undefined || length % 8 !== 0) {
+                if (!Number.isInteger(length) || length % 8 !== 0) {
                     throw failure("OperationError", "The bits that are derived are a multiple of 8");
+                }
+                if (length < 0 || length > MOST_BITS) {
+                    throw failure("OperationError", "The bits that are derived are none at the least and " + MOST_BITS + " at the most, not " + length);
                 }
                 if (algorithm.name === "PBKDF2") {
                     const hash = hashOf(algorithm, "PBKDF2");
-                    if (!(algorithm.iterations > 0)) {
+                    const iterations = unsignedLong(algorithm.iterations, "The iterations of PBKDF2");
+                    if (iterations === 0) {
                         throw failure("OperationError", "PBKDF2 iterates at least once");
                     }
-                    return result(compute("pbkdf2", hash, bytes, buffer(algorithm.salt, "The salt of PBKDF2"), algorithm.iterations, length));
+                    return computeLater("pbkdf2", hash, bytes, buffer(algorithm.salt, "The salt of PBKDF2"), iterations, length).then(result);
                 }
                 if (algorithm.name === "HKDF") {
                     const hash = hashOf(algorithm, "HKDF");
@@ -454,7 +474,7 @@ final class JsCrypto {
                             throw unsupported("Deriving a key with " + given.name);
                         }
                         const bits = derive(given, keyFor(baseKey, given.name, "deriveKey"), Math.ceil(derivedLength(derived) / 8) * 8);
-                        return importSecret("raw", bits, derived, Boolean(extractable), usages);
+                        return Promise.resolve(bits).then((made) => importSecret("raw", made, derived, Boolean(extractable), usages));
                     });
                 }
 
@@ -494,6 +514,8 @@ final class JsCrypto {
         """;
 
     private static final int GCM_TAG_BITS_ARGUMENT = 5;
+    private static final int PBKDF2_RESOLVE_ARGUMENT = 6;
+    private static final int PBKDF2_REJECT_ARGUMENT = 7;
 
     private JsCrypto() {
     }
@@ -516,7 +538,8 @@ final class JsCrypto {
                 case "aesGcm" -> cipher("AES/GCM/NoPadding", arguments[1].asBoolean(), bytes(arguments[2]),
                     new GCMParameterSpec(arguments[GCM_TAG_BITS_ARGUMENT].asInt(), bytes(arguments[3])), arguments[4].isNull() ? null : bytes(arguments[4]), bytes(arguments[6]));
                 case "aesCbc" -> cipher("AES/CBC/PKCS5Padding", arguments[1].asBoolean(), bytes(arguments[2]), new IvParameterSpec(bytes(arguments[3])), null, bytes(arguments[4]));
-                case "pbkdf2" -> pbkdf2(arguments[1].asString(), bytes(arguments[2]), bytes(arguments[3]), arguments[4].asInt(), arguments[5].asInt() / Byte.SIZE);
+                case "pbkdf2" -> pbkdf2Later(arguments[1].asString(), bytes(arguments[2]), bytes(arguments[3]), arguments[4].asLong(), arguments[5].asInt() / Byte.SIZE,
+                    arguments[PBKDF2_RESOLVE_ARGUMENT], arguments[PBKDF2_REJECT_ARGUMENT]);
                 case "hkdf" -> hkdf(arguments[1].asString(), bytes(arguments[2]), bytes(arguments[3]), bytes(arguments[4]), arguments[5].asInt() / Byte.SIZE);
                 default -> throw new IllegalArgumentException("Not an operation of crypto.subtle: " + operation);
             };
@@ -558,8 +581,37 @@ final class JsCrypto {
         }
     }
 
+    // PBKDF2 is made to take long, hundreds of milliseconds with the iterations that are advised: the bytes are read
+    // on the loop, the key is derived on a thread that may block, and the loop, which serves its requests in the
+    // meantime, is told the result
+    private static @Nullable Object pbkdf2Later(String hash, byte[] password, byte[] salt, long iterations, int length, Value resolve, Value reject) throws GeneralSecurityException {
+        JsEventLoop loop = JsEventLoop.current();
+        if (loop == null) {
+            resolve.executeVoid((Object) pbkdf2(hash, password, salt, iterations, length));
+            return null;
+        }
+        // the promise of the loop is not the one that is awaited: the caller made its own, in the context it runs in
+        loop.blocking(() -> {
+            Runnable settled;
+            try {
+                byte[] derived = pbkdf2(hash, password, salt, iterations, length);
+                settled = () -> resolve.executeVoid((Object) derived);
+            } catch (GeneralSecurityException | RuntimeException | OutOfMemoryError e) {
+                String message = "The JDK cannot compute pbkdf2: " + e.getMessage();
+                settled = () -> reject.executeVoid(message);
+            }
+            try {
+                loop.execute(settled);
+            } catch (RejectedExecutionException e) {
+                // the loop has ended, and whoever derived with it
+            }
+            return null;
+        });
+        return null;
+    }
+
     // PBKDF2 of RFC 8018. The JDK has it for a password of characters, and the Web Crypto API derives from bytes.
-    private static byte[] pbkdf2(String hash, byte[] password, byte[] salt, int iterations, int length) throws GeneralSecurityException {
+    private static byte[] pbkdf2(String hash, byte[] password, byte[] salt, long iterations, int length) throws GeneralSecurityException {
         Mac mac = mac(hash, password);
         byte[] derived = new byte[length];
         int size = mac.getMacLength();
@@ -568,7 +620,7 @@ final class JsCrypto {
             mac.update(new byte[] {(byte) (block >>> 24), (byte) (block >>> 16), (byte) (block >>> 8), (byte) block});
             byte[] last = mac.doFinal();
             byte[] sum = last.clone();
-            for (int i = 1; i < iterations; i++) {
+            for (long i = 1; i < iterations; i++) {
                 last = mac.doFinal(last);
                 for (int j = 0; j < sum.length; j++) {
                     sum[j] ^= last[j];
