@@ -50,7 +50,7 @@ TypeScript support is under development. This is what an application cannot do t
 * A method that awaits a promise another call settles, such as a pending promise two requests share, continues with the propagated context of that call and not with its own. See <<tsAsync, Promises and Blocking Calls>>.
 * A propagated context that is set inside a call for one `async` function alone, by `propagate` or by advice around the method, is not kept to that function across an `await`.
 * A bean that extends a Java class has one object, on one event loop: a call from another loop waits for it.
-* An event loop that waits for another, as a call of such a bean does, runs what is handed to it while it waits. What was handed to it before it began to wait runs after the wait.
+* An event loop that waits for another, as a call of such a bean does, runs what is handed to it while it waits. What was handed to it before it began to wait runs after the wait. What it runs meanwhile has its own propagated context or none, and not that of the call that waits; but what an element of that context keeps in the thread, as the diagnostic context of a logger or the current span of a tracer, is still there for a task that brings no context of its own.
 * A retried method that is not `async` sleeps on its event loop between the attempts, and so does `RetryOperations.execute`. An `async` method does not.
 * A worker context that `@ExecuteOn` runs in is not closed while the application runs. An executor has four at most unless `micronaut.typescript.workers` says otherwise.
 * A bean initialized listener cannot call a method of the bean that returns a value, as the bean has no event loops yet.

@@ -1112,7 +1112,8 @@ public final class JsEventLoop implements AutoCloseable {
                     break;
                 }
                 // no part of the call that waits: it runs without the context of that call, and with its own
-                // where it carries one
+                // where it carries one. What an element of the waiting call's context put into the thread, as the
+                // diagnostic context of a logger, stays there: only what put it there can take it away
                 if (PropagatedContext.exists()) {
                     PropagatedContext.empty().propagate(next);
                 } else {

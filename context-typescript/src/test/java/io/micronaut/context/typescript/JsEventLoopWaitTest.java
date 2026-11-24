@@ -17,6 +17,7 @@ package io.micronaut.context.typescript;
 
 import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.propagation.PropagatedContextElement;
+import io.micronaut.core.propagation.ThreadPropagatedContextElement;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.nio.NioIoHandler;
@@ -105,6 +106,48 @@ class JsEventLoopWaitTest {
     }
 
     private record Named(String name) implements PropagatedContextElement {
+    }
+
+    // A limit: what an element of the context keeps in the thread, as the diagnostic context of a logger, is put
+    // there when the call that waits starts and taken away when it ends. The loop cannot take it away in between, so
+    // a task that brings no context of its own runs with it.
+    @Test
+    void whatTheCallThatWaitsKeepsInTheThreadIsStillThereForWhatTheLoopIsHanded() throws Exception {
+        CompletableFuture<String> held = new CompletableFuture<>();
+        ThreadLocal<String> kept = new ThreadLocal<>();
+        Supplier<String> read = () -> String.valueOf(kept.get());
+        CompletableFuture<String> ended = PropagatedContext.empty().plus(new Kept(kept, "of the call that waits")).propagate(
+            () -> waits.submit(() -> JsEventLoop.waitFor(held)));
+        try {
+            awaitTheWait();
+            assertEquals("of the call that waits", waits.submit(read).get(10, TimeUnit.SECONDS));
+            // a task that brings a context has what its own element keeps
+            assertEquals("of another call", PropagatedContext.empty().plus(new Kept(kept, "of another call")).propagate(() -> waits.submit(read)).get(10, TimeUnit.SECONDS));
+        } finally {
+            held.complete("ended");
+        }
+        assertEquals("ended", ended.get(10, TimeUnit.SECONDS));
+        // and nothing of it is left when the call has ended
+        assertEquals("null", waits.submit(read).get(10, TimeUnit.SECONDS));
+    }
+
+    private record Kept(ThreadLocal<String> local, String value) implements ThreadPropagatedContextElement<String> {
+
+        @Override
+        public String updateThreadContext() {
+            String before = local.get();
+            local.set(value);
+            return before;
+        }
+
+        @Override
+        public void restoreThreadContext(String before) {
+            if (before == null) {
+                local.remove();
+            } else {
+                local.set(before);
+            }
+        }
     }
 
     @Test
