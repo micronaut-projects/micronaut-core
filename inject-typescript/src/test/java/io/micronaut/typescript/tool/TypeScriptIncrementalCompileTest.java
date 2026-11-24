@@ -126,8 +126,9 @@ class TypeScriptIncrementalCompileTest {
         record.sources().put("shop/empty.ts", new TypeScriptIncrementalRecord.Source("other", "other", new TreeSet<>(), TypeScriptIncrement.Facts.NONE));
         record.aggregates().put("imports", new TreeSet<>(Set.of("META-INF/micronaut/typescript/java.imports")));
         record.visited().add("META-INF/micronaut/http/browser-client.ts");
-        record.library().outputs.add("library/Basket.class");
-        record.library().facts.stubs().add("library.Basket");
+        record.libraryOutputs().add("library/Basket.class");
+        record.libraryStubs().put("library.Basket", "library.Basket");
+        record.libraryStubs().put("library.BasketTargetTypeMapping", "library.Basket");
         record.write(work, Map.of());
 
         TypeScriptIncrementalRecord read = TypeScriptIncrementalRecord.read(work);
@@ -142,12 +143,12 @@ class TypeScriptIncrementalCompileTest {
         assertEquals(new TypeScriptIncrement.Facts(Set.of("shop.Book"), Set.of("java.util.List"), Set.of("jakarta.inject Singleton"), Set.of("find", "name")), books.facts);
         assertEquals(Map.of("imports", Set.of("META-INF/micronaut/typescript/java.imports")), read.aggregates());
         assertEquals(Set.of("META-INF/micronaut/http/browser-client.ts"), read.visited());
-        assertEquals(Set.of("library/Basket.class"), read.library().outputs);
-        assertEquals(Set.of("library.Basket"), read.library().facts.stubs());
+        assertEquals(Set.of("library/Basket.class"), read.libraryOutputs());
+        assertEquals(Map.of("library.Basket", "library.Basket", "library.BasketTargetTypeMapping", "library.Basket"), read.libraryStubs());
         assertNotNull(TypeScriptIncrementalRecord.stamp(work));
 
         // a record of another form, and one that is removed, say nothing
-        Files.writeString(work.resolve("incremental.record"), "micronaut-typescript-incremental 99\nconfiguration configured\n");
+        Files.writeString(work.resolve("incremental.record"), "micronaut-typescript-incremental 1\nconfiguration configured\n");
         assertNull(TypeScriptIncrementalRecord.read(work));
         TypeScriptIncrementalRecord.remove(work);
         assertNull(TypeScriptIncrementalRecord.read(work));

@@ -421,6 +421,11 @@ export interface Basket {
     owner: string;
     total: number;
 }
+
+// the mapping of Basket is BasketTargetTypeMapping: a name that starts with the name of this one
+export interface BasketTarget {
+    aisle: string;
+}
 ''')
         Path library = directory.resolve("library/classes")
         ByteArrayOutputStream told = new ByteArrayOutputStream()
@@ -429,24 +434,47 @@ export interface Basket {
         List<Path> against = [library]
         String baskets = '''\
 import { Singleton } from "java:jakarta.inject";
-import { Basket } from "../stock/shapes";
+import { Basket, BasketTarget } from "../stock/shapes";
 
 @Singleton
 export class Baskets {
     open(owner: string): Basket {
         return { owner, total: 0 };
     }
+
+    target(aisle: string): BasketTarget {
+        return { aisle };
+    }
 }
 '''
         write("shop/baskets.ts", baskets)
         compile([], against)
 
-        expect: "this compilation is the first to name the interface, and writes its Java type"
+        expect: "this compilation is the first to name the interfaces, and writes their Java types"
         !Files.exists(library.resolve("stock/Basket.class"))
         Files.exists(output.resolve("stock/Basket.class"))
+        Files.exists(output.resolve("stock/BasketTargetTypeMapping.class"))
+        Files.exists(output.resolve("stock/BasketTarget.class"))
+        Files.exists(output.resolve("stock/BasketTargetTargetTypeMapping.class"))
 
-        when: "the method returns something else"
-        write("shop/baskets.ts", baskets.replace('import { Basket } from "../stock/shapes";\n', '').replace('open(owner: string): Basket {\n        return { owner, total: 0 };', 'open(owner: string): string {\n        return owner;'))
+        when: "one of them is named no longer"
+        String one = baskets.replace('import { Basket, BasketTarget }', 'import { Basket }').replace('''
+    target(aisle: string): BasketTarget {
+        return { aisle };
+    }
+''', '')
+        write("shop/baskets.ts", one)
+
+        then: "its Java type is gone, and the mapping of the other, whose name starts alike, is not"
+        compile([], against) == ["shop/baskets.ts"]
+        Files.exists(output.resolve("stock/Basket.class"))
+        Files.exists(output.resolve("stock/BasketTargetTypeMapping.class"))
+        !Files.exists(output.resolve("stock/BasketTarget.class"))
+        !Files.exists(output.resolve("stock/BasketTargetTargetTypeMapping.class"))
+        sameAsACompilationOfEverySource([], against)
+
+        when: "the other method returns something else too"
+        write("shop/baskets.ts", one.replace('import { Basket } from "../stock/shapes";\n', '').replace('open(owner: string): Basket {\n        return { owner, total: 0 };', 'open(owner: string): string {\n        return owner;'))
 
         then: "the Java type of the interface is gone with what was written for it"
         compile([], against) == ["shop/baskets.ts"]

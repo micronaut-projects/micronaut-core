@@ -155,6 +155,8 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     private final Map<String, Set<String>> stubsOf = new HashMap<>();
     private Map<String, Set<String>> viewedBy = Map.of();
     private boolean aggregatesUnchanged;
+    // the Java types the output has for types of the sources compiled before, each with the type it was written for
+    private final Map<String, String> libraryStubs = new java.util.TreeMap<>();
     private @Nullable Path output;
 
     /**
@@ -239,7 +241,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
      *     {@link #increment} the sources have no paths to name them by, and it says nothing of them.
      */
     public TypeScriptIncrement.Outcome getOutcome() {
-        return new TypeScriptIncrement.Outcome(Map.copyOf(facts), Map.copyOf(owners), Map.copyOf(aggregates), Set.copyOf(visitedOutputs), visitedAll);
+        return new TypeScriptIncrement.Outcome(Map.copyOf(facts), Map.copyOf(owners), Map.copyOf(aggregates), Set.copyOf(visitedOutputs), visitedAll, Map.copyOf(libraryStubs));
     }
 
     @Override
@@ -462,19 +464,14 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     // What this compilation leaves of each source it compiled
     private void leaveFacts(TypeScriptIncrement some) {
         TypeScriptProcessingEnvironment current = environment;
-        if (!some.modulesOnly() && current != null) {
-            // The Java types written for types of the sources compiled before: those written now, and of those
-            // written earlier the ones a signature of these sources still names. A compilation of every source
-            // writes no other.
-            Set<String> all = new java.util.TreeSet<>();
-            for (String written : some.kept().getOrDefault(TypeScriptIncrement.LIBRARY, TypeScriptIncrement.Facts.NONE).stubs()) {
-                if (stillHasJavaType(current, written)) {
-                    all.add(written);
-                }
+        // The Java types written for types of the sources compiled before: those written now, and of those written
+        // earlier the ones whose type a signature of these sources still names. A compilation of every source writes
+        // no other. Where the sources declare what they declared, all of them.
+        some.library().forEach((javaType, written) -> {
+            if (some.modulesOnly() || current != null && stillHasJavaType(current, written)) {
+                libraryStubs.putIfAbsent(javaType, written);
             }
-            all.addAll(stubsOf.getOrDefault(TypeScriptIncrement.LIBRARY, Set.of()));
-            facts.put(TypeScriptIncrement.LIBRARY, new TypeScriptIncrement.Facts(all, Set.of(), Set.of(), Set.of()));
-        }
+        });
         Set<Module> compiled = Collections.newSetFromMap(new java.util.IdentityHashMap<>());
         compiled.addAll(modules);
         some.sources().forEach((path, module) -> {
@@ -493,16 +490,9 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         });
     }
 
-    // Whether the type a Java type was written for still has one: the Java type is named after the type, alone or
-    // with what follows the name of a mapping, and the longest name counts
-    private static boolean stillHasJavaType(TypeScriptProcessingEnvironment current, String javaType) {
-        Type owner = null;
-        for (Type type : current.types().values()) {
-            if (javaType.startsWith(type.qualifiedName()) && (owner == null || type.qualifiedName().length() > owner.qualifiedName().length())) {
-                owner = type;
-            }
-        }
-        return owner != null && current.hasJavaType(owner);
+    private static boolean stillHasJavaType(TypeScriptProcessingEnvironment current, String name) {
+        Type type = current.types().get(name);
+        return type != null && current.hasJavaType(type);
     }
 
     // The path of the source that declares each type, for the sources of a compilation that names them
@@ -684,7 +674,15 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             Map<String, String> paths = sourcePaths();
             Map<Module, String> pathOf = new java.util.IdentityHashMap<>();
             some.sources().forEach((path, module) -> pathOf.put(module, path));
-            stubs.owners().forEach((definition, type) -> owned(definition, paths.get(type)));
+            stubs.owners().forEach((definition, type) -> {
+                String path = paths.get(type);
+                if (path == null) {
+                    // a type of the sources compiled before that these are the first to name in a signature
+                    libraryStubs.put(definition, type);
+                } else {
+                    owned(definition, path);
+                }
+            });
             testOwners.forEach((definition, module) -> owned(definition, pathOf.get(module)));
             Set<Module> compiled = Collections.newSetFromMap(new java.util.IdentityHashMap<>());
             compiled.addAll(modules);
@@ -719,12 +717,11 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         }
     }
 
-    // A type of the sources compiled before that these sources are the first to name in a signature is written with
-    // theirs, and belongs to none of them
     private void owned(String javaType, @Nullable String path) {
-        String owner = path == null ? TypeScriptIncrement.LIBRARY : path;
-        owners.put(javaType, owner);
-        stubsOf.computeIfAbsent(owner, ignored -> new java.util.TreeSet<>()).add(javaType);
+        if (path != null) {
+            owners.put(javaType, path);
+            stubsOf.computeIfAbsent(path, ignored -> new java.util.TreeSet<>()).add(javaType);
+        }
     }
 
     // Writes what the runtime loads: the JavaScript of every module, and what the modules import from Java. The
@@ -830,8 +827,12 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
                 Set<String> stubs = some.kept().getOrDefault(path, TypeScriptIncrement.Facts.NONE).stubs();
                 module.types().stream().map(Type::qualifiedName).filter(name -> stubs.contains(name) && !stubSources.containsKey(name)).forEach(written::add);
             });
-            some.kept().getOrDefault(TypeScriptIncrement.LIBRARY, TypeScriptIncrement.Facts.NONE).stubs().stream()
-                .filter(name -> current.types().containsKey(name) && !stubSources.containsKey(name) && current.hasJavaType(current.types().get(name))).forEach(written::add);
+            // and of those written for types of the sources compiled before, the Java type of each type itself
+            some.library().forEach((javaType, type) -> {
+                if (javaType.equals(type) && !stubSources.containsKey(javaType) && stillHasJavaType(current, type)) {
+                    written.add(javaType);
+                }
+            });
         }
         String metadata = TypeScriptNativeImage.metadata(javaVisitorContext.getElements(), javaVisitorContext.getTypes(), written,
             importedJavaTypes, constructedJavaTypes, emittedMembers, functionTypes.keySet());

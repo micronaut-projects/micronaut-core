@@ -46,13 +46,14 @@ final class TypeScriptIncrementalRecord {
     private static final String FILE = "incremental.record";
     private static final String MODEL = "incremental.model.json";
     // the form of the file: a record of another form says nothing
-    private static final String HEADER = "micronaut-typescript-incremental 1";
+    private static final String HEADER = "micronaut-typescript-incremental 2";
 
     private final String configuration;
     private final Map<String, Source> sources = new LinkedHashMap<>();
     private final Map<String, Set<String>> aggregates = new LinkedHashMap<>();
     private final Set<String> visited = new TreeSet<>();
-    private final Source library = new Source("", "", new TreeSet<>(), new TypeScriptIncrement.Facts(new TreeSet<>(), Set.of(), Set.of(), Set.of()));
+    private final Set<String> libraryOutputs = new TreeSet<>();
+    private final Map<String, String> libraryStubs = new java.util.TreeMap<>();
 
     TypeScriptIncrementalRecord(String configuration) {
         this.configuration = configuration;
@@ -87,11 +88,18 @@ final class TypeScriptIncrementalRecord {
     }
 
     /**
-     * @return What was written for the sources compiled before: the Java types of types of theirs that these sources
-     *     were the first to name in a signature
+     * @return The files written for types of the sources compiled before, which these sources were the first to name
+     *     in a signature
      */
-    Source library() {
-        return library;
+    Set<String> libraryOutputs() {
+        return libraryOutputs;
+    }
+
+    /**
+     * @return The Java types written for those, each with the qualified name of the type it was written for
+     */
+    Map<String, String> libraryStubs() {
+        return libraryStubs;
     }
 
     /**
@@ -124,8 +132,11 @@ final class TypeScriptIncrementalRecord {
                         record.aggregates.computeIfAbsent(value.substring(0, end), ignored -> new TreeSet<>()).add(value.substring(end + 1));
                     }
                     case "visited" -> record.visited.add(value);
-                    case "library-output" -> record.library.outputs.add(value);
-                    case "library-stub" -> record.library.facts.stubs().add(value);
+                    case "library-output" -> record.libraryOutputs.add(value);
+                    case "library-stub" -> {
+                        int end = value.indexOf(' ');
+                        record.libraryStubs.put(value.substring(0, end), value.substring(end + 1));
+                    }
                     case "source" -> {
                         facts = List.of(new TreeSet<>(), new TreeSet<>(), new TreeSet<>(), new TreeSet<>());
                         source = new Source("", "", new TreeSet<>(), new TypeScriptIncrement.Facts(facts.get(0), facts.get(1), facts.get(2), facts.get(3)));
@@ -207,8 +218,8 @@ final class TypeScriptIncrementalRecord {
         lines.add("configuration " + configuration);
         aggregates.forEach((kind, files) -> files.forEach(file -> lines.add("aggregate " + kind + " " + file)));
         visited.forEach(file -> lines.add("visited " + file));
-        library.outputs.forEach(file -> lines.add("library-output " + file));
-        library.facts.stubs().forEach(name -> lines.add("library-stub " + name));
+        libraryOutputs.forEach(file -> lines.add("library-output " + file));
+        libraryStubs.forEach((javaType, type) -> lines.add("library-stub " + javaType + " " + type));
         sources.forEach((path, source) -> {
             lines.add("source " + path);
             lines.add("hash " + source.hash);

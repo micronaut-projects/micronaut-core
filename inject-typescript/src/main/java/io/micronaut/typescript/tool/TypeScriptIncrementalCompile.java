@@ -180,7 +180,7 @@ final class TypeScriptIncrementalCompile {
             }
         }
         TypeScriptIncrement.Outcome outcome = compile.process(compiled, functionTypes, messages, stage, compile.classpath(),
-            new TypeScriptIncrement(own, Map.of(), false, false));
+            new TypeScriptIncrement(own, Map.of(), false, false, Map.of()));
         if (outcome == null) {
             return false;
         }
@@ -191,8 +191,9 @@ final class TypeScriptIncrementalCompile {
         Files.move(stage, output);
         TypeScriptIncrementalRecord record = new TypeScriptIncrementalRecord(configuration);
         Owners owners = new Owners();
-        outcome.owners().forEach((name, owner) -> owners.add(name, owner.equals(TypeScriptIncrement.LIBRARY) ? LIBRARY : owner));
-        record.library().facts.stubs().addAll(outcome.facts().getOrDefault(TypeScriptIncrement.LIBRARY, TypeScriptIncrement.Facts.NONE).stubs());
+        outcome.owners().forEach(owners::add);
+        outcome.library().keySet().forEach(name -> owners.add(name, LIBRARY));
+        record.libraryStubs().putAll(outcome.library());
         String functions = outcome.aggregates().get("functions");
         if (functions != null) {
             owners.add(functions, AGGREGATE + "functions");
@@ -206,7 +207,7 @@ final class TypeScriptIncrementalCompile {
                     record.visited().add(file);
                 }
             } else if (owner.equals(LIBRARY)) {
-                record.library().outputs.add(file);
+                record.libraryOutputs().add(file);
             } else if (owner.startsWith(AGGREGATE)) {
                 if (!owner.equals(KEPT)) {
                     record.aggregates().computeIfAbsent(owner.substring(1), ignored -> new TreeSet<>()).add(file);
@@ -353,12 +354,11 @@ final class TypeScriptIncrementalCompile {
                 keptFacts.put(path, kept.facts);
             }
         }
-        keptFacts.put(TypeScriptIncrement.LIBRARY, record.library().facts);
         Path stage = work.resolve(STAGE);
         deleteRecursively(stage);
         List<Path> against = new ArrayList<>(compile.classpath());
         against.add(output);
-        TypeScriptIncrement.Outcome outcome = compile.process(compiled, functionTypes, messages, stage, against, new TypeScriptIncrement(own, keptFacts, modulesOnly, !record.visited().isEmpty()));
+        TypeScriptIncrement.Outcome outcome = compile.process(compiled, functionTypes, messages, stage, against, new TypeScriptIncrement(own, keptFacts, modulesOnly, !record.visited().isEmpty(), Map.copyOf(record.libraryStubs())));
         if (outcome == null) {
             return false;
         }
@@ -384,8 +384,9 @@ final class TypeScriptIncrementalCompile {
                                     Set<String> batch, Set<String> deleted, boolean modulesOnly, Map<String, String> hashes, Map<String, String> signatures) throws IOException {
         Owners owners = new Owners();
         record.sources().forEach((path, source) -> source.facts.stubs().forEach(name -> owners.add(name, path)));
-        record.library().facts.stubs().forEach(name -> owners.add(name, LIBRARY));
-        outcome.owners().forEach((name, owner) -> owners.add(name, owner.equals(TypeScriptIncrement.LIBRARY) ? LIBRARY : owner));
+        record.libraryStubs().keySet().forEach(name -> owners.add(name, LIBRARY));
+        outcome.owners().forEach(owners::add);
+        outcome.library().keySet().forEach(name -> owners.add(name, LIBRARY));
         String functions = outcome.aggregates().get("functions");
         if (functions != null) {
             owners.add(functions, AGGREGATE + "functions");
@@ -425,21 +426,18 @@ final class TypeScriptIncrementalCompile {
             source.signature = signatures.getOrDefault(path, "");
             source.facts = outcome.facts().getOrDefault(path, source.facts);
         }
-        TypeScriptIncrement.Facts ofLibrary = outcome.facts().get(TypeScriptIncrement.LIBRARY);
-        if (ofLibrary != null) {
-            // a Java type written for a type of the sources compiled before, which no signature of these names any more
-            Owners gone = new Owners();
-            record.library().facts.stubs().stream().filter(name -> !ofLibrary.stubs().contains(name)).forEach(name -> gone.add(name, LIBRARY));
-            for (String file : List.copyOf(record.library().outputs)) {
-                if (LIBRARY.equals(owner(file, gone, Map.of()))) {
-                    removed.add(file);
-                    record.library().outputs.remove(file);
-                }
+        // a Java type written for a type of the sources compiled before, which no signature of these names any more
+        Owners gone = new Owners();
+        record.libraryStubs().keySet().stream().filter(name -> !outcome.library().containsKey(name)).forEach(name -> gone.add(name, LIBRARY));
+        for (String file : List.copyOf(record.libraryOutputs())) {
+            if (LIBRARY.equals(owner(file, gone, Map.of()))) {
+                removed.add(file);
+                record.libraryOutputs().remove(file);
             }
-            record.library().facts.stubs().clear();
-            record.library().facts.stubs().addAll(ofLibrary.stubs());
         }
-        record.library().outputs.addAll(written.getOrDefault(LIBRARY, Set.of()));
+        record.libraryStubs().clear();
+        record.libraryStubs().putAll(outcome.library());
+        record.libraryOutputs().addAll(written.getOrDefault(LIBRARY, Set.of()));
         written.forEach((owner, files) -> {
             TypeScriptIncrementalRecord.Source source = record.sources().get(owner);
             if (source != null) {

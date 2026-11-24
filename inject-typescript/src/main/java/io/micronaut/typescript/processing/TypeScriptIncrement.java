@@ -37,16 +37,12 @@ import java.util.Set;
  * @param everyClass Whether the visitors see the classes of every source also where none of them aggregates: a
  *     visitor wrote a file before that is named after no source, so only what the visitors write for all the
  *     classes says whether it is still written
+ * @param library The Java types that were written for types of the sources compiled before, which a signature of
+ *     these sources was the first to name: the qualified name of the type each was written for, by the name of the
+ *     Java type. A type has its own Java type, and where it is data a mapping beside it.
  */
 @Experimental
-public record TypeScriptIncrement(Map<String, Module> sources, Map<String, Facts> kept, boolean modulesOnly, boolean everyClass) {
-
-    /**
-     * What stands for the sources compiled before, where a path of a source is expected: the Java types written for
-     * types of theirs, which a signature of these sources is the first to name, are under it in {@link #kept} and in
-     * what the processor leaves.
-     */
-    public static final String LIBRARY = "";
+public record TypeScriptIncrement(Map<String, Module> sources, Map<String, Facts> kept, boolean modulesOnly, boolean everyClass, Map<String, String> library) {
 
     /**
      * What a compilation leaves of a source for the ones that do not compile it again.
@@ -79,7 +75,11 @@ public record TypeScriptIncrement(Map<String, Module> sources, Map<String, Facts
      *     class output
      * @param visitedAll Whether the visitors saw the classes of every source, so that what they wrote from all the
      *     classes they saw is whole
+     * @param library The Java types the output has for types of the sources compiled before, as
+     *     {@link TypeScriptIncrement#library()} has them: those written now, and of those written earlier the ones
+     *     whose type a signature of these sources still names
      */
-    public record Outcome(Map<String, Facts> facts, Map<String, String> owners, Map<String, String> aggregates, Set<String> visited, boolean visitedAll) {
+    public record Outcome(Map<String, Facts> facts, Map<String, String> owners, Map<String, String> aggregates, Set<String> visited, boolean visitedAll,
+                          Map<String, String> library) {
     }
 }
