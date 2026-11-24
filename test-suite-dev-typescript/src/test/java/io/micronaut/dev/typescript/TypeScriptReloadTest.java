@@ -314,6 +314,36 @@ class TypeScriptReloadTest {
         }
     }
 
+    // A tool that starts the launcher with a manifest and compiles nothing itself has the output the last session left
+    @Test
+    void aSourceEditedBetweenSessionsIsCompiledAtTheStartWhereTheManifestAsks() throws Exception {
+        TypeScriptFixture fixture = TypeScriptFixture.create(project);
+        DevRuntime first = fixture.launch();
+        try {
+            assertEquals("Hello Ada one", get(first.context().orElseThrow(), "/hello/Ada").body());
+        } finally {
+            first.close();
+        }
+        fixture.writeHello("since");
+
+        // as a build plugin starts it, having compiled: the output is taken as it is
+        DevRuntime asLeft = fixture.launch();
+        try {
+            assertEquals("Hello Ada one", get(asLeft.context().orElseThrow(), "/hello/Ada").body());
+        } finally {
+            asLeft.close();
+        }
+
+        // and with the entry, the compiler brings the output up to date before the application starts
+        DevRuntime upToDate = fixture.launch("micronaut.dev.compile.typescript.at-start=true\n");
+        try {
+            assertEquals("Hello Ada since", get(upToDate.context().orElseThrow(), "/hello/Ada").body());
+            assertEquals(1, upToDate.generation());
+        } finally {
+            upToDate.close();
+        }
+    }
+
     // Calls the bean through its Java type, as Java code of the application would
     private static String greet(ApplicationContext context) throws Exception {
         Class<?> type = context.getClassLoader().loadClass("app.Greeter");

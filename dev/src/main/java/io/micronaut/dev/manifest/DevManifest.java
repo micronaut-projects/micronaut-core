@@ -73,6 +73,7 @@ import java.util.Properties;
  * micronaut.dev.compile.java.generated-sources=build/generated/sources/annotationProcessor/java/main
  * micronaut.dev.compile.java.options=-parameters,--release,21,-Amicronaut.processing.group=example
  * micronaut.dev.compile.python.incremental-mode=optimistic
+ * micronaut.dev.compile.typescript.at-start=true
  * micronaut.dev.compile.sibling-sources=../library/src/main/java
  * micronaut.dev.compile.sibling-output=build/micronaut-dev/siblings
  * micronaut.dev.build-tool=gradle
@@ -213,6 +214,7 @@ public final class DevManifest {
     private final Map<SourceKind, Path> generatedSources;
     private final Map<SourceKind, List<String>> compileOptions;
     private final Map<SourceKind, IncrementalMode> incrementalModes;
+    private final Map<SourceKind, Boolean> compiledAtStart;
     @Nullable
     private final String buildTool;
     @Nullable
@@ -256,6 +258,7 @@ public final class DevManifest {
         this.classOutputs = perKind(properties, "output", value -> path(directory, value));
         this.generatedSources = perKind(properties, "generated-sources", value -> path(directory, value));
         this.compileOptions = perKind(properties, "options", value -> options(directory, value));
+        this.compiledAtStart = perKind(properties, "at-start", Boolean::parseBoolean);
         this.incrementalModes = perKind(properties, "incremental-mode", value -> IncrementalMode.of(value).orElseThrow(() -> new IllegalArgumentException("Unknown incremental mode " + value + ": conservative or optimistic")));
         this.buildTool = properties.getProperty(PREFIX + "build-tool");
         String trigger = properties.getProperty(PREFIX + "build-tool.trigger");
@@ -594,6 +597,21 @@ public final class DevManifest {
      */
     public IncrementalMode incrementalMode(SourceKind kind) {
         return incrementalModes.getOrDefault(kind, IncrementalMode.CONSERVATIVE);
+    }
+
+    /**
+     * Whether the sources of a language are compiled when the launcher starts although their class output is there,
+     * from {@code micronaut.dev.compile.<language>.at-start}. A build plugin compiles before it starts the launcher,
+     * so the output it names is what the sources compile to. A tool that starts the launcher with a manifest and
+     * nothing else has an output that the last session left, which is older than a source edited since: with this
+     * entry the launcher has the compiler of the language bring it up to date first. It is for a compiler that
+     * tells by itself what changed since it last compiled, as the TypeScript one does; the request names no source.
+     *
+     * @param kind The language
+     * @return Whether it is compiled at the start, {@code false} unless the manifest says so
+     */
+    public boolean isCompiledAtStart(SourceKind kind) {
+        return compiledAtStart.getOrDefault(kind, false);
     }
 
     /**

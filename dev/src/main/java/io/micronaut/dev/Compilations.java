@@ -194,6 +194,21 @@ final class Compilations {
         return manifest.buildToolTrigger() != null && manifest.compileMode(kind) == CompileMode.BUILD_TOOL;
     }
 
+    // Brings an output that is there up to date with its sources: the request names no source, and the compiler
+    // tells what changed since it last compiled into the output
+    private static void compileAtStart(DevManifest manifest, SourceKind kind, SourceCompiler compiler, Map<SourceKind, SourceKind> jointOwners) {
+        CompilationRequest request = new CompilationRequest(kind, compilationRoots(manifest, kind, jointOwners), Set.of(), Set.of(), false, compileClasspath(manifest, kind),
+            manifest.processorPath(), manifest.classOutput(kind), manifest.generatedSources(kind), compileOptions(manifest, kind, jointOwners))
+            .withIncrementalMode(manifest.incrementalMode(kind)).withSiblingOutput(manifest.siblingOutput());
+        CompilationResult result = compiler.compile(request);
+        if (!result.isSuccess()) {
+            throw new IllegalStateException(new CompileFailure(kind, result.diagnostics(), Instant.now()).describe());
+        }
+        if (!result.compiledSources().isEmpty()) {
+            LOG.info("Compiled {} {} source(s) that changed since the last session in {} ms", result.compiledSources().size(), kind, result.duration().toMillis());
+        }
+    }
+
     /**
      * Compiles in full every language whose class output does not exist yet: see
      * {@link DevRuntime#compileMissingOutputs(DevManifest, Map)}.
@@ -219,6 +234,9 @@ final class Compilations {
         for (Map.Entry<SourceKind, SourceCompiler> entry : compilers.entrySet()) {
             SourceKind kind = entry.getKey();
             if (!missing.contains(kind)) {
+                if (!jointOwners.containsKey(kind) && embedded(manifest, kind) && manifest.isCompiledAtStart(kind)) {
+                    compileAtStart(manifest, kind, entry.getValue(), jointOwners);
+                }
                 continue;
             }
             CompilationRequest request = new CompilationRequest(kind, compilationRoots(manifest, kind, jointOwners), Set.of(), Set.of(), true, compileClasspath(manifest, kind),
