@@ -45,7 +45,8 @@ TypeScript support is under development. This is what an application cannot do t
 * Of two overloads of a Java method that each take a function of as many parameters, the declarations offer neither, as `HttpApplication.run(args, routes)`. A class that implements the interface is accepted.
 * A Java exception that passed through TypeScript has a suppressed exception named "Attached Guest Language Frames", which the engine adds.
 * The state of a bean is per event loop unless the class is marked `@OneObject`, whose calls from other loops wait for its loop. See <<tsEventLoops, Event Loops and State>>.
-* The propagated context of a call is gone after the first `await` of the method or function that was called.
+* A method that awaits a promise another call settles, such as a pending promise two requests share, continues with the propagated context of that call and not with its own. See <<tsAsync, Promises and Blocking Calls>>.
+* A propagated context that is set inside a call for one `async` function alone, by `propagate` or by advice around the method, is not kept to that function across an `await`.
 * A bean that extends a Java class has one object, on one event loop: a call from another loop waits for it.
 * A retried method that is not `async` sleeps on its event loop between the attempts, and so does `RetryOperations.execute`. An `async` method does not.
 * A worker context that `@ExecuteOn` runs in is not closed while the application runs. An executor has four at most unless `micronaut.typescript.workers` says otherwise.

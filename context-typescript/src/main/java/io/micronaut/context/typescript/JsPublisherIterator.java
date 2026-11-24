@@ -15,6 +15,7 @@
  */
 package io.micronaut.context.typescript;
 
+import io.micronaut.core.propagation.PropagatedContext;
 import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.proxy.ProxyExecutable;
 import org.graalvm.polyglot.proxy.ProxyObject;
@@ -57,7 +58,7 @@ final class JsPublisherIterator implements Subscriber<Object> {
         JsPublisherIterator iterator = new JsPublisherIterator(loop, publisher);
         return ProxyObject.fromMap(Map.of(
             "request", (ProxyExecutable) arguments -> {
-                iterator.request(new Demand(arguments[0], arguments[1], arguments[2]));
+                iterator.request(new Demand(arguments[0], arguments[1], arguments[2], JsPropagation.current()));
                 return null;
             },
             "cancel", (ProxyExecutable) arguments -> {
@@ -96,13 +97,13 @@ final class JsPublisherIterator implements Subscriber<Object> {
     private void finish() {
         Demand demand;
         while ((demand = pending.poll()) != null) {
-            demand.onDone.executeVoid();
+            demand.done();
         }
     }
 
     @Override
     public void onSubscribe(Subscription s) {
-        loop.execute(() -> {
+        loop.resume(null, () -> {
             subscription = s;
             if (done) {
                 s.cancel();
@@ -114,17 +115,17 @@ final class JsPublisherIterator implements Subscriber<Object> {
 
     @Override
     public void onNext(Object item) {
-        loop.execute(() -> {
+        loop.resume(null, () -> {
             Demand demand = pending.poll();
             if (demand != null) {
-                demand.onItem.executeVoid(JsConversions.dataToJs(loop, item));
+                demand.item(JsConversions.dataToJs(loop, item));
             }
         });
     }
 
     @Override
     public void onError(Throwable t) {
-        loop.execute(() -> {
+        loop.resume(null, () -> {
             Throwable reported = JsEventLoop.unwrap(t);
             Demand demand = pending.poll();
             if (demand == null) {
@@ -132,7 +133,7 @@ final class JsPublisherIterator implements Subscriber<Object> {
                 failure = reported;
             } else {
                 done = true;
-                demand.onError.executeVoid(reported);
+                demand.failed(reported);
                 finish();
             }
         });
@@ -140,12 +141,26 @@ final class JsPublisherIterator implements Subscriber<Object> {
 
     @Override
     public void onComplete() {
-        loop.execute(() -> {
+        loop.resume(null, () -> {
             done = true;
             finish();
         });
     }
 
-    private record Demand(Value onItem, Value onDone, Value onError) {
+    // A call of next(), which continues with the propagated context it was made with: the signal that answers it
+    // arrives on a thread of the publisher, whose context is not that of the call
+    private record Demand(Value onItem, Value onDone, Value onError, @Nullable PropagatedContext context) {
+
+        void item(@Nullable Object item) {
+            JsPropagation.run(context, () -> onItem.executeVoid(item));
+        }
+
+        void done() {
+            JsPropagation.run(context, () -> onDone.executeVoid());
+        }
+
+        void failed(Throwable failure) {
+            JsPropagation.run(context, () -> onError.executeVoid(failure));
+        }
     }
 }

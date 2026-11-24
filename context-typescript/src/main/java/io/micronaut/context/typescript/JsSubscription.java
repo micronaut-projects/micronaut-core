@@ -16,6 +16,7 @@
 package io.micronaut.context.typescript;
 
 import io.micronaut.context.polyglot.PolyglotValueConverter;
+import io.micronaut.core.propagation.PropagatedContext;
 import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.proxy.ProxyExecutable;
 import org.jspecify.annotations.Nullable;
@@ -39,6 +40,8 @@ final class JsSubscription<T> implements Subscription {
     private final @Nullable Value iterator;
     private final PolyglotValueConverter<T> converter;
     private final Subscriber<? super T> subscriber;
+    // the propagated context of whoever subscribed, which the generator runs with each time it is advanced
+    private final @Nullable PropagatedContext context = JsPropagation.current();
     private @Nullable CompletableFuture<T> single;
     private long requested;
     private boolean awaiting;
@@ -62,7 +65,7 @@ final class JsSubscription<T> implements Subscription {
 
     @Override
     public void request(long n) {
-        loop.execute(() -> {
+        loop.resume(context, () -> {
             if (done) {
                 return;
             }
@@ -77,7 +80,7 @@ final class JsSubscription<T> implements Subscription {
 
     @Override
     public void cancel() {
-        loop.execute(() -> {
+        loop.resume(context, () -> {
             if (!done) {
                 done = true;
                 if (iterator != null && iterator.canInvokeMember("return")) {
@@ -96,7 +99,7 @@ final class JsSubscription<T> implements Subscription {
         if (iterator == null) {
             CompletableFuture<T> value = single;
             if (value != null) {
-                value.whenComplete((item, failure) -> loop.execute(() -> {
+                value.whenComplete((item, failure) -> loop.resume(context, () -> {
                     if (failure != null) {
                         fail(JsEventLoop.unwrap(failure));
                     } else if (!done) {
@@ -115,12 +118,12 @@ final class JsSubscription<T> implements Subscription {
                 (ProxyExecutable) arguments -> {
                     Value step = arguments[0];
                     // not inside this promise job: the subscriber may ask for the next item at once
-                    loop.execute(() -> next(step));
+                    loop.resume(context, () -> next(step));
                     return null;
                 },
                 (ProxyExecutable) arguments -> {
                     Throwable failure = JsEventLoop.rejection(arguments.length > 0 ? arguments[0] : null);
-                    loop.execute(() -> fail(failure));
+                    loop.resume(context, () -> fail(failure));
                     return null;
                 });
         } catch (Exception e) {

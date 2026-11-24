@@ -29,6 +29,20 @@ export class AsyncTest {
     }
 
     @Test
+    async aRouteHasItsRequestAfterAnAwait(): Promise<void> {
+        Assertions.assertEquals("HELLO SAM from ann", await this.client.retrieve(HttpRequest.GET("/callers/greeted?name=ann")));
+    }
+
+    @Test
+    async routesThatWaitAtTheSameTimeEachHaveTheirOwnRequest(): Promise<void> {
+        const names = ["ann", "bo", "cleo", "dee", "ed", "fay", "gus", "hana", "ike", "jo", "kim", "lea", "mo", "nell", "oz", "pia"];
+        const answers = await Promise.all(names.map(async (name) => String(await this.client.retrieve(HttpRequest.GET("/callers/seen?name=" + name)))));
+        Assertions.assertEquals(
+            names.map((name) => Array(6).fill(name).join(" ")).join("\n"),
+            answers.join("\n"));
+    }
+
+    @Test
     async aRouteMarkedExecuteOnBlocksAThreadOfTheExecutor(): Promise<void> {
         const body = MultipartBody.builder()
             .addPart("file", "notes.txt", MediaType.TEXT_PLAIN_TYPE, new TextEncoder().encode("some notes"))
