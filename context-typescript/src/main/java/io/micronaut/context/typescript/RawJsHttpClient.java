@@ -174,8 +174,8 @@ final class RawJsHttpClient implements JsHttpClient {
             }));
             boolean hasBody = answered instanceof ByteBodyHttpResponse<?> bytes && bytes.hasByteBody();
             if (hasBody) {
-                // The body is asked for nothing yet: a body that is to be read cannot be discarded any more, and
-                // one that is cancelled before its first part would wait for a reader for good.
+                // The body is not taken for reading before a part of it is asked for. Once it is, closing the
+                // response discards nothing, and a body cancelled before its first part would wait for a reader.
                 unread.response = (ByteBodyHttpResponse<?>) answered;
             }
             listener.invokeMember("head", answered.code(), answered.reason(), ProxyArray.fromList(headers), hasBody);
