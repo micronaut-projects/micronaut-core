@@ -264,7 +264,7 @@ final class TypeScriptCompilation implements AutoCloseable {
     }
 
     /**
-     * What a compilation reads, as a digest: the sources, the classes of the directories of the classpath without
+     * What a compilation reads, as a digest: the sources, the npm packages as they are installed, the classes of the directories of the classpath without
      * the bodies of their methods, what those directories keep of TypeScript sources compiled before, the jars by
      * their size and time, the options and the compiler. The same digest compiles to the same output, so an edit of
      * the body of a Java method does not compile the TypeScript sources again.
@@ -276,7 +276,7 @@ final class TypeScriptCompilation implements AutoCloseable {
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
         }
-        add(digest, tsc + "\n" + nodeModules + "\n" + options + "\n");
+        add(digest, tsc + "\n" + nodeModules + "\n" + TypeScriptCompile.installed(nodeModules) + "\n" + options + "\n");
         for (Path root : roots) {
             add(digest, "root " + root + "\n");
             try (Stream<Path> files = Files.walk(root)) {

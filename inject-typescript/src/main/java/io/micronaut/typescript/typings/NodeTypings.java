@@ -22,6 +22,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Set;
 
 /**
@@ -71,9 +72,17 @@ public final class NodeTypings {
                 throw new IOException("The declarations " + FILE + " are missing");
             }
             Files.createDirectories(directory);
-            Files.write(file, declarations.readAllBytes());
+            write(file, declarations.readAllBytes());
         }
         return true;
+    }
+
+    // Writes declarations that are the same for every compilation of a release, unless the file has them: they are
+    // written once, and an editor that watches them is told of nothing after it
+    static void write(Path file, byte[] bytes) throws IOException {
+        if (!Files.isRegularFile(file) || Files.size(file) != bytes.length || !Arrays.equals(Files.readAllBytes(file), bytes)) {
+            Files.write(file, bytes);
+        }
     }
 
     /**

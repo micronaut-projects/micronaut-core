@@ -97,7 +97,10 @@ What is more than that is refused, and the application restarts:
 * a change outside the classes and the functions of the module, such as a variable of the module or an arrow function assigned to a constant;
 * a changed constructor, the value a field starts with, or a static block: the objects that exist were created by the old ones;
 * a class with private names (`#count`), whose methods read them only where they were evaluated with it, and a module whose methods a decorator wraps;
+* a class with a method whose name is the result of a call, an assignment or a template (`[Symbol("key")]() {}`), which the patch would evaluate a second time. A name that is a value of the module, as `[KEY]` or `[Symbol.iterator]`, is patched;
 * an edit that makes the module use a Java type it did not use, which changes what the run time imports for it.
+
+An edit that changes the blank lines of a source and nothing else leaves its module as it was: nothing is patched and nothing restarts, and the lines an error names are read again. The modules of npm packages are never patched.
 
 What holds a method or a function itself, and not the object or the name it is read from, goes on calling the old one: a callback that was registered, a bound method that was kept. A method that is waiting at an `await` when the patch is applied finishes as it started. `micronaut.dev.patch-in-place=false` restarts instead.
 

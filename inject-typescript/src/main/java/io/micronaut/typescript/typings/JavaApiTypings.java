@@ -781,7 +781,7 @@ public final class JavaApiTypings {
             }
             String text = new String(helper.readAllBytes(), StandardCharsets.UTF_8);
             // a collection has a stream where the type of one is declared
-            Files.writeString(directory.resolve(module), streams ? text : text.lines().filter(line -> !line.contains(STREAMS)).collect(Collectors.joining("\n", "", "\n")));
+            NodeTypings.write(directory.resolve(module), (streams ? text : text.lines().filter(line -> !line.contains(STREAMS)).collect(Collectors.joining("\n", "", "\n"))).getBytes(StandardCharsets.UTF_8));
         }
     }
 

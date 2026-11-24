@@ -126,6 +126,7 @@ export class Till {
 
     private Path source
     private Path output
+    private Path nodeModules
     private String messages = ""
     private TypeScriptCompile last
 
@@ -672,6 +673,40 @@ export class Baskets {
         messages.contains("baskets.ts")
     }
 
+    void "another installation of the npm packages compiles every source, and an edit leaves what an editor reads alone"() {
+        given: "a package the sources import nothing from"
+        nodeModules = directory.resolve("node_modules")
+        Files.createDirectories(nodeModules.resolve("left-pad"))
+        Files.writeString(nodeModules.resolve("left-pad/package.json"), '{ "name": "left-pad", "version": "1.0.0" }\n')
+        compile()
+
+        expect:
+        compile() == []
+
+        when: "what a method does"
+        Path work = directory.resolve("work").toRealPath()
+        Closure<List> written = {
+            [Files.getLastModifiedTime(work.resolve("tsconfig.editor.json")),
+             Files.getLastModifiedTime(work.resolve("node_modules"), java.nio.file.LinkOption.NOFOLLOW_LINKS),
+             Files.getLastModifiedTime(work.resolve(".micronaut/types/micronaut-node.d.ts"))]
+        }
+        List before = written()
+        sleep(20)
+        write("clock/clock.ts", CLOCK.replace('return "noon";', 'return "midnight";'))
+
+        then: "the configuration of the editor, the link to the packages and the declarations are the files they were"
+        compile() == ["clock/clock.ts"]
+        written() == before
+
+        when: "the package is another version"
+        Files.writeString(nodeModules.resolve("left-pad/package.json"), '{ "name": "left-pad", "version": "1.0.10" }\n')
+
+        then:
+        compile().size() == 5
+        compile() == []
+        sameAsACompilationOfEverySource()
+    }
+
     void "another class path, another option or an output that is gone compile every source"() {
         given:
         compile()
@@ -710,6 +745,9 @@ export class Baskets {
         ByteArrayOutputStream told = new ByteArrayOutputStream()
         last = new TypeScriptCompile(Path.of(System.getProperty("micronaut.typescript.tsc")), [source], against + classpath(), output, directory.resolve("work"),
             TypeScriptCompile.DEFAULT_PACKAGES, options).session(session).incremental(true)
+        if (nodeModules != null) {
+            last.nodeModules(nodeModules)
+        }
         boolean compiled = last.run(new PrintStream(told, true))
         messages = told.toString()
         return compiled
@@ -726,6 +764,9 @@ export class Baskets {
         ByteArrayOutputStream told = new ByteArrayOutputStream()
         TypeScriptCompile compile = new TypeScriptCompile(Path.of(System.getProperty("micronaut.typescript.tsc")), [source], against + classpath(), all, directory.resolve("all-work"),
             TypeScriptCompile.DEFAULT_PACKAGES, options).session(session)
+        if (nodeModules != null) {
+            compile.nodeModules(nodeModules)
+        }
         assert compile.run(new PrintStream(told, true)): told.toString()
         Map<String, byte[]> expected = files(all)
         Map<String, byte[]> written = files(output)

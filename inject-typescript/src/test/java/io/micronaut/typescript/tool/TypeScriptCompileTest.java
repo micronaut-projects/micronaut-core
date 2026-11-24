@@ -27,6 +27,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.io.PrintStream;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -40,6 +42,7 @@ import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -50,6 +53,75 @@ class TypeScriptCompileTest {
 
     @TempDir
     Path directory;
+
+    @Test
+    void anInstallationOfNpmPackagesIsToldFromAnother() throws IOException {
+        Path nodeModules = directory.resolve("node_modules");
+        assertEquals("", TypeScriptCompile.installed(null));
+        assertEquals("", TypeScriptCompile.installed(nodeModules));
+        write(nodeModules.resolve("left-pad/package.json"), "{ \"name\": \"left-pad\", \"version\": \"1.0.0\" }\n");
+        write(nodeModules.resolve("@scope/tool/package.json"), "{ \"name\": \"@scope/tool\", \"version\": \"2.0.0\" }\n");
+        write(nodeModules.resolve(".bin/tool"), "#!/bin/sh\n");
+        String first = TypeScriptCompile.installed(nodeModules);
+        assertEquals(first, TypeScriptCompile.installed(nodeModules));
+        assertTrue(first.contains("left-pad ") && first.contains("@scope/tool "), first);
+
+        // another version of a package, whatever installed it
+        write(nodeModules.resolve("left-pad/package.json"), "{ \"name\": \"left-pad\", \"version\": \"1.0.10\" }\n");
+        String upgraded = TypeScriptCompile.installed(nodeModules);
+        assertNotEquals(first, upgraded);
+        write(nodeModules.resolve("@scope/tool/package.json"), "{ \"name\": \"@scope/tool\", \"version\": \"2.10.0\" }\n");
+        String scoped = TypeScriptCompile.installed(nodeModules);
+        assertNotEquals(upgraded, scoped);
+
+        // another package
+        write(nodeModules.resolve("right-pad/package.json"), "{ \"name\": \"right-pad\", \"version\": \"1.0.0\" }\n");
+        String added = TypeScriptCompile.installed(nodeModules);
+        assertNotEquals(scoped, added);
+
+        // and what npm, pnpm and Yarn keep of an installation
+        String last = added;
+        for (String kept : List.of(".package-lock.json", ".modules.yaml", ".yarn-state.yml")) {
+            write(nodeModules.resolve(kept), "installed\n");
+            String now = TypeScriptCompile.installed(nodeModules);
+            assertNotEquals(last, now, kept);
+            last = now;
+        }
+    }
+
+    @Test
+    void whatTheProcessorsAreLoadedFromIsToldFromAnotherReleaseOfIt() throws IOException {
+        // a directory of classes with a processor, as a build of several projects has it
+        Path classes = directory.resolve("classes");
+        write(classes.resolve("META-INF/services/javax.annotation.processing.Processor"), "app.Processor\n");
+        write(classes.resolve("app/Processor.class"), "one");
+        // a jar with a visitor, and one with nothing of the kind
+        Path jar = directory.resolve("visitors.jar");
+        try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(jar))) {
+            out.putNextEntry(new ZipEntry("META-INF/services/io.micronaut.inject.visitor.TypeElementVisitor"));
+            out.write("app.Visitor\n".getBytes(StandardCharsets.UTF_8));
+            out.closeEntry();
+        }
+        Path other = directory.resolve("other.jar");
+        try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(other))) {
+            out.putNextEntry(new ZipEntry("app/Other.class"));
+            out.closeEntry();
+        }
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {classes.toUri().toURL(), jar.toUri().toURL(), other.toUri().toURL()}, null)) {
+            Set<Path> containers = TypeScriptCompile.containers(loader);
+            assertTrue(containers.contains(classes.toAbsolutePath().normalize()), containers.toString());
+            assertTrue(containers.contains(jar.toAbsolutePath().normalize()), containers.toString());
+            assertFalse(containers.contains(other.toAbsolutePath().normalize()), containers.toString());
+        }
+
+        String first = TypeScriptCompile.stamp(classes);
+        assertEquals(first, TypeScriptCompile.stamp(classes));
+        write(classes.resolve("app/Processor.class"), "another");
+        assertNotEquals(first, TypeScriptCompile.stamp(classes));
+        String packed = TypeScriptCompile.stamp(jar);
+        Files.write(jar, new byte[] {1, 2, 3});
+        assertNotEquals(packed, TypeScriptCompile.stamp(jar));
+    }
 
     @Test
     void theVersionOfVitestIsReadFromItsDescription() throws IOException {

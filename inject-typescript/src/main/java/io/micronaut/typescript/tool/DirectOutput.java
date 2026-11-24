@@ -19,6 +19,7 @@ import io.micronaut.core.annotation.Internal;
 
 import javax.annotation.processing.Completion;
 import javax.annotation.processing.Filer;
+import javax.annotation.processing.FilerException;
 import javax.annotation.processing.Messager;
 import javax.annotation.processing.ProcessingEnvironment;
 import javax.annotation.processing.Processor;
@@ -57,11 +58,26 @@ import java.util.Set;
  * use for them: of several hundred TypeScript sources that is a tenth of the compilation. A source file is still
  * handed to the compiler, which compiles it.</p>
  *
- * <p>A processor that is not Micronaut's is given the compiler's own environment: it may depend on what the compiler
- * does with what it is handed, or on the compiler itself.</p>
+ * <p>The processors that write so are the ones of Micronaut's own annotation processing, which are named here: they
+ * take no class they generated for a class to process in a later round, so the round the compiler leaves out is one
+ * they do nothing in. Any other processor is given the compiler's own environment: it may depend on what the
+ * compiler does with what it is handed, on the round that follows, or on the compiler itself.</p>
+ *
+ * <p>What the compiler refuses is refused here too: a class or a resource that is created a second time in one
+ * compilation, a resource that is read after it was created, and a name that leaves the class output.</p>
  */
 @Internal
 final class DirectOutput {
+
+    // the processors of micronaut-inject-java
+    private static final Set<String> PROCESSORS = Set.of(
+        "io.micronaut.annotation.processing.TypeElementVisitorProcessor",
+        "io.micronaut.annotation.processing.AggregatingTypeElementVisitorProcessor",
+        "io.micronaut.annotation.processing.PackageElementVisitorProcessor",
+        "io.micronaut.annotation.processing.AggregatingPackageElementVisitorProcessor",
+        "io.micronaut.annotation.processing.BeanDefinitionInjectProcessor",
+        "io.micronaut.annotation.processing.MixinVisitorProcessor"
+    );
 
     private DirectOutput() {
     }
@@ -70,13 +86,14 @@ final class DirectOutput {
      * @param processor A processor
      * @param name The name of its class
      * @param output The class output of the compilation
-     * @return The processor, writing to the class output itself where it is one of Micronaut
+     * @param created The files the processors of the compilation created so far, which this one adds to
+     * @return The processor, writing to the class output itself where it is one of those named here
      */
-    static Processor of(Processor processor, String name, Path output) {
-        return name.startsWith("io.micronaut.") ? new Direct(processor, output) : processor;
+    static Processor of(Processor processor, String name, Path output, Set<Path> created) {
+        return PROCESSORS.contains(name) ? new Direct(processor, output, created) : processor;
     }
 
-    private record Direct(Processor processor, Path output) implements Processor {
+    private record Direct(Processor processor, Path output, Set<Path> created) implements Processor {
 
         @Override
         public Set<String> getSupportedOptions() {
@@ -95,7 +112,7 @@ final class DirectOutput {
 
         @Override
         public void init(ProcessingEnvironment environment) {
-            processor.init(new Environment(environment, new DirectFiler(environment.getFiler(), output)));
+            processor.init(new Environment(environment, new DirectFiler(environment.getFiler(), output, created)));
         }
 
         @Override
@@ -155,11 +172,13 @@ final class DirectOutput {
     private static final class DirectFiler implements Filer {
         private final Filer filer;
         private final Path output;
+        private final Set<Path> created;
         private final Set<Path> directories = new HashSet<>();
 
-        DirectFiler(Filer filer, Path output) {
+        DirectFiler(Filer filer, Path output, Set<Path> created) {
             this.filer = filer;
-            this.output = output;
+            this.output = output.toAbsolutePath().normalize();
+            this.created = created;
         }
 
         @Override
@@ -169,7 +188,11 @@ final class DirectOutput {
 
         @Override
         public JavaFileObject createClassFile(CharSequence name, Element... originatingElements) throws IOException {
-            return new Written(file(name.toString().replace('.', '/') + ".class"), JavaFileObject.Kind.CLASS);
+            Path file = file(name.toString().replace('.', '/') + ".class");
+            if (!created.add(file)) {
+                throw new FilerException("Attempt to recreate a file for type " + name);
+            }
+            return new Written(file, JavaFileObject.Kind.CLASS);
         }
 
         @Override
@@ -177,13 +200,21 @@ final class DirectOutput {
             if (location != StandardLocation.CLASS_OUTPUT) {
                 return filer.createResource(location, moduleAndPackage, relativeName, originatingElements);
             }
-            return new Written(file(path(moduleAndPackage, relativeName)), JavaFileObject.Kind.OTHER);
+            Path file = file(path(moduleAndPackage, relativeName));
+            if (!created.add(file)) {
+                throw new FilerException("Attempt to reopen a file for path " + file);
+            }
+            return new Written(file, JavaFileObject.Kind.OTHER);
         }
 
         @Override
         public FileObject getResource(JavaFileManager.Location location, CharSequence moduleAndPackage, CharSequence relativeName) throws IOException {
             if (location == StandardLocation.CLASS_OUTPUT) {
-                Path file = output.resolve(path(moduleAndPackage, relativeName));
+                Path file = inOutput(path(moduleAndPackage, relativeName));
+                if (created.contains(file)) {
+                    // as the compiler has it: what a compilation writes is not read in it
+                    throw new FilerException("Attempt to reopen a file for path " + file);
+                }
                 if (Files.isRegularFile(file)) {
                     return new Written(file, JavaFileObject.Kind.OTHER);
                 }
@@ -198,8 +229,17 @@ final class DirectOutput {
             return packageName.isEmpty() ? relativeName.toString() : packageName.replace('.', '/') + "/" + relativeName;
         }
 
+        // The file of a name, which is one of the class output
+        private Path inOutput(String path) {
+            Path file = output.resolve(path).normalize();
+            if (!file.startsWith(output) || file.equals(output)) {
+                throw new IllegalArgumentException("Not a name of the class output: " + path);
+            }
+            return file;
+        }
+
         private Path file(String path) throws IOException {
-            Path file = output.resolve(path);
+            Path file = inOutput(path);
             Path parent = file.getParent();
             if (parent != null && directories.add(parent)) {
                 Files.createDirectories(parent);

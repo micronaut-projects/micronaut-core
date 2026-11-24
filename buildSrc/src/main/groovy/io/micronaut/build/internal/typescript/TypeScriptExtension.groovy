@@ -31,6 +31,7 @@ import org.gradle.api.tasks.SourceSet
 import org.gradle.api.tasks.SourceSetContainer
 import org.gradle.api.tasks.TaskProvider
 import org.gradle.api.tasks.testing.Test
+import org.gradle.api.tasks.util.PatternFilterable
 import org.gradle.process.CommandLineArgumentProvider
 
 /**
@@ -85,6 +86,21 @@ abstract class TypeScriptExtension {
         tools.usedBy(task)
     }
 
+    // What tells one installation of npm packages from another, where the directory is the same: the description
+    // of each package, and the file a package manager keeps in the directory. An upgrade of a package is another
+    // input of the tasks that read the directory.
+    private FileCollection installed(Provider<String> nodeModules) {
+        Project project = this.project
+        project.files(project.provider {
+            if (!nodeModules.isPresent()) {
+                return (FileCollection) project.files()
+            }
+            (FileCollection) project.fileTree(nodeModules.get()).matching { PatternFilterable pattern ->
+                pattern.include("*/package.json", "@*/*/package.json", ".package-lock.json", ".modules.yaml", ".yarn-state.yml", ".yarn-integrity")
+            }
+        })
+    }
+
     /**
      * Compiles the TypeScript sources of every source set. The sources of a source set are in
      * {@code src/<name>/typescript}. A {@code compile<Name>TypeScript} task compiles them after the Java classes of
@@ -130,6 +146,7 @@ abstract class TypeScriptExtension {
                 task.inputs.files(tree).withPropertyName("typeScriptSources").withPathSensitivity(PathSensitivity.RELATIVE)
                 task.inputs.files(against).withPropertyName("typeScriptClasspath").withNormalizer(ClasspathNormalizer)
                 task.inputs.property("typeScriptNodeModules", nodeModules.orElse(""))
+                task.inputs.files(installed(nodeModules)).withPropertyName("typeScriptInstalledPackages").withPathSensitivity(PathSensitivity.RELATIVE)
                 task.inputs.property("typeScriptPackages", packages.orElse(""))
                 task.outputs.dir(classes).withPropertyName("typeScriptClasses")
                 task.outputs.dir(work).withPropertyName("typeScriptWork")
@@ -181,6 +198,7 @@ abstract class TypeScriptExtension {
             task.classpath = compiler
             task.mainClass.set("io.micronaut.typescript.tool.NpmPackages")
             task.inputs.property("npmNodeModules", nodeModules.orElse(""))
+            task.inputs.files(installed(nodeModules)).withPropertyName("npmInstalledPackages").withPathSensitivity(PathSensitivity.RELATIVE)
             task.inputs.property("npmPackages", packages)
             task.outputs.dir(modules)
             task.argumentProviders.add({

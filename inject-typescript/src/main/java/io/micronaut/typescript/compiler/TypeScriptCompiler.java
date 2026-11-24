@@ -27,9 +27,11 @@ import org.jspecify.annotations.Nullable;
 import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -150,18 +152,30 @@ public final class TypeScriptCompiler implements AutoCloseable {
      * @throws IOException If it cannot be written
      */
     public static Path writeEditorConfiguration(Path project, List<Path> sourceDirectories, Map<String, String> library, Map<String, String> names) throws IOException {
+        // A file is written where it is another, and removed where the library has it no longer: an editor that
+        // watches the directory is told of what changed, and of nothing after an edit that changed nothing here
         Path libraryDirectory = project.resolve(LIBRARY_DIRECTORY);
+        Set<Path> kept = new HashSet<>();
+        for (Map.Entry<String, String> entry : library.entrySet()) {
+            Path file = libraryDirectory.resolve(entry.getKey()).normalize();
+            kept.add(file);
+            writeWhereItDiffers(file, entry.getValue());
+        }
         if (Files.isDirectory(libraryDirectory)) {
             try (Stream<Path> files = Files.walk(libraryDirectory)) {
                 for (Path file : files.sorted(Comparator.reverseOrder()).toList()) {
-                    Files.delete(file);
+                    if (Files.isDirectory(file)) {
+                        try (Stream<Path> left = Files.list(file)) {
+                            if (left.findAny().isPresent()) {
+                                continue;
+                            }
+                        }
+                        Files.delete(file);
+                    } else if (!kept.contains(file.normalize())) {
+                        Files.delete(file);
+                    }
                 }
             }
-        }
-        for (Map.Entry<String, String> entry : library.entrySet()) {
-            Path file = libraryDirectory.resolve(entry.getKey());
-            Files.createDirectories(file.getParent());
-            Files.writeString(file, entry.getValue());
         }
         List<String> roots = new ArrayList<>();
         for (Path directory : sourceDirectories) {
@@ -183,8 +197,27 @@ public final class TypeScriptCompiler implements AutoCloseable {
             + "    \"noEmit\": true,\n    \"skipLibCheck\": true,\n    \"types\": [],\n    \"rootDirs\": [" + String.join(", ", rootDirs) + "]\n  },\n"
             + "  \"include\": [" + String.join(", ", include) + "]\n}\n";
         Path file = project.resolve(EDITOR_CONFIGURATION);
-        Files.writeString(file, configuration);
+        writeWhereItDiffers(file, configuration);
         return file;
+    }
+
+    /**
+     * Writes a file, unless it has the text already: what watches the file is told of a change only.
+     *
+     * @param file The file
+     * @param text Its text
+     * @throws IOException If it cannot be read or written
+     */
+    public static void writeWhereItDiffers(Path file, String text) throws IOException {
+        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+        if (Files.isRegularFile(file) && Files.size(file) == bytes.length && Arrays.equals(Files.readAllBytes(file), bytes)) {
+            return;
+        }
+        Path parent = file.getParent();
+        if (parent != null) {
+            Files.createDirectories(parent);
+        }
+        Files.write(file, bytes);
     }
 
     // The mappings of the names of packages to the sources of a library below a directory

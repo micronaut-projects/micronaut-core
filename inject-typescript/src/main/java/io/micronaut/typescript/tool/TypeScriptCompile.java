@@ -42,14 +42,20 @@ import java.io.PrintStream;
 
 import java.io.UncheckedIOException;
 import java.net.URI;
+import java.net.URISyntaxException;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.security.CodeSource;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -119,6 +125,23 @@ public final class TypeScriptCompile {
     private static final String VITEST_MAJOR = "5";
     private static final Pattern PACKAGE_NAME = Pattern.compile("(?:@[a-z0-9][\\w.-]*/)?[a-z0-9][\\w.-]*");
     private static final Pattern VERSION = Pattern.compile("\"version\"\\s*:\\s*\"([^\"]+)\"");
+
+    // the files a package manager keeps in the directory it installs into, and writes whenever it installs
+    private static final List<String> INSTALLATIONS = List.of(".package-lock.json", ".modules.yaml", ".yarn-state.yml", ".yarn-integrity");
+    // what names the processors, the visitors and what changes the annotations they read, in what loads them
+    private static final List<String> SERVICES = List.of(
+        "META-INF/services/javax.annotation.processing.Processor",
+        "META-INF/services/io.micronaut.inject.visitor.TypeElementVisitor",
+        "META-INF/micronaut/io.micronaut.inject.visitor.TypeElementVisitor",
+        "META-INF/services/io.micronaut.inject.visitor.PackageElementVisitor",
+        "META-INF/micronaut/io.micronaut.inject.visitor.PackageElementVisitor",
+        "META-INF/services/io.micronaut.inject.annotation.AnnotationMapper",
+        "META-INF/micronaut/io.micronaut.inject.annotation.AnnotationMapper",
+        "META-INF/services/io.micronaut.inject.annotation.AnnotationTransformer",
+        "META-INF/micronaut/io.micronaut.inject.annotation.AnnotationTransformer",
+        "META-INF/services/io.micronaut.inject.annotation.AnnotationRemapper",
+        "META-INF/micronaut/io.micronaut.inject.annotation.AnnotationRemapper"
+    );
 
     private final Path tsc;
     private final List<Path> sourceDirectories;
@@ -325,14 +348,12 @@ public final class TypeScriptCompile {
                 Files.deleteIfExists(project.resolve("tsconfig.json"));
             }
             // the compiler looks for a package in the node_modules directory of the project it compiles
-            Path link = project.resolve("node_modules");
-            Files.deleteIfExists(link);
+            link(project.resolve("node_modules"), packages == null ? null : packages.toRealPath());
             Path declarations = project.resolve(".micronaut/types");
             // sources that import nothing from Java have no declarations of Java, and the directory is still included
             Files.createDirectories(declarations);
-            Files.deleteIfExists(declarations.resolve("micronaut-test.d.ts"));
-            if (packages != null) {
-                Files.createSymbolicLink(link, packages.toRealPath());
+            if (packages == null || !Files.isDirectory(packages.resolve("vitest"))) {
+                Files.deleteIfExists(declarations.resolve("micronaut-test.d.ts"));
             }
             List<String> texts = new ArrayList<>(sources.values());
             texts.addAll(library.values());
@@ -424,40 +445,190 @@ public final class TypeScriptCompile {
     // What the output depends on beside the sources: the compiler, the class path as the declarations of the Java
     // API were written from it, the options and the directories
     String configuration() {
-        return tsc + "\n" + declared + "\n" + options + "\n" + packages + "\n" + name + "\n" + nodeModules + " " + installed() + "\n" + sourceDirectories + "\n" + tools();
+        return tsc + "\n" + declared + "\n" + options + "\n" + packages + "\n" + name + "\n" + nodeModules + " " + installed(nodeModules) + "\n" + sourceDirectories + "\n" + tools();
     }
 
-    // What tells one installation of the npm packages from another: the time and the size of the lock npm keeps in
-    // the directory, which it writes whenever it installs
-    private String installed() {
-        Path directory = nodeModules;
-        if (directory == null) {
-            return "";
+    // Makes the node_modules directory of the project the one that was named, or removes it where none is. A link
+    // that leads there already is left as it is: an editor that watches the project sees nothing happen. Windows
+    // lets an administrator or a developer mode alone create a symbolic link, and anybody a junction.
+    private static void link(Path link, @Nullable Path target) throws IOException {
+        if (target != null && Files.exists(link) && link.toRealPath().equals(target)) {
+            return;
+        }
+        Files.deleteIfExists(link);
+        if (target == null) {
+            return;
         }
         try {
-            Path lock = directory.resolve(".package-lock.json");
-            return Files.isRegularFile(lock) ? Files.size(lock) + " " + Files.getLastModifiedTime(lock).toMillis() : "";
-        } catch (IOException e) {
-            return "";
+            Files.createSymbolicLink(link, target);
+        } catch (IOException | UnsupportedOperationException | SecurityException e) {
+            if (!System.getProperty("os.name", "").toLowerCase(Locale.ENGLISH).contains("windows")) {
+                throw e;
+            }
+            junction(link, target, e);
         }
     }
 
-    // What compiles the sources, as far as the JVM says: the jars of its class path, each by its size and time. A
-    // build runs the tool with the compiler and the processors there, and another release of either writes another
-    // output. What loads them otherwise, as a development mode does, compiles every source when it starts.
+    private static void junction(Path link, Path target, Exception refused) throws IOException {
+        Process process = new ProcessBuilder("cmd", "/c", "mklink", "/J", link.toString(), target.toString()).redirectErrorStream(true).start();
+        String said;
+        try (InputStream output = process.getInputStream()) {
+            said = new String(output.readAllBytes(), StandardCharsets.UTF_8).strip();
+        }
+        try {
+            if (process.waitFor() != 0) {
+                throw new IOException("The npm packages of " + target + " could not be linked into the project the TypeScript compiler compiles, as a symbolic link ("
+                    + refused.getMessage() + ") or as a junction (" + said + ")", refused);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Interrupted while linking the npm packages of " + target, e);
+        }
+    }
+
+    /**
+     * What tells one installation of npm packages from another: the file its package manager keeps in the directory,
+     * by its size and time, and the description of every package of the directory, by its size and time too. A
+     * package that is another version has another description, whoever installed it.
+     *
+     * @param nodeModules The {@code node_modules} directory, or null
+     * @return What the directory has installed, as a text that is the same for as long as it has the same
+     */
+    public static String installed(@Nullable Path nodeModules) {
+        if (nodeModules == null || !Files.isDirectory(nodeModules)) {
+            return "";
+        }
+        StringBuilder installed = new StringBuilder();
+        for (String kept : INSTALLATIONS) {
+            stamp(nodeModules.resolve(kept), kept, installed);
+        }
+        try {
+            for (Path entry : listed(nodeModules)) {
+                String name = entry.getFileName().toString();
+                if (name.startsWith("@")) {
+                    // the packages of a scope
+                    for (Path scoped : listed(entry)) {
+                        stamp(scoped.resolve("package.json"), name + "/" + scoped.getFileName(), installed);
+                    }
+                } else if (!name.startsWith(".")) {
+                    stamp(entry.resolve("package.json"), name, installed);
+                }
+            }
+        } catch (IOException e) {
+            installed.append(e).append('\n');
+        }
+        return installed.toString();
+    }
+
+    private static List<Path> listed(Path directory) throws IOException {
+        if (!Files.isDirectory(directory)) {
+            return List.of();
+        }
+        try (Stream<Path> entries = Files.list(directory)) {
+            return entries.sorted().toList();
+        }
+    }
+
+    // A file by its size and time, where it is one
+    private static void stamp(Path file, String name, StringBuilder stamps) {
+        try {
+            BasicFileAttributes attributes = Files.readAttributes(file, BasicFileAttributes.class);
+            if (attributes.isRegularFile()) {
+                stamps.append(name).append(' ').append(attributes.size()).append(' ').append(attributes.lastModifiedTime().toMillis()).append('\n');
+            }
+        } catch (IOException | RuntimeException e) {
+            // no such file: nothing to tell an installation by
+        }
+    }
+
+    // What compiles the sources: the jars of the class path of the JVM, each by its size and time, and what the
+    // processors and the visitors are loaded from, wherever that is. A build runs the tool with the compiler and
+    // the processors on the class path of the JVM, a development mode loads them as it sees fit, and a build of
+    // several projects has them in directories of classes: another release of any of them writes another output.
     private static String tools() {
         StringBuilder tools = new StringBuilder();
+        Set<Path> stamped = new HashSet<>();
         for (String entry : entries(System.getProperty("java.class.path", ""), File.pathSeparator)) {
             try {
-                Path file = Path.of(entry);
-                if (Files.isRegularFile(file)) {
-                    tools.append(entry).append(' ').append(Files.size(file)).append(' ').append(Files.getLastModifiedTime(file).toMillis()).append('\n');
+                Path file = Path.of(entry).toAbsolutePath().normalize();
+                if (Files.isRegularFile(file) && stamped.add(file)) {
+                    stamp(file, entry, tools);
                 }
-            } catch (IOException | RuntimeException e) {
+            } catch (RuntimeException e) {
                 tools.append(entry).append('\n');
             }
         }
+        for (Path container : containers(TypeScriptCompile.class.getClassLoader())) {
+            if (stamped.add(container)) {
+                tools.append(stamp(container));
+            }
+        }
         return tools.toString();
+    }
+
+    /**
+     * @param loader What loads the processors and the visitors
+     * @return The jars and the directories it loads them from, and the one this tool is loaded from
+     */
+    static Set<Path> containers(@Nullable ClassLoader loader) {
+        Set<Path> containers = new TreeSet<>();
+        try {
+            CodeSource source = TypeScriptCompile.class.getProtectionDomain().getCodeSource();
+            if (source != null && source.getLocation() != null && "file".equals(source.getLocation().getProtocol())) {
+                containers.add(Path.of(source.getLocation().toURI()).toAbsolutePath().normalize());
+            }
+            if (loader != null) {
+                for (String service : SERVICES) {
+                    for (URL found : Collections.list(loader.getResources(service))) {
+                        Path container = container(found, service);
+                        if (container != null) {
+                            containers.add(container);
+                        }
+                    }
+                }
+            }
+        } catch (IOException | URISyntaxException | RuntimeException e) {
+            // what cannot be asked is not told apart
+        }
+        return containers;
+    }
+
+    // The jar or the directory a resource is in, or null where it is in neither
+    private static @Nullable Path container(URL resource, String name) throws URISyntaxException {
+        String address = resource.toString();
+        if (address.startsWith("jar:file:")) {
+            int end = address.indexOf("!/");
+            return end < 0 ? null : Path.of(new URI(address.substring("jar:".length(), end))).toAbsolutePath().normalize();
+        }
+        if (!address.startsWith("file:")) {
+            return null;
+        }
+        Path file = Path.of(resource.toURI()).toAbsolutePath().normalize();
+        for (int i = name.split("/").length; i > 0 && file != null; i--) {
+            file = file.getParent();
+        }
+        return file;
+    }
+
+    /**
+     * @param container A jar or a directory of classes
+     * @return What tells it from another release of itself: the size and time of the jar, or of every file of the
+     *     directory
+     */
+    static String stamp(Path container) {
+        StringBuilder stamps = new StringBuilder();
+        if (Files.isDirectory(container)) {
+            try (Stream<Path> files = Files.walk(container)) {
+                for (Path file : files.sorted().toList()) {
+                    stamp(file, file.toString(), stamps);
+                }
+            } catch (IOException | RuntimeException e) {
+                stamps.append(container).append(' ').append(e).append('\n');
+            }
+        } else {
+            stamp(container, container.toString(), stamps);
+        }
+        return stamps.toString();
     }
 
     // Keeps beside the classes what a later compilation needs of the sources: the declarations the compiler wrote
@@ -741,9 +912,10 @@ public final class TypeScriptCompile {
         List<Processor> processors = new ArrayList<>();
         TypeScriptBeanDefinitionProcessor processor = new TypeScriptBeanDefinitionProcessor(compiled, null).functionTypes(functionTypes).output(into);
         if (increment == null || !increment.modulesOnly()) {
-            // those of Micronaut write their class files to the output themselves, see DirectOutput
+            // those of Micronaut's annotation processing write their class files to the output themselves, see DirectOutput
+            Set<Path> created = new HashSet<>();
             ServiceLoader.load(Processor.class, TypeScriptCompile.class.getClassLoader()).stream()
-                .forEach(found -> processors.add(DirectOutput.of(found.get(), found.type().getName(), into)));
+                .forEach(found -> processors.add(DirectOutput.of(found.get(), found.type().getName(), into, created)));
         }
         if (increment != null) {
             processor.increment(increment);
