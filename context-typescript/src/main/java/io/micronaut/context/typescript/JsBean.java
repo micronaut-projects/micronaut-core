@@ -80,15 +80,18 @@ public final class JsBean {
 
     // whether the calls go to the class itself, which are those of its static methods, and no object is created
     private boolean classOnly;
+    // Five fields are read by every thread that calls the bean and may be written after the bean was handed on, by
+    // the first call of an object nobody bound and where a factory made the object: objectOnly, single, boundGroup,
+    // home and instances. They are volatile, and written in an order that shows a reader nothing half done.
     // whether this stands for one object, which JavaScript created on one loop
-    private boolean objectOnly;
+    private volatile boolean objectOnly;
     // whether the bean has one object, on the first loop, because its class extends a Java class: there is one Java
     // object, and what the class does to it is done once
-    private boolean single;
+    private volatile boolean single;
     // the Java object of the generated type, which the JavaScript object of each loop is told of
     private @Nullable Object holder;
-    // set once, by whoever creates the bean, before the bean is handed to anyone
-    private @Nullable JsEventLoopGroup boundGroup;
+    // set once, after what the bean is bound with: a thread that finds the bean bound finds its slots and its loop
+    private volatile @Nullable JsEventLoopGroup boundGroup;
     // whether an application context is creating the bean, which has no loops until it is created
     private boolean initializing;
     private final String module;
@@ -110,9 +113,9 @@ public final class JsBean {
     // the Java object of a data class, for what calls one method of it on a JavaScript object created from it
     private @Nullable JsDataObject data;
     // the one loop that runs what other threads call, for an object that is not one per loop
-    private @Nullable JsEventLoop home;
+    private volatile @Nullable JsEventLoop home;
     // one slot for each loop, written and read by that loop's thread alone
-    private @Nullable Value[] instances = new Value[0];
+    private volatile @Nullable Value[] instances = new Value[0];
     // the methods marked to run on an executor, each followed by the name of its executor
     private String[] executedOn = new String[0];
     // the Java object that runs advice around methods of the class, and the names of those methods
@@ -209,9 +212,11 @@ public final class JsBean {
             if (bean.objectOnly && bean.javaObject == null && bean.producer == null) {
                 bean.holder = made;
                 bean.producer = new Producer(factory, method, arguments.clone());
-                // every loop has an object of it from now on, as of any bean
-                bean.home = null;
+                // Every loop has an object of it from now on, as of any bean. In this order a thread that calls the
+                // bean meanwhile finds either the one object on its loop, or a bean whose loops each make their own:
+                // never one object that has no loop, nor a bean that no factory made.
                 bean.objectOnly = false;
+                bean.home = null;
             }
         }
         return made;
@@ -445,8 +450,9 @@ public final class JsBean {
     // The object a loop or a worker has of the bean
     private @Nullable Value held(JsEventLoop loop) {
         int index = loop.index();
-        if (index < instances.length) {
-            return instances[index];
+        @Nullable Value[] slots = instances;
+        if (index < slots.length) {
+            return slots[index];
         }
         Map<JsEventLoop, Value> ofWorkers = workerObjects;
         return ofWorkers == null ? null : ofWorkers.get(loop);
@@ -454,8 +460,9 @@ public final class JsBean {
 
     private void hold(JsEventLoop loop, @Nullable Value object) {
         int index = loop.index();
-        if (index < instances.length) {
-            instances[index] = object;
+        @Nullable Value[] slots = instances;
+        if (index < slots.length) {
+            slots[index] = object;
             return;
         }
         Map<JsEventLoop, Value> ofWorkers = workerObjects;
@@ -509,7 +516,8 @@ public final class JsBean {
     // The loop of the object an argument is or holds, if it is or holds one that JavaScript created on a loop
     private static @Nullable JsEventLoop ownerOf(@Nullable Object argument, int depth) {
         if (argument instanceof JsBeanHolder given) {
-            return given.micronautJsBean().objectOnly ? given.micronautJsBean().home : null;
+            JsBean bean = given.micronautJsBean();
+            return bean.objectOnly ? bean.home : null;
         }
         if (argument instanceof Copied marked) {
             return ownerOf(marked.value(), depth);
@@ -536,7 +544,8 @@ public final class JsBean {
      * @return Whether the one object the bean has lives on another loop than this one
      */
     boolean elsewhere(JsEventLoop loop) {
-        return (objectOnly || single) && home != null && loop != home;
+        JsEventLoop owner = home;
+        return (objectOnly || single) && owner != null && loop != owner;
     }
 
     /**
@@ -577,17 +586,18 @@ public final class JsBean {
      * @param group The event loops
      */
     public void bind(JsEventLoopGroup group) {
-        if (boundGroup != null) {
-            if (boundGroup != group) {
+        JsEventLoopGroup bound = boundGroup;
+        if (bound != null) {
+            if (bound != group) {
                 throw new IllegalStateException("The TypeScript class [" + exportName + "] is already bound to other event loops");
             }
             return;
         }
         instances = new Value[group.size()];
-        boundGroup = group;
         if (single && home == null) {
             home = group.first();
         }
+        boundGroup = group;
     }
 
     /**
@@ -616,7 +626,8 @@ public final class JsBean {
      */
     public Object on(JsEventLoop loop) {
         Object standsFor = holder;
-        if (standsFor != null && (elsewhere(loop) || boundGroup != null && loop.group() != boundGroup)) {
+        JsEventLoopGroup bound = boundGroup;
+        if (standsFor != null && (elsewhere(loop) || bound != null && loop.group() != bound)) {
             // also a bean of another application context, as a test that starts one is given: its loops are others
             return standsFor;
         }
@@ -1377,9 +1388,16 @@ public final class JsBean {
             JsEventLoop loop = initializing ? null : JsEventLoop.current();
             JsEventLoopGroup current = loop == null ? null : loop.group();
             if (loop != null && current != null && !classOnly) {
-                single = true;
-                home = loop;
-                bind(current);
+                synchronized (this) {
+                    // two loops may be handed the object before either has called it: it is the object of the first
+                    JsEventLoopGroup bound = boundGroup;
+                    if (bound != null) {
+                        return bound;
+                    }
+                    single = true;
+                    home = loop;
+                    bind(current);
+                }
                 return current;
             }
             if (initializing) {

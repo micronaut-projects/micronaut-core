@@ -53,6 +53,8 @@ import java.util.function.Supplier;
 @Internal
 final class JsWorkerExecutor extends AbstractExecutorService implements ScheduledExecutorService {
 
+    static final String CLOSED = "The application has closed its JavaScript contexts";
+
     private static final Logger LOG = LoggerFactory.getLogger(JsWorkerExecutor.class);
 
     private final Executor executor;
@@ -86,19 +88,54 @@ final class JsWorkerExecutor extends AbstractExecutorService implements Schedule
     /**
      * Enters the worker, waiting for the thread that is in it to leave. The calling thread is the worker's thread
      * until it calls {@link #leave()}.
+     *
+     * @throws IllegalStateException If the worker is shut down, also where that happens while the thread waits
      */
     void enter() {
+        if (!enterUnlessShutDown()) {
+            throw new IllegalStateException(CLOSED);
+        }
+    }
+
+    private boolean enterUnlessShutDown() {
         entered.lock();
+        if (shutdown) {
+            // the context is closed, or about to be by the thread that shut the worker down
+            entered.unlock();
+            return false;
+        }
         JsEventLoop.entered(worker);
+        return true;
     }
 
     /**
-     * Enters the worker if no thread is in it and it has nothing left to do.
+     * Enters a worker that is shut down, to close its context, waiting for the thread that is in it to leave. No
+     * other thread enters it any more.
+     *
+     * @param timeout How long to wait for that thread
+     * @param unit The unit of the time
+     * @return Whether the calling thread is now the worker's thread, until it calls {@link #leave()}
+     * @throws InterruptedException If the calling thread is interrupted as it waits
+     */
+    boolean enterToClose(long timeout, TimeUnit unit) throws InterruptedException {
+        if (!shutdown || !entered.tryLock(timeout, unit)) {
+            return false;
+        }
+        JsEventLoop.entered(worker);
+        return true;
+    }
+
+    /**
+     * Enters the worker if no thread is in it, it has nothing left to do and it is not shut down.
      *
      * @return Whether the calling thread is now the worker's thread
      */
     boolean tryEnter() {
-        if (!tasks.isEmpty() || !entered.tryLock()) {
+        if (shutdown || !tasks.isEmpty() || !entered.tryLock()) {
+            return false;
+        }
+        if (shutdown) {
+            entered.unlock();
             return false;
         }
         JsEventLoop.entered(worker);
@@ -123,7 +160,14 @@ final class JsWorkerExecutor extends AbstractExecutorService implements Schedule
 
     @Override
     public void execute(Runnable task) {
+        if (shutdown) {
+            throw new RejectedExecutionException(CLOSED);
+        }
         tasks.add(task);
+        if (shutdown && tasks.remove(task)) {
+            // shut down meanwhile, after what was kept had been taken away
+            throw new RejectedExecutionException(CLOSED);
+        }
         ask();
     }
 
@@ -139,7 +183,11 @@ final class JsWorkerExecutor extends AbstractExecutorService implements Schedule
     }
 
     private void runKept() {
-        enter();
+        if (!enterUnlessShutDown()) {
+            // what was kept went as the worker was shut down
+            asked.set(false);
+            return;
+        }
         try {
             Runnable task;
             while ((task = tasks.poll()) != null) {

@@ -26,10 +26,12 @@ import io.micronaut.context.event.BeanPreDestroyEvent;
 import io.micronaut.context.event.BeanPreDestroyEventListener;
 import io.micronaut.context.polyglot.TargetTypeMapping;
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.qualifiers.Qualifiers;
 import io.micronaut.scheduling.TaskExecutors;
 import jakarta.annotation.PreDestroy;
 import jakarta.inject.Named;
+import jakarta.inject.Singleton;
 import org.graalvm.polyglot.Engine;
 import org.jspecify.annotations.Nullable;
 
@@ -139,7 +141,8 @@ public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListen
         }
         List<JsBlockedLoopWatch.Loop> watched = new ArrayList<>();
         for (JsEventLoop loop : group.loops()) {
-            watched.add(new JsBlockedLoopWatch.Loop("#" + loop.index(), loop::execute));
+            // behind a wait as well: a loop that waits for another has not come back
+            watched.add(new JsBlockedLoopWatch.Loop("#" + loop.index(), loop::queue));
         }
         return new JsBlockedLoopWatch(watched, limit);
     }
@@ -276,5 +279,26 @@ public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListen
         }
         group.close();
         engine.close();
+    }
+
+    /**
+     * Listens for the objects of classes the configuration is bound to that are about to be destroyed, and has the
+     * event loops drop the copies they made of them. Micronaut destroys such a bean where it is refreshed, and binds
+     * another when it is next asked for: without this every loop would keep a copy of each one that ever was.
+     */
+    @Singleton
+    @Requires(beans = JsRuntime.class)
+    @Internal
+    static final class SharedDataListener implements BeanPreDestroyEventListener<JsSharedData> {
+
+        @Override
+        public JsSharedData onPreDestroy(BeanPreDestroyEvent<JsSharedData> event) {
+            JsSharedData data = event.getBean();
+            // as the loops were told that it was injected: a run time that has closed is no longer among them
+            for (JsRuntime runtime : RUNNING) {
+                runtime.group.dataDestroyed(data);
+            }
+            return data;
+        }
     }
 }

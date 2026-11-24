@@ -1,0 +1,142 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.context.typescript;
+
+import io.netty.channel.EventLoopGroup;
+import io.netty.channel.MultiThreadIoEventLoopGroup;
+import io.netty.channel.nio.NioIoHandler;
+import org.graalvm.polyglot.Engine;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * An event loop that waits for a call it carried to another loop runs what it is handed as it waits, whoever hands
+ * it over, and an interrupt ends the wait.
+ */
+class JsEventLoopWaitTest {
+
+    private final ExecutorService threads = Executors.newCachedThreadPool();
+    private Engine engine;
+    private EventLoopGroup netty;
+    private JsEventLoopGroup group;
+    private JsEventLoop waits;
+    private JsEventLoop other;
+
+    @BeforeEach
+    void start() {
+        engine = Engine.newBuilder("js").option("engine.WarnInterpreterOnly", "false").exceptionHandler(new JsExceptions(List.of())).build();
+        netty = new MultiThreadIoEventLoopGroup(2, NioIoHandler.newFactory());
+        group = JsEventLoopGroup.create(engine, netty, new JsModuleFileSystem(), JsEventLoop.hostAccess(List.of()), null);
+        waits = group.loops().get(0);
+        other = group.loops().get(1);
+    }
+
+    @AfterEach
+    void stop() throws Exception {
+        threads.shutdownNow();
+        group.close();
+        netty.shutdownGracefully(0, 1, TimeUnit.SECONDS).get();
+        engine.close();
+    }
+
+    // The loop that is waited for needs a thread that is no event loop, as a blocking call of Java has one, and that
+    // thread needs the loop that waits.
+    @Test
+    void aWaitingLoopRunsWhatAThreadThatIsNoLoopHandsIt() throws Exception {
+        CompletableFuture<String> answered = waits.submit(() -> JsEventLoop.waitFor(other.submit(() -> {
+            try {
+                return threads.submit(() -> waits.submit(() -> "answered by the waiting loop").get(5, TimeUnit.SECONDS)).get(10, TimeUnit.SECONDS);
+            } catch (Exception e) {
+                return "not answered: " + e;
+            }
+        })));
+        assertEquals("answered by the waiting loop", answered.get(20, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void anInterruptEndsTheWait() throws Exception {
+        CompletableFuture<String> never = new CompletableFuture<>();
+        AtomicReference<Thread> thread = new AtomicReference<>();
+        try {
+            CompletableFuture<String> ended = waits.submit(() -> {
+                thread.set(Thread.currentThread());
+                try {
+                    return JsEventLoop.waitFor(never);
+                } catch (IllegalStateException e) {
+                    // the thread is told again that it was interrupted, and the loop forgets it before its next task
+                    return e.getMessage() + ", interrupted: " + Thread.interrupted();
+                }
+            });
+            awaitTheWait();
+            thread.get().interrupt();
+            assertEquals("Interrupted while waiting for a call that was carried to another event loop, interrupted: true", ended.get(10, TimeUnit.SECONDS));
+            // the loop goes on
+            assertEquals("next", waits.submit(() -> "next").get(10, TimeUnit.SECONDS));
+        } finally {
+            never.complete("late");
+        }
+    }
+
+    // The watch of blocked loops asks a loop to come back: a loop that waits has not, whatever it runs meanwhile
+    @Test
+    void aWaitingLoopLeavesWhatIsQueuedBehindTheWait() throws Exception {
+        CompletableFuture<String> held = new CompletableFuture<>();
+        List<String> order = new CopyOnWriteArrayList<>();
+        CountDownLatch ran = new CountDownLatch(1);
+        CompletableFuture<String> ended = waits.submit(() -> {
+            String value = JsEventLoop.waitFor(held);
+            order.add("the wait ended");
+            return value;
+        });
+        try {
+            awaitTheWait();
+            waits.queue(() -> order.add("queued"));
+            waits.execute(() -> {
+                order.add("handed over");
+                ran.countDown();
+            });
+            assertTrue(ran.await(20, TimeUnit.SECONDS));
+        } finally {
+            held.complete("done");
+        }
+        assertEquals("done", ended.get(20, TimeUnit.SECONDS));
+        assertEquals("flushed", waits.submit(() -> "flushed").get(20, TimeUnit.SECONDS));
+        assertEquals(List.of("handed over", "the wait ended", "queued"), order);
+    }
+
+    // Returns once the loop is in its wait: there it runs what it is handed, and until then it leaves that queued
+    private void awaitTheWait() throws InterruptedException {
+        CountDownLatch waiting = new CountDownLatch(1);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        do {
+            waits.execute(waiting::countDown);
+        } while (!waiting.await(10, TimeUnit.MILLISECONDS) && System.nanoTime() < deadline);
+        assertEquals(0, waiting.getCount(), "The loop did not come to wait");
+    }
+}
