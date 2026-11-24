@@ -103,7 +103,7 @@ public final class VitestRun {
         JsRuntime runtime = context.getBean(JsRuntime.class);
         // what Vitest says of each test as it ends it, by the id of the test, and of the tests of the file once it
         // has collected them
-        Map<String, CompletableFuture<VitestReport.Test>> results = new ConcurrentHashMap<>();
+        Results results = new Results();
         CompletableFuture<List<Collected>> collected = new CompletableFuture<>();
         Map<String, Object> events = new HashMap<>();
         events.put("collected", (ProxyExecutable) arguments -> {
@@ -111,18 +111,18 @@ public final class VitestRun {
             return null;
         });
         events.put("finished", (ProxyExecutable) arguments -> {
-            result(results, text(arguments[0], "id")).complete(readTest(arguments[0]));
+            results.of(text(arguments[0], "id")).complete(readTest(arguments[0]));
             return null;
         });
         CompletableFuture<Reported> run = start(context, List.of(module), snapshotDirectory(), updateMode(), ProxyObject.fromMap(events), VitestRun::readReported);
         run.whenComplete((reported, failure) -> {
             if (failure != null) {
                 collected.completeExceptionally(failure);
-                results.values().forEach(result -> result.completeExceptionally(failure));
+                results.fail(failure);
                 return;
             }
             // a test Vitest did not run, as one that is skipped, is ended by the report of the run
-            reported.ids().forEach((id, test) -> result(results, id).complete(test));
+            results.end(reported.ids());
             collected.complete(List.of());
             // as Vitest says of them on Node, without failing a test: the file is written again only where every snapshot is
             reported.report().obsolete().forEach((file, keys) -> LOG.warn("{} keeps snapshots that none of its tests checked: {}. Set the system property {} "
@@ -140,7 +140,7 @@ public final class VitestRun {
                 }
                 suite = inner;
             }
-            CompletableFuture<VitestReport.Test> result = result(results, test.id());
+            CompletableFuture<VitestReport.Test> result = results.of(test.id());
             suite.nodes.add(DynamicTest.dynamicTest(test.name(), () -> end(runtime, join(result))));
         }
         // and once the tests have ended, what failed the file as a whole, which no test was collected for: a file that
@@ -148,10 +148,6 @@ public final class VitestRun {
         Stream<DynamicNode> file = Stream.of(run).flatMap(ended -> join(ended).file().stream()
             .map(test -> DynamicTest.dynamicTest(test.name(), () -> end(runtime, test))));
         return Stream.concat(root.children().stream(), file);
-    }
-
-    private static CompletableFuture<VitestReport.Test> result(Map<String, CompletableFuture<VitestReport.Test>> results, @Nullable String id) {
-        return results.computeIfAbsent(id == null ? "" : id, ignored -> new CompletableFuture<>());
     }
 
     private static <T> T join(CompletableFuture<T> future) {
@@ -431,6 +427,50 @@ public final class VitestRun {
 
     // The report of a run, with the tests of it that Vitest collected by their id, and what failed the file as a whole
     private record Reported(VitestReport report, Map<String, VitestReport.Test> ids, List<VitestReport.Test> file) {
+    }
+
+    // What Vitest says of each test of a run, by the id of the test. The loop gives the result of a test as the test
+    // ends and JUnit asks for it once the tests are collected, in either order, and the run may end before JUnit has
+    // asked: so each result is tied to the end of the run when it is first asked for, and one that is asked for after
+    // the run ended is answered at once.
+    static final class Results {
+        private final Map<String, CompletableFuture<VitestReport.Test>> results = new ConcurrentHashMap<>();
+        private final CompletableFuture<Map<String, VitestReport.Test>> ended = new CompletableFuture<>();
+
+        CompletableFuture<VitestReport.Test> of(@Nullable String id) {
+            String key = id == null ? "" : id;
+            CompletableFuture<VitestReport.Test> result = results.get(key);
+            if (result != null) {
+                return result;
+            }
+            CompletableFuture<VitestReport.Test> created = new CompletableFuture<>();
+            result = results.putIfAbsent(key, created);
+            if (result != null) {
+                return result;
+            }
+            // has no effect on a test that ended before the run did
+            ended.whenComplete((reported, failure) -> {
+                VitestReport.Test test = reported == null ? null : reported.get(key);
+                if (failure != null) {
+                    created.completeExceptionally(failure);
+                } else if (test != null) {
+                    created.complete(test);
+                } else {
+                    created.completeExceptionally(new IllegalStateException("Vitest ended the run without a result for the test"));
+                }
+            });
+            return created;
+        }
+
+        // The run ended, with what it reports of each test by the id of the test
+        void end(Map<String, VitestReport.Test> reported) {
+            ended.complete(reported);
+        }
+
+        // The run failed, and so does every test of it that has not ended
+        void fail(Throwable failure) {
+            ended.completeExceptionally(failure);
+        }
     }
 
     // The tests and suites of one suite, in the order they were reported
