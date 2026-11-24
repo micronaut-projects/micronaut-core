@@ -16,8 +16,14 @@ import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -229,6 +235,80 @@ class TypeScriptReloadTest {
             runtime.changed(List.of(counter), List.of());
             ApplicationContext third = runtime.awaitGeneration(3, START);
             assertTrue(get(third, "/count").body().endsWith(" calls so far"));
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
+    void requestsAreServedWhileAModuleIsPatchedAndAnEditOfBlankLinesRestartsNothing() throws Exception {
+        TypeScriptFixture fixture = TypeScriptFixture.create(project);
+        // a module that names something of its own a dollar, which a patched method reads
+        Path price = fixture.writeTypeScript("app/price.ts", """
+            import { Controller, Get } from "java:io.micronaut.http.annotation";
+
+            const $ = (amount: number): string => "$" + amount;
+
+            @Controller("/price")
+            export class PriceController {
+                @Get
+                show(): string {
+                    return $(5);
+                }
+            }
+            """);
+        DevRuntime runtime = fixture.launch();
+        try {
+            ApplicationContext first = runtime.context().orElseThrow();
+            assertEquals("$5", get(first, "/price").body());
+
+            // requests throughout the edits: each is answered by the method as it was or as it is, and none fails
+            AtomicBoolean edited = new AtomicBoolean();
+            Set<String> answers = ConcurrentHashMap.newKeySet();
+            List<Throwable> failures = new CopyOnWriteArrayList<>();
+            List<Thread> callers = new ArrayList<>();
+            for (int i = 0; i < 4; i++) {
+                Thread caller = new Thread(() -> {
+                    while (!edited.get()) {
+                        try {
+                            HttpResponse<String> response = get(first, "/price");
+                            answers.add(response.statusCode() + " " + response.body());
+                        } catch (Exception e) {
+                            failures.add(e);
+                            return;
+                        }
+                    }
+                });
+                caller.start();
+                callers.add(caller);
+            }
+            Set<String> expected = new HashSet<>(Set.of("200 $5"));
+            try {
+                for (int edit = 1; edit <= 5; edit++) {
+                    fixture.writeTypeScript("app/price.ts", Files.readString(price).replaceFirst("return \\$\\(5\\)[^;]*;", "return \\$(5) + \" v" + edit + "\";"));
+                    runtime.changed(List.of(price), List.of());
+                    assertTrue(runtime.lastFailure().isEmpty());
+                    assertEquals(1, runtime.generation());
+                    expected.add("200 $5 v" + edit);
+                }
+            } finally {
+                edited.set(true);
+                for (Thread caller : callers) {
+                    caller.join(30_000);
+                }
+            }
+            assertEquals(List.of(), failures);
+            assertTrue(expected.containsAll(answers), answers.toString());
+            assertEquals("$5 v5", get(first, "/price").body());
+
+            // blank lines: the module is what it was, and the lines of its source are others
+            String module = Files.readString(fixture.module("app/price.ts"));
+            fixture.writeTypeScript("app/price.ts", Files.readString(price).replace("    @Get\n", "\n\n    @Get\n"));
+            runtime.changed(List.of(price), List.of());
+            assertTrue(runtime.lastFailure().isEmpty());
+            assertEquals(module, Files.readString(fixture.module("app/price.ts")));
+            assertEquals(1, runtime.generation());
+            assertEquals("$5 v5", get(first, "/price").body());
         } finally {
             runtime.close();
         }

@@ -29,6 +29,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -237,10 +238,159 @@ class JsModulePatchTest {
     }
 
     @Test
+    void aPatchedMethodReadsTheNamesOfItsModuleAndNoneOfThePatch() {
+        // a module may name anything of its own a dollar, and a patched method reads that
+        String prices = """
+            const $ = (amount) => "$" + amount;
+            const script = "of the module";
+            export class Price {
+                show(amount) {
+                    return $(amount);
+                }
+                names() {
+                    return typeof $ + " " + script;
+                }
+            }
+            """;
+        start(2, prices);
+        JsBean price = new JsBean(group, PATH, "Price");
+        assertEquals("$5", price.call("show", STRING, 5));
+
+        patch(prices.replace("return $(amount);", "return $(amount) + \"!\";").replace("return typeof $ + \" \" + script;", "return typeof $ + \" \" + script + \".\";"));
+
+        for (int i = 0; i < 4; i++) {
+            assertEquals("$5!", price.call("show", STRING, 5));
+            assertEquals("function of the module.", price.call("names", STRING));
+        }
+    }
+
+    @Test
+    void theModuleOfAnNpmPackageDoesNotHandOverItsScope() {
+        String module = """
+            import { one } from "/node_modules/pack/index.js";
+            export class Uses {
+                one() {
+                    return one();
+                }
+            }
+            """;
+        start(1, module);
+        modules.module("/node_modules/pack/index.js", "export function one() { return 1; }");
+        assertEquals(1, new JsBean(group, PATH, "Uses").call("one", INT));
+
+        // the module of the application can be given a script, and the one of the package cannot
+        assertEquals(true, group.first().submit(() -> group.first().patchModule(PATH, "1")).join());
+        assertEquals(false, group.first().submit(() -> group.first().patchModule("/node_modules/pack/index.js", "1")).join());
+    }
+
+    @Test
+    void aClassThatExtendsNullIsPatched() {
+        String module = """
+            export class Bare extends null {
+                static made() {
+                    return "made";
+                }
+            }
+            """;
+        start(1, module);
+        assertEquals("made", group.statics(PATH, "Bare").call("made", STRING));
+
+        patch(module.replace("return \"made\";", "return \"made again\";"));
+
+        assertEquals("made again", group.statics(PATH, "Bare").call("made", STRING));
+    }
+
+    @Test
+    void aSlashDividesAfterAPropertyAndStartsAnExpressionAfterACondition() {
+        String module = """
+            export class Sums {
+                half(range) {
+                    return range.in / 2 + range.of / 2 + (range?.delete / 2) + range.return / 2;
+                }
+                digits(text, ok) {
+                    if (ok) /a'b{/.test(text);
+                    while (false) /}/.test(text);
+                    for (const part of [text]) /\\(/.test(part);
+                    for await (const part of [text]) /`/.test(part);
+                    return Symbol.for("a") ? text.length / 2 : (text.length) / 4 + [...text].length / 2;
+                }
+                last() {
+                    return 1;
+                }
+            }
+            export function after() {
+                return 2;
+            }
+            """;
+
+        List<JsModuleScan.Item> items = JsModuleScan.items(module);
+
+        assertEquals(List.of("Sums", "after"), items.stream().map(JsModuleScan.Item::name).toList());
+        assertEquals(List.of(" half", " digits", " last"), items.get(0).members().stream().map(JsModuleScan.Member::signature).toList());
+        // and an edit of the method after them is one of that method
+        String script = JsModulePatch.script(PATH, module, module.replace("return 1;", "return 3;"));
+        assertNotNull(script);
+        assertTrue(script.contains("return 3;"), script);
+    }
+
+    @Test
+    void aConstructorNamedByAStringIsTheConstructor() {
+        String module = """
+            export class Named {
+                'constructor'() {
+                    this.size = 1;
+                }
+                get() {
+                    return this.size;
+                }
+            }
+            """;
+        List<JsModuleScan.Member> members = JsModuleScan.items(module).get(0).members();
+        assertTrue(members.get(0).isConstructor());
+        assertFalse(members.get(1).isConstructor());
+        assertTrue(JsModuleScan.items(module.replace("'constructor'", "\"constructor\"")).get(0).members().get(0).isConstructor());
+        // the objects that exist were created by it: an edit of it is no edit of a method
+        JsModulePatch.Refused refused = assertThrows(JsModulePatch.Refused.class, () -> JsModulePatch.script(PATH, module, module.replace("this.size = 1;", "this.size = 2;")));
+        assertTrue(refused.getMessage().contains("constructor"), refused.getMessage());
+    }
+
+    @Test
+    void aMethodWhoseNameIsEvaluatedIsRefusedAndOneNamedByAValueIsNot() {
+        String module = """
+            const KEY = Symbol("key");
+            let count = 0;
+            export class Keyed {
+                [KEY]() {
+                    return 1;
+                }
+                [Symbol.iterator]() {
+                    return [][Symbol.iterator]();
+                }
+                ["plain" + 1]() {
+                    return 1;
+                }
+                NAME() {
+                    return 1;
+                }
+            }
+            """;
+        assertNotNull(JsModulePatch.script(PATH, module, module.replace("return 1;\n    }\n    [Symbol", "return 2;\n    }\n    [Symbol")));
+        for (String name : List.of("[Symbol(\"other\")]", "[count++]", "[count = 1]", "[`name${count}`]")) {
+            String evaluated = module.replace("NAME", name);
+            JsModulePatch.Refused refused = assertThrows(JsModulePatch.Refused.class, () -> JsModulePatch.script(PATH, evaluated, evaluated.replace("return [][Symbol.iterator]();", "return [1][Symbol.iterator]();")), name);
+            assertTrue(refused.getMessage().contains("evaluated"), refused.getMessage());
+        }
+    }
+
+    @Test
     void theReloaderTakesModulesAndWhatChangesWithThemAndNothingElse() {
         String module = "META-INF/micronaut/typescript/modules/app/shelf.js";
         assertEquals("/app/shelf.js", JsInPlaceReloader.modulePath(module));
         assertNull(JsInPlaceReloader.modulePath(module + ".lines"));
+        // the lines of the source of a module, which are read again whether the module changed or not
+        assertEquals("/app/shelf.js", JsInPlaceReloader.linesOf(module + ".lines"));
+        assertNull(JsInPlaceReloader.linesOf(module));
+        assertNull(JsInPlaceReloader.linesOf("app/shelf.js.lines"));
         assertNull(JsInPlaceReloader.modulePath("META-INF/micronaut/typescript/java.imports"));
         assertNull(JsInPlaceReloader.modulePath("app/shelf.js"));
     }

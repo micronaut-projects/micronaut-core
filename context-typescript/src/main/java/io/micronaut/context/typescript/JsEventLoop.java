@@ -171,8 +171,15 @@ public final class JsEventLoop implements AutoCloseable {
                     }
                 }
             };
-            globalThis.__micronautModule = (path, scope) => { scopes.set(path, scope); };
-            globalThis.__micronautPatchBase = (type) => Object.getPrototypeOf(type);
+            // what a module calls with what evaluates in its scope: the script is read from the function, so that
+            // evaluating it adds no name to the scope
+            const register = (path, scope) => { scopes.set(path, scope); };
+            globalThis.__micronautModule = register;
+            // what a class extends: null where it extends null, which leaves it the prototype of every function
+            globalThis.__micronautPatchBase = (type) => {
+                const base = Object.getPrototypeOf(type);
+                return base === Function.prototype ? null : base;
+            };
             globalThis.__micronautPatchClass = (type, patched) => {
                 give(type.prototype, patched.prototype, ["constructor"]);
                 give(type, patched, ["prototype", "length", "name"]);
@@ -182,7 +189,12 @@ public final class JsEventLoop implements AutoCloseable {
                 if (scope === undefined) {
                     return false;
                 }
-                scope(script);
+                register.script = script;
+                try {
+                    scope();
+                } finally {
+                    register.script = undefined;
+                }
                 return true;
             };
         })()

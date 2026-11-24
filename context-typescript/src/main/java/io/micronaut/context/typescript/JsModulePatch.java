@@ -35,7 +35,12 @@ import java.util.regex.Pattern;
  * <p>Anything else that changed is refused, and the application restarts: what is outside the classes and the
  * functions, what a class extends, its constructor, its fields and its static blocks, which the objects that exist
  * were created by, and the set of its methods. So is a class with private names, which methods of another evaluation
- * cannot read, and a module whose methods a decorator wraps.</p>
+ * cannot read, a class with a method whose name is the result of a call or of an assignment, which would be evaluated
+ * a second time, and a module whose methods a decorator wraps.</p>
+ *
+ * <p>The JavaScript is what the TypeScript compiler emits, which ends every statement and every field with a
+ * semicolon. In JavaScript that leaves them out, a declaration or a member that follows one without a semicolon is
+ * read as part of it: an edit there is then refused, and never patched wrongly.</p>
  */
 @Internal
 final class JsModulePatch {
@@ -130,6 +135,9 @@ final class JsModulePatch {
         methodsBefore.sort(null);
         if (!methods.equals(methodsBefore)) {
             throw new Refused("the class " + name + " of " + path + " has other methods than it had");
+        }
+        if (item.members().stream().anyMatch(member -> member.method() && member.isNamedByAnEvaluation())) {
+            throw new Refused("a method of the class " + name + " of " + path + " has a name that is evaluated, which the patch would evaluate again");
         }
         if (DECORATED.matcher(now).find()) {
             throw new Refused("a decorator is applied to members of " + path + ", which wraps the methods it is given");

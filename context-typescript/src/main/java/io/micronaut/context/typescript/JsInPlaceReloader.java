@@ -62,6 +62,7 @@ final class JsInPlaceReloader implements InPlaceResourceReloader {
     private static final Logger LOG = LoggerFactory.getLogger(JsInPlaceReloader.class);
     private static final String MODULES = "META-INF/micronaut/typescript/modules";
     private static final String MODEL = "META-INF/micronaut/typescript/model.json";
+    private static final String LINES = ".js.lines";
     // what the build tells a native image of the modules, which changes with the names a module reads
     private static final Pattern NATIVE_IMAGE = Pattern.compile("META-INF/native-image/(?:io\\.micronaut\\.typescript/[^/]+|.+-typescript)/reachability-metadata\\.json");
     private static final Duration CONTEXT_TIMEOUT = Duration.ofSeconds(30);
@@ -80,7 +81,8 @@ final class JsInPlaceReloader implements InPlaceResourceReloader {
         }
         boolean module = false;
         for (String resource : changedResources) {
-            if (modulePath(resource) != null) {
+            if (modulePath(resource) != null || linesOf(resource) != null) {
+                // a module, or the lines of one that is what it was: an edit of the blank lines of its source
                 module = true;
             } else if (!isBesideModules(resource)) {
                 return false;
@@ -103,6 +105,11 @@ final class JsInPlaceReloader implements InPlaceResourceReloader {
             if (path == null) {
                 if (!isBesideModules(resource)) {
                     throw new IllegalArgumentException("Not a resource the TypeScript run time patches in place: " + resource);
+                }
+                String lines = linesOf(resource);
+                if (lines != null) {
+                    // read again when an error next names a line of the module, whether the module changed or not
+                    modules.forgetSourceLines(lines);
                 }
                 continue;
             }
@@ -165,9 +172,20 @@ final class JsInPlaceReloader implements InPlaceResourceReloader {
         return resource.substring(MODULES.length());
     }
 
+    /**
+     * @param resource The name of a resource
+     * @return The absolute path of the module it has the lines of the source of, or null where it is no such table
+     */
+    static @Nullable String linesOf(String resource) {
+        if (!resource.startsWith(MODULES + "/") || !resource.endsWith(LINES)) {
+            return null;
+        }
+        return resource.substring(MODULES.length(), resource.length() - ".lines".length());
+    }
+
     // What changes with a module and is nothing to a running application: which line of the source each line of the
     // module was emitted for, which is read again, the model the build keeps, and what a native image is told
     private static boolean isBesideModules(String resource) {
-        return resource.startsWith(MODULES + "/") && resource.endsWith(".js.lines") || resource.equals(MODEL) || NATIVE_IMAGE.matcher(resource).matches();
+        return linesOf(resource) != null || resource.equals(MODEL) || NATIVE_IMAGE.matcher(resource).matches();
     }
 }

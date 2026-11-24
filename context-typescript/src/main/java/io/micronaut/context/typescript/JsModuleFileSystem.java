@@ -74,6 +74,8 @@ public final class JsModuleFileSystem implements FileSystem {
      * The function a module that can be patched calls with its path and with what evaluates in its scope.
      */
     static final String MODULE_FUNCTION = "__micronautModule";
+    // where the modules of the npm packages are
+    private static final String NPM_ROOT = "/node_modules/";
 
     private static final String JAVA_SCHEME = "java:";
     // what the build writes: the emitted modules by their path, and a line for every name imported from Java
@@ -135,7 +137,7 @@ public final class JsModuleFileSystem implements FileSystem {
      * Has every module of the application end with a call of {@value #MODULE_FUNCTION}, which hands the context
      * what evaluates a script in the scope of the module. A development mode patches a module that is running
      * through it, see {@link JsModulePatch}. The call is no part of what the build wrote, and the modules are not
-     * given it otherwise.
+     * given it otherwise. The modules of npm packages are never given it.
      *
      * @return This file system
      */
@@ -149,6 +151,21 @@ public final class JsModuleFileSystem implements FileSystem {
      */
     boolean isPatchable() {
         return patchable;
+    }
+
+    // Whether a module is one the build emitted for a source of the application, which an edit may patch: not the
+    // module of an npm package, which no edit of a source changes
+    private static boolean isApplicationModule(String key) {
+        return key.endsWith(".js") && !key.startsWith(NPM_ROOT);
+    }
+
+    /**
+     * Forgets the lines of the source of a module, which are read again from the class path.
+     *
+     * @param path The absolute path of the module
+     */
+    void forgetSourceLines(String path) {
+        sourceLines.remove(key(Path.of(path)));
     }
 
     /**
@@ -510,9 +527,10 @@ public final class JsModuleFileSystem implements FileSystem {
                     modules.put(key(real), content);
                 }
             }
-            if (content != null && patchable && key(real).endsWith(".js")) {
-                // on a line of its own after the last, so that no line of the module is another
-                byte[] hook = ("\n" + MODULE_FUNCTION + "(" + quote(key(real)) + ", ($) => eval($));\n").getBytes(StandardCharsets.UTF_8);
+            if (content != null && patchable && isApplicationModule(key(real))) {
+                // on a line of its own after the last, so that no line of the module is another. The function takes
+                // nothing: a parameter would be a name of the scope the script is evaluated in, before one of the module.
+                byte[] hook = ("\n" + MODULE_FUNCTION + "(" + quote(key(real)) + ", () => eval(" + MODULE_FUNCTION + ".script));\n").getBytes(StandardCharsets.UTF_8);
                 byte[] hooked = java.util.Arrays.copyOf(content, content.length + hook.length);
                 System.arraycopy(hook, 0, hooked, content.length, hook.length);
                 content = hooked;

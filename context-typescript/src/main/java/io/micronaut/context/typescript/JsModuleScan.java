@@ -19,6 +19,7 @@ import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -35,6 +36,8 @@ final class JsModuleScan {
     // the words after which a slash starts a regular expression and does not divide
     private static final Set<String> BEFORE_EXPRESSION = Set.of("return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else",
         "yield", "await", "extends");
+    // the words a condition in parentheses follows, after which a slash starts a regular expression
+    private static final Set<String> BEFORE_CONDITION = Set.of("if", "while", "for", "with");
     // the words that may come before the name of a member, where they are not the name
     private static final Set<String> MODIFIERS = Set.of("static", "async", "get", "set", "accessor");
     private static final char IDENTIFIER = 'i';
@@ -49,6 +52,12 @@ final class JsModuleScan {
     private int start;
     private char type = END;
     private boolean privateName;
+    // whether the last token was the dot a property is read with: the word after it is a name, whatever it is
+    private boolean property;
+    // whether the last token was a word a condition in parentheses follows
+    private boolean condition;
+    // where the parenthesis of such a condition closes
+    private final Set<Integer> conditions = new HashSet<>();
 
     private JsModuleScan(String text, int from, int to) {
         this.text = text;
@@ -90,8 +99,7 @@ final class JsModuleScan {
                         continue;
                     }
                     // a class or a function without a name, which nothing can be given in place of
-                    scan.at = restore;
-                    scan.expression = allowed;
+                    scan.rewind(restore, allowed);
                 }
             }
             previous = token;
@@ -177,8 +185,7 @@ final class JsModuleScan {
                 require(next(), "The class " + className + " is not closed");
                 if (is('(') || is('=') || is(';') || is('}')) {
                     // the word is the name of the member
-                    at = restore;
-                    expression = allowed;
+                    rewind(restore, allowed);
                     break;
                 }
                 if (word.equals("static") && is('{')) {
@@ -254,6 +261,27 @@ final class JsModuleScan {
         }
     }
 
+    // Back to where a word ended that was read as the start of something it is not
+    private void rewind(int to, boolean allowed) {
+        at = to;
+        expression = allowed;
+        property = false;
+        condition = false;
+    }
+
+    // Where the parenthesis closes that was opened before a place, or -1 where it is not closed
+    private int closing(int from) {
+        JsModuleScan scan = new JsModuleScan(text, from, limit);
+        int depth = 1;
+        while (depth > 0) {
+            if (!scan.next()) {
+                return -1;
+            }
+            depth += scan.opens() ? 1 : scan.closes() ? -1 : 0;
+        }
+        return scan.start;
+    }
+
     private static void require(boolean condition, String otherwise) {
         if (!condition) {
             throw new IllegalArgumentException(otherwise);
@@ -294,7 +322,12 @@ final class JsModuleScan {
             }
             type = IDENTIFIER;
             privateName |= c == '#';
-            expression = BEFORE_EXPRESSION.contains(token());
+            String word = token();
+            // obj.in / 2 divides, and Symbol.for(key) is a call
+            expression = !property && BEFORE_EXPRESSION.contains(word);
+            condition = !property && (BEFORE_CONDITION.contains(word) || condition && word.equals("await"));
+            property = false;
+            return true;
         } else if (Character.isDigit(c) || c == '.' && at + 1 < limit && Character.isDigit(text.charAt(at + 1))) {
             at++;
             while (at < limit) {
@@ -354,11 +387,23 @@ final class JsModuleScan {
                 // an increment or a decrement, after which a slash divides where it follows a name
                 at++;
                 type = PUNCTUATOR;
+                property = false;
+                condition = false;
                 return true;
             }
             type = PUNCTUATOR;
-            expression = c != ')' && c != ']';
+            if (c == '(' && condition) {
+                conditions.add(closing(at));
+            }
+            // a statement follows the condition of an if or a loop, and a value is what any other parenthesis closes
+            expression = c == ')' ? conditions.contains(start) : c != ']';
+            // one dot, with or without a question mark before it: three spread what follows
+            property = c == '.' && !(start > 0 && text.charAt(start - 1) == '.') && !(at < limit && text.charAt(at) == '.');
+            condition = false;
+            return true;
         }
+        property = false;
+        condition = false;
         require(at <= limit, "The source ends in the middle of a token");
         return true;
     }
@@ -414,7 +459,24 @@ final class JsModuleScan {
     record Member(boolean method, boolean isStatic, String signature, int start, int end) {
 
         boolean isConstructor() {
-            return method && signature.equals(" constructor");
+            // the name as a word or as a string: both are the constructor of the class
+            return method && (signature.equals(" constructor") || signature.equals(" \"constructor\"") || signature.equals(" 'constructor'"));
+        }
+
+        /**
+         * @return Whether its name is an expression whose value may be another each time it is evaluated, or whose
+         *     evaluation does something: a call, an assignment, an increment or a template
+         */
+        boolean isNamedByAnEvaluation() {
+            if (!signature.contains(" [ ")) {
+                return false;
+            }
+            for (String token : signature.split(" ")) {
+                if (token.equals("(") || token.equals("=") || token.equals("++") || token.equals("--") || token.startsWith("`")) {
+                    return true;
+                }
+            }
+            return false;
         }
     }
 }
