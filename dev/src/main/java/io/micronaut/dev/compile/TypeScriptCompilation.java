@@ -71,6 +71,7 @@ final class TypeScriptCompilation implements AutoCloseable {
     static final String NODE_MODULES_PROPERTY = "micronaut.typescript.node-modules";
 
     private static final String KEPT_SUFFIX = "-typescript";
+    private static final String NATIVE_IMAGE_OPTION = "-Amicronaut.typescript.native.metadata";
     private static final String STAGING_SUFFIX = "-typescript.micronaut-dev-staging";
     private static final String WORK_SUFFIX = "-typescript-work";
     private static final String BACKUP_SUFFIX = "-typescript.micronaut-dev-backup";
@@ -133,8 +134,14 @@ final class TypeScriptCompilation implements AutoCloseable {
             if (request.isFull()) {
                 OutputTransaction.deleteRecursively(kept);
             }
+            // what a native image is told of the modules is nothing to an application that runs on the JVM, and it
+            // changes with what a method reads: without it such an edit changes the module alone, and is patched in place
+            List<String> processorOptions = new ArrayList<>(arguments.processorOptions());
+            if (processorOptions.stream().noneMatch(option -> option.startsWith(NATIVE_IMAGE_OPTION + "="))) {
+                processorOptions.add(NATIVE_IMAGE_OPTION + "=false");
+            }
             TypeScriptCompile compile = new TypeScriptCompile(tsc, roots, classpath, kept, work,
-                arguments.packages() != null ? arguments.packages() : TypeScriptCompile.DEFAULT_PACKAGES, arguments.processorOptions()).session(session).incremental(true);
+                arguments.packages() != null ? arguments.packages() : TypeScriptCompile.DEFAULT_PACKAGES, processorOptions).session(session).incremental(true);
             if (arguments.nodeModules() != null) {
                 compile.nodeModules(arguments.nodeModules());
             }

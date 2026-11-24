@@ -88,6 +88,13 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
      */
     public static final String LOOP_STATE_MESSAGES = "micronaut.typescript.loop.state.messages";
 
+    /**
+     * The processor option that leaves out what a native image is told of the modules, when set to {@code false}. A
+     * development mode sets it: the file changes with the names a module reads, and where the build names no module
+     * it is named by what it holds, so that an edit of a method would add a file and remove one.
+     */
+    public static final String WRITE_NATIVE_IMAGE_METADATA = "micronaut.typescript.native.metadata";
+
     private static final String INTROSPECTED = "io.micronaut.core.annotation.Introspected";
     private static final String CONFIGURATION_BUILDER = "io.micronaut.context.annotation.ConfigurationBuilder";
     private static final String SERDEABLE = "io.micronaut.serde.annotation.Serdeable";
@@ -227,6 +234,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     public Set<String> getSupportedOptions() {
         Set<String> options = new HashSet<>(super.getSupportedOptions());
         options.add(LOOP_STATE_MESSAGES);
+        options.add(WRITE_NATIVE_IMAGE_METADATA);
         return options;
     }
 
@@ -750,7 +758,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     // when the Java types of the TypeScript ones are there to be read. A build that names its group and module has
     // the file under those names, apart from a file the project keeps there itself.
     private void writeNativeImageMetadata(TypeScriptProcessingEnvironment current) {
-        if (nothingEmitted()) {
+        if (nothingEmitted() || "false".equalsIgnoreCase(javaVisitorContext.getOptions().get(WRITE_NATIVE_IMAGE_METADATA))) {
             return;
         }
         // the Java types that stand for the TypeScript ones, and not what else is written for them

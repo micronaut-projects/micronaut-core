@@ -81,6 +81,26 @@ What the merge cannot follow is refused, and restarts instead:
 
 Patching is not atomic across contexts: a failure in any of them restarts the application, whose new generation discards what the others applied. Module-level code runs again when a module is patched, so a side effect of it, a registry filled at import, happens again.
 
+== TypeScript modules
+
+An edit of a TypeScript source that changes only what methods and functions do changes its JavaScript module in the class output and no class: the Java types and the bean definitions are written from what the source declares. The TypeScript run time's reloader takes such a change, as the Python one does, under every strategy.
+
+A module is not evaluated a second time. For each class whose methods changed, the reloader evaluates the methods and accessors again, in the scope of the running module, and puts them on the class that is there: on its prototype, and on the class for the static ones. A function the module declares is assigned again. It does so on every event loop and in every worker context, each on its own thread and between two tasks. So:
+
+* the classes, the objects of the beans and what they hold stay, and so does what the module holds in its variables;
+* a call of a method runs the new one, on the objects that exist too, and a call of a function of the module by its name runs the new one;
+* an error names the line of the TypeScript source as it is now;
+* a context that evaluates the module later, as a worker context that is created then, reads it as it is now.
+
+What is more than that is refused, and the application restarts:
+
+* a change outside the classes and the functions of the module, such as a variable of the module or an arrow function assigned to a constant;
+* a changed constructor, the value a field starts with, or a static block: the objects that exist were created by the old ones;
+* a class with private names (`#count`), whose methods read them only where they were evaluated with it, and a module whose methods a decorator wraps;
+* an edit that makes the module use a Java type it did not use, which changes what the run time imports for it.
+
+What holds a method or a function itself, and not the object or the name it is read from, goes on calling the old one: a callback that was registered, a bound method that was kept. A method that is waiting at an `await` when the patch is applied finishes as it started. `micronaut.dev.patch-in-place=false` restarts instead.
+
 == Resources
 
 A changed template, static file or message bundle does not restart anything: it reaches the beans that watch resources of that kind (see the next section).

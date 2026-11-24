@@ -75,6 +75,8 @@ class TypeScriptSourceCompilerTest {
         assertTrue(Files.readString(fixture.module("app/hello.ts")).contains("\" one\""));
         // the Java classes are read and not written
         assertFalse(Files.exists(out.resolve("base/Salutation.class")));
+        // nor what a native image is told of the modules, which an application on the JVM does not read
+        assertFalse(Files.exists(out.resolve("META-INF/native-image")));
 
         // an edit of a body: the module is replaced, and no class changes
         Map<String, byte[]> classes = classes(out);
