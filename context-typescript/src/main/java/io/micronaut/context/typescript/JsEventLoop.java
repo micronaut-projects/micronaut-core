@@ -1623,6 +1623,11 @@ public final class JsEventLoop implements AutoCloseable {
         }
     }
 
+    // Drops the copy the loop has of a shared object that Micronaut has destroyed. To be called on the loop's thread.
+    void forget(JsSharedData data) {
+        sharedData.remove(data);
+    }
+
     /**
      * Gives an object that follows another: each time it is used, it is the object the supplier gives then. It is
      * what a class is handed for a bean that a proxy stands in front of. To be called on the loop's thread.

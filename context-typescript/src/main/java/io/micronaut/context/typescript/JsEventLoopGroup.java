@@ -30,6 +30,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -215,6 +216,27 @@ public final class JsEventLoopGroup implements AutoCloseable {
             return;
         }
         CompletableFuture.allOf(others.toArray(CompletableFuture[]::new)).join();
+    }
+
+    /**
+     * Has the loops drop the copies they have of a shared object, and every worker context: Micronaut destroys the
+     * Java object, as it does with a bean it refreshes, and creates another where one is asked for again. Nobody
+     * waits for the loops.
+     *
+     * @param data The Java object
+     */
+    void dataDestroyed(JsSharedData data) {
+        if (!sharedData.remove(data)) {
+            // no loop has a copy
+            return;
+        }
+        for (JsEventLoop loop : contexts()) {
+            try {
+                loop.execute(() -> loop.forget(data));
+            } catch (RejectedExecutionException e) {
+                // the loop takes no more tasks: the application stops, and the context goes with all it holds
+            }
+        }
     }
 
     /**
