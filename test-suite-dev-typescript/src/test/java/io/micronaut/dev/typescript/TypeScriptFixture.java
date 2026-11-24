@@ -139,6 +139,16 @@ record TypeScriptFixture(Path project, Path typescript, Path java, Path classOut
      * @return The development runtime, with the first generation running
      */
     DevRuntime launch() throws IOException {
+        return launch("");
+    }
+
+    /**
+     * Starts the application in development mode, with more entries of the manifest.
+     *
+     * @param entries Lines of the manifest, as {@code micronaut.dev.patch-in-place=false}
+     * @return The development runtime, with the first generation running
+     */
+    DevRuntime launch(String entries) throws IOException {
         Files.write(project.resolve("cp.argfile"), testClasspath().stream().map(Path::toString).toList());
         Path manifest = project.resolve("dev.properties");
         Files.writeString(manifest, """
@@ -150,7 +160,7 @@ record TypeScriptFixture(Path project, Path typescript, Path java, Path classOut
             micronaut.dev.sources.java=src/main/java
             micronaut.dev.compile.typescript.output=build/classes/typescript
             micronaut.dev.compile.java.output=build/classes/java
-            """);
+            """ + entries);
         return new MicronautDevMain().launch(DevManifest.load(manifest), new String[] {"-micronaut.server.port=-1"});
     }
 

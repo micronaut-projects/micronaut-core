@@ -70,6 +70,11 @@ public final class JsModuleFileSystem implements FileSystem {
      */
     static final String JAVA_TYPE_MEMBER = "__micronautJavaType";
 
+    /**
+     * The function a module that can be patched calls with its path and with what evaluates in its scope.
+     */
+    static final String MODULE_FUNCTION = "__micronautModule";
+
     private static final String JAVA_SCHEME = "java:";
     // what the build writes: the emitted modules by their path, and a line for every name imported from Java
     private static final String MODULES = "META-INF/micronaut/typescript/modules";
@@ -110,6 +115,10 @@ public final class JsModuleFileSystem implements FileSystem {
     private final Map<String, String> packageImports = new ConcurrentHashMap<>();
     // where a module that was not added is looked for
     private final @Nullable ClassLoader classLoader;
+    // whether a module hands the context what evaluates in its scope, so that it can be patched while it runs
+    private volatile boolean patchable;
+    // how many times each module was given other JavaScript, which is the time the file system says it was written
+    private final Map<String, Long> replaced = new ConcurrentHashMap<>();
 
     /**
      * Creates a file system with the modules that are added to it.
@@ -120,6 +129,60 @@ public final class JsModuleFileSystem implements FileSystem {
 
     private JsModuleFileSystem(ClassLoader classLoader) {
         this.classLoader = classLoader;
+    }
+
+    /**
+     * Has every module of the application end with a call of {@value #MODULE_FUNCTION}, which hands the context
+     * what evaluates a script in the scope of the module. A development mode patches a module that is running
+     * through it, see {@link JsModulePatch}. The call is no part of what the build wrote, and the modules are not
+     * given it otherwise.
+     *
+     * @return This file system
+     */
+    JsModuleFileSystem patchable() {
+        patchable = true;
+        return this;
+    }
+
+    /**
+     * @return Whether the modules can be patched while they run
+     */
+    boolean isPatchable() {
+        return patchable;
+    }
+
+    /**
+     * @param path The absolute path of a module
+     * @return The JavaScript the contexts were given for it, as the build wrote it, or null where no context asked
+     *     for it yet
+     */
+    @Nullable String loaded(String path) {
+        byte[] content = modules.get(key(Path.of(path)));
+        return content == null ? null : new String(content, StandardCharsets.UTF_8);
+    }
+
+    /**
+     * @param path The absolute path of a module
+     * @return The JavaScript the class path has for it now, or null where it has none
+     */
+    @Nullable String current(String path) {
+        byte[] content = classLoader == null ? null : load(classLoader, key(Path.of(path)));
+        return content == null ? null : new String(content, StandardCharsets.UTF_8);
+    }
+
+    /**
+     * Has the contexts that ask for a module from now on be given other JavaScript for it, and forgets the lines
+     * of its source, which are read again from the class path.
+     *
+     * @param path The absolute path of the module
+     * @param source The JavaScript
+     */
+    void replace(String path, String source) {
+        String key = key(Path.of(path));
+        modules.put(key, source.getBytes(StandardCharsets.UTF_8));
+        sourceLines.remove(key);
+        // the engine keeps what it read of a file for the contexts to come, for as long as the file is not written again
+        replaced.merge(key, 1L, Long::sum);
     }
 
     /**
@@ -410,7 +473,7 @@ public final class JsModuleFileSystem implements FileSystem {
         byte[] content = isAbsentNodeModule(path) ? new byte[0] : content(path);
         FileTime epoch = FileTime.fromMillis(0);
         Map<String, Object> result = new HashMap<>();
-        result.put("lastModifiedTime", epoch);
+        result.put("lastModifiedTime", FileTime.fromMillis(1000L * replaced.getOrDefault(key(toRealPath(path)), 0L)));
         result.put("lastAccessTime", epoch);
         result.put("creationTime", epoch);
         result.put("isRegularFile", true);
@@ -446,6 +509,13 @@ public final class JsModuleFileSystem implements FileSystem {
                 if (content != null) {
                     modules.put(key(real), content);
                 }
+            }
+            if (content != null && patchable && key(real).endsWith(".js")) {
+                // on a line of its own after the last, so that no line of the module is another
+                byte[] hook = ("\n" + MODULE_FUNCTION + "(" + quote(key(real)) + ", ($) => eval($));\n").getBytes(StandardCharsets.UTF_8);
+                byte[] hooked = java.util.Arrays.copyOf(content, content.length + hook.length);
+                System.arraycopy(hook, 0, hooked, content.length, hook.length);
+                content = hooked;
             }
         }
         if (content == null) {

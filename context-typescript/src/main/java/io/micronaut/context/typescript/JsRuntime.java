@@ -89,6 +89,10 @@ public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListen
             }
         }
         JsModuleFileSystem modules = JsModuleFileSystem.ofClassPath(beanContext.getClassLoader());
+        if (beanContext instanceof ApplicationContext application && application.getEnvironment().isDevelopmentMode()) {
+            // a development mode gives a module that is running what its methods do after an edit
+            modules.patchable();
+        }
         Engine created = engine(configuration, new JsExceptions(errors, modules));
         try {
             // another language of the application may have mappings of its own, which say nothing about JavaScript
@@ -237,6 +241,10 @@ public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListen
      */
     public StackTraceElement[] stackTrace(String stack) {
         return modules.stackTrace(stack);
+    }
+
+    JsModuleFileSystem modules() {
+        return modules;
     }
 
     /**

@@ -27,13 +27,16 @@ class TypeScriptGenerationMemoryTest {
     private static final Duration START = Duration.ofMinutes(2);
     private static final String FAILED_LOADER = "micronaut.dev.typescript.test.failed-loader";
 
+    // an edit of what a method does starts a generation, as every other edit does: generations are what is measured
+    private static final String RESTARTS = "micronaut.dev.patch-in-place=false\n";
+
     @TempDir
     Path project;
 
     @Test
     void aRetiredGenerationItsContextAndItsJavaScriptAreCollected() throws Exception {
         TypeScriptFixture fixture = TypeScriptFixture.create(project);
-        DevRuntime runtime = fixture.launch();
+        DevRuntime runtime = fixture.launch(RESTARTS);
         try {
             fixture.writeHello("two");
             runtime.changed(List.of(fixture.hello()), List.of());
@@ -65,7 +68,7 @@ class TypeScriptGenerationMemoryTest {
     @Test
     void aGenerationThatFailedToStartIsCollected() throws Exception {
         TypeScriptFixture fixture = TypeScriptFixture.create(project);
-        DevRuntime runtime = fixture.launch();
+        DevRuntime runtime = fixture.launch(RESTARTS);
         try {
             fixture.writeHello("two");
             runtime.changed(List.of(fixture.hello()), List.of());

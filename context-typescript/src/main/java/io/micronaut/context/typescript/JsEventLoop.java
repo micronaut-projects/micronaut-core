@@ -131,23 +131,62 @@ public final class JsEventLoop implements AutoCloseable {
                 Object.defineProperty(target, kept, { value: original, configurable: true });
                 Object.defineProperty(target, name, { configurable: true, writable: true, value: replace(original, kept) });
             };
+            // The method is read where it is kept each time, and not held: a development mode gives the class another
+            // one there when the source is edited
             for (const name of names) {
                 // through the Java object of the bean, whose method calls every loop
-                keep(prototype, name, (original) => function (...args) {
+                keep(prototype, name, (original, kept) => function (...args) {
                     const java = javaOf(this);
-                    return java === null || java === undefined ? original.apply(this, args) : java[name](...args);
+                    return java === null || java === undefined ? prototype[kept].apply(this, args) : java[name](...args);
                 });
             }
             for (const name of staticNames || []) {
                 // through what calls the static methods of the class, which calls every loop
                 keep(type, name, (original, kept) => function (...args) {
-                    const handled = everyStatic(module, exportName, kept, original.constructor.name === "AsyncFunction", args);
-                    return handled === false ? original.apply(this, args) : handled;
+                    const handled = everyStatic(module, exportName, kept, type[kept].constructor.name === "AsyncFunction", args);
+                    return handled === false ? type[kept].apply(this, args) : handled;
                 });
             }
         }
         """;
     private static final String PROTOTYPE = "prototype";
+    // What patches a module that is running, where a development mode has the modules hand over their scope: a
+    // module registers what evaluates in its scope, and a patch is a script that is evaluated there. The script gives
+    // a class the methods of a class that was evaluated beside it. A method the run time calls on every loop is
+    // kept beside what calls it there, and the new one takes that place.
+    private static final String MODULE_PATCHES = """
+        (function () {
+            const scopes = new Map();
+            const kept = "__micronautEveryLoop$";
+            const give = (to, from, skipped) => {
+                for (const key of Reflect.ownKeys(from)) {
+                    if (skipped.includes(key)) {
+                        continue;
+                    }
+                    const descriptor = Object.getOwnPropertyDescriptor(from, key);
+                    if (typeof key === "string" && Object.hasOwn(to, kept + key)) {
+                        Object.defineProperty(to, kept + key, { value: descriptor.value, configurable: true });
+                    } else {
+                        Object.defineProperty(to, key, descriptor);
+                    }
+                }
+            };
+            globalThis.__micronautModule = (path, scope) => { scopes.set(path, scope); };
+            globalThis.__micronautPatchBase = (type) => Object.getPrototypeOf(type);
+            globalThis.__micronautPatchClass = (type, patched) => {
+                give(type.prototype, patched.prototype, ["constructor"]);
+                give(type, patched, ["prototype", "length", "name"]);
+            };
+            return (path, script) => {
+                const scope = scopes.get(path);
+                if (scope === undefined) {
+                    return false;
+                }
+                scope(script);
+                return true;
+            };
+        })()
+        """;
 
     // The Java object that stands for a JavaScript object is kept beside the object and not in it: the object is
     // left as the application made it, a frozen one too, and what is kept goes when the object does.
@@ -396,6 +435,8 @@ public final class JsEventLoop implements AutoCloseable {
     private final Map<Integer, ScheduledFuture<?>> timers = new HashMap<>();
     private int lastTimer;
     private volatile Consumer<Throwable> uncaughtErrorHandler = Throwable::printStackTrace;
+    // evaluates a script in the scope of a module of this context, where the modules can be patched
+    private @Nullable Value modulePatcher;
 
     private JsEventLoop(Engine engine, ScheduledExecutorService executor, JsModuleFileSystem modules, HostAccess hostAccess, int index, Executor blockingExecutor, @Nullable String name) {
         this.executor = executor;
@@ -456,6 +497,9 @@ public final class JsEventLoop implements AutoCloseable {
         global.putMember("clearInterval", (ProxyExecutable) this::clearTimer);
         global.putMember("setImmediate", (ProxyExecutable) this::setImmediate);
         target.eval("js", "globalThis.queueMicrotask = (callback) => { Promise.resolve().then(callback); };");
+        if (modules.isPatchable() && target.equals(context)) {
+            modulePatcher = target.eval("js", MODULE_PATCHES);
+        }
         // Names the Java type of an annotation that TypeScript declares: the build writes the call into its module
         target.eval("js", "globalThis." + JsModuleFileSystem.JAVA_TYPE_MEMBER + " = (annotation, type) => { if (typeof annotation === 'function') { "
             + "Object.defineProperty(annotation, '" + JsModuleFileSystem.JAVA_TYPE_MEMBER + "', { get: () => Java.type(type), configurable: true }); "
@@ -1034,6 +1078,24 @@ public final class JsEventLoop implements AutoCloseable {
             }
         });
         return result;
+    }
+
+    /**
+     * Gives a module that this context has evaluated what its methods and functions do now, see
+     * {@link JsModulePatch}. To be called on the loop's thread.
+     *
+     * @param path The absolute path of the module
+     * @param script The script that patches it, which is evaluated in the scope of the module
+     * @return Whether the context had evaluated the module. One that has not reads it as it is now when it does.
+     * @throws IllegalStateException If the modules of the context cannot be patched
+     */
+    boolean patchModule(String path, String script) {
+        requireEventLoop();
+        Value patcher = modulePatcher;
+        if (patcher == null) {
+            throw new IllegalStateException("The modules of this context do not hand over their scope, so they cannot be patched");
+        }
+        return patcher.execute(path, script).asBoolean();
     }
 
     /**
