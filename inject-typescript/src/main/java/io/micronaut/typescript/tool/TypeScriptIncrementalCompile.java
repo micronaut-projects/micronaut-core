@@ -741,7 +741,7 @@ final class TypeScriptIncrementalCompile {
      * output that is named after one of them belongs to that source: the class {@code Book}, its bean definition
      * {@code $Book$Definition}, a class nested in it, and the entry of an index that is named by one of these.
      */
-    private static final class Owners {
+    static final class Owners {
         // by package, the simple names without a dollar at their start, each with who it belongs to
         private final Map<String, Map<String, String>> byPackage = new HashMap<>();
 

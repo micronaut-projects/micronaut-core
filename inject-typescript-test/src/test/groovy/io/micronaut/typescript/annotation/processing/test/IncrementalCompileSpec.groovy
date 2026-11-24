@@ -277,6 +277,49 @@ export class Shelf {
         sameAsACompilationOfEverySource()
     }
 
+    void "what a visitor writes from every class is written from the classes of every source"() {
+        given: "two classes the configuration is bound to, whose properties one file of the output lists"
+        write("settings/engine.ts", '''\
+import { ConfigurationProperties } from "java:io.micronaut.context.annotation";
+
+@ConfigurationProperties("engine")
+export class EngineSettings {
+    cylinders: number = 4;
+}
+''')
+        write("settings/wheels.ts", '''\
+import { ConfigurationProperties } from "java:io.micronaut.context.annotation";
+
+@ConfigurationProperties("wheels")
+export class WheelSettings {
+    count: number = 4;
+}
+''')
+        compile()
+        String listed = "META-INF/spring-configuration-metadata.json"
+
+        expect:
+        Files.readString(output.resolve(listed)).contains("engine.cylinders")
+        Files.readString(output.resolve(listed)).contains("wheels.count")
+
+        when: "one of them has another property"
+        write("settings/engine.ts", Files.readString(source.resolve("settings/engine.ts")).replace("cylinders: number = 4;", "cylinders: number = 4;\n    turbo: boolean = false;"))
+
+        then: "its source alone is compiled, and the file lists the properties of both: the visitor saw the class of the other"
+        compile() == ["settings/engine.ts"]
+        last.outputChanges.written().contains(listed)
+        Files.readString(output.resolve(listed)).contains("engine.turbo")
+        Files.readString(output.resolve(listed)).contains("wheels.count")
+        sameAsACompilationOfEverySource()
+
+        when: "what a method of another source does changes"
+        write("clock/clock.ts", CLOCK.replace('return "noon";', 'return "midnight";'))
+
+        then: "its source alone, and the file is what it was"
+        compile() == ["clock/clock.ts"]
+        sameAsACompilationOfEverySource()
+    }
+
     void "another class path, another option or an output that is gone compile every source"() {
         given:
         compile()
