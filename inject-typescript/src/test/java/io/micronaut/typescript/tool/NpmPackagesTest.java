@@ -23,6 +23,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -193,6 +194,64 @@ class NpmPackagesTest {
             + "const other = import(\"other\");", packages.converted().get("/node_modules/runner/index.js"));
         assertEquals("import \"/node_modules/runner/node_modules/joiner/two.js\";", packages.converted().get("/node_modules/runner/node_modules/@marks/pad/pad.js"));
         assertTrue(packages.converted().containsKey("/node_modules/runner/node_modules/joiner/two.js"));
+        assertEquals(List.of(), packages.leftOut());
+    }
+
+    @Test
+    void whatFollowsAStringThatHoldsTheStartOfACommentIsRead() throws IOException {
+        Path nodeModules = directory.resolve("node_modules");
+        write(nodeModules, "tools/package.json", "{\"name\": \"tools\", \"main\": \"index.js\"}");
+        write(nodeModules, "tools/index.js", """
+            exports.text = "see // here"; exports.afterString = require("./after-string").value;
+            exports.quoted = 'it\\'s /* here'; exports.afterQuoted = require("./after-quoted").value; var closed = '*/';
+            exports.template = `a // b ${require("./in-template").value + `/* ${1}`} // c`; exports.afterTemplate = require("./after-template").value;
+            exports.expression = /[/"]\\/\\/|'/.test("//"); exports.afterExpression = require("./after-expression").value; // exports.notThis = require("./not-this")
+            exports.half = 4 / 2; exports.url = "http://example.com/"; /* exports.norThis = require("./nor-this");
+            exports.norThat = 1; */ exports.afterDivision = require("./after-division").value;
+            """);
+        for (String name : List.of("after-string", "after-quoted", "in-template", "after-template", "after-expression", "after-division", "not-this", "nor-this")) {
+            write(nodeModules, "tools/" + name + ".js", "exports.value = 1;");
+        }
+
+        NpmPackages packages = NpmPackages.read(nodeModules, List.of("tools"));
+
+        assertEquals(List.of("/node_modules/tools/after-division.js", "/node_modules/tools/after-expression.js", "/node_modules/tools/after-quoted.js",
+            "/node_modules/tools/after-string.js", "/node_modules/tools/after-template.js", "/node_modules/tools/in-template.js", "/node_modules/tools/index.js",
+            "/node_modules/tools/index.js.module.js"), packages.converted().keySet().stream().sorted().toList());
+        String index = packages.converted().get("/node_modules/tools/index.js.module.js");
+        assertEquals(List.of("afterDivision", "afterExpression", "afterQuoted", "afterString", "afterTemplate", "expression", "half", "quoted", "template", "text", "url"),
+            Pattern.compile(" as (\\w+)[,; ]").matcher(index).results().map(found -> found.group(1)).filter(name -> !name.equals("__require")).sorted().toList(), index);
+    }
+
+    @Test
+    void aPackageInstalledBelowAnotherIsGivenThePackagesInstalledBesideIt() throws IOException {
+        Path nodeModules = directory.resolve("node_modules");
+        write(nodeModules, "runner/package.json", """
+            {"name": "runner", "type": "module", "exports": "./index.js", "dependencies": {"first": "^2.0.0", "plain": "^2.0.0", "second": "^2.0.0"}}""");
+        write(nodeModules, "runner/index.js", "import 'first';\nimport 'plain';");
+        // two packages below runner that import a third, which is installed beside them and comes after them by name:
+        // one has packages below it too, and one has none
+        write(nodeModules, "runner/node_modules/first/package.json", """
+            {"name": "first", "type": "module", "exports": "./first.js", "dependencies": {"second": "^2.0.0", "third": "^1.0.0"}}""");
+        write(nodeModules, "runner/node_modules/first/first.js", "import 'second';\nimport 'third';");
+        write(nodeModules, "runner/node_modules/first/node_modules/third/package.json", "{\"name\": \"third\", \"type\": \"module\", \"exports\": \"./third.js\"}");
+        write(nodeModules, "runner/node_modules/first/node_modules/third/third.js", "import 'second';");
+        write(nodeModules, "runner/node_modules/plain/package.json", """
+            {"name": "plain", "type": "module", "exports": "./plain.js", "dependencies": {"second": "^2.0.0"}}""");
+        write(nodeModules, "runner/node_modules/plain/plain.js", "import 'second';");
+        write(nodeModules, "runner/node_modules/second/package.json", "{\"name\": \"second\", \"version\": \"2.0.0\", \"type\": \"module\", \"exports\": \"./two.js\"}");
+        write(nodeModules, "runner/node_modules/second/two.js", "export {};");
+        write(nodeModules, "second/package.json", "{\"name\": \"second\", \"version\": \"1.0.0\", \"type\": \"module\", \"exports\": \"./one.js\"}");
+        write(nodeModules, "second/one.js", "export {};");
+
+        NpmPackages packages = NpmPackages.read(nodeModules, List.of("runner", "second"));
+
+        assertEquals(Map.of("runner", "/node_modules/runner/index.js", "second", "/node_modules/second/one.js"), packages.imports());
+        assertEquals("import '/node_modules/runner/node_modules/second/two.js';", packages.converted().get("/node_modules/runner/node_modules/plain/plain.js"));
+        assertEquals("import '/node_modules/runner/node_modules/second/two.js';\nimport '/node_modules/runner/node_modules/first/node_modules/third/third.js';",
+            packages.converted().get("/node_modules/runner/node_modules/first/first.js"));
+        assertEquals("import '/node_modules/runner/node_modules/second/two.js';",
+            packages.converted().get("/node_modules/runner/node_modules/first/node_modules/third/third.js"));
         assertEquals(List.of(), packages.leftOut());
     }
 

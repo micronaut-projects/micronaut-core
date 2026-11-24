@@ -211,15 +211,20 @@ public final class NpmPackages {
             return outer;
         }
         Map<String, String> scope = new LinkedHashMap<>(outer);
+        Map<String, JsonNode> descriptions = new LinkedHashMap<>();
         for (String nested : installed(below)) {
             JsonNode description = manifest(below.resolve(nested));
             if (description == null || nested.startsWith("@types/")) {
                 continue;
             }
-            String nestedBase = base + NODE_MODULES + "/" + nested + "/";
-            add(nested, below.resolve(nested), description, nestedBase, scope);
-            List<String> neededBelow = dependencies(description);
-            scopes.put(nestedBase, nested(below.resolve(nested), nestedBase, scope, neededBelow));
+            add(nested, below.resolve(nested), description, base + NODE_MODULES + "/" + nested + "/", scope);
+            descriptions.put(nested, description);
+        }
+        // once every package installed here is known: each is given the others, and so is what is installed below it
+        for (Map.Entry<String, JsonNode> nested : descriptions.entrySet()) {
+            String nestedBase = base + NODE_MODULES + "/" + nested.getKey() + "/";
+            List<String> neededBelow = dependencies(nested.getValue());
+            scopes.put(nestedBase, nested(below.resolve(nested.getKey()), nestedBase, scope, neededBelow));
             needed.addAll(neededBelow);
         }
         // what is installed here is not needed at the top
