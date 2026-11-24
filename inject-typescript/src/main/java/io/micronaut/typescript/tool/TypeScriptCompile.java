@@ -64,9 +64,11 @@ import java.util.Map;
 
 import java.util.ServiceLoader;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -142,6 +144,9 @@ public final class TypeScriptCompile {
         "META-INF/services/io.micronaut.inject.annotation.AnnotationRemapper",
         "META-INF/micronaut/io.micronaut.inject.annotation.AnnotationRemapper"
     );
+
+    // beside the declarations of the Java API: what they were written from, and the functional interfaces they declare
+    private static final String DECLARED_RECORD = "declared.record";
 
     private final Path tsc;
     private final List<Path> sourceDirectories;
@@ -371,18 +376,26 @@ public final class TypeScriptCompile {
             // what an editor is given to check the sources as this compilation does, before it may fail
             TypeScriptCompiler.writeEditorConfiguration(project, sourceDirectories, library, before.names());
             TypeScriptCompiler.Result compiled;
-            TypeScriptCompiler compiler = kept == null ? TypeScriptCompiler.start(tsc, project, before.names()) : kept.compiler(tsc, project, before.names());
+            // The compiler is a process, which a run that finds nothing to compile has no use for: it is started
+            // when the first source is handed to it
+            TypeScriptCompiler[] started = new TypeScriptCompiler[1];
+            Supplier<TypeScriptCompiler> compiler = () -> {
+                if (started[0] == null) {
+                    started[0] = kept == null ? TypeScriptCompiler.start(tsc, project, before.names()) : kept.compiler(tsc, project, before.names());
+                }
+                return started[0];
+            };
             try {
                 if (incremental) {
                     return new TypeScriptIncrementalCompile(this, sources, before, project, functionTypes, compiler, messages).run();
                 }
-                compiled = compiler.compile(sources, library, before.model());
+                compiled = compiler.get().compile(sources, library, before.model());
             } catch (TypeScriptCompilationException e) {
                 e.getErrors().forEach(error -> messages.accept(located(error, project, sourceDirectories)));
                 return false;
             } finally {
-                if (kept == null) {
-                    compiler.close();
+                if (kept == null && started[0] != null) {
+                    started[0].close();
                 }
             }
             if (process(compiled, functionTypes, messages, output, classpath, null) == null) {
@@ -859,13 +872,62 @@ public final class TypeScriptCompile {
                 return functions;
             }
         }
+        // A JVM that compiles once, as a command of a build tool does, has no session: the declarations another
+        // JVM wrote from the same class path, with the same tool, are the ones it would write
+        String written = read.isEmpty() ? "" : digest(read + "\n" + tools());
+        Map<String, JavaApiTypings.FunctionType> before = written.isEmpty() ? null : declaredBefore(directory, written);
+        if (before != null) {
+            if (kept != null) {
+                kept.declared(project, read, before);
+            }
+            return before;
+        }
         JavaApiTypings.Result declared = JavaApiTypings.generate(present, jdk, selected, Map.of());
         declared.writeTo(directory);
         if (kept != null) {
             kept.declared(project, read, declared.functions());
         }
+        if (!written.isEmpty()) {
+            StringBuilder record = new StringBuilder(written).append('\n');
+            new TreeMap<>(declared.functions()).forEach((name, function) -> record.append(name).append('\t').append(function.parameters()).append('\t').append(function.returns()).append('\n'));
+            Files.writeString(directory.resolve(DECLARED_RECORD), record);
+        }
         // the functional interfaces these declare a function for, which the run time is told of
         return declared.functions();
+    }
+
+    // What the declarations of a directory say of the functional interfaces, where they were written from what the
+    // digest stands for; null where they were written from anything else, or are not all there
+    private static @Nullable Map<String, JavaApiTypings.FunctionType> declaredBefore(Path directory, String written) throws IOException {
+        Path record = directory.resolve(DECLARED_RECORD);
+        if (!Files.isRegularFile(record) || !Files.isRegularFile(directory.resolve("micronaut.d.ts"))) {
+            return null;
+        }
+        List<String> lines = Files.readAllLines(record);
+        if (lines.isEmpty() || !lines.get(0).equals(written)) {
+            return null;
+        }
+        Map<String, JavaApiTypings.FunctionType> functions = new LinkedHashMap<>();
+        for (String line : lines.subList(1, lines.size())) {
+            String[] fields = line.split("\t");
+            if (fields.length != 3) {
+                return null;
+            }
+            try {
+                functions.put(fields[0], new JavaApiTypings.FunctionType(Integer.parseInt(fields[1]), fields[2]));
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+        return functions;
+    }
+
+    private static String digest(String text) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     // What the declarations of the Java API are written from, as a digest: the packages and the types of the JDK

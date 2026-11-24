@@ -707,6 +707,45 @@ export class Baskets {
         sameAsACompilationOfEverySource()
     }
 
+    @Requires({ !System.getProperty("os.name").toLowerCase().contains("win") })
+    void "a run that finds nothing to compile starts no compiler and writes the declarations of the Java API no second time"() {
+        given: "the compiler behind a script, and no session: a JVM that compiles once, as a command of a build tool does"
+        Path tsc = directory.resolve("tsc-of-the-test")
+        Files.writeString(tsc, "#!/bin/sh\nexec '${System.getProperty("micronaut.typescript.tsc")}' \"\$@\"\n")
+        tsc.toFile().setExecutable(true)
+        ByteArrayOutputStream told = new ByteArrayOutputStream()
+        Closure<TypeScriptCompile> tool = {
+            new TypeScriptCompile(tsc, [source], classpath(), output, directory.resolve("work"), TypeScriptCompile.DEFAULT_PACKAGES, []).incremental(true)
+        }
+        TypeScriptCompile first = tool()
+        assert first.run(new PrintStream(told, true)): told.toString()
+        Path declarations = directory.resolve("work").toRealPath().resolve(".micronaut/types/micronaut.d.ts")
+        def written = Files.getLastModifiedTime(declarations)
+
+        expect:
+        first.compiledSources.size() == 5
+
+        when: "the script starts nothing any more"
+        Files.writeString(tsc, "#!/bin/sh\nexit 1\n")
+        sleep(20)
+        TypeScriptCompile second = tool()
+
+        then: "the run needs no compiler, and the declarations are the file they were"
+        second.run(new PrintStream(told, true))
+        second.compiledSources == []
+        Files.getLastModifiedTime(declarations) == written
+
+        when: "the script is the compiler again, and a source changed"
+        Files.writeString(tsc, "#!/bin/sh\nexec '${System.getProperty("micronaut.typescript.tsc")}' \"\$@\"\n")
+        write("clock/clock.ts", CLOCK.replace('return "noon";', 'return "one";'))
+        TypeScriptCompile third = tool()
+
+        then: "the compiler is started for it, and the declarations are still those that were written"
+        third.run(new PrintStream(told, true))
+        third.compiledSources == ["clock/clock.ts"]
+        Files.getLastModifiedTime(declarations) == written
+    }
+
     void "another class path, another option or an output that is gone compile every source"() {
         given:
         compile()

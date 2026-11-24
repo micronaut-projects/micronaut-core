@@ -46,6 +46,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -91,7 +92,8 @@ final class TypeScriptIncrementalCompile {
     private final TypeScriptCompile.Library before;
     private final Path project;
     private final Map<String, JavaApiTypings.FunctionType> functionTypes;
-    private final TypeScriptCompiler compiler;
+    // started when the first source is compiled: a run that finds nothing changed starts no process
+    private final Supplier<TypeScriptCompiler> compiler;
     private final Consumer<String> messages;
     private final Path output;
     private final Path work;
@@ -102,11 +104,11 @@ final class TypeScriptIncrementalCompile {
      * @param before What the class path keeps of the sources compiled before, without what the sources replace
      * @param project The project directory of the TypeScript compiler
      * @param functionTypes The functional interfaces the declarations of the Java API offer a function for
-     * @param compiler The TypeScript compiler
+     * @param compiler Gives the TypeScript compiler, and starts it where it is not running
      * @param messages Receives the errors and warnings
      */
     TypeScriptIncrementalCompile(TypeScriptCompile compile, Map<String, String> sources, TypeScriptCompile.Library before, Path project,
-                                 Map<String, JavaApiTypings.FunctionType> functionTypes, TypeScriptCompiler compiler, Consumer<String> messages) {
+                                 Map<String, JavaApiTypings.FunctionType> functionTypes, Supplier<TypeScriptCompiler> compiler, Consumer<String> messages) {
         this.compile = compile;
         this.sources = sources;
         this.before = before;
@@ -181,7 +183,7 @@ final class TypeScriptIncrementalCompile {
         deleteRecursively(stage);
         TypeScriptCompiler.Result compiled;
         try {
-            compiled = compiler.compile(sources, before.declarations(), before.model());
+            compiled = compiler.get().compile(sources, before.declarations(), before.model());
         } catch (TypeScriptCompilationException e) {
             report(e);
             return false;
@@ -296,7 +298,7 @@ final class TypeScriptIncrementalCompile {
                 compiled = new TypeScriptCompiler.Result(List.of(), List.copyOf(models.values()), Map.of(), Map.of(), Map.of());
             } else {
                 try {
-                    compiled = compiler.compile(compiling, library, models);
+                    compiled = compiler.get().compile(compiling, library, models);
                 } catch (TypeScriptCompilationException e) {
                     report(e);
                     return false;
