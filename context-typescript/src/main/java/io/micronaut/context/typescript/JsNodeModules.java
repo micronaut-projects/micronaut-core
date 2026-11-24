@@ -118,7 +118,7 @@ final class JsNodeModules {
      *     fails with the reason; a name that Node.js does not know has one as well.
      */
     static Path path(String name) {
-        return Path.of(SCHEME + name);
+        return JsModulePath.of(SCHEME + name);
     }
 
     /**

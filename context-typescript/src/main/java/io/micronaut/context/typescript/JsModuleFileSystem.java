@@ -83,8 +83,7 @@ public final class JsModuleFileSystem implements FileSystem {
     private static final String PACKAGE_IMPORTS = "META-INF/micronaut/typescript/package.imports";
     // a frame of the stack of an error, as V8 and GraalJS write it: at name (path:line:column), or at path:line:column
     private static final Pattern STACK_FRAME = Pattern.compile("^\\s*at (?:(.*?) \\()?([^()\\s]+):(\\d+):(\\d+)\\)?\\s*$");
-    private static final Path ROOT = Path.of("/");
-    private static final Path JAVA_ROOT = Path.of("/micronaut-java");
+    private static final Path JAVA_ROOT = JsModulePath.of("/micronaut-java");
     private static final String JAVA_MODULE_SUFFIX = ".mjs";
     private static final String MODULE_MIME_TYPE = "application/javascript+module";
     // The module an application imports `annotation` from, to declare annotations of its own
@@ -286,7 +285,7 @@ public final class JsModuleFileSystem implements FileSystem {
      * @return This file system
      */
     public JsModuleFileSystem module(String path, String source) {
-        modules.put(key(Path.of(path)), source.getBytes(StandardCharsets.UTF_8));
+        modules.put(key(path), source.getBytes(StandardCharsets.UTF_8));
         return this;
     }
 
@@ -308,13 +307,13 @@ public final class JsModuleFileSystem implements FileSystem {
      * @return This file system
      */
     public JsModuleFileSystem sourceLines(String path, String table) {
-        sourceLines.put(key(Path.of(path)), Optional.of(JsSourceLines.parse(table)));
+        sourceLines.put(key(path), Optional.of(JsSourceLines.parse(table)));
         return this;
     }
 
     // The lines of the source of a module, from what was added or from what the build wrote beside the module
     @Nullable JsSourceLines sourceLines(String path) {
-        return sourceLines.computeIfAbsent(key(Path.of(path)), module -> {
+        return sourceLines.computeIfAbsent(key(path), module -> {
             byte[] table = classLoader == null ? null : load(classLoader, module + ".lines");
             return table == null ? Optional.empty() : Optional.of(JsSourceLines.parse(new String(table, StandardCharsets.UTF_8)));
         }).orElse(null);
@@ -341,7 +340,7 @@ public final class JsModuleFileSystem implements FileSystem {
             return JsNodeModules.path(uri.getSchemeSpecificPart());
         }
         if ("file".equals(uri.getScheme())) {
-            return Path.of(uri.getPath());
+            return JsModulePath.of(uri.getPath());
         }
         throw new UnsupportedOperationException("Cannot import from " + uri);
     }
@@ -360,7 +359,7 @@ public final class JsModuleFileSystem implements FileSystem {
         if (path.equals(HELPER_MODULE) || path.endsWith("/" + HELPER_MODULE)) {
             return HELPER_MODULE_PATH;
         }
-        return Path.of(path);
+        return JsModulePath.of(path);
     }
 
     @Override
@@ -394,25 +393,33 @@ public final class JsModuleFileSystem implements FileSystem {
     }
 
     @Override
+    public String getSeparator() {
+        // of the paths of the modules, and not of the files of the machine
+        return "/";
+    }
+
+    @Override
     public Path toAbsolutePath(Path path) {
-        return path.isAbsolute() || JsNodeModules.name(path) != null ? path : ROOT.resolve(path);
+        JsModulePath given = JsModulePath.of(path);
+        return given.isAbsolute() || JsNodeModules.name(given) != null ? given : JsModulePath.ROOT.resolve(given);
     }
 
     @Override
     public Path toRealPath(Path path, LinkOption... linkOptions) {
-        if (JsNodeModules.name(path) != null) {
-            return path;
+        JsModulePath given = JsModulePath.of(path);
+        if (JsNodeModules.name(given) != null) {
+            return given;
         }
-        Path real = toAbsolutePath(path).normalize();
+        Path real = toAbsolutePath(given).normalize();
         Path name = real.getFileName();
         Path node = null;
-        if (!path.isAbsolute()) {
+        if (!given.isAbsolute()) {
             // The loader hands over an import by the name of a package as the name, and a relative import resolved
             // against the importing module. So a name a package is imported by is the package, before a module of
             // the application that has the name as its path.
             String bare = packageImports.get(key(real).substring(1));
             if (bare != null) {
-                return Path.of(bare);
+                return JsModulePath.of(bare);
             }
             // and then a module of Node.js, where no package of the name is installed
             String bareName = key(real).substring(1);
@@ -437,14 +444,16 @@ public final class JsModuleFileSystem implements FileSystem {
         // A name a package is imported by that reaches here as a path: what the path ends with
         String wanted = key(real);
         String imported = null;
+        String answering = null;
         for (Map.Entry<String, String> candidate : packageImports.entrySet()) {
             String specifier = candidate.getKey();
             if ((wanted.equals("/" + specifier) || wanted.endsWith("/" + specifier)) && (imported == null || specifier.length() > imported.length())) {
                 imported = specifier;
+                answering = candidate.getValue();
             }
         }
-        if (imported != null) {
-            return Path.of(packageImports.get(imported));
+        if (answering != null) {
+            return JsModulePath.of(answering);
         }
         // a module of Node.js that is not there, where the application has no module of the name either: reading it
         // says what to use in its place
@@ -551,8 +560,13 @@ public final class JsModuleFileSystem implements FileSystem {
         return JAVA_ROOT.resolve(name + JAVA_MODULE_SUFFIX);
     }
 
-    private static String key(Path path) {
-        return (path.isAbsolute() ? path : ROOT.resolve(path)).normalize().toString();
+    // What a module is kept by: its absolute path, with slashes, whatever file system the path was made by
+    static String key(Path path) {
+        return JsModulePath.of(path).toAbsolutePath().normalize().toString();
+    }
+
+    private static String key(String path) {
+        return key(JsModulePath.of(path));
     }
 
     private static String quote(String value) {
