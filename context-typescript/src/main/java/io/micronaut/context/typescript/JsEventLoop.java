@@ -1134,10 +1134,29 @@ public final class JsEventLoop implements AutoCloseable {
                     handedWhileWaiting.clear();
                 }
             }
-            // what was handed over as the wait ended runs as any task does
-            left.forEach(executor::execute);
+            // what was handed over as the wait ended runs as any task does, unless the loop has closed meanwhile
+            for (Runnable task : left) {
+                try {
+                    executor.execute(task);
+                } catch (RejectedExecutionException e) {
+                    refuse(task, String.valueOf(e.getMessage()));
+                }
+            }
         }
         return future.join();
+    }
+
+    /**
+     * Tells whoever waits for a task that a loop took and did not run that it will not run: a computation whose
+     * value is waited for fails with the reason. Any other task has nobody waiting.
+     *
+     * @param task The task
+     * @param reason Why it does not run
+     */
+    static void refuse(Runnable task, String reason) {
+        if (task instanceof Submitted<?> submitted) {
+            submitted.refuse(reason);
+        }
     }
 
     /**
@@ -1151,30 +1170,6 @@ public final class JsEventLoop implements AutoCloseable {
         Submitted<T> submitted = new Submitted<>(PropagatedContext.wrapCurrent(task), new CompletableFuture<>());
         dispatch(submitted);
         return submitted.result();
-    }
-
-    /**
-     * A computation that was handed to a loop, with what waits for its value. A loop that closes before it came to
-     * the computation refuses it, so that nobody waits for a value that never comes.
-     *
-     * @param task The computation
-     * @param result Its value
-     * @param <T> The type of the value
-     */
-    record Submitted<T>(Supplier<T> task, CompletableFuture<T> result) implements Runnable {
-
-        @Override
-        public void run() {
-            try {
-                result.complete(task.get());
-            } catch (Throwable e) {
-                result.completeExceptionally(e);
-            }
-        }
-
-        void refuse(String reason) {
-            result.completeExceptionally(new RejectedExecutionException(reason));
-        }
     }
 
     /**
@@ -1860,6 +1855,30 @@ public final class JsEventLoop implements AutoCloseable {
     private void requireEventLoop() {
         if (!inEventLoop()) {
             throw new IllegalStateException("A JavaScript context is only used on " + name + ", not on [" + Thread.currentThread().getName() + "]");
+        }
+    }
+
+    /**
+     * A computation that was handed to a loop, with what waits for its value. A loop that closes before it came to
+     * the computation refuses it, so that nobody waits for a value that never comes.
+     *
+     * @param task The computation
+     * @param result Its value
+     * @param <T> The type of the value
+     */
+    record Submitted<T>(Supplier<T> task, CompletableFuture<T> result) implements Runnable {
+
+        @Override
+        public void run() {
+            try {
+                result.complete(task.get());
+            } catch (Throwable e) {
+                result.completeExceptionally(e);
+            }
+        }
+
+        void refuse(String reason) {
+            result.completeExceptionally(new RejectedExecutionException(reason));
         }
     }
 }

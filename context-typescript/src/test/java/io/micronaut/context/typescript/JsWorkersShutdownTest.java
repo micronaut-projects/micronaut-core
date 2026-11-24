@@ -24,6 +24,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -37,6 +38,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -155,6 +157,49 @@ class JsWorkersShutdownTest {
         assertEquals(CLOSED, assertInstanceOf(RejectedExecutionException.class, refused.getCause()).getMessage());
         // and nothing is taken after it
         assertThrows(RejectedExecutionException.class, () -> worker.submit(() -> "late"));
+    }
+
+    // A worker that waits for another loop runs what it is handed meanwhile. What it was handed and had not come to
+    // when the wait ended is refused too, where the worker was shut down meanwhile.
+    @Test
+    void whatAWaitingWorkerWasHandedAndDidNotRunIsRefusedOnceItIsShutDown() throws Exception {
+        assertTrue(io.submit(() -> bean.call("where", String.class, new Object[0])).get(20, TimeUnit.SECONDS).startsWith("pool-"));
+        JsEventLoop worker = group.workers("io").workers().get(0);
+        CompletableFuture<String> held = new CompletableFuture<>();
+        CountDownLatch waiting = new CountDownLatch(1);
+        CountDownLatch running = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CompletableFuture<String> waited = worker.submit(() -> {
+            waiting.countDown();
+            return JsEventLoop.waitFor(held);
+        });
+        assertTrue(waiting.await(20, TimeUnit.SECONDS));
+        // handed to the worker as it waits: the first is run by it, and holds it while the second is handed over
+        CompletableFuture<String> first = null;
+        for (int i = 0; i < 200 && first == null; i++) {
+            CompletableFuture<String> handed = worker.submit(() -> {
+                running.countDown();
+                try {
+                    release.await(20, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return "ran";
+            });
+            if (running.await(100, TimeUnit.MILLISECONDS)) {
+                first = handed;
+            }
+        }
+        assertNotNull(first);
+        CompletableFuture<String> second = worker.submit(() -> "late");
+        held.complete("ended");
+        Objects.requireNonNull(worker.worker()).shutdownNow();
+        release.countDown();
+
+        assertEquals("ran", first.get(20, TimeUnit.SECONDS));
+        assertEquals("ended", waited.get(20, TimeUnit.SECONDS));
+        ExecutionException refused = assertThrows(ExecutionException.class, () -> second.get(5, TimeUnit.SECONDS));
+        assertInstanceOf(RejectedExecutionException.class, refused.getCause());
     }
 
     // What creates a worker enters it first. If the context cannot be created the thread is in no worker afterwards.
