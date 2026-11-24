@@ -260,6 +260,7 @@ public final class TypeScriptVisitorContext implements VisitorContext {
 
     @Override
     public OutputStream visitClass(String classname, @Nullable Element originatingElement) throws IOException {
+        wrote(classname.replace('.', '/') + ".class");
         Path directory = output;
         if (directory != null) {
             return classFile(directory, classname);
@@ -269,6 +270,7 @@ public final class TypeScriptVisitorContext implements VisitorContext {
 
     @Override
     public OutputStream visitClass(String classname, Element... originatingElements) throws IOException {
+        wrote(classname.replace('.', '/') + ".class");
         Path directory = output;
         if (directory != null) {
             return classFile(directory, classname);
@@ -278,6 +280,7 @@ public final class TypeScriptVisitorContext implements VisitorContext {
 
     @Override
     public void visitServiceDescriptor(String type, String classname) {
+        wrote("META-INF/micronaut/" + type + "/" + classname);
         if (serviceEntry(type, classname)) {
             return;
         }
@@ -286,6 +289,7 @@ public final class TypeScriptVisitorContext implements VisitorContext {
 
     @Override
     public void visitServiceDescriptor(String type, String classname, Element originatingElement) {
+        wrote("META-INF/micronaut/" + type + "/" + classname);
         if (serviceEntry(type, classname)) {
             return;
         }

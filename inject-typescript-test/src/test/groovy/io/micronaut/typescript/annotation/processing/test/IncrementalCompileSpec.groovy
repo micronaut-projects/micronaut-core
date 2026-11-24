@@ -376,6 +376,92 @@ export class Clock {
         assert javax.tools.ToolProvider.systemJavaCompiler.run(null, null, null, "-proc:none", "-d", project.resolve("classes").toString(), file.toString()) == 0
     }
 
+    void "what a visitor writes beside a class, named after no source, goes when the class no longer asks for it"() {
+        given: "a class a visitor registers a bean beside: the bean definition is named after the bean, a Java class"
+        String racks = '''\
+import { Shelved } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Shelved
+export class Rack {
+    size(): number {
+        return 1;
+    }
+}
+'''
+        write("shop/racks.ts", racks)
+        compile()
+        Set<String> beside = files(output).keySet().findAll { it.contains("Shelf") }
+
+        expect:
+        !beside.empty
+
+        when: "the class is no longer marked"
+        write("shop/racks.ts", racks.replace("@Shelved\n", ""))
+
+        then: "its source alone is compiled, and what the visitor wrote for it is gone"
+        compile() == ["shop/racks.ts"]
+        files(output).keySet().findAll { it.contains("Shelf") }.empty
+        sameAsACompilationOfEverySource()
+
+        when: "and marked again"
+        write("shop/racks.ts", racks)
+
+        then:
+        compile() == ["shop/racks.ts"]
+        files(output).keySet().findAll { it.contains("Shelf") } == beside
+        sameAsACompilationOfEverySource()
+    }
+
+    void "the Java type written for an interface of a library goes when no source names the interface any more"() {
+        given: "a library with an interface that has only properties, which has no Java type until a signature names it"
+        Path librarySource = directory.resolve("library/src")
+        Files.createDirectories(librarySource.resolve("stock"))
+        Files.writeString(librarySource.resolve("stock/shapes.ts"), '''\
+export interface Basket {
+    owner: string;
+    total: number;
+}
+''')
+        Path library = directory.resolve("library/classes")
+        ByteArrayOutputStream told = new ByteArrayOutputStream()
+        assert new TypeScriptCompile(Path.of(System.getProperty("micronaut.typescript.tsc")), [librarySource], classpath(), library, directory.resolve("library/work"),
+            TypeScriptCompile.DEFAULT_PACKAGES, []).session(session).run(new PrintStream(told, true)): told.toString()
+        List<Path> against = [library]
+        String baskets = '''\
+import { Singleton } from "java:jakarta.inject";
+import { Basket } from "../stock/shapes";
+
+@Singleton
+export class Baskets {
+    open(owner: string): Basket {
+        return { owner, total: 0 };
+    }
+}
+'''
+        write("shop/baskets.ts", baskets)
+        compile([], against)
+
+        expect: "this compilation is the first to name the interface, and writes its Java type"
+        !Files.exists(library.resolve("stock/Basket.class"))
+        Files.exists(output.resolve("stock/Basket.class"))
+
+        when: "the method returns something else"
+        write("shop/baskets.ts", baskets.replace('import { Basket } from "../stock/shapes";\n', '').replace('open(owner: string): Basket {\n        return { owner, total: 0 };', 'open(owner: string): string {\n        return owner;'))
+
+        then: "the Java type of the interface is gone with what was written for it"
+        compile([], against) == ["shop/baskets.ts"]
+        files(output).keySet().findAll { it.contains("Basket") && !it.contains("Baskets") && !it.contains("baskets") }.empty
+        sameAsACompilationOfEverySource([], against)
+
+        when: "and names it again"
+        write("shop/baskets.ts", baskets)
+
+        then:
+        compile([], against) == ["shop/baskets.ts"]
+        Files.exists(output.resolve("stock/Basket.class"))
+        sameAsACompilationOfEverySource([], against)
+    }
+
     void "another class path, another option or an output that is gone compile every source"() {
         given:
         compile()

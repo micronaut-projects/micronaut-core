@@ -34,9 +34,12 @@ import java.util.Set;
  *     compiled are compiled for their modules alone, what is known of those too.
  * @param modulesOnly Whether the sources being compiled declare what they declared before, so that their Java types
  *     and bean definitions are the ones the class path has, and their modules alone are written again
+ * @param everyClass Whether the visitors see the classes of every source also where none of them aggregates: a
+ *     visitor wrote a file before that is named after no source, so only what the visitors write for all the
+ *     classes says whether it is still written
  */
 @Experimental
-public record TypeScriptIncrement(Map<String, Module> sources, Map<String, Facts> kept, boolean modulesOnly) {
+public record TypeScriptIncrement(Map<String, Module> sources, Map<String, Facts> kept, boolean modulesOnly, boolean everyClass) {
 
     /**
      * What stands for the sources compiled before, where a path of a source is expected: the Java types written for
@@ -72,7 +75,8 @@ public record TypeScriptIncrement(Map<String, Module> sources, Map<String, Facts
      * @param aggregates What was written from every source, each by what it is: {@code imports}, {@code tests} and
      *     {@code native} with the path of the file below the class output, and {@code functions} with the name of
      *     the class. One that is not named was not written.
-     * @param visited The files the visitors wrote, by their path below the class output
+     * @param visited The files the visitors wrote, and those of the beans they registered, by their path below the
+     *     class output
      * @param visitedAll Whether the visitors saw the classes of every source, so that what they wrote from all the
      *     classes they saw is whole
      */

@@ -180,7 +180,7 @@ final class TypeScriptIncrementalCompile {
             }
         }
         TypeScriptIncrement.Outcome outcome = compile.process(compiled, functionTypes, messages, stage, compile.classpath(),
-            new TypeScriptIncrement(own, Map.of(), false));
+            new TypeScriptIncrement(own, Map.of(), false, false));
         if (outcome == null) {
             return false;
         }
@@ -358,7 +358,7 @@ final class TypeScriptIncrementalCompile {
         deleteRecursively(stage);
         List<Path> against = new ArrayList<>(compile.classpath());
         against.add(output);
-        TypeScriptIncrement.Outcome outcome = compile.process(compiled, functionTypes, messages, stage, against, new TypeScriptIncrement(own, keptFacts, modulesOnly));
+        TypeScriptIncrement.Outcome outcome = compile.process(compiled, functionTypes, messages, stage, against, new TypeScriptIncrement(own, keptFacts, modulesOnly, !record.visited().isEmpty()));
         if (outcome == null) {
             return false;
         }
@@ -425,7 +425,20 @@ final class TypeScriptIncrementalCompile {
             source.signature = signatures.getOrDefault(path, "");
             source.facts = outcome.facts().getOrDefault(path, source.facts);
         }
-        record.library().facts.stubs().addAll(outcome.facts().getOrDefault(TypeScriptIncrement.LIBRARY, TypeScriptIncrement.Facts.NONE).stubs());
+        TypeScriptIncrement.Facts ofLibrary = outcome.facts().get(TypeScriptIncrement.LIBRARY);
+        if (ofLibrary != null) {
+            // a Java type written for a type of the sources compiled before, which no signature of these names any more
+            Owners gone = new Owners();
+            record.library().facts.stubs().stream().filter(name -> !ofLibrary.stubs().contains(name)).forEach(name -> gone.add(name, LIBRARY));
+            for (String file : List.copyOf(record.library().outputs)) {
+                if (LIBRARY.equals(owner(file, gone, Map.of()))) {
+                    removed.add(file);
+                    record.library().outputs.remove(file);
+                }
+            }
+            record.library().facts.stubs().clear();
+            record.library().facts.stubs().addAll(ofLibrary.stubs());
+        }
         record.library().outputs.addAll(written.getOrDefault(LIBRARY, Set.of()));
         written.forEach((owner, files) -> {
             TypeScriptIncrementalRecord.Source source = record.sources().get(owner);

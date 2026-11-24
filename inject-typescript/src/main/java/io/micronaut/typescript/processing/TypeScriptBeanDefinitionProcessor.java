@@ -327,7 +327,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             // others too, as the Java types on the class path and the model that was kept give them.
             List<TypeScriptClassElement> every = everyClassElement(current);
             boolean others = every.size() > current.classElements().size();
-            boolean all = others && visitors.hasAggregating();
+            boolean all = others && (visitors.hasAggregating() || increment != null && increment.everyClass());
             visitedAll = !others || all;
             visitorContext.noteWritten(visitedOutputs);
             // a visitor may change an annotation as it starts, so no class is read before that
@@ -355,7 +355,13 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             current.hideAddedMembers(false);
             visitorContext.noteWritten(null);
         }
-        writeAssociatedBeans(visitorContext);
+        // the beans the visitors registered are theirs: what is written for them is written while they are heard
+        visitorContext.noteWritten(visitedOutputs);
+        try {
+            writeAssociatedBeans(visitorContext);
+        } finally {
+            visitorContext.noteWritten(null);
+        }
         for (ClassElement importedClass : imported) {
             process(importedClass, visitorContext);
         }
@@ -428,6 +434,15 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         }
         List<TypeScriptClassElement> elements = new ArrayList<>();
         Set<String> seen = new HashSet<>();
+        // first what is written for the sources compiled before, as a compilation of every source has it: an interface
+        // of theirs that these sources are the first to name
+        Set<String> own = new HashSet<>();
+        some.sources().values().forEach(module -> module.types().forEach(type -> own.add(type.qualifiedName())));
+        for (TypeScriptClassElement element : current.classElements()) {
+            if (!own.contains(element.getName()) && seen.add(element.getName())) {
+                elements.add(element);
+            }
+        }
         for (Module module : some.sources().values()) {
             for (Type declared : module.types()) {
                 Type type = current.types().get(declared.qualifiedName());
@@ -446,10 +461,18 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
 
     // What this compilation leaves of each source it compiled
     private void leaveFacts(TypeScriptIncrement some) {
-        Set<String> ofLibrary = stubsOf.get(TypeScriptIncrement.LIBRARY);
-        if (ofLibrary != null) {
-            Set<String> all = new java.util.TreeSet<>(some.kept().getOrDefault(TypeScriptIncrement.LIBRARY, TypeScriptIncrement.Facts.NONE).stubs());
-            all.addAll(ofLibrary);
+        TypeScriptProcessingEnvironment current = environment;
+        if (!some.modulesOnly() && current != null) {
+            // The Java types written for types of the sources compiled before: those written now, and of those
+            // written earlier the ones a signature of these sources still names. A compilation of every source
+            // writes no other.
+            Set<String> all = new java.util.TreeSet<>();
+            for (String written : some.kept().getOrDefault(TypeScriptIncrement.LIBRARY, TypeScriptIncrement.Facts.NONE).stubs()) {
+                if (stillHasJavaType(current, written)) {
+                    all.add(written);
+                }
+            }
+            all.addAll(stubsOf.getOrDefault(TypeScriptIncrement.LIBRARY, Set.of()));
             facts.put(TypeScriptIncrement.LIBRARY, new TypeScriptIncrement.Facts(all, Set.of(), Set.of(), Set.of()));
         }
         Set<Module> compiled = Collections.newSetFromMap(new java.util.IdentityHashMap<>());
@@ -468,6 +491,18 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
                 Set.copyOf(emittedImportsOf.getOrDefault(modulePath, Set.of())),
                 Set.copyOf(emittedMembersOf.getOrDefault(modulePath, Set.of()))));
         });
+    }
+
+    // Whether the type a Java type was written for still has one: the Java type is named after the type, alone or
+    // with what follows the name of a mapping, and the longest name counts
+    private static boolean stillHasJavaType(TypeScriptProcessingEnvironment current, String javaType) {
+        Type owner = null;
+        for (Type type : current.types().values()) {
+            if (javaType.startsWith(type.qualifiedName()) && (owner == null || type.qualifiedName().length() > owner.qualifiedName().length())) {
+                owner = type;
+            }
+        }
+        return owner != null && current.hasJavaType(owner);
     }
 
     // The path of the source that declares each type, for the sources of a compilation that names them
@@ -796,7 +831,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
                 module.types().stream().map(Type::qualifiedName).filter(name -> stubs.contains(name) && !stubSources.containsKey(name)).forEach(written::add);
             });
             some.kept().getOrDefault(TypeScriptIncrement.LIBRARY, TypeScriptIncrement.Facts.NONE).stubs().stream()
-                .filter(name -> current.types().containsKey(name) && !stubSources.containsKey(name)).forEach(written::add);
+                .filter(name -> current.types().containsKey(name) && !stubSources.containsKey(name) && current.hasJavaType(current.types().get(name))).forEach(written::add);
         }
         String metadata = TypeScriptNativeImage.metadata(javaVisitorContext.getElements(), javaVisitorContext.getTypes(), written,
             importedJavaTypes, constructedJavaTypes, emittedMembers, functionTypes.keySet());

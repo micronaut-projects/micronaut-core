@@ -117,7 +117,7 @@ The output is then the tool's alone, since it removes from it what it no longer 
 
 An edit of what a Java method of the project does changes its class file and nothing the TypeScript sources are compiled against: the class path counts by what its classes declare, their members, annotations and supertypes, and such an edit compiles no TypeScript source.
 
-NOTE: An interface of a library that this source set was the first to name in a signature keeps its Java type until every source is compiled again, also when no source names it any more.
+The Java type of an interface of a library that this source set was the first to name in a signature is removed when no source names the interface any more. So is a file that a visitor wrote beside a class and that is named after no source, such as the definition of a bean it registered: where a visitor wrote one, the visitors see the classes of every source after each edit of a declaration.
 
 A package that has no ECMAScript modules is loaded in the CommonJS format: the build writes each of its files that something requires as a module. `import` gives what the package exports as its default export, and by the names its source exports, as Node.js finds them. A file that requires one of the modules of Node.js above is given it. To require another, as `fs`, fails where it is done, with the code `MODULE_NOT_FOUND`, which a package may catch. A package that is run this way sees `process.env.NODE_ENV` as `production` where the environment sets none. A package installed below another one, which is how npm installs a version that differs from the one at the top, is given to that package alone.
 
