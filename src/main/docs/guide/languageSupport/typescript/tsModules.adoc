@@ -103,6 +103,20 @@ The module node:fs of Node.js is not supported: Micronaut runs TypeScript on Gra
 
 A package from npm can be loaded when it needs no more of Node.js than the modules above. The build reads the packages from the `node_modules` directory of the project and decides which module each name stands for, from the `exports` of the package, a pattern such as `"./utils/*"` included; the run time resolves nothing itself. A name a package is imported by always means the package, even where a module of the application has that name as its path.
 
+== Compiling the sources that changed
+
+The compile tool compiles every source each time it runs, unless it is told to keep its output: `--incremental true` on the command line, or `incremental(true)` where it is used as a class. It then leaves a record in its work directory of what each file of the output was written for, and the next run compiles what changed since:
+
+* the sources that were added or edited;
+* the sources that import one of those, where what that one declares changed: its declarations, as the TypeScript compiler writes them, or what the build took its types to be. An edit of what a method does changes neither, so its source is compiled alone, and its module is written and no class;
+* the sources whose Java types name a type of a changed source without importing it, as a method does that returns what another source's function returns.
+
+The files written for a source that is compiled again or deleted are replaced or removed. What the build writes from every source is written from all of them: the list of what the modules import from Java, the metadata of a native image, and what a visitor that aggregates writes, such as the client for the browser. Such a visitor sees the classes of every source whenever a source changed what it declares.
+
+The output is then the tool's alone, since it removes from it what it no longer writes. The tool compiles every source where the record is missing, where the class path, the compiler, an option or the tool itself is not what the record was written with, where a source changed that declares globals or adds to another module, and where a processor wrote a file from some of the sources that the tool cannot attribute to one of them.
+
+NOTE: An interface of a library that this source set was the first to name in a signature keeps its Java type until every source is compiled again, also when no source names it any more.
+
 A package that has no ECMAScript modules is loaded in the CommonJS format: the build writes each of its files that something requires as a module. `import` gives what the package exports as its default export, and by the names its source exports, as Node.js finds them. A file that requires one of the modules of Node.js above is given it. To require another, as `fs`, fails where it is done, with the code `MODULE_NOT_FOUND`, which a package may catch. A package that is run this way sees `process.env.NODE_ENV` as `production` where the environment sets none. A package installed below another one, which is how npm installs a version that differs from the one at the top, is given to that package alone.
 
 WARNING: Loading npm packages is at an early stage.

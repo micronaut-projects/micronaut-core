@@ -179,6 +179,21 @@ public final class GuestTypeElementVisitors {
     }
 
     /**
+     * Whether one of the visitors aggregates.
+     *
+     * @return Whether one does: what it writes follows from every class of the sources, so a
+     *     compilation of some of the sources has it see the classes of the others too
+     */
+    public boolean hasAggregating() {
+        for (Loaded loaded : visitors) {
+            if (loaded.visitor.getVisitorKind() == TypeElementVisitor.VisitorKind.AGGREGATING) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Runs the visitors over the classes of the compilation, from their start to their finish.
      *
      * @param classes The classes the sources declare

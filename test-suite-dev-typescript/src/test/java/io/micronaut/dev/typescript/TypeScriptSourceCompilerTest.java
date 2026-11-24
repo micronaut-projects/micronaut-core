@@ -104,6 +104,71 @@ class TypeScriptSourceCompilerTest {
     }
 
     @Test
+    void anEditCompilesTheSourcesItReachesAndNoOther() throws Exception {
+        TypeScriptFixture fixture = TypeScriptFixture.create(project);
+        fixture.compileJava();
+        Path out = fixture.classOutput();
+        Path counter = fixture.writeTypeScript("app/counter.ts", """
+            import { Singleton } from "java:jakarta.inject";
+
+            @Singleton
+            export class Counter {
+                next(from: number): number {
+                    return from + 1;
+                }
+            }
+            """);
+        Path tally = fixture.writeTypeScript("app/tally.ts", """
+            import { Singleton } from "java:jakarta.inject";
+            import { Counter } from "./counter";
+
+            @Singleton
+            export class Tally {
+                constructor(private readonly counter: Counter) {
+                }
+
+                twice(from: number): number {
+                    return this.counter.next(this.counter.next(from));
+                }
+            }
+            """);
+
+        // the first compilation of a session compiles every source
+        CompilationResult first = compiler.compile(fixture.request(Set.of(), Set.of()));
+        assertEquals(CompilationResult.Status.SUCCESS, first.status(), first.diagnostics().toString());
+        assertEquals(Set.of(fixture.hello(), counter, tally), first.compiledSources());
+
+        // an edit of what a method does: its source alone, and its module alone
+        Map<String, byte[]> before = files(out);
+        fixture.writeTypeScript("app/counter.ts", Files.readString(counter).replace("return from + 1;", "return from + 2;"));
+        CompilationResult body = compiler.compile(fixture.request(Set.of(counter), Set.of()));
+        assertEquals(CompilationResult.Status.SUCCESS, body.status(), body.diagnostics().toString());
+        assertEquals(Set.of(counter), body.compiledSources());
+        assertEquals(Set.of(), body.compiledClasses());
+        Map<String, byte[]> after = files(out);
+        assertEquals(before.keySet(), after.keySet());
+        assertEquals(List.of(TypeScriptFixture.MODULES + "app/counter.js"),
+            before.keySet().stream().filter(name -> !java.util.Arrays.equals(before.get(name), after.get(name))).toList());
+
+        // an edit of what a method takes: the source that imports it is compiled with it, and no other
+        fixture.writeTypeScript("app/counter.ts", Files.readString(counter).replace("next(from: number): number {", "next(from: number, by: number = 2): number {"));
+        CompilationResult signature = compiler.compile(fixture.request(Set.of(counter), Set.of()));
+        assertEquals(CompilationResult.Status.SUCCESS, signature.status(), signature.diagnostics().toString());
+        assertEquals(Set.of(counter, tally), signature.compiledSources());
+        assertTrue(signature.compiledClasses().contains("app.Counter"), signature.compiledClasses().toString());
+        assertFalse(signature.compiledClasses().contains("app.Greeter"), signature.compiledClasses().toString());
+
+        // a source that is deleted takes what was written for it
+        Files.delete(tally);
+        CompilationResult deleted = compiler.compile(fixture.request(Set.of(), Set.of(tally)));
+        assertEquals(CompilationResult.Status.SUCCESS, deleted.status(), deleted.diagnostics().toString());
+        assertEquals(Set.of(), deleted.compiledSources());
+        assertFalse(Files.exists(out.resolve("app/Tally.class")));
+        assertFalse(Files.exists(out.resolve("app/$Tally$Definition.class")));
+        assertTrue(Files.exists(out.resolve("app/Counter.class")));
+    }
+
+    @Test
     void anEditTheTypeScriptCompilerRefusesFailsWithTheFileAndTheLineAndLeavesTheOutputAsItWas() throws Exception {
         TypeScriptFixture fixture = TypeScriptFixture.create(project);
         fixture.compileJava();

@@ -89,7 +89,8 @@ abstract class TypeScriptExtension {
      * Compiles the TypeScript sources of every source set. The sources of a source set are in
      * {@code src/<name>/typescript}. A {@code compile<Name>TypeScript} task compiles them after the Java classes of
      * the source set, into a directory of its output. The modules of the {@code typescriptCompiler} configuration
-     * compile them. Without a compiler the tasks and the tests of the project are skipped.
+     * compile them, and compile the sources that changed where the output of the last run is there: the tool removes
+     * what it wrote before and no longer writes. Without a compiler the tasks and the tests of the project are skipped.
      */
     void compileSourceSets() {
         if (compiles) {
@@ -138,6 +139,8 @@ abstract class TypeScriptExtension {
                         arguments.addAll(["--node-modules", nodeModules.get()])
                     }
                     arguments.addAll([
+                        // the sources that changed are compiled against what the output keeps of the others
+                        "--incremental", "true",
                         "--tsc", tsc.get(),
                         "--sources", sources.asFile.path,
                         "--classpath", against.asPath,
@@ -149,10 +152,6 @@ abstract class TypeScriptExtension {
                     }
                     arguments
                 } as CommandLineArgumentProvider)
-                task.doFirst {
-                    // a class that is no longer written must not stay behind
-                    project.delete(classes)
-                }
                 tools.usedBy(task)
             }
             // among the classes of the source set, so that a test written in TypeScript is found as one written in

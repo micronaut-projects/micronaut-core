@@ -33,6 +33,7 @@ import javax.lang.model.element.Modifier;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -73,9 +74,11 @@ final class TypeScriptTestFiles {
      *     here must not take
      * @param environment The types of the sources
      * @param context The context of the compilation, for the class path and for what there is to say
+     * @param owners Receives the module each class is written for, by the name of the class
      * @return A class for each test file
      */
-    static List<ObjectDef> generate(List<Module> modules, Set<String> typeNames, TypeScriptProcessingEnvironment environment, VisitorContext context) {
+    static List<ObjectDef> generate(List<Module> modules, Set<String> typeNames, TypeScriptProcessingEnvironment environment, VisitorContext context,
+                                    Map<String, Module> owners) {
         List<ObjectDef> classes = new ArrayList<>();
         Set<String> taken = new HashSet<>(typeNames);
         boolean runnable = true;
@@ -106,6 +109,7 @@ final class TypeScriptTestFiles {
             while (!taken.add(name)) {
                 name += "_";
             }
+            owners.put(name, module);
             classes.add(testClass(name, path + ".ts", "/" + path + ".js", configuration(module, environment, context)));
         }
         return classes;

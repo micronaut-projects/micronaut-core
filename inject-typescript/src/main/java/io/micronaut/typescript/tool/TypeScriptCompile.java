@@ -22,6 +22,7 @@ import io.micronaut.typescript.compiler.TypeScriptModel;
 import io.micronaut.typescript.compiler.TypeScriptModelFile;
 
 import io.micronaut.typescript.processing.TypeScriptBeanDefinitionProcessor;
+import io.micronaut.typescript.processing.TypeScriptIncrement;
 import io.micronaut.typescript.typings.JavaApiTypings;
 import io.micronaut.typescript.typings.NodeTypings;
 import org.jspecify.annotations.Nullable;
@@ -104,13 +105,14 @@ public final class TypeScriptCompile {
      */
     public static final String MODEL = "META-INF/micronaut/typescript/model.json";
 
+    // the name of the package other sources import the sources of the compilation from
+    static final String NAME = "META-INF/micronaut/typescript/library.name";
+
     // The classes of the JDK that are declared beside those of the class path, which cannot be listed for the JDK
     private static final List<String> JDK_CLASSES = List.of("java.lang.Runnable", "java.util.function.Function",
         "java.lang.Throwable", "java.lang.Exception", "java.lang.RuntimeException", "java.lang.IllegalStateException");
 
     // The Java compiler needs a source to start on: the Java types of the TypeScript ones are written while it runs
-    // the name of the package other sources import the sources of the compilation from
-    private static final String NAME = "META-INF/micronaut/typescript/library.name";
     private static final String TRIGGER_PACKAGE = "micronaut_typescript_build";
     private static final String TRIGGER = "Sources";
     // the version of Vitest whose internals the run time uses (BL33), and where a package says its own
@@ -129,6 +131,11 @@ public final class TypeScriptCompile {
     private @Nullable Path nodeModules;
     private @Nullable String name;
     private @Nullable Session session;
+    private boolean incremental;
+    // a digest of what the declarations of the Java API were written from, once they are written
+    private String declared = "";
+    private List<String> compiledSources = List.of();
+    private @Nullable Changes changes;
 
     /**
      * @param tsc The executable of the TypeScript compiler
@@ -197,12 +204,28 @@ public final class TypeScriptCompile {
     }
 
     /**
+     * Has the compilation keep its output, and compile the sources that changed since it last ran: those, the
+     * sources that import one whose declarations changed, and those whose Java types name a type of one. The output
+     * directory is then this compilation's alone, since it removes from it what it wrote before and no longer
+     * writes. It keeps a record in the work directory, and compiles every source where the record is missing or
+     * the class path, the compiler or an option is not what the record was written with.
+     *
+     * @param incremental Whether to compile what changed
+     * @return This compilation
+     */
+    public TypeScriptCompile incremental(boolean incremental) {
+        this.incremental = incremental;
+        return this;
+    }
+
+    /**
      * Runs a compilation from the command line. The arguments are {@code --tsc}, {@code --sources},
      * {@code --classpath}, {@code --output} and {@code --work}, each followed by its value, lists in the form of a
      * class path. {@code --node-modules} takes the directory of the npm packages of the project. {@code --packages} takes
      * the prefixes of the Java packages to declare, separated by commas, beside the packages the sources import, which are
      * declared whether named or not. Of other packages the types that the API of those names are declared.
-     * {@code --name} takes the name of the package other sources import these from. An
+     * {@code --name} takes the name of the package other sources import these from.
+     * {@code --incremental true} keeps the output and compiles the sources that changed, as {@link #incremental} says. An
      * argument that starts with {@code -A} is an option of the processors.
      *
      * @param args The arguments
@@ -238,6 +261,7 @@ public final class TypeScriptCompile {
         if (named.containsKey("name")) {
             compile.name(named.get("name"));
         }
+        compile.incremental(Boolean.parseBoolean(named.get("incremental")));
         if (!compile.run(System.err)) {
             System.exit(1);
         }
@@ -263,6 +287,8 @@ public final class TypeScriptCompile {
      * @return Whether the sources compiled
      */
     public boolean run(Consumer<String> messages) {
+        compiledSources = List.of();
+        changes = null;
         try {
             Map<String, String> sources = sources(sourceDirectories);
             Path packages = nodeModules;
@@ -275,6 +301,9 @@ public final class TypeScriptCompile {
                 }
             }
             if (sources.isEmpty()) {
+                if (incremental) {
+                    TypeScriptIncrementalCompile.forget(output, work);
+                }
                 return true;
             }
             // the sources that were compiled before: what is kept of them beside the classes of the class path
@@ -323,6 +352,9 @@ public final class TypeScriptCompile {
             TypeScriptCompiler.Result compiled;
             TypeScriptCompiler compiler = kept == null ? TypeScriptCompiler.start(tsc, project, before.names()) : kept.compiler(tsc, project, before.names());
             try {
+                if (incremental) {
+                    return new TypeScriptIncrementalCompile(this, sources, before, project, functionTypes, compiler, messages).run();
+                }
                 compiled = compiler.compile(sources, library, before.model());
             } catch (TypeScriptCompilationException e) {
                 e.getErrors().forEach(error -> messages.accept(located(error, project, sourceDirectories)));
@@ -332,14 +364,85 @@ public final class TypeScriptCompile {
                     compiler.close();
                 }
             }
-            if (!process(compiled, functionTypes, messages)) {
+            if (process(compiled, functionTypes, messages, output, classpath, null) == null) {
                 return false;
             }
+            compiledSources = List.copyOf(sources.keySet());
             keep(sources, compiled, project);
             return true;
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    /**
+     * @return The sources the last run compiled, by their path below the source directory: all of them, or where the
+     *     compilation is {@linkplain #incremental incremental} those that changed and those that depend on what changed
+     */
+    public List<String> getCompiledSources() {
+        return compiledSources;
+    }
+
+    /**
+     * @return The files of the output the last run wrote and removed, where it is {@linkplain #incremental incremental}
+     *     and compiled some of the sources: what copies the output elsewhere has no other file to look at. Null where
+     *     any file may be another, as after a compilation of every source.
+     */
+    public @Nullable Changes getOutputChanges() {
+        return changes;
+    }
+
+    void compiled(Collection<String> paths, @Nullable Changes changed) {
+        compiledSources = List.copyOf(paths);
+        changes = changed;
+    }
+
+    Path output() {
+        return output;
+    }
+
+    Path work() {
+        return work;
+    }
+
+    List<Path> classpath() {
+        return classpath;
+    }
+
+    List<Path> sourceDirectories() {
+        return sourceDirectories;
+    }
+
+    @Nullable String name() {
+        return name;
+    }
+
+    @Nullable Session session() {
+        return session;
+    }
+
+    // What the output depends on beside the sources: the compiler, the class path as the declarations of the Java
+    // API were written from it, the options and the directories
+    String configuration() {
+        return tsc + "\n" + declared + "\n" + options + "\n" + packages + "\n" + name + "\n" + nodeModules + "\n" + sourceDirectories + "\n" + tools();
+    }
+
+    // What compiles the sources, as far as the JVM says: the jars of its class path, each by its size and time. A
+    // build runs the tool with the compiler and the processors there, and another release of either writes another
+    // output. What loads them otherwise, as a development mode does, compiles every source when it starts.
+    private static String tools() {
+        StringBuilder tools = new StringBuilder();
+        for (String entry : entries(System.getProperty("java.class.path", ""), File.pathSeparator)) {
+            try {
+                Path file = Path.of(entry);
+                if (Files.isRegularFile(file)) {
+                    tools.append(entry).append(' ').append(Files.size(file)).append(' ').append(Files.getLastModifiedTime(file).toMillis()).append('\n');
+                }
+            } catch (IOException | RuntimeException e) {
+                tools.append(entry).append('\n');
+            }
+        }
+        return tools.toString();
     }
 
     // Keeps beside the classes what a later compilation needs of the sources: the declarations the compiler wrote
@@ -374,7 +477,7 @@ public final class TypeScriptCompile {
     }
 
     // The names the sources of a library are imported by, each with the path of the source without its ending
-    private static Map<String, String> names(String library, Collection<String> paths) {
+    static Map<String, String> names(String library, Collection<String> paths) {
         Map<String, String> names = new LinkedHashMap<>();
         for (String path : paths) {
             if (isVitestFile(path)) {
@@ -562,7 +665,8 @@ public final class TypeScriptCompile {
         // Reading the class path takes longer than the rest of a compilation. The compilations of a session read it
         // once for as long as it stays the same, and the sources import the same packages and types of the JDK.
         Session kept = session;
-        String read = kept == null ? "" : declaredFrom(present, imported, jdkTypes.keySet());
+        String read = kept == null && !incremental ? "" : declaredFrom(present, imported, jdkTypes.keySet());
+        declared = read;
         if (kept != null && Files.isRegularFile(directory.resolve("micronaut.d.ts"))) {
             Map<String, JavaApiTypings.FunctionType> functions = kept.declared(project, read);
             if (functions != null) {
@@ -606,22 +710,31 @@ public final class TypeScriptCompile {
 
     // Runs the Java compiler on nothing but a source to start on, with the processors of the class path and the one
     // that writes the Java types of the TypeScript sources
-    private boolean process(TypeScriptCompiler.Result compiled, Map<String, JavaApiTypings.FunctionType> functionTypes, Consumer<String> messages) throws IOException {
+    // The outcome is null where the sources did not compile. Where some of the sources are compiled, the processor
+    // is told of all of them.
+    TypeScriptIncrement.@Nullable Outcome process(TypeScriptCompiler.Result compiled, Map<String, JavaApiTypings.FunctionType> functionTypes, Consumer<String> messages,
+                                                  Path into, List<Path> against, @Nullable TypeScriptIncrement increment) throws IOException {
         JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
         if (compiler == null) {
             messages.accept("The TypeScript sources are compiled with the Java compiler, which this Java runtime does not have");
-            return false;
+            return null;
         }
-        Files.createDirectories(output);
+        Files.createDirectories(into);
         // the Java sources of the generated types are kept beside the other work, out of what is packaged
         Path generated = Files.createDirectories(work.resolve("java"));
         List<Processor> processors = new ArrayList<>();
-        ServiceLoader.load(Processor.class, TypeScriptCompile.class.getClassLoader()).forEach(processors::add);
-        processors.add(new TypeScriptBeanDefinitionProcessor(compiled, null).functionTypes(functionTypes));
-        List<String> arguments = new ArrayList<>(List.of("-d", output.toString(), "-s", generated.toString(), "-parameters", "-nowarn"));
-        if (!classpath.isEmpty()) {
+        TypeScriptBeanDefinitionProcessor processor = new TypeScriptBeanDefinitionProcessor(compiled, null).functionTypes(functionTypes);
+        if (increment == null || !increment.modulesOnly()) {
+            ServiceLoader.load(Processor.class, TypeScriptCompile.class.getClassLoader()).forEach(processors::add);
+        }
+        if (increment != null) {
+            processor.increment(increment);
+        }
+        processors.add(processor);
+        List<String> arguments = new ArrayList<>(List.of("-d", into.toString(), "-s", generated.toString(), "-parameters", "-nowarn"));
+        if (!against.isEmpty()) {
             arguments.add("-classpath");
-            arguments.add(String.join(File.pathSeparator, classpath.stream().map(Path::toString).toList()));
+            arguments.add(String.join(File.pathSeparator, against.stream().map(Path::toString).toList()));
         }
         arguments.addAll(options);
         DiagnosticCollector<JavaFileObject> diagnostics = new DiagnosticCollector<>();
@@ -638,14 +751,14 @@ public final class TypeScriptCompile {
             }
         }
         // the class of the source the compiler started on is not part of what was compiled
-        Path trigger = output.resolve(TRIGGER_PACKAGE);
+        Path trigger = into.resolve(TRIGGER_PACKAGE);
         Files.deleteIfExists(trigger.resolve(TRIGGER + ".class"));
         try (Stream<Path> left = Files.isDirectory(trigger) ? Files.list(trigger) : Stream.empty()) {
             if (left.findAny().isEmpty()) {
                 Files.deleteIfExists(trigger);
             }
         }
-        return compiledJava;
+        return compiledJava ? processor.getOutcome() : null;
     }
 
     /**
@@ -679,7 +792,7 @@ public final class TypeScriptCompile {
         return message;
     }
 
-    private static boolean isVitestFile(String path) {
+    static boolean isVitestFile(String path) {
         return path.endsWith(".test.ts") || path.endsWith(".spec.ts");
     }
 
@@ -743,6 +856,24 @@ public final class TypeScriptCompile {
     }
 
     /**
+     * What a run changed in the output.
+     *
+     * @param written The files it wrote, by their path below the output: some of them with what they held before
+     * @param removed The files it removed
+     */
+    public record Changes(Set<String> written, Set<String> removed) {
+
+        /**
+         * @param written The files it wrote
+         * @param removed The files it removed
+         */
+        public Changes {
+            written = Set.copyOf(written);
+            removed = Set.copyOf(removed);
+        }
+    }
+
+    /**
      * What a class path keeps of the sources that were compiled before.
      *
      * @param declarations The declarations by the path they are imported by
@@ -763,6 +894,8 @@ public final class TypeScriptCompile {
 
         private final Map<Path, Running> compilers = new LinkedHashMap<>();
         private final Map<Path, Declared> declarations = new LinkedHashMap<>();
+        // what a compilation that keeps its output read of its record, by its work directory
+        private final Map<Path, Object> records = new LinkedHashMap<>();
 
         // Whether the compiler kept for a project was started for this executable and these names, which the
         // configuration of the project is written for
@@ -796,11 +929,20 @@ public final class TypeScriptCompile {
             declarations.put(project, new Declared(read, functions));
         }
 
+        synchronized @Nullable Object record(Path work) {
+            return records.get(work);
+        }
+
+        synchronized void record(Path work, Object read) {
+            records.put(work, read);
+        }
+
         /**
          * Ends the processes of the compiler.
          */
         @Override
         public synchronized void close() {
+            records.clear();
             compilers.values().forEach(running -> running.compiler().close());
             compilers.clear();
             declarations.clear();

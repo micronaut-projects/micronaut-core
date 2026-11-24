@@ -52,6 +52,7 @@ import javax.lang.model.SourceVersion;
 import javax.lang.model.element.Modifier;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -134,6 +135,10 @@ final class TypeScriptStubGenerator {
     private final TypeScriptAnnotationStubs annotations;
     // the Java types TypeScript is given a view of, with what they extend and implement, by binary name
     private final Set<String> viewedTypes = new java.util.TreeSet<>();
+    // the type each definition was written for, by the name of the definition, and what each type is given a view of
+    private final Map<String, String> owners = new LinkedHashMap<>();
+    private final Map<String, Set<String>> viewedBy = new LinkedHashMap<>();
+    private @Nullable String generating;
 
     TypeScriptStubGenerator(TypeScriptProcessingEnvironment environment) {
         this.environment = environment;
@@ -149,6 +154,28 @@ final class TypeScriptStubGenerator {
     }
 
     /**
+     * @return The qualified name of the TypeScript type each definition was written for, by the name of the
+     *     definition, once the definitions are generated
+     */
+    Map<String, String> owners() {
+        return owners;
+    }
+
+    /**
+     * @return The Java types each TypeScript type is given a view of, by the qualified name of the type
+     */
+    Map<String, Set<String>> viewedBy() {
+        return viewedBy;
+    }
+
+    private void viewed(Collection<String> types) {
+        viewedTypes.addAll(types);
+        if (generating != null) {
+            viewedBy.computeIfAbsent(generating, ignored -> new java.util.TreeSet<>()).addAll(types);
+        }
+    }
+
+    /**
      * @return The definition of the Java type of every TypeScript type and annotation
      */
     List<ObjectDef> generate() {
@@ -158,30 +185,40 @@ final class TypeScriptStubGenerator {
                 // it has no Java type, or the sources compiled before have written it
                 continue;
             }
-            if (type.isAnnotation()) {
-                definitions.add(annotations.annotationType(type));
-                continue;
-            }
-            TypeScriptClassElement element = environment.classElement(type);
-            if (type.isEnum()) {
-                definitions.add(TypeScriptEnumStubs.enumType(type, environment));
-                definitions.add(TypeScriptEnumStubs.mappingType(type));
-                definitions.add(TypeScriptEnumStubs.converterType(type));
-                continue;
-            }
-            definitions.add(switch (type.kind()) {
-                // an interface that is data by its shape is written as a data class is
-                case INTERFACE -> environment.isData(type) ? dataType(element) : interfaceType(element);
-                // an abstract class the configuration is bound to, whose methods the framework provides
-                default -> environment.isData(type) ? dataType(element) : environment.isConfigurationInterface(type) ? interfaceType(element) : classType(element);
-            });
-            if (environment.isData(type)) {
-                definitions.add(mappingType(element));
-            } else if (isHandedOver(element) && type.exportName() != null && !type.packageName().isEmpty() && !TypeScriptTestFiles.isConfiguration(type, environment)) {
-                definitions.add(objectMappingType(element));
+            int first = definitions.size();
+            generating = type.qualifiedName();
+            generate(type, definitions);
+            generating = null;
+            for (ObjectDef definition : definitions.subList(first, definitions.size())) {
+                owners.put(definition.getName(), type.qualifiedName());
             }
         }
         return definitions;
+    }
+
+    private void generate(Type type, List<ObjectDef> definitions) {
+        if (type.isAnnotation()) {
+            definitions.add(annotations.annotationType(type));
+            return;
+        }
+        TypeScriptClassElement element = environment.classElement(type);
+        if (type.isEnum()) {
+            definitions.add(TypeScriptEnumStubs.enumType(type, environment));
+            definitions.add(TypeScriptEnumStubs.mappingType(type));
+            definitions.add(TypeScriptEnumStubs.converterType(type));
+            return;
+        }
+        definitions.add(switch (type.kind()) {
+            // an interface that is data by its shape is written as a data class is
+            case INTERFACE -> environment.isData(type) ? dataType(element) : interfaceType(element);
+            // an abstract class the configuration is bound to, whose methods the framework provides
+            default -> environment.isData(type) ? dataType(element) : environment.isConfigurationInterface(type) ? interfaceType(element) : classType(element);
+        });
+        if (environment.isData(type)) {
+            definitions.add(mappingType(element));
+        } else if (isHandedOver(element) && type.exportName() != null && !type.packageName().isEmpty() && !TypeScriptTestFiles.isConfiguration(type, environment)) {
+            definitions.add(objectMappingType(element));
+        }
     }
 
     private InterfaceDef interfaceType(TypeScriptClassElement element) {
@@ -350,7 +387,7 @@ final class TypeScriptStubGenerator {
             List<TypeScriptResultViews.BlockingCall> calls = isContainer(field.type()) ? List.of() : TypeScriptResultViews.viewCalls(field.type(), field.javaName(), blockingCalls, resultViews);
             if (!calls.isEmpty()) {
                 fieldViews.put(field, calls);
-                viewedTypes.addAll(JavaObjectMethods.withSupertypes(field.type()));
+                viewed(JavaObjectMethods.withSupertypes(field.type()));
             }
         }
         if (!injectedFields.isEmpty()) {
@@ -383,7 +420,7 @@ final class TypeScriptStubGenerator {
                     : TypeScriptResultViews.viewCalls(constructorParameters[i].getType(), BLOCKING_FIELD + i, blockingCalls, resultViews);
                 if (!calls.isEmpty()) {
                     blocking.put(i, calls);
-                    viewedTypes.addAll(JavaObjectMethods.withSupertypes(constructorParameters[i].getType()));
+                    viewed(JavaObjectMethods.withSupertypes(constructorParameters[i].getType()));
                 }
             }
             blocking.values().stream().filter(calls -> blockingFields.add(calls.get(0).field()))

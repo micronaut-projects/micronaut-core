@@ -53,6 +53,8 @@ public final class TypeScriptVisitorContext implements VisitorContext {
     private final TypeScriptProcessingEnvironment environment;
     private final JavaVisitorContext java;
     private final MutableConvertibleValues<Object> attributes = new MutableConvertibleValuesMap<>();
+    // where the files that are written through this context are noted, by their path below the class output
+    private @Nullable Set<String> written;
 
     TypeScriptVisitorContext(TypeScriptProcessingEnvironment environment) {
         this.environment = environment;
@@ -198,6 +200,21 @@ public final class TypeScriptVisitorContext implements VisitorContext {
         return element instanceof ClassElement type ? environment.position(type.getName(), null) : null;
     }
 
+    /**
+     * @param into Receives the path below the class output of every file written through this context from now
+     *     on, or null to stop
+     */
+    void noteWritten(@Nullable Set<String> into) {
+        written = into;
+    }
+
+    private void wrote(String path) {
+        Set<String> into = written;
+        if (into != null) {
+            into.add(path);
+        }
+    }
+
     @Override
     public OutputStream visitClass(String classname, @Nullable Element originatingElement) throws IOException {
         return java.visitClass(classname, originatingElement);
@@ -220,16 +237,19 @@ public final class TypeScriptVisitorContext implements VisitorContext {
 
     @Override
     public Optional<GeneratedFile> visitMetaInfFile(String path, Element... originatingElements) {
+        wrote("META-INF/" + path);
         return java.visitMetaInfFile(path, originatingElements);
     }
 
     @Override
     public Optional<GeneratedFile> visitGeneratedFile(String path) {
+        wrote(path);
         return java.visitGeneratedFile(path);
     }
 
     @Override
     public Optional<GeneratedFile> visitGeneratedFile(String path, Element... originatingElements) {
+        wrote(path);
         return java.visitGeneratedFile(path, originatingElements);
     }
 

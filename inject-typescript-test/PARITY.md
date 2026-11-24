@@ -46,6 +46,7 @@ work, the spec says so: `pending` marks a feature that asserts what Java does.
 | `bigint`, `Date` | ElementTypesSpec, ExecutableCallSpec | |
 | A route inherited from a base class | RouteValidationSpec, ClassElementSpec | |
 | What a module exports again from another | GenericArgumentsSpec, LibraryJarSpec | |
+| A compilation of the sources that changed: which it compiles after an edit, and that its output is what a compilation of every source writes | IncrementalCompileSpec | |
 | The members the build adds to a Java type | ElementTypesSpec | |
 | A default of an annotation that names a constant | AnnotationDefaultSpec | |
 | An empty array, or a number for a `byte`, `long` or `float` member, in a decorator | AnnotationValueSpec | |

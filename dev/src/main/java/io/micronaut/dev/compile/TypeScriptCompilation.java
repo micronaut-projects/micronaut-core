@@ -70,7 +70,8 @@ final class TypeScriptCompilation implements AutoCloseable {
     static final String TSC_ENVIRONMENT = "MICRONAUT_TYPESCRIPT_TSC";
     static final String NODE_MODULES_PROPERTY = "micronaut.typescript.node-modules";
 
-    private static final String STAGED_SUFFIX = "-typescript";
+    private static final String KEPT_SUFFIX = "-typescript";
+    private static final String STAGING_SUFFIX = "-typescript.micronaut-dev-staging";
     private static final String WORK_SUFFIX = "-typescript-work";
     private static final String BACKUP_SUFFIX = "-typescript.micronaut-dev-backup";
     private static final String CLASS_SUFFIX = ".class";
@@ -86,6 +87,8 @@ final class TypeScriptCompilation implements AutoCloseable {
     private final TypeScriptCompile.Session session = new TypeScriptCompile.Session();
     // what the last compilation that succeeded read, by class output
     private final Map<Path, String> compiledInputs = new HashMap<>();
+    // the class outputs compiled in this session: the first compilation of each compiles every source
+    private final Set<Path> compiledOutputs = new java.util.HashSet<>();
 
     CompilationResult compile(CompilationRequest request) {
         long start = System.nanoTime();
@@ -114,7 +117,8 @@ final class TypeScriptCompilation implements AutoCloseable {
                 roots.add(root.path());
             }
         }
-        Path staged = sibling(classOutput, STAGED_SUFFIX);
+        // the output the compile tool keeps between edits, of which the class output is a copy
+        Path kept = sibling(classOutput, KEPT_SUFFIX);
         Path work = arguments.work() != null ? arguments.work() : sibling(classOutput, WORK_SUFFIX);
         Set<Path> sources = new LinkedHashSet<>();
         try {
@@ -122,9 +126,15 @@ final class TypeScriptCompilation implements AutoCloseable {
             if (!request.isFull() && Files.isDirectory(classOutput) && inputs.equals(compiledInputs.get(classOutput))) {
                 return new CompilationResult(CompilationResult.Status.NOTHING_TO_DO, diagnostics, Set.of(), Set.of(), elapsed(start));
             }
-            OutputTransaction.deleteRecursively(staged);
-            TypeScriptCompile compile = new TypeScriptCompile(tsc, roots, classpath, staged, work,
-                arguments.packages() != null ? arguments.packages() : TypeScriptCompile.DEFAULT_PACKAGES, arguments.processorOptions()).session(session);
+            // The tool compiles the sources that changed against what it kept of the others. The first compilation of
+            // a session compiles them all: what the last session kept was written by the processors it ran with,
+            // which may not be the ones of this one
+            boolean all = compiledOutputs.add(classOutput.toAbsolutePath().normalize()) || request.isFull();
+            if (all) {
+                OutputTransaction.deleteRecursively(kept);
+            }
+            TypeScriptCompile compile = new TypeScriptCompile(tsc, roots, classpath, kept, work,
+                arguments.packages() != null ? arguments.packages() : TypeScriptCompile.DEFAULT_PACKAGES, arguments.processorOptions()).session(session).incremental(true);
             if (arguments.nodeModules() != null) {
                 compile.nodeModules(arguments.nodeModules());
             }
@@ -142,14 +152,25 @@ final class TypeScriptCompilation implements AutoCloseable {
                 }
                 return new CompilationResult(CompilationResult.Status.FAILED, diagnostics, sources, Set.of(), elapsed(start));
             }
-            Mirrored mirrored = mirror(staged, classOutput);
+            Mirrored mirrored = mirror(kept, classOutput, all ? null : compile.getOutputChanges());
             compiledInputs.put(classOutput, inputs);
+            // the sources the tool compiled: those that changed, and those that depend on what changed of them
+            Set<Path> compiledSources = new LinkedHashSet<>();
+            for (String path : compile.getCompiledSources()) {
+                for (Path root : roots) {
+                    Path file = root.resolve(path);
+                    if (sources.contains(file)) {
+                        compiledSources.add(file);
+                        break;
+                    }
+                }
+            }
             CompilationResult.Status status = mirrored.changed().isEmpty() && mirrored.removed().isEmpty()
                 ? CompilationResult.Status.NOTHING_TO_DO
                 : CompilationResult.Status.SUCCESS;
             Set<String> classes = new LinkedHashSet<>(topLevelClasses(mirrored.changed()));
             classes.addAll(topLevelClasses(mirrored.removed()));
-            return new CompilationResult(status, diagnostics, sources, mirrored.removedOutputs(), elapsed(start), classes);
+            return new CompilationResult(status, diagnostics, compiledSources, mirrored.removedOutputs(), elapsed(start), classes);
         } catch (IOException | RuntimeException e) {
             // the tool throws where it cannot read or write, and where the process of the compiler cannot be started or dies
             diagnostics.add(error(e.getMessage() != null ? e.getMessage() : e.toString()));
@@ -163,44 +184,58 @@ final class TypeScriptCompilation implements AutoCloseable {
     }
 
     /**
-     * Makes the class output what the tool produced: the files that differ are moved into place, and those the
-     * tool did not produce are removed.
+     * Makes the class output what the tool keeps: the files that differ are copied into place, and those the tool
+     * does not keep are removed, in one transaction.
+     *
+     * @param kept The output of the tool
+     * @param classOutput The class output
+     * @param changes What the last run of the tool wrote and removed, where the class output was what the tool kept
+     *     before it; null to compare every file
+     * @return What changed in the class output
+     * @throws IOException If a file cannot be read or written
      */
-    static Mirrored mirror(Path staged, Path classOutput) throws IOException {
-        Set<String> produced = relativeFiles(staged);
+    static Mirrored mirror(Path kept, Path classOutput, TypeScriptCompile.@Nullable Changes changes) throws IOException {
+        Path staging = sibling(classOutput, STAGING_SUFFIX);
+        OutputTransaction.deleteRecursively(staging);
         List<String> changed = new ArrayList<>();
         List<String> removed = new ArrayList<>();
-        for (String file : produced) {
-            Path target = classOutput.resolve(file);
-            if (Files.isRegularFile(target) && Files.mismatch(staged.resolve(file), target) == -1L) {
-                // what is left in the staged output is what replaces a file
-                Files.delete(staged.resolve(file));
-            } else {
-                changed.add(file);
-            }
-        }
-        for (String file : relativeFiles(classOutput)) {
-            if (!produced.contains(file)) {
-                removed.add(file);
-            }
-        }
-        if (changed.isEmpty() && removed.isEmpty()) {
-            return new Mirrored(List.of(), List.of(), Set.of());
-        }
-        OutputTransaction transaction = new OutputTransaction(sibling(classOutput, BACKUP_SUFFIX));
         try {
-            for (String file : removed) {
-                transaction.remove(classOutput.resolve(file));
+            Set<String> produced = changes == null ? relativeFiles(kept) : changes.written();
+            for (String file : new TreeSet<>(produced)) {
+                Path source = kept.resolve(file);
+                Path target = classOutput.resolve(file);
+                if (Files.isRegularFile(source) && (!Files.isRegularFile(target) || Files.mismatch(source, target) != -1L)) {
+                    Path staged = staging.resolve(file);
+                    Files.createDirectories(staged.getParent());
+                    Files.copy(source, staged);
+                    changed.add(file);
+                }
             }
-            transaction.promote(staged, classOutput);
-            transaction.commit();
-        } catch (IOException | UncheckedIOException e) {
-            transaction.rollback(e);
-            throw e;
+            for (String file : changes == null ? relativeFiles(classOutput) : new TreeSet<>(changes.removed())) {
+                if (changes == null ? !produced.contains(file) : Files.isRegularFile(classOutput.resolve(file))) {
+                    removed.add(file);
+                }
+            }
+            if (changed.isEmpty() && removed.isEmpty()) {
+                return new Mirrored(List.of(), List.of(), Set.of());
+            }
+            OutputTransaction transaction = new OutputTransaction(sibling(classOutput, BACKUP_SUFFIX));
+            try {
+                for (String file : removed) {
+                    transaction.remove(classOutput.resolve(file));
+                }
+                transaction.promote(staging, classOutput);
+                transaction.commit();
+            } catch (IOException | UncheckedIOException e) {
+                transaction.rollback(e);
+                throw e;
+            }
+            Set<Path> removedOutputs = new LinkedHashSet<>(transaction.removed());
+            removedOutputs.removeIf(Files::exists);
+            return new Mirrored(changed, removed, removedOutputs);
+        } finally {
+            OutputTransaction.deleteRecursively(staging);
         }
-        Set<Path> removedOutputs = new LinkedHashSet<>(transaction.removed());
-        removedOutputs.removeIf(Files::exists);
-        return new Mirrored(changed, removed, removedOutputs);
     }
 
     /**
