@@ -113,7 +113,9 @@ The compile tool compiles every source each time it runs, unless it is told to k
 
 The files written for a source that is compiled again or deleted are replaced or removed. What the build writes from every source is written from all of them: the list of what the modules import from Java, the metadata of a native image, and what a visitor that aggregates writes, such as the client for the browser. Such a visitor sees the classes of every source whenever a source changed what it declares.
 
-The output is then the tool's alone, since it removes from it what it no longer writes. The tool compiles every source where the record is missing, where the class path, the compiler, an option, the installed npm packages or the tool itself is not what the record was written with, where a source changed that declares globals or adds to another module, and where a processor wrote a file from some of the sources that the tool cannot attribute to one of them.
+The output is then the tool's alone, since it removes from it what it no longer writes. The tool compiles every source where the record is missing, where the compiler, an option, the installed npm packages or the tool itself is not what the record was written with, where a class of the class path declares something else than it did, where a source changed that declares globals or adds to another module, and where a processor wrote a file from some of the sources that the tool cannot attribute to one of them.
+
+An edit of what a Java method of the project does changes its class file and nothing the TypeScript sources are compiled against: the class path counts by what its classes declare, their members, annotations and supertypes, and such an edit compiles no TypeScript source.
 
 NOTE: An interface of a library that this source set was the first to name in a signature keeps its Java type until every source is compiled again, also when no source names it any more.
 

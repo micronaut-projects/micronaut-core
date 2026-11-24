@@ -320,6 +320,62 @@ export class WheelSettings {
         sameAsACompilationOfEverySource()
     }
 
+    void "an edit of what a Java method does is no other class path, and an edit of what a Java class declares is"() {
+        given: "a Java class of the project, compiled into a directory of the class path, which a source calls"
+        Path java = directory.resolve("java")
+        String salutation = '''\
+package base;
+
+public final class Salutation {
+    public static String text() {
+        return "Hello";
+    }
+}
+'''
+        compileJava(java, salutation)
+        write("clock/clock.ts", '''\
+import { Singleton } from "java:jakarta.inject";
+import { Salutation } from "java:base";
+
+@Singleton
+export class Clock {
+    now(): string {
+        return Salutation.text() + ", it is noon";
+    }
+}
+''')
+        List<Path> against = [java.resolve("classes")]
+        compile([], against)
+
+        when: "the Java method returns something else, and a method of a TypeScript source does"
+        compileJava(java, salutation.replace('return "Hello";', 'String greeting = "Good day";\n        return greeting;'))
+
+        then: "nothing is compiled for the Java edit alone"
+        compile([], against) == []
+
+        when:
+        write("shop/orders.ts", ORDERS.replace('?? 0', '?? -1'))
+
+        then: "and the edited source alone after it"
+        compile([], against) == ["shop/orders.ts"]
+        sameAsACompilationOfEverySource([], against)
+
+        when: "the Java class declares another method"
+        compileJava(java, salutation.replace('    public static String text() {', '    public static String words() {\n        return "Hi";\n    }\n\n    public static String text() {'))
+
+        then: "every source is compiled against it"
+        compile([], against).size() == 5
+        sameAsACompilationOfEverySource([], against)
+    }
+
+    private static void compileJava(Path project, String source) {
+        Path file = project.resolve("src/base/Salutation.java")
+        Files.createDirectories(file.parent)
+        Files.writeString(file, source)
+        Files.createDirectories(project.resolve("classes"))
+        assert javax.tools.ToolProvider.systemJavaCompiler.run(null, null, null, "-proc:none", "-d", project.resolve("classes").toString(), file.toString()) == 0
+    }
+
     void "another class path, another option or an output that is gone compile every source"() {
         given:
         compile()
@@ -349,14 +405,14 @@ export class WheelSettings {
     }
 
     // The sources the compilation compiled, which must compile
-    private List<String> compile(List<String> options = []) {
-        assert run(options): messages
+    private List<String> compile(List<String> options = [], List<Path> against = []) {
+        assert run(options, against): messages
         return last.compiledSources.toSorted()
     }
 
-    private boolean run(List<String> options = []) {
+    private boolean run(List<String> options = [], List<Path> against = []) {
         ByteArrayOutputStream told = new ByteArrayOutputStream()
-        last = new TypeScriptCompile(Path.of(System.getProperty("micronaut.typescript.tsc")), [source], classpath(), output, directory.resolve("work"),
+        last = new TypeScriptCompile(Path.of(System.getProperty("micronaut.typescript.tsc")), [source], against + classpath(), output, directory.resolve("work"),
             TypeScriptCompile.DEFAULT_PACKAGES, options).session(session).incremental(true)
         boolean compiled = last.run(new PrintStream(told, true))
         messages = told.toString()
@@ -368,11 +424,11 @@ export class WheelSettings {
     }
 
     // Compiles every source into another directory, and compares the two outputs file by file
-    private boolean sameAsACompilationOfEverySource(List<String> options = []) {
+    private boolean sameAsACompilationOfEverySource(List<String> options = [], List<Path> against = []) {
         Path all = directory.resolve("all-classes")
         all.toFile().deleteDir()
         ByteArrayOutputStream told = new ByteArrayOutputStream()
-        TypeScriptCompile compile = new TypeScriptCompile(Path.of(System.getProperty("micronaut.typescript.tsc")), [source], classpath(), all, directory.resolve("all-work"),
+        TypeScriptCompile compile = new TypeScriptCompile(Path.of(System.getProperty("micronaut.typescript.tsc")), [source], against + classpath(), all, directory.resolve("all-work"),
             TypeScriptCompile.DEFAULT_PACKAGES, options).session(session)
         assert compile.run(new PrintStream(told, true)): told.toString()
         Map<String, byte[]> expected = files(all)

@@ -160,6 +160,17 @@ class TypeScriptSourceCompilerTest {
         assertTrue(signature.compiledClasses().contains("app.Counter"), signature.compiledClasses().toString());
         assertFalse(signature.compiledClasses().contains("app.Greeter"), signature.compiledClasses().toString());
 
+        // an edit of what a Java method does compiles no TypeScript source, and the TypeScript edit after it compiles
+        // its source alone: the class path declares what it declared
+        fixture.writeSalutation("text", "Good day");
+        fixture.compileJava();
+        CompilationResult java = compiler.compile(fixture.request(Set.of(), Set.of()));
+        assertEquals(CompilationResult.Status.NOTHING_TO_DO, java.status(), java.diagnostics().toString());
+        fixture.writeTypeScript("app/counter.ts", Files.readString(counter).replace("return from + 2;", "return from + by;"));
+        CompilationResult afterJava = compiler.compile(fixture.request(Set.of(counter), Set.of()));
+        assertEquals(CompilationResult.Status.SUCCESS, afterJava.status(), afterJava.diagnostics().toString());
+        assertEquals(Set.of(counter), afterJava.compiledSources());
+
         // a source that is deleted takes what was written for it
         Files.delete(tally);
         CompilationResult deleted = compiler.compile(fixture.request(Set.of(), Set.of(tally)));
@@ -173,13 +184,13 @@ class TypeScriptSourceCompilerTest {
         // lost a file meanwhile is given it again
         compiler.close();
         Files.delete(out.resolve("app/Greeter.class"));
-        fixture.writeTypeScript("app/counter.ts", Files.readString(counter).replace("return from + 2;", "return from + by;"));
+        fixture.writeTypeScript("app/counter.ts", Files.readString(counter).replace("return from + by;", "return from + by + 0;"));
         try (TypeScriptSourceCompiler next = new TypeScriptSourceCompiler()) {
             CompilationResult later = next.compile(fixture.request(Set.of(counter), Set.of()));
             assertEquals(CompilationResult.Status.SUCCESS, later.status(), later.diagnostics().toString());
             assertEquals(Set.of(counter), later.compiledSources());
             assertTrue(Files.exists(out.resolve("app/Greeter.class")));
-            assertTrue(Files.readString(fixture.module("app/counter.ts")).contains("from + by"));
+            assertTrue(Files.readString(fixture.module("app/counter.ts")).contains("from + by + 0"));
         }
     }
 

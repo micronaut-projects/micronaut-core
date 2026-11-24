@@ -698,7 +698,8 @@ public final class TypeScriptCompile {
     }
 
     // What the declarations of the Java API are written from, as a digest: the packages and the types of the JDK
-    // that are declared, each jar by its size and time, and the classes of each directory
+    // that are declared, each jar by its size and time, and the classes of each directory as far as they declare
+    // something: an edit of what a Java method does is no other class path to the TypeScript sources
     private String declaredFrom(List<Path> present, Set<String> imported, Set<String> jdkTypes) throws IOException {
         MessageDigest digest;
         try {
@@ -713,7 +714,7 @@ public final class TypeScriptCompile {
                 try (Stream<Path> files = Files.walk(entry)) {
                     for (Path file : files.filter(candidate -> candidate.toString().endsWith(".class")).sorted().toList()) {
                         digest.update((entry.relativize(file) + "\n").getBytes(StandardCharsets.UTF_8));
-                        digest.update(Files.readAllBytes(file));
+                        digest.update(ClassDeclarations.of(Files.readAllBytes(file)));
                     }
                 }
             } else {

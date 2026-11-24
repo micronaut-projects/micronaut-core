@@ -22,11 +22,14 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
@@ -70,6 +73,49 @@ class TypeScriptIncrementalCompileTest {
         // a class whose own name starts with a dollar, and its bean definition
         assertEquals("#functions", owners.of("io.micronaut.typescript.functions.$JsFunctionTypes$18b6b3780102ba99"));
         assertEquals("#functions", owners.of("io.micronaut.typescript.functions.$$JsFunctionTypes$18b6b3780102ba99$Definition"));
+    }
+
+    @Test
+    void whatAClassDeclaresIsTheSameWhateverItsMethodsDo() throws IOException {
+        String source = """
+            package base;
+
+            @Deprecated
+            public class Salutation {
+                public static final String KIND = "plain";
+                private int said;
+
+                public String text(String name) {
+                    said++;
+                    return "Hello " + name;
+                }
+            }
+            """;
+        byte[] declared = ClassDeclarations.of(compile("one", source));
+
+        // another body, with other constants and on other lines, and another name of the source file
+        byte[] body = compile("two", source.replace("said++;", "said += 2;\n        System.out.println(name);").replace("\"Hello \" + name", "String.join(\" \", \"Hi\", name)"));
+        assertFalse(Arrays.equals(compile("one", source), body));
+        assertArrayEquals(declared, ClassDeclarations.of(body));
+
+        // what the class declares: a parameter, an annotation, a constant, a field
+        assertFalse(Arrays.equals(declared, ClassDeclarations.of(compile("three", source.replace("text(String name)", "text(CharSequence name)")))));
+        assertFalse(Arrays.equals(declared, ClassDeclarations.of(compile("four", source.replace("@Deprecated\n", "")))));
+        assertFalse(Arrays.equals(declared, ClassDeclarations.of(compile("five", source.replace("\"plain\"", "\"fancy\"")))));
+        assertFalse(Arrays.equals(declared, ClassDeclarations.of(compile("six", source.replace("private int said;", "private long said;")))));
+
+        // what is no class file is itself
+        byte[] text = "not a class".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        assertArrayEquals(text, ClassDeclarations.of(text));
+    }
+
+    private byte[] compile(String directory, String source) throws IOException {
+        Path sources = Files.createDirectories(work.resolve(directory + "/src/base"));
+        Path file = sources.resolve("Salutation.java");
+        Files.writeString(file, source);
+        Path classes = Files.createDirectories(work.resolve(directory + "/classes"));
+        assertEquals(0, javax.tools.ToolProvider.getSystemJavaCompiler().run(null, null, null, "-proc:none", "-g", "-d", classes.toString(), file.toString()));
+        return Files.readAllBytes(classes.resolve("base/Salutation.class"));
     }
 
     @Test
