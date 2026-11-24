@@ -147,15 +147,15 @@ final class JsWorkers implements AutoCloseable {
             if (executor == null) {
                 continue;
             }
+            // from here on no thread enters the worker but this one
             executor.shutdownNow();
             boolean idle = false;
             try {
-                idle = executor.awaitTermination(2, TimeUnit.SECONDS);
+                idle = executor.enterToClose(2, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
             if (idle) {
-                executor.enter();
                 try {
                     worker.close();
                 } finally {
@@ -187,6 +187,7 @@ final class JsWorkers implements AutoCloseable {
          * executor may have more, and otherwise the next in turn once the thread that is in it has left.
          *
          * @return The worker, which the calling thread leaves with {@link #leave(JsEventLoop)}
+         * @throws IllegalStateException If the application has closed its contexts
          */
         JsEventLoop enter() {
             JsEventLoop free = tryEnter();
@@ -203,8 +204,10 @@ final class JsWorkers implements AutoCloseable {
          *
          * @return The worker, which the calling thread leaves with {@link #leave(JsEventLoop)}, or {@code null} when
          *     every worker is taken
+         * @throws IllegalStateException If the application has closed its contexts
          */
         @Nullable JsEventLoop tryEnter() {
+            requireOpen();
             for (JsEventLoop worker : workers) {
                 if (executorOf(worker).tryEnter()) {
                     return worker;
@@ -215,8 +218,10 @@ final class JsWorkers implements AutoCloseable {
 
         /**
          * @return A worker to hand a task to, which no thread waits for: one with nothing to do if there is one
+         * @throws IllegalStateException If the application has closed its contexts
          */
         JsEventLoop next() {
+            requireOpen();
             for (JsEventLoop worker : workers) {
                 if (!executorOf(worker).busy()) {
                     return worker;
@@ -241,14 +246,13 @@ final class JsWorkers implements AutoCloseable {
         private @Nullable JsEventLoop create() {
             creating.lock();
             try {
+                requireOpen();
                 if (workers.size() >= most) {
                     return null;
                 }
-                if (closed) {
-                    throw new IllegalStateException("The application has closed its JavaScript contexts");
-                }
                 JsWorkerExecutor entered = new JsWorkerExecutor(executor, JsWorkers.this::timers);
                 entered.enter();
+                boolean created = false;
                 try {
                     JsEventLoop worker = JsEventLoop.worker(engine, entered, modules, hostAccess, group.size() + numbers.getAndIncrement(),
                         blockingExecutor, "worker " + workers.size() + " of the executor [" + name + "]");
@@ -256,13 +260,22 @@ final class JsWorkers implements AutoCloseable {
                     group.adopt(worker);
                     workers.add(worker);
                     started.add(worker);
+                    created = true;
                     return worker;
-                } catch (RuntimeException e) {
-                    entered.leave();
-                    throw e;
+                } finally {
+                    if (!created) {
+                        // whatever was thrown, an Error too: the thread is in no worker and holds nothing
+                        entered.leave();
+                    }
                 }
             } finally {
                 creating.unlock();
+            }
+        }
+
+        private void requireOpen() {
+            if (closed) {
+                throw new IllegalStateException(JsWorkerExecutor.CLOSED);
             }
         }
 
