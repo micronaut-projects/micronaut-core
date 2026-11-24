@@ -41,7 +41,9 @@ interface JsHttpClient {
      * @param body The body, or null for none
      * @param listener An object of JavaScript that is told of the response: {@code head}, {@code chunk}, {@code end} and
      *     {@code error}
-     * @return An object with {@code pull}, which asks for a part of the body, and {@code cancel}
+     * @return An object with {@code pull}, which asks for a part of the body, and {@code cancel}. It may have
+     *     {@code unread}, a function that holds nothing of the request but its response, and gives that response up
+     *     if no part of its body was asked for: it is called when nothing holds the body any more.
      */
     ProxyObject send(JsEventLoop loop, String method, String url, String[] headers, byte @Nullable [] body, Value listener);
 }

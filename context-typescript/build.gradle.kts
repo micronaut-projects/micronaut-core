@@ -44,6 +44,8 @@ dependencies {
     testImplementation(libs.logback.classic)
     // the HTTP comparison serves the same route from Java and from TypeScript
     testImplementation(projects.micronautHttpServerNetty)
+    // what sends a fetch is tested with a client that answers as the test says
+    testImplementation(projects.micronautHttpClientCore)
     // JSON is Micronaut Serialization, which reads introspections and needs no reflection
     testImplementation("io.micronaut.serde:micronaut-serde-jackson:${libs.versions.micronaut.serde.get()}")
     // the declarations of the Java API are checked against what GraalJS does with the same API

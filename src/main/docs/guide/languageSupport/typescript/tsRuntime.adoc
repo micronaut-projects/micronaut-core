@@ -20,7 +20,7 @@ An event loop defines these web APIs:
 * `btoa` and `atob`, for Base64 of a string whose characters are bytes
 * `structuredClone`, without `transfer`; a function, a symbol or an object of Java cannot be cloned
 * `URL` and `URLSearchParams`, as the URL standard has them; a host of another script is made ASCII by `java.net.IDN`, whose mapping is that of IDNA2003
-* `fetch`, where the application has an HTTP client of Micronaut, which sends the request, with its filters and its configuration. What it does where it is redirected is configured for the client. The body of a response arrives as it is read
+* `fetch`, where the application has an HTTP client of Micronaut, which sends the request, with its filters and its configuration. What it does where it is redirected is configured for the client. The body of a response arrives as it is read, and its connection is held until the body is read to its end or cancelled with `response.body.cancel()`. A body of which nothing was read is given up as well once nothing holds it, which is when the garbage collector finds it
 * `Request`, `Response` and `Headers`, as the Fetch standard has them, and `Blob`, `File` and `FormData`, which bodies are made of. A form is read from a body that is URL encoded
 * `ReadableStream`, `WritableStream` and `TransformStream`, with their readers, writers and controllers, `pipeTo` and `pipeThrough`, `CountQueuingStrategy` and `ByteLengthQueuingStrategy`. A stream of the type `bytes`, and a reader that fills a buffer of the caller, are not written
 * `TextEncoderStream` and `TextDecoderStream`, for UTF-8

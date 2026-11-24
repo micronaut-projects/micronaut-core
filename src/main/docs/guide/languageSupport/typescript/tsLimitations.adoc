@@ -39,6 +39,7 @@ TypeScript support is under development. This is what an application cannot do t
 * The streams of the web have no stream of bytes whose reader fills a buffer of the caller, and there is no `CompressionStream`.
 * Everything `console` logs has one logger, `micronaut.typescript.console`, whichever module logs it.
 * What one event loop assigns to `process.env`, another does not see.
+* A response of `fetch` whose body is read in part, and then neither read to its end nor cancelled, keeps its connection. A body of which nothing was read is given up only when the garbage collector finds that nothing holds it.
 * The run time has not been run on Windows. It names its modules by paths of its own, with slashes on every platform, and asks nothing of the file system of the machine, but no test has run there.
 * A static method that a thread which is no event loop calls is refused where several applications in one JVM run TypeScript: nothing says which of them is meant.
 * Of two overloads of a Java method that each take a function of as many parameters, the declarations offer neither, as `HttpApplication.run(args, routes)`. A class that implements the interface is accepted.
