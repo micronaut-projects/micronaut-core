@@ -176,7 +176,7 @@ public final class JsModuleFileSystem implements FileSystem {
      * @param path The absolute path of the module
      */
     void forgetSourceLines(String path) {
-        sourceLines.remove(key(Path.of(path)));
+        sourceLines.remove(key(path));
     }
 
     /**
@@ -185,7 +185,7 @@ public final class JsModuleFileSystem implements FileSystem {
      *     for it yet
      */
     @Nullable String loaded(String path) {
-        byte[] content = modules.get(key(Path.of(path)));
+        byte[] content = modules.get(key(path));
         return content == null ? null : new String(content, StandardCharsets.UTF_8);
     }
 
@@ -194,7 +194,7 @@ public final class JsModuleFileSystem implements FileSystem {
      * @return The JavaScript the class path has for it now, or null where it has none
      */
     @Nullable String current(String path) {
-        byte[] content = classLoader == null ? null : load(classLoader, key(Path.of(path)));
+        byte[] content = classLoader == null ? null : load(classLoader, key(path));
         return content == null ? null : new String(content, StandardCharsets.UTF_8);
     }
 
@@ -206,7 +206,7 @@ public final class JsModuleFileSystem implements FileSystem {
      * @param source The JavaScript
      */
     void replace(String path, String source) {
-        String key = key(Path.of(path));
+        String key = key(path);
         modules.put(key, source.getBytes(StandardCharsets.UTF_8));
         sourceLines.remove(key);
         // the engine keeps what it read of a file for the contexts to come, for as long as the file is not written again

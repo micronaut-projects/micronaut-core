@@ -800,7 +800,7 @@ Candidates were taken from: column 8 of `docs-pages.tsv`, every `[.lang-*]` role
 | configurations/dataAccess/postgresSupport.adoc | Groovy fragment, CLI | nothing | |
 | configurations/dataAccess/redisSupport.adoc | Groovy fragment, CLI | nothing | |
 | configurations/dataAccess/sqlSupport.adoc | CLI | nothing | |
-| contextPropagation.adoc | 10 inline Java; Kotlin coroutine notes | done: sentence | Written 20 Nov 2026 (DP3). Whether the propagated context follows an `await` on an event loop is not documented (unsure) |
+| contextPropagation.adoc | 10 inline Java; Kotlin coroutine notes | done: sentence | Written 20 Nov 2026 (DP3). The propagated context of a call follows its `await`s since 24 Nov 2026, with two limits (tsLimitations) |
 | contextPropagation/httpFilterContextPropagation.adoc | 2 Java includes | nothing | |
 | devMode.adoc | `mnDev`, `mn:dev`, `pyronaut dev` | nothing | Covered by devModeLimits |
 | devMode/devModeLaunch.adoc | Embedded compiler per language (Groovy, Kotlin, Python) | nothing | Covered by devModeLimits |
