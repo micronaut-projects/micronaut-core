@@ -15,6 +15,7 @@
  */
 package io.micronaut.context.typescript;
 
+import io.micronaut.core.propagation.PropagatedContext;
 import org.graalvm.polyglot.Value;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Subscriber;
@@ -27,13 +28,16 @@ import org.reactivestreams.Subscription;
 final class JsFirstItemSubscriber implements Subscriber<Object> {
 
     private final JsEventLoop loop;
+    // the propagated context of the call that awaits, which continues with it
+    private final @Nullable PropagatedContext context;
     private final Value resolve;
     private final Value reject;
     private volatile boolean settled;
     private volatile @Nullable Subscription subscription;
 
-    JsFirstItemSubscriber(JsEventLoop loop, Value resolve, Value reject) {
+    JsFirstItemSubscriber(JsEventLoop loop, @Nullable PropagatedContext context, Value resolve, Value reject) {
         this.loop = loop;
+        this.context = context;
         this.resolve = resolve;
         this.reject = reject;
     }
@@ -52,7 +56,7 @@ final class JsFirstItemSubscriber implements Subscriber<Object> {
             if (current != null) {
                 current.cancel();
             }
-            loop.execute(() -> loop.settle(resolve, reject, item));
+            loop.resume(context, () -> loop.settle(resolve, reject, item));
         }
     }
 
@@ -60,7 +64,7 @@ final class JsFirstItemSubscriber implements Subscriber<Object> {
     public void onError(Throwable failure) {
         if (!settled) {
             settled = true;
-            loop.execute(() -> reject.executeVoid(JsEventLoop.unwrap(failure)));
+            loop.resume(context, () -> reject.executeVoid(JsEventLoop.unwrap(failure)));
         }
     }
 
@@ -68,7 +72,7 @@ final class JsFirstItemSubscriber implements Subscriber<Object> {
     public void onComplete() {
         if (!settled) {
             settled = true;
-            loop.execute(() -> resolve.executeVoid((Object) null));
+            loop.resume(context, () -> resolve.executeVoid((Object) null));
         }
     }
 }

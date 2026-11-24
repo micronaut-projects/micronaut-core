@@ -621,7 +621,8 @@ public final class JsEventLoop implements AutoCloseable {
         for (int i = 0; i < headers.length; i++) {
             headers[i] = arguments[2].getArrayElement(i).asString();
         }
-        return client.send(this, arguments[0].asString(), arguments[1].asString(), headers, arguments[3].isNull() ? null : toBytes(arguments[3]), arguments[4]);
+        // what the response settles continues with the propagated context of the call that fetches
+        return client.send(this, arguments[0].asString(), arguments[1].asString(), headers, arguments[3].isNull() ? null : toBytes(arguments[3]), JsPropagation.listener(arguments[4]));
     }
 
     /**
@@ -985,9 +986,23 @@ public final class JsEventLoop implements AutoCloseable {
      * @param task The task
      */
     public void execute(Runnable task) {
-        // what another thread hands over runs with the propagated context of that thread, as the call would have
-        // if it ran there: PropagatedContext.get() in a handler finds what a filter of the request added
-        Runnable carried = CURRENT.get() == this ? task : PropagatedContext.wrapCurrent(task);
+        // what is handed over runs with the propagated context of whoever hands it over, as the call would have if
+        // it ran there: PropagatedContext.get() in a handler finds what a filter of the request added. A call on
+        // the loop's thread hands over what runs later, when the thread has left the context of the call
+        resume(JsPropagation.current(), task);
+    }
+
+    /**
+     * Runs on the loop's thread what a call of JavaScript waits for: what settles a promise, or a callback. It runs
+     * with the propagated context the call had when it began to wait, and not with that of the thread that hands the
+     * task over, which is a thread of Java or the loop in the middle of another call. What continues after an
+     * {@code await} runs inside the task, see {@link JsPropagation}.
+     *
+     * @param context The context of the call, or {@code null} where it had none
+     * @param task The task
+     */
+    void resume(@Nullable PropagatedContext context, Runnable task) {
+        Runnable carried = JsPropagation.carry(context, task);
         dispatch(() -> guarded(carried));
     }
 
@@ -1068,7 +1083,7 @@ public final class JsEventLoop implements AutoCloseable {
      * @return The value, completed on the loop's thread
      */
     public <T> CompletableFuture<T> submit(Supplier<T> task) {
-        Supplier<T> carried = CURRENT.get() == this ? task : PropagatedContext.wrapCurrent(task);
+        Supplier<T> carried = PropagatedContext.wrapCurrent(task);
         CompletableFuture<T> result = new CompletableFuture<>();
         dispatch(() -> {
             try {
@@ -1214,10 +1229,11 @@ public final class JsEventLoop implements AutoCloseable {
      */
     public Value toPromise(CompletionStage<?> stage) {
         requireEventLoop();
+        PropagatedContext carried = JsPropagation.current();
         return promiseFactory.execute((ProxyExecutable) arguments -> {
             Value resolve = arguments[0];
             Value reject = arguments[1];
-            stage.whenComplete((value, failure) -> execute(() -> {
+            stage.whenComplete((value, failure) -> resume(carried, () -> {
                 if (failure == null) {
                     settle(resolve, reject, value);
                 } else {
@@ -1252,8 +1268,9 @@ public final class JsEventLoop implements AutoCloseable {
      */
     public Value toPromise(Publisher<?> publisher) {
         requireEventLoop();
+        PropagatedContext carried = JsPropagation.current();
         return promiseFactory.execute((ProxyExecutable) arguments -> {
-            publisher.subscribe(new JsFirstItemSubscriber(this, arguments[0], arguments[1]));
+            publisher.subscribe(new JsFirstItemSubscriber(this, carried, arguments[0], arguments[1]));
             return null;
         });
     }
@@ -1267,19 +1284,22 @@ public final class JsEventLoop implements AutoCloseable {
      */
     public Value blocking(Callable<?> call) {
         requireEventLoop();
+        // the call of Java runs with the propagated context of the call that makes it, as what follows it does
+        PropagatedContext carried = JsPropagation.current();
+        Callable<?> carriedCall = JsPropagation.carry(carried, call);
         return promiseFactory.execute((ProxyExecutable) arguments -> {
             Value resolve = arguments[0];
             Value reject = arguments[1];
             blockingExecutor.execute(() -> {
                 Object result;
                 try {
-                    result = call.call();
+                    result = carriedCall.call();
                 } catch (Throwable e) {
                     Throwable failure = unwrap(e);
-                    execute(() -> reject.executeVoid(JsConversions.toJs(this, failure)));
+                    resume(carried, () -> reject.executeVoid(JsConversions.toJs(this, failure)));
                     return;
                 }
-                execute(() -> resolve.executeVoid(JsConversions.dataToJs(this, result)));
+                resume(carried, () -> resolve.executeVoid(JsConversions.dataToJs(this, result)));
             });
             return null;
         });
@@ -1326,9 +1346,11 @@ public final class JsEventLoop implements AutoCloseable {
     public <T> CompletableFuture<T> toCompletableFuture(Value result, PolyglotValueConverter<T> converter) {
         requireEventLoop();
         CompletableFuture<T> future = new CompletableFuture<>();
+        // what Java does with the value runs with the propagated context of the call, whichever call settled it
+        PropagatedContext carried = JsPropagation.current();
         if (result.isHostObject() && result.asHostObject() instanceof CompletionStage<?> stage) {
             // JavaScript handed back a Java stage untouched
-            stage.whenComplete((value, failure) -> execute(() -> {
+            stage.whenComplete((value, failure) -> resume(carried, () -> {
                 if (failure == null) {
                     complete(future, context.asValue(value), converter);
                 } else {
@@ -1340,12 +1362,12 @@ public final class JsEventLoop implements AutoCloseable {
                 (ProxyExecutable) arguments -> {
                     Value value = arguments.length > 0 ? arguments[0] : context.asValue(null);
                     // not inside this promise job: what waits for the future may call JavaScript again
-                    execute(() -> complete(future, value, converter));
+                    resume(carried, () -> complete(future, value, converter));
                     return null;
                 },
                 (ProxyExecutable) arguments -> {
                     Throwable failure = rejection(arguments.length > 0 ? arguments[0] : null);
-                    execute(() -> future.completeExceptionally(failure));
+                    resume(carried, () -> future.completeExceptionally(failure));
                     return null;
                 });
         } else {
@@ -1439,12 +1461,14 @@ public final class JsEventLoop implements AutoCloseable {
         long delay = arguments.length > 1 && arguments[1].isNumber() ? Math.max(1, (long) arguments[1].asDouble()) : 1;
         Object[] callbackArguments = arguments.length > 2 ? Arrays.copyOfRange(arguments, 2, arguments.length) : NO_ARGUMENTS;
         int id = ++lastTimer;
-        Runnable task = () -> guarded(() -> {
+        // the callback runs with the propagated context of the call that started the timer
+        Runnable run = JsPropagation.carry(JsPropagation.current(), () -> {
             if (!repeat) {
                 timers.remove(id);
             }
             callback.executeVoid(callbackArguments);
         });
+        Runnable task = () -> guarded(run);
         timers.put(id, repeat
             ? executor.scheduleAtFixedRate(task, delay, delay, TimeUnit.MILLISECONDS)
             : executor.schedule(task, delay, TimeUnit.MILLISECONDS));
