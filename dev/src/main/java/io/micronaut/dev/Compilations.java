@@ -56,6 +56,8 @@ final class Compilations {
     private static final Logger LOG = LoggerFactory.getLogger(DevRuntime.class);
     private static final int MAX_PROPAGATION_PASSES = 5;
     private static final int TRACE_FRAMES = 8;
+    // a compilation of every source may have a warning for each of them
+    private static final int MAX_WARNINGS = 20;
 
     private Compilations() {
     }
@@ -204,9 +206,30 @@ final class Compilations {
         if (!result.isSuccess()) {
             throw new IllegalStateException(new CompileFailure(kind, result.diagnostics(), Instant.now()).describe());
         }
+        warnings(kind, result).forEach(LOG::warn);
         if (!result.compiledSources().isEmpty()) {
             LOG.info("Compiled {} {} source(s) that changed since the last session in {} ms", result.compiledSources().size(), kind, result.duration().toMillis());
         }
+    }
+
+    /**
+     * The warnings of a compilation that succeeded, as the console shows them: a build prints them, and those of a
+     * compilation that failed are part of its failure.
+     *
+     * @param kind The language
+     * @param result The compilation
+     * @return A line for each warning, and for many of them the first and how many there are beside
+     */
+    static List<String> warnings(SourceKind kind, CompilationResult result) {
+        List<CompileDiagnostic> warnings = result.diagnostics().stream().filter(diagnostic -> diagnostic.severity() == CompileDiagnostic.Severity.WARNING).toList();
+        List<String> lines = new ArrayList<>();
+        for (CompileDiagnostic warning : warnings.subList(0, Math.min(warnings.size(), MAX_WARNINGS))) {
+            lines.add((warning.file() == null ? "" : warning.file() + (warning.line() > 0 ? ":" + warning.line() : "") + ": ") + warning.message().strip());
+        }
+        if (warnings.size() > MAX_WARNINGS) {
+            lines.add("and " + (warnings.size() - MAX_WARNINGS) + " more warning(s) of the " + kind.name().toLowerCase(java.util.Locale.ROOT) + " compilation");
+        }
+        return lines;
     }
 
     /**
@@ -246,6 +269,7 @@ final class Compilations {
                 CompileFailure failure = new CompileFailure(kind, result.diagnostics(), Instant.now());
                 throw new IllegalStateException(failure.describe());
             }
+            warnings(kind, result).forEach(LOG::warn);
             LOG.info("Compiled {} {} source(s) in {} ms", result.compiledSources().size(), kind, result.duration().toMillis());
         }
     }
@@ -294,6 +318,7 @@ final class Compilations {
             compiledKinds.add(kind);
             affectedClasses.addAll(result.compiledClasses());
             known.computeIfAbsent(kind, k -> new LinkedHashSet<>()).addAll(result.compiledClasses());
+            warnings(kind, result).forEach(LOG::warn);
             LOG.info("Compiled {} {} source(s) in {} ms", result.compiledSources().size(), kind, result.duration().toMillis());
         }
         // a change in one language reaches the others: their sources that reference a changed class are
@@ -324,6 +349,7 @@ final class Compilations {
                 if (!result.isSuccess()) {
                     return CompileRound.failed(new CompileFailure(kind, result.diagnostics(), Instant.now()));
                 }
+                warnings(kind, result).forEach(LOG::warn);
                 if (result.status() == CompilationResult.Status.SUCCESS) {
                     compiledKinds.add(kind);
                     affectedClasses.addAll(result.compiledClasses());
