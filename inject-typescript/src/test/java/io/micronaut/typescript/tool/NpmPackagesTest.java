@@ -77,6 +77,8 @@ class NpmPackagesTest {
             "/node_modules/paths/dist/index.mjs"), packages.files().keySet().stream().sorted().toList());
         assertEquals(1, packages.leftOut().size());
         assertTrue(packages.leftOut().stream().anyMatch(reason -> reason.startsWith("absent: ")), packages.leftOut().toString());
+        // a named package that is not installed fails the tool, and declarations are not missed
+        assertEquals(List.of("absent"), NpmPackages.notInstalled(nodeModules, List.of("@scope/runner", "absent", "@types/node")));
 
         Path output = directory.resolve("classes");
         packages.writeTo(output);

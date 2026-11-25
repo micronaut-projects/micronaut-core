@@ -206,7 +206,9 @@ public final class NpmPackages {
 
     /**
      * Writes packages to a directory of a class path. The arguments are the {@code node_modules} directory, the
-     * directory to write to, and the names of the packages.
+     * directory to write to, and the names of the packages. A named package that is not installed fails the run,
+     * with status 1: an application that is built without it does not start. A package one of them depends on
+     * and that is not installed is said and left out, since a package may name what it can do without.
      *
      * @param args The arguments
      * @throws IOException If a file cannot be written
@@ -220,6 +222,27 @@ public final class NpmPackages {
         packages.writeTo(Path.of(args[1]));
         packages.leftOut().forEach(reason -> System.err.println("Left out " + reason));
         packages.warnings().forEach(warning -> System.err.println("warning: " + warning));
+        List<String> missing = notInstalled(Path.of(args[0]), List.of(args).subList(2, args.length));
+        if (!missing.isEmpty()) {
+            System.err.println("error: not installed in " + args[0] + ": " + String.join(", ", missing) + ". Install the packages of the project first.");
+            System.exit(1);
+        }
+    }
+
+    /**
+     * @param nodeModules The {@code node_modules} directory
+     * @param names The names of packages
+     * @return Those of them that have nothing to load because they are not installed
+     */
+    static List<String> notInstalled(Path nodeModules, List<String> names) {
+        List<String> missing = new ArrayList<>();
+        for (String name : names) {
+            // declarations are for the compiler: they are not looked for, and so not missed
+            if (!name.startsWith("@types/") && !Files.isRegularFile(nodeModules.resolve(name).resolve("package.json"))) {
+                missing.add(name);
+            }
+        }
+        return missing;
     }
 
     // Takes the packages installed below another one, each a version that package needs and that differs from the one
