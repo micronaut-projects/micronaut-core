@@ -127,6 +127,7 @@ export class Till {
     private Path source
     private Path output
     private Path nodeModules
+    private Path testsIn
     private String messages = ""
     private TypeScriptCompile last
 
@@ -373,6 +374,54 @@ export class Shelf {
         !Files.exists(output.resolve("META-INF/micronaut/typescript/modules/shop/shelf.js"))
         !Files.exists(output.resolve(TypeScriptCompile.DECLARATIONS + "shop/shelf.d.ts"))
         sameAsACompilationOfEverySource()
+    }
+
+    @Requires({ System.getProperty("micronaut.typescript.node-modules") })
+    void "a test file among sources whose tests are elsewhere is left out, and what was written for it goes"() {
+        given: "a test file that was compiled with the sources"
+        nodeModules = Path.of(System.getProperty("micronaut.typescript.node-modules"))
+        write("shop/items.test.ts", '''\
+import { expect, test } from "vitest";
+import { Item } from "./items";
+
+test("an item has a price", () => {
+    expect(new Item("shirt", 20).price).toBe(20);
+});
+''')
+        compile()
+        Path module = output.resolve("META-INF/micronaut/typescript/modules/shop/items.test.js")
+
+        expect:
+        Files.exists(module)
+
+        when: "the tests of the sources are said to be in a directory of their own"
+        testsIn = directory.resolve("test")
+
+        then: "no other source is compiled, and nothing of the test file is left"
+        compile() == []
+        messages.contains("warning: 1 test file(s) among the sources are not compiled, since the tests of these sources are in ${testsIn}: [${source.resolve("shop/items.test.ts")}]")
+        !Files.exists(module)
+        files(output).keySet().findAll { it.contains("items.test") || it.contains("items_test") }.empty
+        last.outputChanges.removed().contains("META-INF/micronaut/typescript/modules/shop/items.test.js")
+        sameAsACompilationOfEverySource()
+
+        and: "said once to what compiles on every edit"
+        compile() == []
+        messages == ""
+
+        when: "an edit of the test file"
+        write("shop/items.test.ts", Files.readString(source.resolve("shop/items.test.ts")).replace("an item has a price", "an item costs"))
+
+        then:
+        compile() == []
+        !Files.exists(module)
+
+        when: "the file is a source like the others again"
+        testsIn = null
+
+        then:
+        compile() == ["shop/items.test.ts"]
+        Files.exists(module)
     }
 
     void "a source that is deleted while another imports it does not compile"() {
@@ -787,6 +836,9 @@ export class Baskets {
         if (nodeModules != null) {
             last.nodeModules(nodeModules)
         }
+        if (testsIn != null) {
+            last.testsIn(testsIn)
+        }
         boolean compiled = last.run(new PrintStream(told, true))
         messages = told.toString()
         return compiled
@@ -805,6 +857,9 @@ export class Baskets {
             TypeScriptCompile.DEFAULT_PACKAGES, options).session(session)
         if (nodeModules != null) {
             compile.nodeModules(nodeModules)
+        }
+        if (testsIn != null) {
+            compile.testsIn(testsIn)
         }
         assert compile.run(new PrintStream(told, true)): told.toString()
         Map<String, byte[]> expected = files(all)

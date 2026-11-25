@@ -8,6 +8,8 @@ snippet::docs.books[tags="test", indent=0, language="typescript"]
 
 A file is a test file by its name, as in Vitest: `.test.ts` or `.spec.ts`. The build writes a JUnit test for each file, which runs the file and reports its tests, so a test file runs wherever the Java tests of the build run. `greeter.test.ts` is the class `greeter_test`, shown under the path of the file. A project whose only TypeScript is its test files still runs them: the build lists the test files, and the run time starts for them. A failed assertion is reported with what was expected, what was found and the difference Vitest prints, and names the line of the TypeScript source.
 
+A test file is compiled with the sources it is among. A build that compiles the tests of an application apart from it names their directory to the compile tool, with `--tests-in` on the command line or `testsIn` where the tool is used as a class. A test file among the sources of the application is then left out of the application, and a warning names the file and the directory of the tests.
+
 == What works and what does not
 
 Hooks, `it.each`, `it.skip`, fixtures through `test.extend`, timeouts, the matchers of `expect` with `expect.soft`, `expect.poll` and `expect.assertions`, spies with `vi.fn` and `vi.spyOn`, and fake timers work as Vitest documents them.

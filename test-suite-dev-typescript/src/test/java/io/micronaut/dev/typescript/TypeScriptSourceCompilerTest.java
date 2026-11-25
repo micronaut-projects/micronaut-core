@@ -404,6 +404,40 @@ class TypeScriptSourceCompilerTest {
     }
 
     @Test
+    void aTestFileIsLeftOutWithAWarningWhereTheTestsAreSaidToBeElsewhere() throws Exception {
+        assumeTrue(System.getProperty("micronaut.typescript.node-modules") != null, "no npm packages are named");
+        TypeScriptFixture fixture = TypeScriptFixture.create(project);
+        fixture.compileJava();
+        Path test = fixture.writeTypeScript("app/hello.test.ts", """
+            import { expect, test } from "vitest";
+
+            test("adds", () => {
+                expect(1 + 1).toBe(2);
+            });
+            """);
+        // compiled with the sources it is among, as a build that has one source set compiles it
+        assertTrue(compiler.compile(fixture.request(Set.of(), Set.of()).asFull()).isSuccess());
+        assertTrue(Files.exists(fixture.module("app/hello.test.ts")));
+
+        Path tests = project.resolve("test");
+        CompilationResult left = compiler.compile(fixture.request(Set.of(), Set.of(), "--tests-in", tests.toString()));
+
+        assertEquals(CompilationResult.Status.SUCCESS, left.status(), left.diagnostics().toString());
+        assertEquals(List.of(), left.errors());
+        CompileDiagnostic warning = left.diagnostics().getFirst();
+        assertEquals(CompileDiagnostic.Severity.WARNING, warning.severity());
+        assertTrue(warning.message().contains(test.toString()) && warning.message().contains(tests.toString()), warning.toString());
+        assertFalse(Files.exists(fixture.module("app/hello.test.ts")));
+        assertTrue(Files.exists(fixture.module("app/hello.ts")));
+
+        // an edit of it changes nothing of the application, and is not answered with the warning again
+        Files.writeString(test, Files.readString(test).replace("toBe(2)", "toBe(3)"));
+        CompilationResult edited = compiler.compile(fixture.request(Set.of(test), Set.of(), "--tests-in", tests.toString()));
+        assertEquals(CompilationResult.Status.NOTHING_TO_DO, edited.status(), edited.diagnostics().toString());
+        assertEquals(List.of(), edited.diagnostics());
+    }
+
+    @Test
     void theDeclarationsOfTheJavaApiAreWrittenAgainWhenASourceImportsMoreOfIt() throws Exception {
         TypeScriptFixture fixture = TypeScriptFixture.create(project);
         fixture.compileJava();

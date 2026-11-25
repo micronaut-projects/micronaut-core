@@ -159,6 +159,7 @@ public final class TypeScriptCompile {
     private @Nullable Path nodeModules;
     private @Nullable String name;
     private @Nullable Session session;
+    private @Nullable Path testsIn;
     private boolean incremental;
     // a digest of what the declarations of the Java API were written from, once they are written
     private String declared = "";
@@ -218,6 +219,20 @@ public final class TypeScriptCompile {
     }
 
     /**
+     * Says that the tests of these sources are sources of their own, compiled apart and against these. A test file
+     * among these, one whose name ends in {@code .test.ts} or {@code .spec.ts}, is then left out of the compilation:
+     * nothing of it is in the output, and a warning names it and the directory it belongs in. Without this a test
+     * file is compiled with the sources it is among.
+     *
+     * @param directory The directory of the tests, which the warning names
+     * @return This compilation
+     */
+    public TypeScriptCompile testsIn(Path directory) {
+        this.testsIn = directory;
+        return this;
+    }
+
+    /**
      * Has the compilations of a session share the process of the TypeScript compiler, which otherwise each
      * compilation starts and ends, and the declarations of the Java API, which otherwise each compilation writes.
      * What runs many compilations in one JVM, as a development mode does for every edit, keeps a session and closes
@@ -252,7 +267,8 @@ public final class TypeScriptCompile {
      * class path. {@code --node-modules} takes the directory of the npm packages of the project. {@code --packages} takes
      * the prefixes of the Java packages to declare, separated by commas, beside the packages the sources import, which are
      * declared whether named or not. Of other packages the types that the API of those names are declared.
-     * {@code --name} takes the name of the package other sources import these from.
+     * {@code --name} takes the name of the package other sources import these from. {@code --tests-in} takes the
+     * directory of the tests of the sources, as {@link #testsIn} says.
      * {@code --incremental true} keeps the output and compiles the sources that changed, as {@link #incremental} says. An
      * argument that starts with {@code -A} is an option of the processors.
      *
@@ -289,6 +305,9 @@ public final class TypeScriptCompile {
         if (named.containsKey("name")) {
             compile.name(named.get("name"));
         }
+        if (named.containsKey("tests-in")) {
+            compile.testsIn(Path.of(named.get("tests-in")));
+        }
         compile.incremental(Boolean.parseBoolean(named.get("incremental")));
         if (!compile.run(System.err)) {
             System.exit(1);
@@ -319,6 +338,7 @@ public final class TypeScriptCompile {
         changes = null;
         try {
             Map<String, String> sources = sources(sourceDirectories);
+            leaveOutTests(sources, messages);
             Path packages = nodeModules;
             if (packages == null) {
                 // a test file written against Vitest imports the package, which the compiler has nowhere to find
@@ -819,6 +839,25 @@ public final class TypeScriptCompile {
         return new Kept(declarations, model, javaTypes, libraryName);
     }
 
+    // Takes the test files out of sources whose tests are sources of their own, and says which. A session, which
+    // compiles on every edit, is told once and again when the files are others.
+    private void leaveOutTests(Map<String, String> sources, Consumer<String> messages) {
+        if (testsIn == null) {
+            return;
+        }
+        List<String> tests = sources.keySet().stream().filter(TypeScriptCompile::isVitestFile).toList();
+        sources.keySet().removeAll(tests);
+        String warning = "";
+        if (!tests.isEmpty()) {
+            List<Path> files = tests.stream().map(path -> sourceDirectories.stream().map(directory -> directory.resolve(path))
+                .filter(Files::isRegularFile).findFirst().orElse(Path.of(path))).toList();
+            warning = tests.size() + " test file(s) among the sources are not compiled, since the tests of these sources are in " + testsIn + ": " + files;
+        }
+        if ((session == null || session.tells(work, warning)) && !warning.isEmpty()) {
+            messages.accept("warning: " + warning);
+        }
+    }
+
     // The sources of every directory, by their path below it
     private static Map<String, String> sources(List<Path> directories) throws IOException {
         Map<String, String> sources = new LinkedHashMap<>();
@@ -1151,6 +1190,8 @@ public final class TypeScriptCompile {
         private final Map<Path, Declared> declarations = new LinkedHashMap<>();
         // what a compilation that keeps its output read of its record, by its work directory
         private final Map<Path, Object> records = new LinkedHashMap<>();
+        // what the compilations that keep to a work directory were last warned of that they say on every run
+        private final Map<Path, String> warned = new LinkedHashMap<>();
 
         // Whether the compiler kept for a project was started for this executable and these names, which the
         // configuration of the project is written for
@@ -1184,6 +1225,11 @@ public final class TypeScriptCompile {
             declarations.put(project, new Declared(read, functions));
         }
 
+        // Whether the compilations of a work directory were not told this by the last of them
+        synchronized boolean tells(Path work, String warning) {
+            return !warning.equals(warned.put(work, warning));
+        }
+
         synchronized @Nullable Object record(Path work) {
             return records.get(work);
         }
@@ -1198,6 +1244,7 @@ public final class TypeScriptCompile {
         @Override
         public synchronized void close() {
             records.clear();
+            warned.clear();
             compilers.values().forEach(running -> running.compiler().close());
             compilers.clear();
             declarations.clear();

@@ -377,6 +377,50 @@ class TypeScriptCompileTest {
         assertTrue(messages.toString(StandardCharsets.UTF_8).contains("Cannot find name 'node:fs'"), messages.toString(StandardCharsets.UTF_8));
     }
 
+    @Test
+    void aTestFileAmongSourcesWhoseTestsAreElsewhereIsLeftOutAndNamed() throws IOException {
+        Path sources = directory.resolve("src");
+        Path tests = directory.resolve("test");
+        Path file = sources.resolve("shop/items.test.ts");
+        write(file, "import { expect, test } from \"vitest\";\ntest(\"adds\", () => expect(1 + 1).toBe(2));\n");
+        // nothing is left to compile, so no compiler is started: none is there
+        List<String> messages = new ArrayList<>();
+        assertTrue(leavingOutTests(sources, tests, null).run(messages::add));
+        assertEquals(List.of("warning: 1 test file(s) among the sources are not compiled, since the tests of these sources are in " + tests + ": [" + file + "]"), messages);
+        assertFalse(Files.exists(directory.resolve("classes")));
+
+        // a build is told each time it runs
+        messages.clear();
+        assertTrue(leavingOutTests(sources, tests, null).run(messages::add));
+        assertEquals(1, messages.size());
+
+        // what compiles on every edit is told once, and again when the files are others
+        try (TypeScriptCompile.Session session = new TypeScriptCompile.Session()) {
+            messages.clear();
+            assertTrue(leavingOutTests(sources, tests, session).run(messages::add));
+            assertTrue(leavingOutTests(sources, tests, session).run(messages::add));
+            assertEquals(1, messages.size(), messages.toString());
+            Path other = sources.resolve("shop/orders.spec.ts");
+            write(other, "export {};\n");
+            assertTrue(leavingOutTests(sources, tests, session).run(messages::add));
+            assertEquals(2, messages.size(), messages.toString());
+            assertTrue(messages.get(1).startsWith("warning: 2 test file(s)") && messages.get(1).endsWith("[" + file + ", " + other + "]"), messages.toString());
+            Files.delete(file);
+            Files.delete(other);
+            assertTrue(leavingOutTests(sources, tests, session).run(messages::add));
+            assertEquals(2, messages.size(), messages.toString());
+            write(file, "export {};\n");
+            assertTrue(leavingOutTests(sources, tests, session).run(messages::add));
+            assertEquals(3, messages.size(), messages.toString());
+        }
+    }
+
+    private TypeScriptCompile leavingOutTests(Path sources, Path tests, TypeScriptCompile.Session session) {
+        TypeScriptCompile compile = new TypeScriptCompile(directory.resolve("no-compiler"), List.of(sources), List.of(), directory.resolve("classes"), directory.resolve("work"),
+            List.of(), List.of()).testsIn(tests).incremental(session != null);
+        return session == null ? compile : compile.session(session);
+    }
+
     private boolean compile(Path sources, Path nodeModules, ByteArrayOutputStream messages) {
         List<Path> classpath = new ArrayList<>();
         for (String entry : System.getProperty("java.class.path").split(java.io.File.pathSeparator)) {
