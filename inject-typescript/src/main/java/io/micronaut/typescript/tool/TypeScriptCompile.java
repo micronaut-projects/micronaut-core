@@ -558,8 +558,11 @@ public final class TypeScriptCompile {
     // processors and the visitors are loaded from, wherever that is. A build runs the tool with the compiler and
     // the processors on the class path of the JVM, a development mode loads them as it sees fit, and a build of
     // several projects has them in directories of classes: another release of any of them writes another output.
-    private static String tools() {
+    // And the JDK the tool runs on, by its version: the declarations of the types of the JDK are written from its
+    // classes, so those another JDK wrote are not the ones this one would write.
+    static String tools() {
         StringBuilder tools = new StringBuilder();
+        tools.append("jdk ").append(Runtime.version()).append(' ').append(System.getProperty("java.vendor", "")).append('\n');
         Set<Path> stamped = new HashSet<>();
         for (String entry : entries(System.getProperty("java.class.path", ""), File.pathSeparator)) {
             try {

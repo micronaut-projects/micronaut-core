@@ -121,6 +121,8 @@ class TypeScriptCompileTest {
         String packed = TypeScriptCompile.stamp(jar);
         Files.write(jar, new byte[] {1, 2, 3});
         assertNotEquals(packed, TypeScriptCompile.stamp(jar));
+        // and the JDK that runs the tool is part of what tells the tool from another
+        assertTrue(TypeScriptCompile.tools().startsWith("jdk " + Runtime.version() + " "));
     }
 
     @Test
