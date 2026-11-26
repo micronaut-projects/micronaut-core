@@ -32,9 +32,12 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.io.TempDir;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * An application written in TypeScript is started by the main class of the run time, in a process of its own (BL117).
+ * An application written in TypeScript is started by the main class of the run time, in a process of its own (BL117),
+ * which runs the main.ts of the application where it has one.
  */
 class EntryPointTest {
 
@@ -57,10 +60,32 @@ class EntryPointTest {
                 }
             }
             assertEquals("Hello Sam from TypeScript", answer, () -> read(log));
+            // the main.ts of the suite said so, and built the application without its banner
+            String written = read(log);
+            assertTrue(written.contains("main.ts starts the application with 1 argument(s)"), written);
+            assertFalse(written.contains("__  __ _"), written);
         } finally {
             application.destroy();
             application.waitFor(20, TimeUnit.SECONDS);
             application.destroyForcibly();
+        }
+    }
+
+    @Test
+    void theMainOfAnApplicationRunsABeanAsACommandLineToolAndEndsWithItsStatus(@TempDir Path directory) throws Exception {
+        Path log = directory.resolve("tool.log");
+        Process tool = new ProcessBuilder(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-cp", System.getProperty("java.class.path"),
+            TypeScriptApplication.class.getName(), "greet", "Sam"))
+            .redirectErrorStream(true).redirectOutput(log.toFile()).start();
+        try {
+            assertTrue(tool.waitFor(60, TimeUnit.SECONDS), () -> read(log));
+            String written = read(log);
+            // the bean answered how long the name is, which main.ts returned once it had closed its context
+            assertEquals(3, tool.exitValue(), written);
+            assertTrue(written.contains("Hello Sam"), written);
+            assertFalse(written.contains("main.ts starts the application"), written);
+        } finally {
+            tool.destroyForcibly();
         }
     }
 

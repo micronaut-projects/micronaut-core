@@ -115,7 +115,48 @@ There is no `process.argv`, `process.exit`, `process.nextTick`, `process.stdout`
 
 == Starting an application
 
-Beans written in TypeScript have no `main` method. The run time has the main class `io.micronaut.context.typescript.TypeScriptApplication`, which starts the application as `Micronaut.run(args)` does. An application that configures how it is started has a main class in Java.
+Beans written in TypeScript have no `main` method. The run time has the main class `io.micronaut.context.typescript.TypeScriptApplication`, which starts the application as `Micronaut.run(args)` does.
+
+An application that says how it is started has a `main.ts` at the top of its sources, beside the directories of its modules. The main class of the run time evaluates it and calls its default export with the arguments of the command line, as the `main` method of a Java application is called. The builder is the one a Java application has, with the same options:
+
+[source,typescript]
+----
+import { Micronaut } from "java:io.micronaut.runtime";
+
+export default function main(args: string[]): void {
+    Micronaut.build(...args)
+        .banner(false)
+        .defaultEnvironments("dev")
+        .start();
+}
+----
+
+A script or a command-line tool starts a context without a server, calls a bean, closes the context and returns the status the process ends with:
+
+[source,typescript]
+----
+import { ApplicationContext } from "java:io.micronaut.context";
+import { Tool } from "java:example";
+
+export default async function main(args: string[]): Promise<number> {
+    const context = ApplicationContext.builder().args(...args).start();
+    try {
+        return await context.getBean(Tool).run(args[0]); // <1>
+    } finally {
+        context.close();
+    }
+}
+----
+<1> `Tool` is a Java interface that a bean written in TypeScript implements.
+
+`main.ts` runs before the application does, on the thread that started the JVM, in a context of JavaScript of its own. There is no event loop yet, and the event loops of the application are other contexts once it has started. So:
+
+* It imports the Java API, and none of the modules of the application. It asks the context for a bean by a Java type: an interface the bean implements.
+* A call of a bean is carried to an event loop, and the thread waits for it. An `await` of what such a call returns waits in the same way.
+* There are no timers, and a promise that only a timer would settle is reported as one that nothing settles.
+* A number that the function returns, or that a promise it returns settles with, ends the process with that status. A function that returns nothing leaves the process running for as long as the application does.
+
+The tests of an application do not go through `main.ts`: they start contexts of their own.
 
 == Configuration
 
