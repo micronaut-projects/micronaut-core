@@ -32,8 +32,10 @@ import javax.lang.model.element.TypeElement;
 import javax.lang.model.element.VariableElement;
 import javax.lang.model.util.ElementFilter;
 import javax.lang.model.util.Elements;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -48,6 +50,9 @@ import java.util.function.Predicate;
  */
 @Internal
 final class TypeScriptStubs {
+
+    private static final String JSON_PROPERTY = "com.fasterxml.jackson.annotation.JsonProperty";
+    private static final String SCHEMA = "io.swagger.v3.oas.annotations.media.Schema";
 
     private final Elements elements;
     private final Map<String, Type> types;
@@ -93,6 +98,18 @@ final class TypeScriptStubs {
             return;
         }
         decorators.put(stub, type.annotations());
+        if (stub.getKind() == javax.lang.model.element.ElementKind.ENUM && elements.getTypeElement(JSON_PROPERTY) != null) {
+            // An enum, or a union of constants that has a name. What a member is outside the application is its
+            // value, "kg" for KILOGRAM, which the Java enum answers from a method when it is written as JSON. A
+            // visitor that describes the application to its callers, as the one of OpenAPI, cannot call a method:
+            // it reads the value of each constant from this annotation, as it does for a Java enum.
+            for (Element constant : stub.getEnclosedElements()) {
+                if (constant.getKind() == javax.lang.model.element.ElementKind.ENUM_CONSTANT) {
+                    Object value = TypeScriptEnumStubs.value(type, constant.getSimpleName().toString());
+                    decorators.put(constant, List.of(new Annotation(JSON_PROPERTY, Map.of("value", String.valueOf(value)))));
+                }
+            }
+        }
         // a class written as an interface, as one the configuration is bound to, has no constructor
         if ((type.isClass() || data.test(type)) && stub.getKind() != javax.lang.model.element.ElementKind.INTERFACE) {
             Method constructor = TypeScriptModel.constructor(type, types);
@@ -113,8 +130,8 @@ final class TypeScriptStubs {
                     // as one that names it in JSON is. In a class the configuration is bound to, which is a bean,
                     // one that says how the parameter is injected is not: the constructor is given the value, and
                     // Micronaut would take the field for one it has to inject as well.
-                    decorators.put(variable, field.parameter() && configuration.test(type)
-                        ? field.annotations().stream().filter(injection.negate()).toList() : field.annotations());
+                    decorators.put(variable, described(type, field, field.parameter() && configuration.test(type)
+                        ? field.annotations().stream().filter(injection.negate()).toList() : field.annotations()));
                     if (field.type().nullable()) {
                         nullable.add(variable);
                     }
@@ -157,6 +174,46 @@ final class TypeScriptStubs {
                 }
             }
         }
+    }
+
+    // A property that starts as a value may be left out by who sends the object: the constructor is given nothing for
+    // it, and the default applies. The type says none of that, since the property is never without a value. A
+    // visitor that describes the application to its callers, as the one of OpenAPI, reads it from this annotation,
+    // as it would for a Java class: the property is not required, and its default is the literal where it is one.
+    // Where the source describes a property itself, the annotation says what the type does: a property that cannot
+    // be null is required, which the visitor would otherwise take from an annotation Java has for it.
+    private List<Annotation> described(Type type, Field field, List<Annotation> annotations) {
+        if (elements.getTypeElement(SCHEMA) == null) {
+            return annotations;
+        }
+        Object literal = type.memberDefaults().get(field.name());
+        boolean known = literal instanceof String || literal instanceof Number || literal instanceof Boolean;
+        Method constructor = type.constructor();
+        boolean defaulted = known || field.parameter() && constructor != null
+            && constructor.parameters().stream().anyMatch(parameter -> parameter.defaulted() && parameter.name().equals(field.name()));
+        Annotation written = annotations.stream().filter(annotation -> annotation.name().equals(SCHEMA)).findFirst().orElse(null);
+        if (!defaulted && (written == null || field.type().nullable())) {
+            return annotations;
+        }
+        Map<String, Object> members = new LinkedHashMap<>();
+        if (written == null || !written.members().containsKey("required")) {
+            members.put("requiredMode", defaulted ? "NOT_REQUIRED" : "REQUIRED");
+        }
+        if (known) {
+            members.put("defaultValue", literal instanceof Number number && number.doubleValue() == Math.rint(number.doubleValue()) && !Double.isInfinite(number.doubleValue())
+                ? String.valueOf(number.longValue()) : String.valueOf(literal));
+        }
+        List<Annotation> all = new ArrayList<>();
+        for (Annotation annotation : annotations) {
+            if (annotation.name().equals(SCHEMA)) {
+                // what the source says of the property itself stands
+                members.putAll(annotation.members());
+            } else {
+                all.add(annotation);
+            }
+        }
+        all.add(new Annotation(SCHEMA, members));
+        return all;
     }
 
     private void index(ExecutableElement executable, List<Parameter> parameters, List<Annotation> annotations) {

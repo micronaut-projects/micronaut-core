@@ -121,7 +121,7 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
             .collect { Path.of(it) }
             .findAll {
                 String name = it.fileName.toString()
-                name.endsWith(".jar") && (name.startsWith("micronaut-") || name.startsWith("jakarta.") || name.startsWith("jackson-annotations"))
+                name.endsWith(".jar") && (name.startsWith("micronaut-") || name.startsWith("jakarta.") || name.startsWith("jackson-annotations") || name.startsWith("swagger-annotations"))
             }
     }
 
@@ -151,7 +151,7 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
                     files.filter { it.toString().endsWith(".class") && it.toString().contains("/fixture/") }.forEach { jdk.add(Files.readAllBytes(it)) }
                 }
             }
-            JavaApiTypings.Result declared = JavaApiTypings.generate(classpath, jdk, { String name -> name.startsWith("io.micronaut") || name.startsWith("jakarta.") || name.startsWith("com.fasterxml.jackson.annotation") || name.startsWith("java.") }, [:])
+            JavaApiTypings.Result declared = JavaApiTypings.generate(classpath, jdk, { String name -> name.startsWith("io.micronaut") || name.startsWith("jakarta.") || name.startsWith("com.fasterxml.jackson.annotation") || name.startsWith("io.swagger.v3.oas.annotations") || name.startsWith("java.") }, [:])
             declared.writeTo(project.resolve(".micronaut/types"))
             functionTypes = declared.functions()
             // npm packages a specification imports are resolved where a project has them, for their declarations

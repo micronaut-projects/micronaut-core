@@ -23,6 +23,7 @@ import io.micronaut.inject.ast.EnumElement;
 import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.FieldElement;
 import io.micronaut.inject.ast.MemberElement;
+import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
 
 import javax.lang.model.element.Element;
@@ -39,6 +40,8 @@ import java.util.Optional;
  */
 @Internal
 final class TypeScriptEnumElement extends TypeScriptClassElement implements EnumElement {
+
+    private static final String VALUE_METHOD = "jsValue";
 
     TypeScriptEnumElement(TypeScriptProcessingEnvironment environment, Type type) {
         super(environment, type, null, 0);
@@ -65,6 +68,20 @@ final class TypeScriptEnumElement extends TypeScriptClassElement implements Enum
         ElementQuery.Result<T> result = query.result();
         Class<T> type = result.getElementType();
         List<T> members = super.getEnclosedElements(query);
+        if (type == MethodElement.class && !result.isOnlyAbstract() && !result.isOnlyDeclared()) {
+            // The method the Java enum answers the value of a member with, which says what the members are in
+            // JSON: text or a number. No member of the TypeScript enum stands for it, and a visitor that describes
+            // the application asks the enum for the method that is marked as its value.
+            List<T> withValue = new ArrayList<>(members);
+            environment.java().getClassElement(getName()).ifPresent(java -> {
+                for (T method : java.getEnclosedElements(query)) {
+                    if (method.getName().equals(VALUE_METHOD)) {
+                        withValue.add(method);
+                    }
+                }
+            });
+            members = withValue;
+        }
         if (type != EnumConstantElement.class && !(result.isIncludeEnumConstants() && (type == FieldElement.class || type == MemberElement.class))
             || result.isOnlyInstance() || result.isOnlyAbstract()) {
             return members;

@@ -52,6 +52,8 @@ dependencies {
     testImplementation(projects.micronautHttpBrowserClient)
     // a message listener is written in TypeScript
     testImplementation(projects.micronautMessaging)
+    // what a visitor that describes the application reads of a property, as the one of Micronaut OpenAPI does
+    testImplementation(libs.swagger.annotations)
 }
 
 // The specification that runs tests with Vitest needs the modules of the vitest package where the run time finds

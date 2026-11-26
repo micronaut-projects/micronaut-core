@@ -418,8 +418,10 @@ export class Annotated {
         ]*.toString()
     }
 
+    // Without what the build says of a property that has a default, for a visitor that describes the application:
+    // that is the subject of ApiDescriptionSpec
     private static List<String> names(element) {
-        return element.annotationMetadata.annotationNames.toList()
+        return element.annotationMetadata.annotationNames.toList() - ["io.swagger.v3.oas.annotations.media.Schema"]
     }
 
     private static void assertNoTypeAnnotations(ClassElement type) {

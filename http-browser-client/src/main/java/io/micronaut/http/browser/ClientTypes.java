@@ -232,7 +232,11 @@ final class ClientTypes {
         }
         // a class that is written as a value of its own, and not as its properties
         Optional<MethodElement> value = type.getEnclosedElement(ElementQuery.ALL_METHODS.annotated(metadata -> metadata.booleanValue(JSON_VALUE).orElse(metadata.hasAnnotation(JSON_VALUE))));
-        if (value.isPresent()) {
+        // An enum whose constants are known by their values is written as those, also where a method answers them:
+        // that of an enum of TypeScript does, and the type of what it returns says less than the members do
+        boolean members = type instanceof EnumElement known && !known.elements().isEmpty()
+            && known.elements().stream().allMatch(constant -> constant.getConstantValue() != null);
+        if (value.isPresent() && !members) {
             return type(value.get().getGenericReturnType());
         }
         if (type instanceof EnumElement constants) {
@@ -446,14 +450,15 @@ final class ClientTypes {
 
     // A constant of an enum as the value that stands for it in JSON: its name, unless it has a value of its own
     private static String literal(EnumConstantElement constant) {
-        Optional<String> named = constant.stringValue(JSON_PROPERTY).filter(name -> !name.isEmpty());
-        if (named.isPresent()) {
-            return quoted(named.get());
-        }
         Object value = constant.getConstantValue();
+        // a number is one, whatever an annotation says of it as text
         if (value instanceof Number number) {
             return number.doubleValue() == Math.rint(number.doubleValue()) && !Double.isInfinite(number.doubleValue())
                 ? String.valueOf(number.longValue()) : String.valueOf(number.doubleValue());
+        }
+        Optional<String> named = constant.stringValue(JSON_PROPERTY).filter(name -> !name.isEmpty());
+        if (named.isPresent()) {
+            return quoted(named.get());
         }
         return quoted(value instanceof String text ? text : constant.getName());
     }
