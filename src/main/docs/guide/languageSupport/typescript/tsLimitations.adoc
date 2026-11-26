@@ -72,6 +72,7 @@ TypeScript support is under development. This is what an application cannot do t
 
 * `vi.mock` and inline snapshots do not work. Snapshot files are kept beside the test file, as on Node.
 * A class of tests written with the annotations of JUnit cannot have one object for all its tests, nor its context built again before each, and has no nested tests.
+* A test file has no transaction of its own. Micronaut Test begins a transaction before the method of a test and rolls it back after it, and the one method of a test file returns while its tests still run. The build therefore writes `transactional = false` for a test file, whatever a class marked `@MicronautTest` in it says: what a test saves stays in the database for the next test of the run.
 * A test cannot close the application context it runs in: closing waits for the event loop the test is on. A context the test starts itself it can close. It has the context it is given destroy a bean to see what runs before destruction: `context.destroyBean(Cache)`.
 
 == Tooling

@@ -162,13 +162,27 @@ final class TypeScriptTestFiles {
                 + configuring.get(1).name() + ", and its tests run in one application", null);
         }
         if (configuring.isEmpty()) {
-            return List.of(AnnotationDef.builder(ClassTypeDef.of(MICRONAUT_TEST)).build());
+            return List.of(withoutTransaction(AnnotationDef.builder(ClassTypeDef.of(MICRONAUT_TEST)).build()));
         }
         TypeScriptAnnotationStubs annotations = new TypeScriptAnnotationStubs(environment);
         return configuring.get(0).annotations().stream()
             .filter(annotation -> TypeScriptProcessingEnvironment.isReadFromTestClass(annotation.name()))
-            .map(annotations::annotation)
+            .map(annotation -> annotation.name().equals(MICRONAUT_TEST) ? withoutTransaction(annotations.annotation(annotation)) : annotations.annotation(annotation))
             .toList();
+    }
+
+    // Micronaut Test begins a transaction before the method of a test and rolls it back after it, where the
+    // application has a transaction manager. The one method of a file is the factory, which returns while Vitest
+    // still runs the tests: they would run with a transaction that is over, on a connection that is closed. A test
+    // file therefore has no transaction of its own, whatever the class that configures it says.
+    private static AnnotationDef withoutTransaction(AnnotationDef written) {
+        AnnotationDef.AnnotationDefBuilder builder = AnnotationDef.builder(written.getType());
+        written.getValues().forEach((member, value) -> {
+            if (!member.equals("transactional")) {
+                builder.addMember(member, value);
+            }
+        });
+        return builder.addMember("transactional", false).build();
     }
 
     private static ClassDef testClass(String name, String source, String module, List<AnnotationDef> configuration) {

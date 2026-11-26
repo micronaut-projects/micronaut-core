@@ -17,6 +17,7 @@ package example;
 
 import io.micronaut.context.typescript.vitest.VitestFailure;
 import io.micronaut.context.typescript.vitest.VitestRun;
+import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.platform.engine.TestExecutionResult;
@@ -31,6 +32,7 @@ import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.platform.engine.discovery.DiscoverySelectors.selectClass;
@@ -51,6 +53,15 @@ class VitestReportingTest {
         tests.assertStatistics(statistics -> statistics.succeeded(7).aborted(1).failed(0));
         Event nested = tests.succeeded().stream().filter(event -> event.getTestDescriptor().getDisplayName().equals("is called once for each greeting")).findFirst().orElseThrow();
         assertTrue(nested.getTestDescriptor().getUniqueId().toString().contains("[dynamic-container:#"), nested.getTestDescriptor().getUniqueId().toString());
+    }
+
+    @Test
+    void theClassOfATestFileHasNoTransactionOfItsOwn() throws ClassNotFoundException {
+        // the one method of the class returns while Vitest still runs the tests: a transaction that Micronaut Test
+        // begins and ends around the method would be over, and its connection closed, as the tests use it
+        for (String file : List.of("example.greeter_test", "example.configured_test")) {
+            assertFalse(Class.forName(file).getAnnotation(MicronautTest.class).transactional(), file);
+        }
     }
 
     @Test
