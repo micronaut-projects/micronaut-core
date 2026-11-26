@@ -29,8 +29,8 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * The modules of Node.js the run time answers an import of. There is no Node.js: five modules that need nothing but
- * the language are written for the run time, each a subset of what Node.js has, and are imported with the
+ * The modules of Node.js the run time answers an import of. There is no Node.js: six modules that need nothing but
+ * the language and the run time are written for it, each a subset of what Node.js has, and are imported with the
  * {@code node:} scheme or by their bare name. The other modules of Node.js, which read files, open sockets or start
  * processes, are not there, and an import of one fails with a message that names what an application uses instead.
  */
@@ -42,6 +42,7 @@ final class JsNodeModules {
     private static final String RESOURCES = "/META-INF/micronaut/typescript/node/";
     // the file of each module that is written for the run time, by the name it is imported by
     private static final Map<String, String> PRESENT = Map.of(
+        "async_hooks", "async_hooks.js",
         "events", "events.js",
         "buffer", "buffer.js",
         "path", "path.js",
@@ -52,7 +53,6 @@ final class JsNodeModules {
     private static final String JAVA_API = "the Java API of Micronaut or of the JDK, imported with the java: scheme";
     // the modules of Node.js that are not there, each with what an application uses in its place
     private static final Map<String, String> ABSENT = Map.ofEntries(
-        Map.entry("async_hooks", "the propagated context of Micronaut, io.micronaut.core.propagation.PropagatedContext"),
         Map.entry("child_process", "java.lang.ProcessBuilder, imported from java:java.lang"),
         Map.entry("cluster", "the event loops of the application, which micronaut.typescript.event-loops counts"),
         Map.entry("console", "the global console"),
@@ -202,7 +202,7 @@ final class JsNodeModules {
     static String absent(String name) {
         String instead = ABSENT.get(root(name));
         return "The module node:" + name + " of Node.js is not supported: Micronaut runs TypeScript on GraalJS, without Node.js, and has only "
-            + "node:events, node:buffer, node:path, node:util and node:assert, each as a subset. Use "
+            + "node:async_hooks, node:events, node:buffer, node:path, node:util and node:assert, each as a subset. Use "
             + (instead != null ? instead : JAVA_API) + " instead";
     }
 

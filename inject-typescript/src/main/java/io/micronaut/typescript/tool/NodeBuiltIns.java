@@ -33,7 +33,7 @@ final class NodeBuiltIns {
      * The modules of Node.js that the run time does not have, without the {@code node:} scheme. A name below one, as
      * {@code fs/promises}, is a module of Node.js too.
      */
-    static final Set<String> ABSENT = Set.of("async_hooks", "child_process", "cluster", "console", "constants", "crypto", "dgram", "diagnostics_channel", "dns",
+    static final Set<String> ABSENT = Set.of("child_process", "cluster", "console", "constants", "crypto", "dgram", "diagnostics_channel", "dns",
         "domain", "fs", "http", "http2", "https", "inspector", "module", "net", "os", "perf_hooks", "process", "punycode", "querystring", "readline", "repl",
         "sqlite", "stream", "string_decoder", "sys", "test", "timers", "tls", "trace_events", "tty", "url", "v8", "vm", "wasi", "worker_threads", "zlib");
 

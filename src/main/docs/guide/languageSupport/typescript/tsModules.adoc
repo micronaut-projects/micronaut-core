@@ -52,7 +52,7 @@ The module `micronaut` belongs to the framework. It exports `annotation`, with w
 
 == Modules of Node.js
 
-There is no Node.js. Five of its modules, which need nothing but the language, are written for the run time: `node:events`, `node:buffer`, `node:path`, `node:util` and `node:assert`, with `node:assert/strict`. An application imports them, and so does an npm package:
+There is no Node.js. Six of its modules, which need nothing but the language and the run time, are written for it: `node:async_hooks`, `node:events`, `node:buffer`, `node:path`, `node:util` and `node:assert`, with `node:assert/strict`. An application imports them, and so does an npm package:
 
 snippet::docs.platform[tags="node", indent=0, source="main", language="typescript"]
 
@@ -65,6 +65,10 @@ Each module is a subset of the module of Node.js:
 
 |===
 |Module |What it has |What it has not
+
+|`node:async_hooks`
+|`AsyncLocalStorage` with `run`, `exit`, `getStore`, a name and a default value, `AsyncLocalStorage.bind` and `snapshot`, and `AsyncResource` with `runInAsyncScope` and `bind`. A store is kept in the propagated context of Micronaut, so it is there after each `await` of a function the build compiled; see <<tsAsync, Promises and Blocking Calls>>. A storage and its stores are those of one event loop
+|`enterWith`, `disable`, `createHook`, `executionAsyncResource`; the identifiers of asynchronous resources are always 0
 
 |`node:events`
 |`EventEmitter` with its methods, the `error` event, `newListener` and `removeListener`, `errorMonitor`, the limit of listeners, and `once(emitter, name)`
@@ -96,7 +100,7 @@ The build declares the modules and `process` to the compiler. A project that has
 An import of any other module of Node.js fails where the module that imports it is loaded, and the message names what to use in its place:
 
 ----
-The module node:fs of Node.js is not supported: Micronaut runs TypeScript on GraalJS, without Node.js, and has only node:events, node:buffer, node:path, node:util and node:assert, each as a subset. Use the ResourceLoader of Micronaut, imported from java:io.micronaut.core.io, or java.nio.file.Files, imported from java:java.nio.file instead
+The module node:fs of Node.js is not supported: Micronaut runs TypeScript on GraalJS, without Node.js, and has only node:async_hooks, node:events, node:buffer, node:path, node:util and node:assert, each as a subset. Use the ResourceLoader of Micronaut, imported from java:io.micronaut.core.io, or java.nio.file.Files, imported from java:java.nio.file instead
 ----
 
 == npm packages

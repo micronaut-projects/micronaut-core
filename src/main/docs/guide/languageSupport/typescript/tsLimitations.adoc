@@ -33,7 +33,7 @@ TypeScript support is under development. This is what an application cannot do t
 
 == Run time
 
-* Of Node.js there are five modules, each a subset, and a `process` with the environment (<<tsModules, Modules of Node.js>>). There is no `require`, no global `Buffer`, and no module that reads files, opens sockets or starts processes: an import of one fails and names what to use instead. Of the web APIs there are only those listed in <<tsRuntime, Runtime Requirements>>.
+* Of Node.js there are six modules, each a subset, and a `process` with the environment (<<tsModules, Modules of Node.js>>). There is no `require`, no global `Buffer`, and no module that reads files, opens sockets or starts processes: an import of one fails and names what to use instead. Of the web APIs there are only those listed in <<tsRuntime, Runtime Requirements>>.
 * An npm package that needs another module of Node.js, as `fs`, fails where it asks for it. The build warns of the files that do, and does not fail.
 * An ECMAScript module that a file of an npm package in the CommonJS format requires in an `if`, a `try` or a function is loaded when the file is, whether the file comes to require it or not, and an error it throws as it loads is not caught by the file (<<tsModules, npm packages>>). The build warns of it.
 * Nothing isolates an npm package from the application: its JavaScript has the access to Java that the application has. `micronaut.typescript.host-class-lookup: declared` limits the classes that are looked up by name, and is no sandbox while a Java object gives its class and reflection (<<tsRuntime, What JavaScript may reach>>).

@@ -72,7 +72,7 @@ class JsNodeModulesTest extends AbstractJsApiTest {
     void aModuleOfNodeThatIsNotThereNamesWhatToUseInstead() throws Exception {
         String[] messages = bean.callAsync("unsupported", STRING).get(30, TimeUnit.SECONDS).split("\n");
 
-        String none = "of Node.js is not supported: Micronaut runs TypeScript on GraalJS, without Node.js, and has only node:events, node:buffer, node:path, node:util "
+        String none = "of Node.js is not supported: Micronaut runs TypeScript on GraalJS, without Node.js, and has only node:async_hooks, node:events, node:buffer, node:path, node:util "
             + "and node:assert, each as a subset. Use ";
         assertEquals("The module node:fs " + none + "the ResourceLoader of Micronaut, imported from java:io.micronaut.core.io, or java.nio.file.Files, imported from "
             + "java:java.nio.file instead", messages[0]);

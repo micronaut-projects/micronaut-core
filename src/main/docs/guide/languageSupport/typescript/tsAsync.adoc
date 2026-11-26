@@ -84,6 +84,8 @@ snippet::docs.async.context[tags="shared", indent=0, language="typescript"]
 
 The same is written for the turns of a `for await` loop, for a `catch` and a `finally` that an await which failed leads to, and for an async generator, which goes on after a `yield` with the context it was first called with. Where the thread has the context already, which is the case unless calls are interleaved, nothing is bound.
 
+An `AsyncLocalStorage` of `node:async_hooks` keeps its store in the propagated context, so a store follows a call in the same way: `storage.run(store, call)` runs the call with it, and `storage.getStore()` finds it in every function of the call. See <<tsModules, Modules of Node.js>>.
+
 It is the build that writes this, into the functions it compiles. What it does not compile is left with the context of the task it runs in:
 
 * A function handed to `then`, `catch` or `finally` of a promise, where what it is handed to is a promise two calls share. Write an `await`.

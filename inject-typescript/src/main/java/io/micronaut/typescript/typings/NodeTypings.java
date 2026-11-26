@@ -45,7 +45,7 @@ public final class NodeTypings {
     /**
      * The modules of Node.js the run time has, by the names they are imported by without the {@code node:} scheme.
      */
-    public static final Set<String> MODULES = Set.of("events", "buffer", "path", "path/posix", "util", "assert", "assert/strict");
+    public static final Set<String> MODULES = Set.of("async_hooks", "events", "buffer", "path", "path/posix", "util", "assert", "assert/strict");
 
     private static final String SCHEME = "node:";
 

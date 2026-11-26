@@ -1,5 +1,5 @@
-// What the run time has of Node.js: a process with the environment of the JVM, and five modules that need nothing
-// but the language, each a subset of the module of Node.js. Hand-written, and written only where the project has no
+// What the run time has of Node.js: a process with the environment of the JVM, and six modules that need nothing
+// but the language and the run time, each a subset of the module of Node.js. Hand-written, and written only where the project has no
 // @types/node: those declare all of Node.js, which is not there.
 
 /** What tells where the code runs. It is no process of Node.js: there is no argv, no exit and no nextTick. */
@@ -19,6 +19,61 @@ interface MicronautProcess {
 }
 
 declare var process: MicronautProcess;
+
+declare module "node:async_hooks" {
+    /**
+     * A store that a call is run with, and that every function of the call finds. The store is kept in the propagated
+     * context of Micronaut: it is there after each await of a function the build compiled, and after a blocking call
+     * of Java. A storage and its stores are those of one event loop.
+     */
+    export class AsyncLocalStorage<T> {
+        constructor(options?: { name?: string; defaultValue?: T });
+        /** The name the storage was given, or an empty text. */
+        readonly name: string;
+        /** Runs the function with the store, and answers what it returns. */
+        run<R, A extends any[]>(store: T, callback: (...args: A) => R, ...args: A): R;
+        /** Runs the function with no store. */
+        exit<R, A extends any[]>(callback: (...args: A) => R, ...args: A): R;
+        /** The store of the call, or the default value where the call has none. */
+        getStore(): T | undefined;
+        /** A function that calls the given one with the context of the call that bound it. */
+        static bind<F extends (...args: any[]) => any>(fn: F): F;
+        /** A function that runs what it is handed with the context of the call that took the snapshot. */
+        static snapshot(): <R, A extends any[]>(fn: (...args: A) => R, ...args: A) => R;
+    }
+
+    /** What a library creates to call a callback later with the context it was created in. */
+    export class AsyncResource {
+        constructor(type: string);
+        readonly type: string;
+        runInAsyncScope<This, R, A extends any[]>(fn: (this: This, ...args: A) => R, thisArg?: This, ...args: A): R;
+        bind<F extends (...args: any[]) => any>(fn: F, thisArg?: unknown): F;
+        static bind<F extends (...args: any[]) => any>(fn: F, type?: string, thisArg?: unknown): F;
+        emitDestroy(): this;
+        /** Always 0: there are no identifiers of asynchronous resources. */
+        asyncId(): number;
+        /** Always 0. */
+        triggerAsyncId(): number;
+    }
+
+    /** Always 0: there are no identifiers of asynchronous resources. */
+    export function executionAsyncId(): number;
+    /** Always 0. */
+    export function triggerAsyncId(): number;
+
+    const asyncHooks: {
+        AsyncLocalStorage: typeof AsyncLocalStorage;
+        AsyncResource: typeof AsyncResource;
+        executionAsyncId: typeof executionAsyncId;
+        triggerAsyncId: typeof triggerAsyncId;
+    };
+    export default asyncHooks;
+}
+
+declare module "async_hooks" {
+    export * from "node:async_hooks";
+    export { default } from "node:async_hooks";
+}
 
 declare module "node:events" {
     type EventName = string | symbol;
