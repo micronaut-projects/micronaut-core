@@ -19,10 +19,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -87,5 +90,63 @@ class JavadocReaderTest {
         assertEquals("Finds the item that is like one.", finder.get(JavadocReader.arityKey("like", 1)));
         // and by the name, the first overload, as before
         assertEquals("Finds every item.", finder.get("find"));
+    }
+
+    @Test
+    void theSourcesOfAJarAreReadAsThoseOfADirectoryAre() throws IOException {
+        Path jar = sources.resolve("shop-1.0-sources.jar");
+        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(jar))) {
+            zip.putNextEntry(new ZipEntry("shop/Shelf.java"));
+            zip.write("""
+                package shop;
+
+                /** Holds books. */
+                public class Shelf {
+                    /** How many books it holds. */
+                    public int size() {
+                        return 0;
+                    }
+                }
+                """.getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+            zip.putNextEntry(new ZipEntry("other/Left.java"));
+            zip.write("package other;\n/** Is left out. */\npublic class Left {\n}\n".getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+        }
+        // what is no archive, and what is not there, has no sources
+        Path notes = Files.writeString(sources.resolve("notes.txt"), "no archive");
+
+        Map<String, Map<String, String>> read = JavadocReader.read(List.of(jar, notes, sources.resolve("missing.jar")), name -> name.equals("shop"));
+
+        assertEquals("Holds books.", read.get("shop.Shelf").get(""));
+        assertEquals("How many books it holds.", read.get("shop.Shelf").get("size"));
+        assertEquals(1, read.size());
+    }
+
+    @Test
+    void eachFormOfADocumentedFunctionHasItsDocumentation() {
+        String declared = """
+                /** Marks a controller. */
+                export function Controller<T extends Function>(target: T): void;
+                export function Controller(value: string): ClassDecorator;
+                export function Controller(members?: { value?: string }): ClassDecorator;
+                export function Get(value: string): MethodDecorator;
+                /** Holds books. */
+                export class Shelf {
+                }
+            """;
+
+        assertEquals("""
+                /** Marks a controller. */
+                export function Controller<T extends Function>(target: T): void;
+                /** Marks a controller. */
+                export function Controller(value: string): ClassDecorator;
+                /** Marks a controller. */
+                export function Controller(members?: { value?: string }): ClassDecorator;
+                export function Get(value: string): MethodDecorator;
+                /** Holds books. */
+                export class Shelf {
+                }
+            """, JavadocReader.overloads(declared));
     }
 }

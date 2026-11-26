@@ -964,7 +964,7 @@ public final class JavaApiTypings {
                 byPackage.computeIfAbsent(packageOf(qualified), ignored -> new ArrayList<>()).add(simple.equals(local) ? simple : simple + " as " + local);
             });
             byPackage.forEach((from, names) -> file.append("    import type { ").append(String.join(", ", names)).append(" } from \"java:").append(from).append("\";\n"));
-            file.append(body).append("}\n");
+            file.append(JavadocReader.overloads(body)).append("}\n");
             return file.toString();
         }
 

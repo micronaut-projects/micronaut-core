@@ -24,6 +24,7 @@ import io.micronaut.typescript.compiler.TypeScriptModelFile;
 import io.micronaut.typescript.processing.TypeScriptBeanDefinitionProcessor;
 import io.micronaut.typescript.processing.TypeScriptIncrement;
 import io.micronaut.typescript.typings.JavaApiTypings;
+import io.micronaut.typescript.typings.JavadocReader;
 import io.micronaut.typescript.typings.NodeTypings;
 import org.jspecify.annotations.Nullable;
 
@@ -160,6 +161,7 @@ public final class TypeScriptCompile {
     private @Nullable String name;
     private @Nullable Session session;
     private @Nullable Path testsIn;
+    private List<Path> documentation = List.of();
     private boolean incremental;
     // a digest of what the declarations of the Java API were written from, once they are written
     private String declared = "";
@@ -233,6 +235,18 @@ public final class TypeScriptCompile {
     }
 
     /**
+     * Names the Java sources of what is on the class path, so that the declarations of the Java API have the
+     * documentation of its types and methods, which an editor shows.
+     *
+     * @param sources Jars of sources, as a library publishes them beside its classes, and directories of sources
+     * @return This compilation
+     */
+    public TypeScriptCompile documentation(List<Path> sources) {
+        this.documentation = List.copyOf(sources);
+        return this;
+    }
+
+    /**
      * Has the compilations of a session share the process of the TypeScript compiler, which otherwise each
      * compilation starts and ends, and the declarations of the Java API, which otherwise each compilation writes.
      * What runs many compilations in one JVM, as a development mode does for every edit, keeps a session and closes
@@ -268,7 +282,8 @@ public final class TypeScriptCompile {
      * the prefixes of the Java packages to declare, separated by commas, beside the packages the sources import, which are
      * declared whether named or not. Of other packages the types that the API of those names are declared.
      * {@code --name} takes the name of the package other sources import these from. {@code --tests-in} takes the
-     * directory of the tests of the sources, as {@link #testsIn} says.
+     * directory of the tests of the sources, as {@link #testsIn} says. {@code --documentation} takes the jars and
+     * directories of the Java sources the declarations are documented from, as {@link #documentation} says.
      * {@code --incremental true} keeps the output and compiles the sources that changed, as {@link #incremental} says. An
      * argument that starts with {@code -A} is an option of the processors.
      *
@@ -307,6 +322,9 @@ public final class TypeScriptCompile {
         }
         if (named.containsKey("tests-in")) {
             compile.testsIn(Path.of(named.get("tests-in")));
+        }
+        if (named.containsKey("documentation")) {
+            compile.documentation(paths(named.get("documentation")));
         }
         compile.incremental(Boolean.parseBoolean(named.get("incremental")));
         if (!compile.run(System.err)) {
@@ -924,7 +942,8 @@ public final class TypeScriptCompile {
             }
             return before;
         }
-        JavaApiTypings.Result declared = JavaApiTypings.generate(present, jdk, selected, Map.of());
+        List<Path> documented = documentation.stream().filter(Files::exists).toList();
+        JavaApiTypings.Result declared = JavaApiTypings.generate(present, jdk, selected, documented.isEmpty() ? Map.of() : JavadocReader.read(documented, selected));
         declared.writeTo(directory);
         if (kept != null) {
             kept.declared(project, read, declared.functions());
@@ -994,6 +1013,14 @@ public final class TypeScriptCompile {
                 }
             } else {
                 digest.update((Files.size(entry) + " " + Files.getLastModifiedTime(entry).toMillis() + "\n").getBytes(StandardCharsets.UTF_8));
+            }
+        }
+        // and the sources their documentation is read from: declarations written without it are others
+        for (Path sources : documentation) {
+            if (Files.isRegularFile(sources)) {
+                digest.update((sources + " " + Files.size(sources) + " " + Files.getLastModifiedTime(sources).toMillis() + "\n").getBytes(StandardCharsets.UTF_8));
+            } else if (Files.isDirectory(sources)) {
+                digest.update((sources + "\n").getBytes(StandardCharsets.UTF_8));
             }
         }
         return HexFormat.of().formatHex(digest.digest());

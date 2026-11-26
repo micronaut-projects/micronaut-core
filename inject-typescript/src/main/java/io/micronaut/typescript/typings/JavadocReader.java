@@ -29,8 +29,11 @@ import javax.tools.JavaFileObject;
 import javax.tools.StandardJavaFileManager;
 import javax.tools.ToolProvider;
 import java.io.IOException;
+import java.nio.file.FileSystem;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.ProviderNotFoundException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -38,6 +41,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -55,12 +59,14 @@ public final class JavadocReader {
     private static final Pattern TYPE_ARGUMENTS = Pattern.compile("<[^<>]*>");
     private static final Pattern TYPE_ANNOTATION = Pattern.compile("@[\\w.]+(\\([^)]*\\))?\\s*");
     private static final int MAX_LENGTH = 400;
+    // a documented function that is declared several times over: an annotation, which is applied in more than one form
+    private static final Pattern DOCUMENTED_FUNCTION = Pattern.compile("(?m)^( *)(/\\*\\* .* \\*/)\\n\\1export function (\\w+)\\b.*\\n(?:\\1export function \\3\\b.*\\n)+");
 
     private JavadocReader() {
     }
 
     /**
-     * @param sourceRoots The directories Java packages start in
+     * @param sourceRoots The directories Java packages start in, and jars of sources
      * @param packages Selects the packages to read
      * @return For each documented type, by its name with nested types separated by dots, the description of the
      *     type under the empty key. A documented method is kept under three keys: its parameter types, see
@@ -69,17 +75,39 @@ public final class JavadocReader {
      * @throws IOException If a source cannot be read
      */
     public static Map<String, Map<String, String>> read(List<Path> sourceRoots, Predicate<String> packages) throws IOException {
-        List<Path> sources = new ArrayList<>();
-        for (Path root : sourceRoots) {
-            if (!Files.isDirectory(root)) {
-                continue;
+        List<FileSystem> archives = new ArrayList<>();
+        try {
+            List<Path> sources = new ArrayList<>();
+            for (Path given : sourceRoots) {
+                Path root = given;
+                if (Files.isRegularFile(given)) {
+                    // a jar of sources, as a library publishes one beside its classes
+                    try {
+                        FileSystem archive = FileSystems.newFileSystem(given);
+                        archives.add(archive);
+                        root = archive.getPath("/");
+                    } catch (IOException | ProviderNotFoundException e) {
+                        continue;
+                    }
+                } else if (!Files.isDirectory(given)) {
+                    continue;
+                }
+                Path start = root;
+                try (Stream<Path> files = Files.walk(start)) {
+                    files.filter(file -> file.toString().endsWith(".java") && file.getParent() != null)
+                        .filter(file -> packages.test(start.relativize(file.getParent()).toString().replace(file.getFileSystem().getSeparator(), ".")))
+                        .forEach(sources::add);
+                }
             }
-            try (Stream<Path> files = Files.walk(root)) {
-                files.filter(file -> file.toString().endsWith(".java"))
-                    .filter(file -> packages.test(root.relativize(file.getParent()).toString().replace(file.getFileSystem().getSeparator(), ".")))
-                    .forEach(sources::add);
+            return parse(sources);
+        } finally {
+            for (FileSystem archive : archives) {
+                archive.close();
             }
         }
+    }
+
+    private static Map<String, Map<String, String>> parse(List<Path> sources) throws IOException {
         Map<String, Map<String, String>> documentation = new HashMap<>();
         if (sources.isEmpty()) {
             return documentation;
@@ -130,6 +158,28 @@ public final class JavadocReader {
             }
         }
         return documentation;
+    }
+
+    /**
+     * Gives each declaration of a function the documentation its first one has. An annotation is declared as a
+     * function once for each form it is applied in, and an editor shows the documentation of the form that is used.
+     *
+     * @param declarations The declarations of a module
+     * @return The declarations, each form of a documented function with its documentation
+     */
+    public static String overloads(CharSequence declarations) {
+        Matcher documented = DOCUMENTED_FUNCTION.matcher(declarations);
+        StringBuilder all = new StringBuilder();
+        while (documented.find()) {
+            String comment = documented.group(1) + documented.group(2) + "\n";
+            String[] lines = documented.group().split("\n");
+            StringBuilder each = new StringBuilder(comment).append(lines[1]).append('\n');
+            for (int i = 2; i < lines.length; i++) {
+                each.append(comment).append(lines[i]).append('\n');
+            }
+            documented.appendReplacement(all, Matcher.quoteReplacement(each.toString()));
+        }
+        return documented.appendTail(all).toString();
     }
 
     /**
