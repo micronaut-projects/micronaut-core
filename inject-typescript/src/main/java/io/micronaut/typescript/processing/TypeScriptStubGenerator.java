@@ -834,7 +834,10 @@ final class TypeScriptStubGenerator {
                 for (int i = 0; i < constructorParameters.length; i++) {
                     DataProperty property = byName.get(constructorParameters[i].getName());
                     if (property != null) {
-                        statements.add(aThis.field(property.javaName(), JavaSignatures.sourceSignatureType(constructorParameters[i].getType())).assign(parameters.get(i)));
+                        StatementDef assign = aThis.field(property.javaName(), JavaSignatures.sourceSignatureType(constructorParameters[i].getType())).assign(parameters.get(i));
+                        // Java has nothing for a property that a request leaves out, and the property stays as the
+                        // class starts it. Where the property may be null, null is a value as any other.
+                        statements.add(keepsDefault(constructorParameters[i], property) ? parameters.get(i).isNonNull().doIf(assign) : assign);
                     } else if (exception && isMessage(constructorParameters[i])) {
                         // what the constructor of an error passes on to Error
                         statements.add(aThis.invoke("micronautMessage", TypeDef.VOID, parameters.get(i)));
@@ -928,8 +931,11 @@ final class TypeScriptStubGenerator {
                 for (ParameterElement parameter : constructorParameters) {
                     DataProperty property = byName.get(parameter.getName());
                     if (property != null) {
-                        arguments.add(written(loop, aThis.field(property.javaName(), JavaSignatures.sourceSignatureType(property.type())), property.type(),
-                            property.field().type().propertyPlan()));
+                        ExpressionDef argument = written(loop, aThis.field(property.javaName(), JavaSignatures.sourceSignatureType(property.type())), property.type(),
+                            property.field().type().propertyPlan());
+                        // what Java could not start the property as is what the default of the parameter computes
+                        arguments.add(keepsDefault(parameter, property) && !(property.type().isPrimitive() && !property.type().isArray())
+                            ? JS_CONVERSIONS.invokeStatic("orDefault", TypeDef.OBJECT, loop, argument) : argument);
                     } else {
                         arguments.add(exception && isMessage(parameter) ? aThis.invoke("getMessage", TypeDef.STRING) : ExpressionDef.nullValue());
                     }
@@ -1331,6 +1337,11 @@ final class TypeScriptStubGenerator {
     // than the value does
     private static ExpressionDef copied(ExpressionDef value, @Nullable String plan) {
         return plan == null ? JS_BEAN.invokeStatic("copied", TypeDef.OBJECT, value) : JS_BEAN.invokeStatic("copied", TypeDef.OBJECT, value, ExpressionDef.constant(plan));
+    }
+
+    // Whether a property keeps what the class starts it as where its constructor parameter is given nothing
+    private static boolean keepsDefault(ParameterElement parameter, DataProperty property) {
+        return isDefaulted(parameter) && !property.field().type().nullable();
     }
 
     // Whether JavaScript uses the default value of a parameter where Java has none

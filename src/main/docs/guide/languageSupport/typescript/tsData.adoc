@@ -40,7 +40,11 @@ Java also binds the configuration to an interface of getters, which Micronaut im
 
 snippet::docs.data.getters.engine[tags="getters", indent=0, language="typescript"]
 
-Micronaut creates the object of such a class in Java, and so does an introspection that instantiates a data class. No JavaScript runs then. A field that starts as a literal, as `limit: int = 10` or `name: string = "unnamed"`, starts as that in Java too. What a field starts as by any other expression, as `tags: string[] = []` or the result of a call, only JavaScript knows: Java gives such a field nothing, and a property that is neither configured nor a literal reads as Java left it.
+Micronaut creates the object of such a class in Java, and so does an introspection that instantiates a data class, as where the body of a request is read. No JavaScript runs then. A field or a constructor parameter that starts as a literal, as `limit: int = 10` or `name: string = "unnamed"`, starts as that in Java too, where the configuration or the request has nothing for it. What it starts as by any other expression, as `tags: string[] = []` or the result of a call, only JavaScript knows: Java gives such a property nothing, and JavaScript computes it where the object reaches it, as when a route is called with the body. Java code that reads the object before that, a validator among it, finds `null`.
+
+Two cases are left as Java has them. A number or a boolean that starts as what an expression computes is `0` or `false`, since Java has no number that is none. And a property whose type has `null`, as `note: string | null = "none"`, is `null` where it is left out: Java cannot tell a property that was left out from one that was given as `null`.
+
+A visitor that describes the application to its callers reads the sources of TypeScript as it reads those of Java, and Micronaut OpenAPI is one. A member of an enum, and of a union of string literals that has a name, is in the document by its value, a string or a number. A property that has a default is not required, and the document says the default where it is a literal. The doc comment of a class, of a property and of a method, with its `@param` and `@returns`, is the description. What the types do not say is said with the annotations of `io.swagger.v3.oas.annotations`, written as decorators.
 
 A data class that implements a Java interface is one to Java, with the methods it writes for it: a configuration class that `implements Toggleable` is a `Toggleable`.
 

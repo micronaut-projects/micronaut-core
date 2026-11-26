@@ -524,8 +524,9 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             }
             int fewest = type.otherConstructors().get(0).parameters().size();
             for (Parameter parameter : constructor.parameters().subList(fewest, constructor.parameters().size())) {
-                boolean property = type.fields().stream().anyMatch(field -> field.parameter() && field.name().equals(parameter.name()));
-                if (property && !parameter.type().nullable() && !type.memberDefaults().containsKey(parameter.name())) {
+                // the property says whether it may be null: the parameter of one with a default may always be left out
+                boolean property = type.fields().stream().anyMatch(field -> field.parameter() && field.name().equals(parameter.name()) && !field.type().nullable());
+                if (property && !type.memberDefaults().containsKey(parameter.name())) {
                     current.visitorContext().fail("The class [" + element.getName() + "] has a constructor without [" + parameter.name()
                         + "], which Java cannot write: the parameter starts as what an expression computes, and Java knows only a literal. Give it a literal "
                         + "default, or make it optional", element);

@@ -617,6 +617,17 @@ public final class JsConversions {
     }
 
     /**
+     * Gives the constructor of a data class the argument of a parameter that has a default value in TypeScript.
+     *
+     * @param loop The loop
+     * @param value What the Java object has for the property the parameter declares
+     * @return The value, or {@code undefined} where Java has none: the constructor then uses its default
+     */
+    public static Object orDefault(JsEventLoop loop, @Nullable Object value) {
+        return value == null ? loop.undefined() : value;
+    }
+
+    /**
      * Copies a Java value and what it holds for JavaScript. To be called on the loop's thread.
      *
      * @param loop The loop

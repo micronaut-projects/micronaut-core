@@ -207,8 +207,9 @@ final class TypeScriptProcessingEnvironment {
         this.metadataBuilder = new TypeScriptAnnotationMetadataBuilder(java, stubs, extensions);
         this.metadataFactory = new TypeScriptElementAnnotationMetadataFactory(false, metadataBuilder, java.getElementAnnotationMetadataFactory());
         this.visitorContext = new TypeScriptVisitorContext(this);
-        // Java creates the objects of data, and writes the defaults it can itself
-        types.replaceAll((name, type) -> type.isClass() && !isData(type) ? withOptionalParameters(type, true) : type);
+        // Java creates the objects of data too, as where a request is read: what it has nothing for is null to the
+        // constructor, which then leaves the property as the class starts it
+        types.replaceAll((name, type) -> type.isClass() ? withOptionalParameters(type, true) : type);
         addInjectionHooks();
     }
 
