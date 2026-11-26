@@ -21,6 +21,7 @@ import io.micronaut.http.annotation.Controller
 import io.micronaut.http.annotation.Get
 import io.micronaut.inject.BeanDefinition
 import io.micronaut.typescript.annotation.processing.test.fixture.Group
+import io.micronaut.typescript.annotation.processing.test.fixture.Judge
 import io.micronaut.typescript.annotation.processing.test.fixture.Marked
 import io.micronaut.typescript.annotation.processing.test.fixture.StubInterceptor
 import io.micronaut.typescript.annotation.processing.test.fixture.Tagged
@@ -124,6 +125,37 @@ export class Shelf implements Measured.Required<string> {
         stub.contains("public String first()")
         stub.contains("public void put(String key)")
         stub.contains("public void put(String key, int count)")
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a generic Java interface that is implemented without a type argument is implemented with the defaults of its declaration"() {
+        given: "TypeScript reads any for the type variable that is not named, and the method is written with it"
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Judge } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import type { JavaList } from "micronaut";
+
+@Singleton
+export class Lenient implements Judge {
+    judge(subject: any, others: JavaList<any> | readonly any[]): string {
+        return `${subject} is fine among ${[...others].length}`;
+    }
+}
+
+@Singleton
+export class Strict implements Judge<string> {
+    judge(subject: string, others: JavaList<string> | readonly string[]): string {
+        return `${subject.toUpperCase()} among ${[...others].join(" and ")}`;
+    }
+}
+''', [:])
+
+        expect: "the Java type of each overrides the method of the interface, with a type argument or without"
+        (getBean(context, "app.Lenient") as Judge).judge("this", ["that", "those"]) == "this is fine among 2"
+        (getBean(context, "app.Strict") as Judge).judge("this", ["that", "those"]) == "THIS among that and those"
+        context.getBeansOfType(Judge).size() == 2
 
         cleanup:
         context?.close()

@@ -237,7 +237,7 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
         if (superclass == null || environment.isJavaBaseRefused(getName())) {
             return Optional.empty();
         }
-        return Optional.of(environment.resolve(superclass, getTypeArguments(), true));
+        return Optional.of(environment.supertype(superclass, getTypeArguments()));
     }
 
     /**
@@ -272,7 +272,7 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
             // a class of the application can be named in an implements clause, where it only contributes its shape
             Type declared = environment.types().get(reference.name());
             if (declared == null || declared.kind() == TypeKind.INTERFACE && !environment.isData(declared) && environment.hasJavaType(declared)) {
-                interfaces.add(environment.resolve(reference, getTypeArguments(), true));
+                interfaces.add(environment.supertype(reference, getTypeArguments()));
             }
         }
         return interfaces;

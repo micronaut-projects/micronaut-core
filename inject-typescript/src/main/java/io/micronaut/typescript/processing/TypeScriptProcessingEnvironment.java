@@ -1124,6 +1124,34 @@ final class TypeScriptProcessingEnvironment {
         return java.getClassElement(name);
     }
 
+    /**
+     * Resolves what a class extends or implements. A generic type of Java that is named there without type
+     * arguments is no raw type, as it is anywhere else: TypeScript reads the defaults of its declaration, which are
+     * {@code any}, and the class writes the methods it inherits with those. A raw supertype would erase them, and
+     * a method written with the types of the declaration would override nothing. Each type variable is bound to its
+     * first bound, which is {@code Object} for most.
+     *
+     * @param reference What the class names
+     * @param variables The type variables of the class
+     * @return The supertype
+     */
+    ClassElement supertype(TypeReference reference, Map<String, ClassElement> variables) {
+        ClassElement resolved = resolve(reference, variables, true);
+        if (!reference.arguments().isEmpty() || resolved instanceof TypeScriptClassElement) {
+            return resolved;
+        }
+        List<? extends GenericPlaceholderElement> placeholders = resolved.getDeclaredGenericPlaceholders();
+        if (placeholders.isEmpty()) {
+            return resolved;
+        }
+        Map<String, ClassElement> bound = new LinkedHashMap<>();
+        for (GenericPlaceholderElement placeholder : placeholders) {
+            List<? extends ClassElement> bounds = placeholder.getBounds();
+            bound.put(placeholder.getVariableName(), bounds.isEmpty() ? javaType(Object.class.getName()) : bounds.get(0));
+        }
+        return resolved.withTypeArguments(bound);
+    }
+
     private ClassElement javaType(String name) {
         return java.getClassElement(name)
             .orElseThrow(() -> new IllegalStateException("The type " + name + " is neither a type of the application nor on its class path"));
