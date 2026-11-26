@@ -81,6 +81,11 @@ final class JsInPlaceReloader implements InPlaceResourceReloader {
         }
         boolean module = false;
         for (String resource : changedResources) {
+            if (JsMain.MODULE.equals(modulePath(resource))) {
+                // main.ts ran before the application did, and is how it was started: no context has the module to
+                // patch, and what changed takes effect when the application is started again
+                return false;
+            }
             if (modulePath(resource) != null || linesOf(resource) != null) {
                 // a module, or the lines of one that is what it was: an edit of the blank lines of its source
                 module = true;
