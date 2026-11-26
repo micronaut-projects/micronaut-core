@@ -97,6 +97,74 @@ export class Library {
         context?.close()
     }
 
+    void "a collection of data that a Java method returned goes back to Java as the Java beans"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Singleton } from "java:jakarta.inject";
+import type { Store } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import type { int } from "micronaut";
+
+@Introspected
+export class Book {
+    constructor(readonly title: string, public pages: int) {
+    }
+}
+
+@Singleton
+export class Library {
+    constructor(private readonly store: Store<Book>) {
+    }
+
+    all() {
+        return this.store.all();
+    }
+
+    found() {
+        return this.store.find(1);
+    }
+
+    numbered() {
+        return this.store.numbered();
+    }
+
+    untyped(): unknown {
+        return this.store.all();
+    }
+
+    read(): string {
+        return this.store.all().get(1).title + " " + this.store.numbered().get("0")!.title;
+    }
+}
+''', [:])
+        Store store = new Store()
+        Class book = context.classLoader.loadClass("app.Book")
+        store.save(book.newInstance("Dune", 412))
+        store.save(book.newInstance("Emma", 474))
+        context.registerBeanDefinition(RuntimeBeanDefinition.builder(Argument.of(Store, book), { store } as Supplier)
+            .singleton(true).build())
+        def library = getBean(context, "app.Library")
+
+        expect: "TypeScript reads the list and the map with objects of its class"
+        library.read() == "Emma Dune"
+
+        and: "a list that TypeScript hands back holds the Java beans, and not objects of JavaScript"
+        library.all().every { book.isInstance(it) }
+        library.all()*.title == ["Dune", "Emma"]
+
+        and: "so do an optional and a map"
+        book.isInstance(library.found().get())
+        library.numbered().collectEntries { [it.key, it.value.title] } == ["0": "Dune", "1": "Emma"]
+        library.numbered().values().every { book.isInstance(it) }
+
+        and: "a list that is handed back where no type is declared holds no object of JavaScript"
+        library.untyped().size() == 2
+        library.untyped().every { !(it instanceof org.graalvm.polyglot.Value) }
+
+        cleanup:
+        context?.close()
+    }
+
     void "data that a Java object from outside hands over is read as the object of its class"() {
         given:
         ApplicationContext context = buildContext('''\

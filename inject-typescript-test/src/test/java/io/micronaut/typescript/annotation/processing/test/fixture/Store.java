@@ -18,7 +18,9 @@ package io.micronaut.typescript.annotation.processing.test.fixture;
 import io.micronaut.core.annotation.Blocking;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -44,6 +46,14 @@ public class Store<T> {
 
     public synchronized List<T> all() {
         return new ArrayList<>(items);
+    }
+
+    public synchronized Map<String, T> numbered() {
+        Map<String, T> numbered = new LinkedHashMap<>();
+        for (int i = 0; i < items.size(); i++) {
+            numbered.put(String.valueOf(i), items.get(i));
+        }
+        return numbered;
     }
 
     public synchronized Optional<T> find(int index) {

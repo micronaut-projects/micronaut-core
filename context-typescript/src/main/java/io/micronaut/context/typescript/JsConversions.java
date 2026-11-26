@@ -338,7 +338,14 @@ public final class JsConversions {
             }
             Object host = hostObject(value, Map.class);
             if (host != null) {
-                return (Map<K, V>) host;
+                Map<?, ?> given = (Map<?, ?>) host;
+                if (!holdsValues(given.values())) {
+                    return (Map<K, V>) host;
+                }
+                // a map of Java that TypeScript was handed with its data as objects of JavaScript
+                Map<K, V> copy = new LinkedHashMap<>();
+                given.forEach((key, held) -> copy.put((K) key, held instanceof Value object ? values.convert(object) : (V) held));
+                return copy;
             }
             if (value.hasHashEntries()) {
                 // a Map has members like any object, so it is read as a map first, into a copy that says what it was
@@ -380,8 +387,11 @@ public final class JsConversions {
     @SuppressWarnings("unchecked")
     private static <T, C extends Collection<T>> C copyElements(Value value, C copy, PolyglotValueConverter<T> elements) {
         if (value.isHostObject() && value.asHostObject() instanceof Collection<?> host) {
-            // a Java collection that passed through JavaScript
-            copy.addAll((Collection<T>) host);
+            // a Java collection that passed through JavaScript. Where TypeScript was handed it with its data as
+            // objects of JavaScript, those are converted as the elements of an array are
+            for (Object element : host) {
+                copy.add(element instanceof Value object ? elements.convert(object) : (T) element);
+            }
         } else if (value.hasArrayElements()) {
             long size = value.getArraySize();
             for (long i = 0; i < size; i++) {
@@ -403,7 +413,14 @@ public final class JsConversions {
             return null;
         }
         if (value.isHostObject()) {
-            return value.asHostObject();
+            Object host = value.asHostObject();
+            if (host instanceof Collection<?> collection && holdsValues(collection)) {
+                return copyElements(value, host instanceof Set<?> ? new LinkedHashSet<>() : new ArrayList<>(), ANY);
+            }
+            if (host instanceof Map<?, ?> map && holdsValues(map.values())) {
+                return mapOf(ANY, ANY).convert(value);
+            }
+            return host;
         }
         if (value.hasArrayElements()) {
             return copyElements(value, new ArrayList<>(), ANY);
@@ -516,6 +533,16 @@ public final class JsConversions {
             return copy;
         }
         return value;
+    }
+
+    // Whether a collection of Java holds objects of JavaScript, as one does that TypeScript was handed with its data
+    private static boolean holdsValues(Collection<?> held) {
+        for (Object element : held) {
+            if (element instanceof Value) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean isData(@Nullable Object value) {
