@@ -35,6 +35,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
@@ -102,6 +103,7 @@ public final class JsBean {
     private String[] providedMethods = new String[0];
     // those of them the generated type calls itself, with the arguments copied as their types say, by their number
     private String[] convertedMethods = new String[0];
+    private @Nullable JsBlockingMethods blockingProvided;
     // the Java object of a class that extends a Java class, and the names of the methods of that class
     private @Nullable Object javaObject;
     private String[] javaMethods = new String[0];
@@ -275,6 +277,19 @@ public final class JsBean {
      */
     public JsBean converted(String... methods) {
         this.convertedMethods = methods.clone();
+        return this;
+    }
+
+    /**
+     * Names the methods the framework implements that block, as those a repository has of the Java interface it
+     * extends. Their declarations say that they return promises: the JavaScript object calls them as it calls the
+     * blocking methods of a Java object it is given, off the event loop.
+     *
+     * @param methods The object of the generated type with those methods
+     * @return This bean
+     */
+    public JsBean providedBlocking(JsBlockingMethods methods) {
+        this.blockingProvided = methods;
         return this;
     }
 
@@ -1327,7 +1342,15 @@ public final class JsBean {
             if (implemented != null && providedMethods.length > 0) {
                 // what Java implements is called there, and the data it returns comes back as TypeScript declares it
                 Value host = loop.context().asValue(implemented);
+                JsBlockingMethods blocking = blockingProvided;
+                Set<String> blockingNames = blocking == null ? Set.of() : blocking.methods().keySet();
+                JsBlockingView view = blocking == null ? null : new JsBlockingView(loop, blocking);
                 for (String name : providedMethods) {
+                    if (view != null && blockingNames.contains(name)) {
+                        // a method that blocks runs on a thread that may, and answers with the promise it is declared to return
+                        instance.putMember(name, view.getMember(name));
+                        continue;
+                    }
                     int number = java.util.Arrays.asList(convertedMethods).indexOf(name);
                     if (number >= 0 && implemented instanceof JsProvidedCalls calls) {
                         // what is given is copied on the loop, so that the implementation may read it on any thread

@@ -19,6 +19,7 @@ import io.micronaut.context.ApplicationContext
 import io.micronaut.http.netty.channel.EventLoopGroupRegistry
 import io.micronaut.typescript.annotation.processing.test.fixture.Creations
 import io.netty.util.concurrent.EventExecutor
+import io.micronaut.typescript.annotation.processing.test.fixture.LedgerInterceptor
 import io.micronaut.typescript.annotation.processing.test.fixture.RateStore
 import reactor.core.publisher.Flux
 import spock.lang.AutoCleanup
@@ -581,6 +582,80 @@ export class Prices {
 
         cleanup:
         blocking.close()
+    }
+
+    void "a blocking method the framework implements for a class is awaited and runs off the event loop"() {
+        given:
+        String source = '''\
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Singleton } from "java:jakarta.inject";
+import { BlockingWork, Kept } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import type { Ledger } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Introspected
+export class Note {
+    constructor(public text: string) {
+    }
+}
+
+export interface Notes extends Ledger<Note> {
+}
+
+@Kept
+export abstract class Notes {
+    abstract here(): string;
+}
+
+@Singleton
+export class Desk {
+    constructor(private readonly notes: Notes) {
+    }
+
+    async kept(): Promise<string> {
+        const answer = this.notes.keep(new Note("first"));
+        const note = await answer;
+        return `${answer instanceof Promise} ${note instanceof Note} ${note.text}`;
+    }
+
+    async threads(): Promise<string[]> {
+        return [await this.notes.thread(), this.notes.here() === BlockingWork.thread() ? "the loop" : "elsewhere"];
+    }
+
+    async refused(): Promise<string> {
+        // a call that fails rejects its promise, and throws nothing where it is made
+        const answer = this.notes.refuse("not today");
+        try {
+            await answer;
+            return "kept";
+        } catch (e) {
+            return `${answer instanceof Promise} ${(e as Error).message}`;
+        }
+    }
+}
+'''
+        ApplicationContext context = buildContext(source)
+        context.registerSingleton(LedgerInterceptor, new LedgerInterceptor())
+        def desk = getBean(context, "app.Desk")
+
+        expect: "a method of the Java interface that blocks returns the promise it is declared to return, with the data it was given"
+        desk.kept().toCompletableFuture().get(5, TimeUnit.SECONDS) == "true true first"
+
+        and: "it ran on a thread that may block, where a method the class declares itself runs on the loop"
+        desk.threads().toCompletableFuture().get(5, TimeUnit.SECONDS) == ["virtual", "the loop"]
+
+        and: "what it throws rejects the promise"
+        desk.refused().toCompletableFuture().get(5, TimeUnit.SECONDS) == "true not today"
+
+        when:
+        def stub = buildStubSources("app", source)["app.Notes"]
+
+        then: "the build wrote the calls, numbered, of the object of the class itself"
+        stub.contains('.providedBlocking(JsBlockingMethods.of(this, this)')
+        stub.contains('.method("keep", 0, app.Note.class)')
+        stub.contains('return ((Notes) target).keep((Note) arguments.get(0));')
+
+        cleanup:
+        context?.close()
     }
 
     void "an error thrown on the loop of a bean with one object is caught on another loop as an error of its class (BL19)"() {

@@ -375,6 +375,8 @@ final class TypeScriptStubGenerator {
         List<TypeScriptResultViews.BlockingCall> blockingCalls = new ArrayList<>();
         // and the types those methods return whose objects hand out data in turn, each with its methods
         List<TypeScriptResultViews.ResultView> resultViews = new ArrayList<>();
+        // and the blocking methods of Java that the framework implements for the class itself
+        List<TypeScriptResultViews.BlockingCall> providedBlocking = TypeScriptResultViews.providedCalls(ClassTypeDef.of(element.getName()), element, provided, blockingCalls, resultViews);
         // The fields Micronaut injects, of the class and of the classes it extends. The Java type has a field for each
         // that it declares, which Micronaut sets as it sets the field of a Java class. The JavaScript object of an
         // event loop is assigned what the fields hold when the loop creates it.
@@ -469,6 +471,9 @@ final class TypeScriptStubGenerator {
                     bean = bean.invoke("provided", JS_BEAN, named);
                     if (!converted.isEmpty()) {
                         bean = bean.invoke("converted", JS_BEAN, converted.keySet().stream().map(name -> (ExpressionDef) ExpressionDef.constant(name)).toList());
+                    }
+                    if (!providedBlocking.isEmpty()) {
+                        bean = bean.invoke("providedBlocking", JS_BEAN, TypeScriptResultViews.view(aThis, aThis, providedBlocking));
                     }
                 }
                 if (!injectedFields.isEmpty()) {

@@ -26,6 +26,8 @@ import io.micronaut.sourcegen.model.ExpressionDef;
 import io.micronaut.sourcegen.model.TypeDef;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -71,9 +73,54 @@ final class TypeScriptResultViews {
             }
         }
         blockingCalls.addAll(calls);
-        // A method may return a Java object that hands out data in turn, as a repository returns a page. The type
-        // the method declares names the data class, so its methods are numbered too, and TypeScript is given a
-        // view of what was returned. The number of a call is its place among the calls of the class.
+        viewResults(calls, blockingCalls, views);
+        // A bean that a method returns by a type variable of its own, as getBean(Vehicle): the engine calls it, and
+        // the view hands TypeScript the object of its loop. Such a name has no number.
+        Set<String> called = calls.stream().map(call -> call.method().getName()).collect(Collectors.toSet());
+        JavaObjectMethods.returningObjects(dependency, TypeScriptStubGenerator::isContainer, called).forEach(method ->
+            calls.add(new BlockingCall(-1, field, JavaSignatures.sourceSignatureType(dependency), method, true, -1, false)));
+        return calls;
+    }
+
+    // The blocking methods of Java that the framework implements for a class of TypeScript, as a repository has those
+    // of the interface it extends. Their declarations say that they return promises, so the JavaScript object calls
+    // them as it calls those of a Java object it is given: the arguments are converted on the loop, the method
+    // runs on a thread that may block, and what it returns or throws settles a promise.
+    // The methods are asked of the Java types the class has them from, and not of the class: a method is otherwise an
+    // element of the class of TypeScript, whose Java type is not written yet.
+    static List<BlockingCall> providedCalls(TypeDef type, ClassElement element, Set<String> provided, List<BlockingCall> blockingCalls, List<ResultView> views) {
+        List<BlockingCall> calls = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (ClassElement declared : javaSupertypes(element)) {
+            for (MethodElement method : JavaObjectMethods.blocking(declared)) {
+                String signature = method.getName() + Arrays.stream(method.getParameters()).map(parameter -> parameter.getType().getName()).toList();
+                if (!method.isStatic() && provided.contains(method.getName()) && seen.add(signature)) {
+                    calls.add(new BlockingCall(blockingCalls.size() + calls.size(), "", type, method, false, -1, false));
+                }
+            }
+        }
+        blockingCalls.addAll(calls);
+        viewResults(calls, blockingCalls, views);
+        return calls;
+    }
+
+    // The Java interfaces a class of TypeScript implements, and those of the classes of TypeScript it extends
+    private static List<ClassElement> javaSupertypes(ClassElement element) {
+        List<ClassElement> found = new ArrayList<>();
+        for (ClassElement current = element; current instanceof TypeScriptClassElement; current = current.getSuperType().orElse(null)) {
+            for (ClassElement implemented : current.getInterfaces()) {
+                if (!(implemented instanceof TypeScriptClassElement)) {
+                    found.add(implemented);
+                }
+            }
+        }
+        return found;
+    }
+
+    // A method may return a Java object that hands out data in turn, as a repository returns a page. The type
+    // the method declares names the data class, so its methods are numbered too, and TypeScript is given a
+    // view of what was returned. The number of a call is its place among the calls of the class.
+    private static void viewResults(List<BlockingCall> calls, List<BlockingCall> blockingCalls, List<ResultView> views) {
         for (int i = 0; i < calls.size(); i++) {
             BlockingCall call = calls.get(i);
             int view = resultView(call.method().getGenericReturnType(), blockingCalls, views);
@@ -83,12 +130,6 @@ final class TypeScriptResultViews {
                 blockingCalls.set(call.number(), viewed);
             }
         }
-        // A bean that a method returns by a type variable of its own, as getBean(Vehicle): the engine calls it, and
-        // the view hands TypeScript the object of its loop. Such a name has no number.
-        Set<String> called = calls.stream().map(call -> call.method().getName()).collect(Collectors.toSet());
-        JavaObjectMethods.returningObjects(dependency, TypeScriptStubGenerator::isContainer, called).forEach(method ->
-            calls.add(new BlockingCall(-1, field, JavaSignatures.sourceSignatureType(dependency), method, true, -1, false)));
-        return calls;
     }
 
     // The number of the view of what a method returns, or -1 where TypeScript is handed the value as it is: data and
