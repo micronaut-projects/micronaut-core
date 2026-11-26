@@ -139,7 +139,7 @@ final class TypeScriptIncrementalCompile {
      * @throws IOException If the output cannot be read or written
      */
     boolean run() throws IOException {
-        String configuration = digest(TscApiClient.COMPILER_VERSION + "\n" + compile.configuration() + "\n" + library());
+        String configuration = digest(TscApiClient.COMPILER_VERSION + "\n" + TypeScriptCompiler.emittedForm() + "\n" + compile.configuration() + "\n" + library());
         Map<String, String> hashes = new LinkedHashMap<>();
         sources.forEach((path, text) -> hashes.put(path, digest(text)));
         Kept last = kept();

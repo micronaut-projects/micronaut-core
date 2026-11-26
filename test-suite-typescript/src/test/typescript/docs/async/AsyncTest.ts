@@ -43,6 +43,16 @@ export class AsyncTest {
     }
 
     @Test
+    async routesThatAwaitOnePromiseEachHaveTheirOwnRequest(): Promise<void> {
+        // more requests at a time than there are event loops, so that some of them share a loop and its promise
+        const names = Array.from({ length: 96 }, (_, i) => "caller" + i);
+        for (let round = 0; round < 3; round++) {
+            const answers = await Promise.all(names.map(async (name) => String(await this.client.retrieve(HttpRequest.GET("/callers/shared?name=" + name)))));
+            Assertions.assertEquals(names.map((name) => "HELLO from " + name).join("\n"), answers.join("\n"));
+        }
+    }
+
+    @Test
     async aRouteMarkedExecuteOnBlocksAThreadOfTheExecutor(): Promise<void> {
         const body = MultipartBody.builder()
             .addPart("file", "notes.txt", MediaType.TEXT_PLAIN_TYPE, new TextEncoder().encode("some notes"))

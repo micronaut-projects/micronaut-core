@@ -102,6 +102,10 @@ public final class TypeScriptCompiler implements AutoCloseable {
         }
         """;
     private static final int CATEGORY_ERROR = 1;
+    private static final String KEEP_CONTEXT = "micronaut.typescript.await-context";
+    // What the build writes into the JavaScript it emits, beside what the compiler emits: a number that goes up when
+    // that changes, so that what was emitted before is emitted again. 2: the functions that wait keep their context
+    private static final int EMITTED_FORM = 2;
     // The errors of a name that has no value where it is used: one that only refers to a type (TS2693), and a
     // variable, a class or an enum used before its declaration (TS2448, TS2449, TS2450)
     private static final Set<Integer> NO_VALUE_YET = Set.of(2693, 2448, 2449, 2450);
@@ -476,18 +480,42 @@ public final class TypeScriptCompiler implements AutoCloseable {
     }
 
     // The snapshot the JavaScript is emitted from: a copy of the sources without the decorators that apply a Java
-    // annotation, and with each await of a publisher of one result marked, if a source has either
+    // annotation, with each await of a publisher of one result marked, and with the functions that wait written to
+    // keep the context of their call, if a source has any of the three. A decorator is taken out by spaces in its
+    // place, so what is put around the awaits is put in by the offsets of the source.
     private Snapshot emitted(Snapshot checked, Map<String, String> all, List<TscSourceFile> parsed, Set<String> files) {
         Map<String, String> removed = JavaAnnotationDecorators.removed(parsed, files);
-        Map<String, String> marked = SinglePublisherAwaits.marked(client, checked.params(), parsed, files, removed);
-        if (removed.isEmpty() && marked.isEmpty()) {
+        Map<String, List<SourceWraps.Wrap>> wraps = new LinkedHashMap<>();
+        SinglePublisherAwaits.marked(client, checked.params(), parsed, files).forEach((file, marks) -> wraps.computeIfAbsent(file, ignored -> new ArrayList<>()).addAll(marks));
+        if (keepsContext()) {
+            ContextAwaits.wraps(parsed, files).forEach((file, kept) -> wraps.computeIfAbsent(file, ignored -> new ArrayList<>()).addAll(kept));
+        }
+        if (removed.isEmpty() && wraps.isEmpty()) {
             return checked;
         }
         Map<String, String> copy = new LinkedHashMap<>(all);
         copy.putAll(removed);
-        copy.putAll(marked);
+        for (TscSourceFile file : parsed) {
+            List<SourceWraps.Wrap> around = wraps.get(file.fileName());
+            if (around != null) {
+                copy.put(file.fileName(), SourceWraps.apply(copy.getOrDefault(file.fileName(), file.text()), around));
+            }
+        }
         Snapshot snapshot = open(copy);
         return snapshot == null ? checked : snapshot;
+    }
+
+    // on, unless the system property says false, which is there to measure what keeping the context costs
+    private static boolean keepsContext() {
+        return !"false".equalsIgnoreCase(System.getProperty(KEEP_CONTEXT));
+    }
+
+    /**
+     * @return What stands for the form of the JavaScript this build emits: what was emitted in another form is not
+     *     kept by a build that only compiles the sources that changed
+     */
+    public static String emittedForm() {
+        return EMITTED_FORM + (keepsContext() ? "" : " without the context kept");
     }
 
     private @Nullable Snapshot open(Map<String, String> files) {

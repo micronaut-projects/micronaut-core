@@ -33,6 +33,28 @@ export class CallerController {
     }
     // end::context[]
 
+    // tag::shared[]
+    private pending: Promise<string> | null = null; // <1>
+
+    @Get({ value: "/shared", produces: MediaType.TEXT_PLAIN })
+    async shared(): Promise<string> {
+        this.pending ??= this.load(); // <2>
+        const greeting = await this.pending; // <3>
+        const request = ServerRequestContext.currentRequest().orElseThrow(); // <4>
+        return greeting + " from " + request.getParameters().getFirst("name").orElse("nobody");
+    }
+    // end::shared[]
+
+    // What is loaded once for every request that asks while it loads
+    private async load(): Promise<string> {
+        try {
+            await new Promise((resolve) => setTimeout(resolve, 40));
+            return "HELLO";
+        } finally {
+            this.pending = null;
+        }
+    }
+
     // Who the request is from, as the method finds it at the start and after each thing it waits for
     @Get({ value: "/seen", produces: MediaType.TEXT_PLAIN })
     async seen(@QueryValue name: string): Promise<string> {

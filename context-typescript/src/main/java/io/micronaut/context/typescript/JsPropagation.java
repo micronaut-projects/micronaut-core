@@ -17,6 +17,7 @@ package io.micronaut.context.typescript;
 
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.propagation.PropagatedContext;
+import io.micronaut.core.propagation.ThreadBoundPropagation;
 import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.proxy.ProxyArray;
 import org.graalvm.polyglot.proxy.ProxyExecutable;
@@ -35,9 +36,15 @@ import java.util.concurrent.Callable;
  * call, a timer or a response, it noted the context when the promise was created, and the task that settles the
  * promise runs with it. The jobs the task sets off, one after the other until the next wait for Java, run inside it.
  * A promise that JavaScript settles is settled by such a task or by the call itself, and so with the same context.
- * The context so follows the tasks of a call and not each of its functions: what awaits a promise that another call
- * settles continues with the context of that call, and a context propagated for one function inside a call is not
- * kept to that function across an {@code await}.</p>
+ * The context so follows the tasks of a call. That is right for a call that waits for nothing but its own promises,
+ * and it is all there is for JavaScript the build did not compile, as that of a package.</p>
+ *
+ * <p>A function the build compiled keeps the context to itself. The build writes it to ask for the context of its
+ * call as it begins, see {@link #current()}, and to bring that context back each time it goes on after an
+ * {@code await}, see {@link #resume(Value)}: so a function that awaited a promise another call settled goes on with
+ * its own context, and a context that advice set around one method is that method's after it has waited. What it
+ * brought back it lets go of when it waits again and when it ends, as a coroutine does, so nothing is left bound to
+ * the thread for the job that runs next.</p>
  *
  * <p>A call without a context has nothing noted and nothing restored.</p>
  */
@@ -53,6 +60,26 @@ final class JsPropagation {
     static @Nullable PropagatedContext current() {
         PropagatedContext context = PropagatedContext.getOrEmpty();
         return context.isEmpty() ? null : context;
+    }
+
+    /**
+     * Brings the context of a function back as it goes on after a wait, where the thread has another.
+     *
+     * @param kept What {@link #current()} answered the function as it began: a context, or nothing
+     * @return What the function calls to let go of the context again, or {@code null} where the thread had the
+     *     context already and nothing was bound: the case unless calls are interleaved
+     */
+    static @Nullable ProxyExecutable resume(Value kept) {
+        PropagatedContext context = kept.isHostObject() ? kept.asHostObject() : null;
+        if (context == current()) {
+            return null;
+        }
+        // bound by one call and unbound by a later one, as a coroutine that is resumed is given its context
+        PropagatedContext.Scope bound = ThreadBoundPropagation.bind(context == null ? PropagatedContext.empty() : context);
+        return ignored -> {
+            bound.close();
+            return null;
+        };
     }
 
     /**

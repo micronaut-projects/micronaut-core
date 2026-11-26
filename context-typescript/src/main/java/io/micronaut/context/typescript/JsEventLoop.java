@@ -106,6 +106,10 @@ public final class JsEventLoop implements AutoCloseable {
     private static final String CAUGHT_FUNCTION = "__micronautCaught";
     // what an await of a publisher of one result goes through, which the build writes into the module
     private static final String SINGLE_FUNCTION = "__micronautSingle";
+    // what the build writes into a function that waits, see JsPropagation
+    private static final String CONTEXT_FUNCTION = "__micronautContext";
+    private static final String RESUME_FUNCTION = "__micronautResume";
+    private static final String VALUE_FUNCTION = "__micronautValue";
     private static final String REJECTION_HANDLERS = """
         (caught) => {
             const original = Promise.prototype.then;
@@ -575,6 +579,12 @@ public final class JsEventLoop implements AutoCloseable {
             }
             return awaited;
         });
+        // What the build writes into a function that waits, so that it goes on after each await with the context of
+        // its own call, see JsPropagation: the context as the function begins, what brings it back, and a function
+        // that answers its first argument, which is there for the order its arguments are evaluated in
+        global.putMember(CONTEXT_FUNCTION, (ProxyExecutable) arguments -> JsPropagation.current());
+        global.putMember(RESUME_FUNCTION, (ProxyExecutable) arguments -> JsPropagation.resume(arguments[0]));
+        target.eval("js", "globalThis." + VALUE_FUNCTION + " = (value) => value;");
         // What the build writes into a module whose class marks methods @EveryLoop: a call of one from JavaScript goes
         // to the Java object of the bean, which calls the method on every loop, as a call from Java does (BL21)
         global.putMember(EVERY_LOOP_FUNCTION, target.eval("js", EVERY_LOOP).execute((ProxyExecutable) arguments -> {

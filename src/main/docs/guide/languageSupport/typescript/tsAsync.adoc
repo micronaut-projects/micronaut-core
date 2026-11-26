@@ -71,12 +71,23 @@ snippet::docs.async.context[tags="context", indent=0, language="typescript"]
 
 What a method waits for is settled later, by a task of the event loop. Where the run time settles it, the task runs with the context of the call that waits, and what follows the `await` runs inside the task. That is so for a Java method that returns a `CompletionStage` or a publisher, a blocking Java method, an item of `for await`, `fetch`, and the callbacks of `setTimeout`, `setInterval` and `setImmediate`. The blocking Java method itself runs with the context of the call too, and an async generator that Java subscribes to runs with the context of the subscriber.
 
-A promise that TypeScript settles has no task of its own: what awaits it continues inside the task that settles it, with the context of that task. For a call that has one context from its start to its end, that is the context of the call. So the context follows the tasks of a call and not each of its functions, which leaves two cases where what follows an `await` has another context than the one before it:
+A promise that TypeScript settles has no task of its own: what awaits it continues inside the task that settles it, which may be a task of another call. So the build writes each function that waits to keep the context it was called with. The function brings that context back each time it goes on after an `await`, and lets go of it when it waits again and when it ends, as a coroutine of Kotlin does. That holds where calls are interleaved:
 
-* A promise that two calls share, such as a pending result kept in a field for the next request to wait for. The call that awaits it continues with the context of the call that settles it.
-* A context propagated inside a call for one `async` function alone, by `propagate` or by the advice of Java around a method that TypeScript calls. It is not kept to that function across an `await`: the function may continue with the context of the call, and what awaits the function may continue with the context of the function.
+* A promise that two calls share, such as a pending result kept in a field for the next request to wait for. Each call that awaits it goes on with its own context, whichever call settles it.
+* A context propagated for one `async` function alone, by `propagate` or by the advice of Java around a method, as advice that begins a transaction or a span does. The function has that context after each `await`, and what awaits the function goes on with the context it had before.
 
-A method in one of these cases reads what it needs from the context before it awaits.
+snippet::docs.async.context[tags="shared", indent=0, language="typescript"]
+<1> A result that is being loaded, for every request that asks meanwhile. The field is that of the object of one event loop.
+<2> The first request starts the load, and the others find it started.
+<3> They all wait for the one promise, which the timer of the first request settles.
+<4> Each goes on with its own request.
+
+The same is written for the turns of a `for await` loop, for a `catch` and a `finally` that an await which failed leads to, and for an async generator, which goes on after a `yield` with the context it was first called with. Where the thread has the context already, which is the case unless calls are interleaved, nothing is bound.
+
+It is the build that writes this, into the functions it compiles. What it does not compile is left with the context of the task it runs in:
+
+* A function handed to `then`, `catch` or `finally` of a promise, where what it is handed to is a promise two calls share. Write an `await`.
+* The JavaScript of a package, and a function of the application that such JavaScript calls later.
 
 == Server-sent events
 

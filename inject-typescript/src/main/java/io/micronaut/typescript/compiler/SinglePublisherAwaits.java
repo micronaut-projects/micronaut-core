@@ -17,13 +17,13 @@ package io.micronaut.typescript.compiler;
 
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.json.tree.JsonNode;
+import io.micronaut.typescript.compiler.SourceWraps.Wrap;
 import io.micronaut.typescript.compiler.api.TscApiClient;
 import io.micronaut.typescript.compiler.api.TscResponse;
 import io.micronaut.typescript.compiler.api.TscSourceFile;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -38,7 +38,8 @@ import java.util.Set;
  * {@code await __micronautSingle(client.retrieve(url))} (BL116).
  *
  * <p>The checker says the type of each operand. The change is made to the copy of the sources the JavaScript is
- * emitted from, on the line of the {@code await}, so every line stays the line it was.</p>
+ * emitted from, on the line of the {@code await}, so every line stays the line it was. It is the innermost of
+ * what is put around an operand: the publisher is made a promise before anything else looks at it.</p>
  */
 @Internal
 final class SinglePublisherAwaits {
@@ -47,6 +48,8 @@ final class SinglePublisherAwaits {
     static final String FUNCTION = "__micronautSingle";
     private static final String SINGLE_PUBLISHER = "JavaSinglePublisher";
     private static final int NO_TRUNCATION = 1;
+    // inside what ContextAwaits puts around the same operand
+    private static final int RANK = 2;
 
     private SinglePublisherAwaits() {
     }
@@ -58,11 +61,9 @@ final class SinglePublisherAwaits {
      * @param session The snapshot and project the sources were checked in
      * @param parsed The sources as the compiler parsed them
      * @param files The files to emit JavaScript for
-     * @param copies The text of a file where the copy already differs from the source, by the file
-     * @return The text of every file that has such an await, with each marked, by the file
+     * @return What is put around the operand of each such await, by the file
      */
-    static Map<String, String> marked(TscApiClient client, Map<String, Object> session, List<TscSourceFile> parsed, Set<String> files,
-                                      Map<String, String> copies) {
+    static Map<String, List<Wrap>> marked(TscApiClient client, Map<String, Object> session, List<TscSourceFile> parsed, Set<String> files) {
         List<TscSourceFile> sources = new ArrayList<>();
         List<Integer> operands = new ArrayList<>();
         for (TscSourceFile file : parsed) {
@@ -79,7 +80,7 @@ final class SinglePublisherAwaits {
                 }
             }
         }
-        Map<String, String> marked = new LinkedHashMap<>();
+        Map<String, List<Wrap>> marked = new LinkedHashMap<>();
         if (operands.isEmpty()) {
             return marked;
         }
@@ -105,7 +106,6 @@ final class SinglePublisherAwaits {
             }
         }
         List<JsonNode> printed = requests.isEmpty() ? List.of() : client.batch(requests);
-        Map<TscSourceFile, List<int[]>> ranges = new LinkedHashMap<>();
         for (int k = 0; k < asked.size(); k++) {
             JsonNode text = printed.get(k);
             if (text != null && text.isString() && isSingle(text.getStringValue())) {
@@ -113,28 +113,10 @@ final class SinglePublisherAwaits {
                 TscSourceFile file = sources.get(i);
                 int operand = operands.get(i);
                 int start = JavaAnnotationDecorators.tokenStart(file.text(), file.pos(operand), file.end(operand));
-                ranges.computeIfAbsent(file, ignored -> new ArrayList<>()).add(new int[] {start, file.end(operand)});
+                marked.computeIfAbsent(file.fileName(), ignored -> new ArrayList<>()).add(new Wrap(start, file.end(operand), FUNCTION + "(", ")", RANK));
             }
         }
-        ranges.forEach((file, marks) -> marked.put(file.fileName(), mark(copies.getOrDefault(file.fileName(), file.text()), marks)));
         return marked;
-    }
-
-    // The text with each range wrapped in a call of the function. What goes in is put in from the end back, so that
-    // every place still to come keeps its offset: an await inside the operand of another is wrapped too.
-    private static String mark(String text, List<int[]> ranges) {
-        List<int[]> insertions = new ArrayList<>();
-        for (int[] range : ranges) {
-            insertions.add(new int[] {range[1], 1});
-            insertions.add(new int[] {range[0], 0});
-        }
-        // at one place, the call that opens is put in first, so that the one that closes ends up before it
-        insertions.sort(Comparator.comparingInt((int[] insertion) -> insertion[0]).reversed().thenComparingInt(insertion -> insertion[1]));
-        StringBuilder out = new StringBuilder(text);
-        for (int[] insertion : insertions) {
-            out.insert(insertion[0], insertion[1] == 1 ? ")" : FUNCTION + "(");
-        }
-        return out.toString();
     }
 
     // a printed type that is a publisher of one result, also inside a union with null
