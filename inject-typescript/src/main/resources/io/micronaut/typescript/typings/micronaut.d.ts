@@ -17,6 +17,12 @@ declare module "micronaut" {
     export type JavaMethodDecorator = MethodDecorator;
     export type JavaPropertyDecorator = PropertyDecorator;
     export type JavaParameterDecorator = ParameterDecorator;
+    /**
+     * An annotation that Java allows on a field and on no parameter. It is written on a field, and on a parameter of
+     * a constructor that declares a property: `constructor(@Id @GeneratedValue public id: long | null)`. A parameter
+     * of a method has a key, and is refused.
+     */
+    export type JavaFieldDecorator = PropertyDecorator & ((target: object, propertyKey: undefined, parameterIndex: number) => void);
     /** What a class decorator is applied to. */
     export type JavaDecoratorTarget = Function;
     export type JavaPropertyDescriptor = PropertyDescriptor;

@@ -1028,8 +1028,8 @@ public final class JavaApiTypings {
                 if (targets.contains("FIELD")) {
                     body.append(indent).append(name).append("(target: object, propertyKey: string | symbol): void;\n");
                 }
-                if (targets.contains("PARAMETER")) {
-                    body.append(indent).append(name).append("(target: object, propertyKey: string | symbol | undefined, parameterIndex: number): void;\n");
+                if (targets.contains("PARAMETER") || targets.contains("FIELD")) {
+                    body.append(indent).append(name).append("(target: object, propertyKey: ").append(targets.contains("PARAMETER") ? "string | symbol | undefined" : "undefined").append(", parameterIndex: number): void;\n");
                 }
             }
             if (value != null) {
@@ -1046,7 +1046,7 @@ public final class JavaApiTypings {
                 types.add(helper(switch (target) {
                     case "TYPE" -> "JavaClassDecorator";
                     case "METHOD" -> "JavaMethodDecorator";
-                    case "FIELD" -> "JavaPropertyDecorator";
+                    case "FIELD" -> targets.contains("PARAMETER") ? "JavaPropertyDecorator" : "JavaFieldDecorator";
                     default -> "JavaParameterDecorator";
                 }));
             }

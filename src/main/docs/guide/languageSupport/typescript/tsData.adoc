@@ -46,6 +46,8 @@ A data class that implements a Java interface is one to Java, with the methods i
 
 An annotation that names a property in JSON is put on the property, or on the constructor parameter that declares it: `constructor(@JsonProperty("display_name") readonly displayName: string)`.
 
+A constructor parameter that declares a property declares a field, as a component of a Java record does. An annotation that Java allows on a field and on no parameter is therefore written there too, and is an annotation of the property: `constructor(@Id @GeneratedValue public id: long | null, public title: string)` for an entity of Micronaut Data. On a parameter of a method, or of a constructor that declares no property with it, Java has no place for such an annotation, and the compiler refuses the first.
+
 A Java bean that a TypeScript class is given, through its constructor or an injected field, hands data over the same way. Where the type of the bean names the class, as `Repository<Book>` does, a method that returns a book returns an object of the TypeScript class, and a method that takes a book is given the Java bean. The same holds for a Java object that such a method returns, where the type the method declares names the class: a page of books hands out objects of the class.
 
 == What to know

@@ -27,6 +27,8 @@ import io.micronaut.http.client.HttpClient
 import io.micronaut.runtime.server.EmbeddedServer
 import io.micronaut.typescript.annotation.processing.test.fixture.Store
 import io.micronaut.typescript.annotation.processing.test.fixture.Untyped
+import io.micronaut.typescript.annotation.processing.test.fixture.annotations.OnField
+import io.micronaut.typescript.compiler.TypeScriptCompilationException
 
 import reactor.core.publisher.Flux
 
@@ -211,6 +213,45 @@ export class Crate extends Parcel {
         introspection.beanType.isInstance(crate)
         crate.destination == "Oslo"
         crate.parcels*.destination == ["Bergen"]
+    }
+
+    void "an annotation of fields is written on a parameter of the constructor that declares a property"() {
+        when:
+        BeanIntrospection introspection = buildBeanIntrospection("app", "Ticket", '''
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { OnField } from "java:io.micronaut.typescript.annotation.processing.test.fixture.annotations";
+
+@Introspected
+export class Ticket {
+    constructor(@OnField public id: string, @OnField("seat") readonly place: string, @OnField({ value: "row" }) public row: string) {
+    }
+}
+''')
+
+        then: "it is an annotation of the property, as one on a component of a record is"
+        introspection.getRequiredProperty("id", String).hasAnnotation(OnField)
+        introspection.getRequiredProperty("place", String).stringValue(OnField).get() == "seat"
+        introspection.getRequiredProperty("row", String).stringValue(OnField).get() == "row"
+
+        when: "it is written on a parameter of a method, which declares no field"
+        buildBeanIntrospection("app", "Ticket", '''
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { OnField } from "java:io.micronaut.typescript.annotation.processing.test.fixture.annotations";
+
+@Introspected
+export class Ticket {
+    constructor(public id: string) {
+    }
+
+    moved(@OnField place: string): string {
+        return place;
+    }
+}
+''')
+
+        then: "the compiler refuses it, as Java does"
+        TypeScriptCompilationException refused = thrown()
+        refused.message.contains("TS1239")
     }
 
     void "the Java type of a data class is a bean, with the conversions the build worked out"() {
