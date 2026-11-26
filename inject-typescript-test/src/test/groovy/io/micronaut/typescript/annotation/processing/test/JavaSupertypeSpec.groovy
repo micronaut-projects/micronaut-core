@@ -20,6 +20,7 @@ import io.micronaut.core.bind.annotation.Bindable
 import io.micronaut.http.annotation.Controller
 import io.micronaut.http.annotation.Get
 import io.micronaut.inject.BeanDefinition
+import io.micronaut.typescript.annotation.processing.test.fixture.Fetcher
 import io.micronaut.typescript.annotation.processing.test.fixture.Group
 import io.micronaut.typescript.annotation.processing.test.fixture.Judge
 import io.micronaut.typescript.annotation.processing.test.fixture.Marked
@@ -156,6 +157,58 @@ export class Strict implements Judge<string> {
         (getBean(context, "app.Lenient") as Judge).judge("this", ["that", "those"]) == "this is fine among 2"
         (getBean(context, "app.Strict") as Judge).judge("this", ["that", "those"]) == "THIS among that and those"
         context.getBeansOfType(Judge).size() == 2
+
+        cleanup:
+        context?.close()
+    }
+
+    void "an async method that implements a Java method which may block is waited for by Java"() {
+        given: "the declarations give a method marked @Blocking as one that returns a promise"
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Fetcher } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+export class Slow implements Fetcher {
+    async fetch(name: string): Promise<string> {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        if (name === "nothing") {
+            throw new Error("nothing to fetch");
+        }
+        return `fetched ${name}`;
+    }
+}
+
+@Singleton
+export class Caller {
+    constructor(private readonly slow: Slow) {
+    }
+
+    // from JavaScript the method is called as it is written, and awaited
+    async viaTypeScript(name: string): Promise<string> {
+        return await this.slow.fetch(name);
+    }
+}
+''', [:])
+        Fetcher fetcher = getBean(context, "app.Slow") as Fetcher
+
+        expect: "a thread of Java is handed the value, once the promise has settled"
+        fetcher.fetch("this") == "fetched this"
+        getBean(context, "app.Caller").viaTypeScript("that").toCompletableFuture().get(10, java.util.concurrent.TimeUnit.SECONDS) == "fetched that"
+
+        when: "the promise is rejected"
+        fetcher.fetch("nothing")
+
+        then: "the caller is thrown what it was rejected with"
+        Exception e = thrown()
+        e.message.contains("nothing to fetch")
+
+        when: "an event loop calls the Java method, which it cannot wait for"
+        eventLoops(context).next().submit({ fetcher.fetch("on a loop") } as java.util.function.Supplier).get(10, java.util.concurrent.TimeUnit.SECONDS)
+
+        then:
+        Exception refused = thrown()
+        (refused.cause ?: refused).message.contains("returns a promise, and the Java method it implements returns the value")
 
         cleanup:
         context?.close()

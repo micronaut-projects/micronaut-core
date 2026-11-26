@@ -956,6 +956,47 @@ public final class JsBean {
     }
 
     /**
+     * Calls a method that returns a promise where the Java method it implements returns the value, and waits for
+     * the promise to settle. A Java method that may block, as one that fetches something, is declared to TypeScript
+     * as one that returns a promise; Java calls it for the value, on a thread that may wait.
+     *
+     * @param method The name of the method
+     * @param type The Java type of the result
+     * @param arguments The arguments
+     * @param <T> The Java type of the result
+     * @return What the promise settled with, converted
+     * @throws IllegalStateException On an event loop, which would wait for work only it can do
+     */
+    public <T> @Nullable T callWaited(String method, Class<T> type, Object[] arguments) {
+        return callWaited(method, converter(type), arguments);
+    }
+
+    /**
+     * Calls a method that returns a promise where the Java method it implements returns the value, and waits for
+     * the promise to settle.
+     *
+     * @param method The name of the method
+     * @param converter Converts what the promise settled with to Java, on the loop's thread
+     * @param arguments The arguments
+     * @param <T> The Java type of the result
+     * @return The converted result
+     * @throws IllegalStateException On an event loop, which would wait for work only it can do
+     */
+    @SuppressWarnings("NullAway") // a converter may give null, which the neutral interface does not say
+    public <T> T callWaited(String method, PolyglotValueConverter<T> converter, Object... arguments) {
+        if (group(arguments).current() != null) {
+            throw new IllegalStateException("The method [" + method + "] of the TypeScript class [" + exportName + "] of [" + module
+                + "] returns a promise, and the Java method it implements returns the value: the caller waits for it, which an event loop cannot do. "
+                + "Java calls such a method on a thread that may block");
+        }
+        try {
+            return callAsync(method, converter, arguments).join();
+        } catch (CompletionException e) {
+            throw rethrow(e);
+        }
+    }
+
+    /**
      * Calls a method whose result arrives later, converted as {@link #call(String, Class, Object[])} converts.
      *
      * @param method The name of the method

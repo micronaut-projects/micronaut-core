@@ -1605,7 +1605,9 @@ final class TypeScriptStubGenerator {
     private static StatementDef call(MethodElement method, ExpressionDef bean, List<? extends ExpressionDef> parameters, @Nullable ExpressionDef described, boolean ofFactory) {
         MethodElement implemented = method instanceof TypeScriptMethodElement written ? written.javaMethod() : null;
         boolean typeVariables = !method.getDeclaredTypeVariables().isEmpty() || implemented != null && !implemented.getDeclaredTypeVariables().isEmpty();
-        return call(jsName(method), method.getGenericReturnType(), typeVariables, arguments(method, given(method, parameters)), bean, described, ofFactory);
+        // an async method that implements a Java method which returns the value: Java waits for the promise
+        boolean waited = method instanceof TypeScriptMethodElement written && written.isPromiseOfJavaValue();
+        return call(jsName(method), method.getGenericReturnType(), typeVariables, arguments(method, given(method, parameters)), bean, described, ofFactory, waited);
     }
 
     // What a method is called by on the JavaScript object. A property that TypeScript writes as an accessor is a
@@ -1624,6 +1626,11 @@ final class TypeScriptStubGenerator {
 
     private static StatementDef call(String method, ClassElement returnType, boolean typeVariables, ExpressionDef arguments, ExpressionDef bean, @Nullable ExpressionDef described,
                                      boolean ofFactory) {
+        return call(method, returnType, typeVariables, arguments, bean, described, ofFactory, false);
+    }
+
+    private static StatementDef call(String method, ClassElement returnType, boolean typeVariables, ExpressionDef arguments, ExpressionDef bean, @Nullable ExpressionDef described,
+                                     boolean ofFactory, boolean waited) {
         ExpressionDef name = ExpressionDef.constant(method);
         TypeDef declared = JavaSignatures.sourceSignatureType(returnType);
         if (returnType.isVoid()) {
@@ -1645,7 +1652,7 @@ final class TypeScriptStubGenerator {
         // A converter kept without its type argument returns an object, which is what the declared type says it is.
         // So does a call for a type variable, which is asked for as an object.
         boolean untyped = described != null || returnType instanceof GenericPlaceholderElement;
-        ExpressionDef result = bean.invoke("call", untyped ? TypeDef.OBJECT : declared, name, described != null ? described : classLiteral(returnType), arguments);
+        ExpressionDef result = bean.invoke(waited ? "callWaited" : "call", untyped ? TypeDef.OBJECT : declared, name, described != null ? described : classLiteral(returnType), arguments);
         if (ofFactory) {
             // what a factory makes is a bean, which has an object on every loop: each has the method make its own
             result = JS_BEAN.invokeStatic("produced", TypeDef.OBJECT, result, bean, name, arguments);

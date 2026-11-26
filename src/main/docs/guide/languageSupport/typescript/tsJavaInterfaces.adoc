@@ -35,6 +35,10 @@ snippet::docs.interfaces[tags="merged", indent=0, source="main", language="types
 <1> The class implements what the interface of its name extends. No `implements` clause is needed.
 <2> `andThen` is a default method of `Function`.
 
+A generic interface that is implemented without a type argument is implemented with what its declaration says for a type variable that is not named, which is `any`: `implements HttpRequestAuthenticationProvider.Required` is `implements HttpRequestAuthenticationProvider.Required<any>`.
+
+A method of Java that may block, one marked `@Blocking`, is declared as a method that returns a promise, since a caller on an event loop awaits it. A class that implements it writes an `async` method. Java calls such a method for the value: the calling thread waits until the promise settles, and is thrown what the promise was rejected with. An event loop cannot wait for work that only it can do, and is refused; Java calls a method that may block on a thread that may.
+
 The same form declares a class whose methods the framework implements, where the methods come from a Java interface: an abstract class, and an interface of its name that extends the Java one. <<tsProvided, Methods the Framework Implements>> has the forms for a method the class declares itself.
 
 
