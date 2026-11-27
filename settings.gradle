@@ -121,6 +121,7 @@ include "test-suite-jdt"
 
 // benchmarks
 include "benchmarks"
+include "benchmarks-typescript"
 
 micronautBuild {
     useStandardizedProjectNames = true
