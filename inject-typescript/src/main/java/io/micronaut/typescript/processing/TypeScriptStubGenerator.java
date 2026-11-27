@@ -124,6 +124,8 @@ final class TypeScriptStubGenerator {
     private static final ClassTypeDef CLASS = ClassTypeDef.of(Class.class);
     private static final String EVERY_LOOP = RUNTIME_PACKAGE + "EveryLoop";
     private static final String ONE_OBJECT = RUNTIME_PACKAGE + "OneObject";
+    private static final String REQUEST_SCOPE = "io.micronaut.runtime.http.scope.RequestScope";
+    private static final String REQUEST_AWARE = "io.micronaut.runtime.http.scope.RequestAware";
     private static final ClassTypeDef JS_BLOCKING_CALLS = ClassTypeDef.of(RUNTIME_PACKAGE + "JsBlockingCalls");
     private static final String BLOCKING_FIELD = "micronautBlocking";
     private static final String ARGUMENT_FIELD = "micronautArgument";
@@ -481,7 +483,10 @@ final class TypeScriptStubGenerator {
                 }
                 // the JavaScript object of each loop is told of the Java object, which it reaches Java as
                 bean = TypeScriptExecutors.executedOn(bean.invoke("holder", JS_BEAN, aThis), JS_BEAN, declared, environment.types(), environment.java().getElements());
-                if (element.getNativeType().annotations().stream().anyMatch(annotation -> annotation.name().equals(ONE_OBJECT))) {
+                if (element.getNativeType().annotations().stream().anyMatch(annotation -> annotation.name().equals(REQUEST_SCOPE))) {
+                    // a bean of a request has one object, on the loop that serves the request, whoever has a part in it
+                    bean = bean.invoke("oneObjectWhereCreated", JS_BEAN);
+                } else if (element.getNativeType().annotations().stream().anyMatch(annotation -> annotation.name().equals(ONE_OBJECT))) {
                     // the class keeps what its calls leave in its fields, so it has one object, as a Java bean has
                     bean = bean.invoke("oneObject", JS_BEAN);
                 }
@@ -672,7 +677,10 @@ final class TypeScriptStubGenerator {
                 boolean awaited = method instanceof TypeScriptMethodElement declaredMethod && declaredMethod.isAwaited();
                 // A method Micronaut calls while it creates the bean, when the bean has no event loops yet: the run
                 // time keeps the call for the object of every loop
-                boolean atCreation = !isStatic && method.getReturnType().isVoid() && method.getNativeType() instanceof Method written && environment.isCalledAtCreation(written);
+                // So is the method a scope calls once it has created the bean, which hands a bean of a request the request
+                boolean atCreation = !isStatic && method.getReturnType().isVoid() && method.getNativeType() instanceof Method written
+                    && (environment.isCalledAtCreation(written) || written.name().equals("setRequest") && written.parameters().size() == 1
+                        && element.getNativeType().interfaces().stream().anyMatch(implemented -> implemented.name().equals(REQUEST_AWARE)));
                 java.util.function.BiFunction<ExpressionDef, List<? extends ExpressionDef>, StatementDef> body = (bean, parameters) -> {
                     if (atCreation) {
                         return bean.invoke("callDuringCreation", TypeDef.VOID,

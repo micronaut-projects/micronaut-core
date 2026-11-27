@@ -91,6 +91,10 @@ public final class JsBean {
     // whether the bean has one object, on the first loop, because its class extends a Java class: there is one Java
     // object, and what the class does to it is done once
     private volatile boolean single;
+    // whether that one object is on the loop that creates the bean, and made when it is first called
+    private volatile boolean whereCreated;
+    // whether that object was made
+    private volatile boolean made;
     // the Java object of the generated type, which the JavaScript object of each loop is told of
     private @Nullable Object holder;
     // set once, after what the bean is bound with: a thread that finds the bean bound finds its slots and its loop
@@ -476,6 +480,9 @@ public final class JsBean {
     }
 
     private void hold(JsEventLoop loop, @Nullable Value object) {
+        if (whereCreated && loop == home) {
+            made = object != null;
+        }
         int index = loop.index();
         @Nullable Value[] slots = instances;
         if (index < slots.length) {
@@ -612,7 +619,9 @@ public final class JsBean {
         }
         instances = new Value[group.size()];
         if (single && home == null) {
-            home = group.first();
+            JsEventLoop current = whereCreated ? group.current() : null;
+            // a worker is no loop that others carry their calls to
+            home = current != null && group.loops().contains(current) ? current : whereCreated ? group.next() : group.first();
         }
         boundGroup = group;
     }
@@ -630,6 +639,28 @@ public final class JsBean {
             if (group != null && home == null) {
                 home = group.first();
             }
+        }
+        return this;
+    }
+
+    /**
+     * Says that the bean has one object, on the event loop that creates the bean, which makes the object when it is
+     * first called: what a bean of a request is. A request is served by one loop, and whatever else has a part in
+     * it, a filter, a route that runs on a worker, a bean of another loop, is to find what the others left. So the
+     * object is where the request is, and a call from elsewhere is carried there.
+     *
+     * <p>The object is not made as Micronaut creates the bean, as that of {@link #oneObject()} is. Micronaut creates
+     * and destroys a bean of a scope while it holds a lock of the scope, which every other request waits for: a
+     * constructor that called a bean on another loop there would wait for a loop that waits for the lock. What
+     * Micronaut calls as it creates the bean is kept for the object, and what it calls as it destroys the bean runs
+     * as a task of the loop.</p>
+     *
+     * @return This bean
+     */
+    public JsBean oneObjectWhereCreated() {
+        if (!objectOnly) {
+            single = true;
+            whereCreated = true;
         }
         return this;
     }
@@ -811,7 +842,8 @@ public final class JsBean {
      * @param arguments The arguments
      */
     public void callDuringCreation(String method, Object[] arguments) {
-        if (boundGroup == null) {
+        if (boundGroup == null || whereCreated && !made) {
+            // also what a scope calls once it has created the bean, as a bean of a request is handed the request
             creationCalls.add(new CreationCall(method, arguments.clone()));
             return;
         }
@@ -843,7 +875,7 @@ public final class JsBean {
         // a bean of one object creates it now, as a Java bean is constructed: what its constructor does happens as
         // Micronaut creates the bean, in the order it creates them. A bean of an object per loop leaves each loop to
         // create its object as it is first called
-        if (classOnly || creationCalls.isEmpty() && !single) {
+        if (classOnly || whereCreated || creationCalls.isEmpty() && !single) {
             return;
         }
         JsEventLoopGroup group = group();
@@ -1130,7 +1162,15 @@ public final class JsBean {
             // no loop was ever given the bean, so there is no object
             return;
         }
-        if (single && home != null) {
+        JsEventLoop owner = home;
+        if (whereCreated && owner != null) {
+            // the scope that destroys the bean holds its lock: the object is told once the lock is free, if it was made
+            if (made) {
+                reportLater(method, owner.submit(() -> owner.toCompletableFuture(invoke(owner, method, arguments), NOTHING)).thenCompose(Function.identity()));
+            }
+            return;
+        }
+        if (single && owner != null) {
             // the one object is told as it is called: an interceptor that proceeds to the method on another loop waits for it
             call(method, NOTHING, arguments);
             return;
@@ -1151,6 +1191,16 @@ public final class JsBean {
     public CompletableFuture<@Nullable Void> callOnEveryObjectAsync(String method, Object[] arguments) {
         if (boundGroup == null) {
             return CompletableFuture.completedFuture(null);
+        }
+        JsEventLoop owner = home;
+        if (whereCreated && owner != null) {
+            if (!made) {
+                return CompletableFuture.completedFuture(null);
+            }
+            CompletableFuture<@Nullable Void> told = owner.submit(() -> owner.toCompletableFuture(invoke(owner, method, arguments), NOTHING))
+                .thenCompose(Function.identity()).<@Nullable Void>thenApply(ignored -> null);
+            reportLater(method, told);
+            return told;
         }
         CompletableFuture<@Nullable Void> finished = onEveryLoopAsync(method, arguments, true);
         if (group().current() == null) {

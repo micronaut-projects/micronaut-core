@@ -32,6 +32,37 @@ snippet::docs.eventloops.visits[tags="visits", indent=0, language="typescript"]
 
 The bean then has one JavaScript object, on one event loop, as a Java bean has one object. A call from another loop is carried to that loop and the calling loop waits for the result, so every request reaches the same fields. A class on another loop that is given the bean is given its Java object, whose methods carry the call. That waiting is the cost: a bean that every request calls is better kept free of state, and given one object only where its state is the point. A loop that waits answers, as it waits, what the other loop asks of it, such as the field of an object the waiting loop created and handed over: two loops that need each other do not wait for ever. The object is created as Micronaut creates the bean, as a Java bean is constructed, so what its constructor does happens then, in the order of `@DependsOn`. A bean with an object per loop leaves each loop to create its object when the loop first calls it. A bean whose class extends a Java class has one object without being marked.
 
+== A bean of a request
+
+A bean marked `@RequestScope` exists for one request: Micronaut creates it when the request first asks for it and destroys it when the request has been answered. Such a bean has one object too, without being marked, on the event loop that serves the request:
+
+snippet::docs.requests[tags="scope", indent=0, source="main", language="typescript"]
+
+<1> From `java:io.micronaut.runtime.http.scope`.
+<2> The request is at hand as the object is made: `ServerRequestContext.currentRequest()` finds it, here and after every `await` of whatever the request calls (<<tsAsync, Promises and Blocking Calls>>).
+<3> Runs once the request has been answered.
+
+A bean that lives longer is handed the bean of whichever request calls it, so a singleton holds one and need not be of a request itself:
+
+snippet::docs.requests[tags="using", indent=0, source="main", language="typescript"]
+
+<1> Every loop's object of `Prices` holds a `Visit` that follows the request.
+<2> After the wait it is still the visit of this request, whatever other requests the loop served in between.
+
+Everything that has a part in a request finds the one object: a filter, the route, a bean the route calls, and a route that runs off the event loop, whose calls are carried to the loop of the request:
+
+snippet::docs.requests[tags="worker", indent=0, source="main", language="typescript"]
+
+<1> The method runs on a thread of the executor, in a worker context. What it notes is noted on the object the filter wrote to.
+
+A class that implements `RequestAware` is handed the request and needs no static method to find it:
+
+snippet::docs.requests[tags="aware", indent=0, source="main", language="typescript"]
+
+<1> Called before the first method of the object runs.
+
+The object is made when the request first calls it, and not while Micronaut creates the bean: its constructor, the method that runs after injection and the method that is handed the request run then, in that order. The method that runs before the bean is destroyed runs as a task of the loop, shortly after the request ended. Micronaut creates and destroys the beans of a scope while it holds a lock that every request waits for, and these methods may call a bean with one object on another loop, which could be waiting for that lock.
+
 == Running on every loop
 
 A scheduled job, an event listener and a call from another thread run on one loop. A method that has to run on every loop, such as one that empties a cache, says so:

@@ -329,7 +329,11 @@ export class Using {
         bean instanceof InterceptedProxy
         request() == [1, 1, 1]
         request() == [2, 2, 2]
-        recorded() == ["closed 1", "closed 2"]
+
+        and: "the object is told that its bean is destroyed by a task of its loop, once the scope has let go of it"
+        new spock.util.concurrent.PollingConditions(timeout: 5).eventually {
+            assert recorded() == ["closed 1", "closed 2"]
+        }
 
         cleanup:
         context.close()
