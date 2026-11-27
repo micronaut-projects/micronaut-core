@@ -20,6 +20,9 @@ import io.micronaut.core.annotation.Internal;
 import org.graalvm.polyglot.Value;
 import org.jspecify.annotations.Nullable;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * The Java copy of an object of a data class, made by JavaScript. Java reading each property of a JavaScript object
  * enters the JavaScript context once a property; a function of JavaScript that calls the constructor of the Java type
@@ -101,5 +104,113 @@ public final class JsDataCopy {
         arguments[2] = nested;
         System.arraycopy(converters, 0, arguments, 3, converters.length);
         return loop.eval(source).execute(arguments);
+    }
+
+    // The lists a function makes. A parameter that says String takes a string of JavaScript as it is, where the
+    // parameter of List.add says Object: for each value handed to an Object the engine wraps the value and asks the
+    // mapping that decides what a value of JavaScript becomes there, which cost more than the call. And List.add
+    // has two forms, between which the engine chooses by asking the mappings again, for a Java object as well: a
+    // list that is filled by a method of one form is not asked.
+
+    /**
+     * @param first The string
+     * @return A list of it
+     */
+    public List<@Nullable String> strings1(@Nullable String first) {
+        List<@Nullable String> list = new ArrayList<>(1);
+        list.add(first);
+        return list;
+    }
+
+    /**
+     * @param first The first string
+     * @param second The second
+     * @return A list of them
+     */
+    public List<@Nullable String> strings2(@Nullable String first, @Nullable String second) {
+        List<@Nullable String> list = new ArrayList<>(2);
+        list.add(first);
+        list.add(second);
+        return list;
+    }
+
+    /**
+     * @param first The first string
+     * @param second The second
+     * @param third The third
+     * @return A list of them
+     */
+    public List<@Nullable String> strings3(@Nullable String first, @Nullable String second, @Nullable String third) {
+        List<@Nullable String> list = new ArrayList<>(3);
+        list.add(first);
+        list.add(second);
+        list.add(third);
+        return list;
+    }
+
+    /**
+     * @param first The first string
+     * @param second The second
+     * @param third The third
+     * @param fourth The fourth
+     * @return A list of them
+     */
+    public List<@Nullable String> strings4(@Nullable String first, @Nullable String second, @Nullable String third, @Nullable String fourth) {
+        List<@Nullable String> list = new ArrayList<>(4);
+        list.add(first);
+        list.add(second);
+        list.add(third);
+        list.add(fourth);
+        return list;
+    }
+
+    /**
+     * @param size How many strings the list will have
+     * @return A list to put them into, one at a time
+     */
+    public Strings strings(int size) {
+        return new Strings(size);
+    }
+
+    /**
+     * @param size How many objects the list will have
+     * @return A list to put the Java copies of data into, one at a time
+     */
+    public Copies copies(int size) {
+        return new Copies(size);
+    }
+
+    /**
+     * A list of the Java copies of data that a function of JavaScript fills.
+     */
+    public static final class Copies extends ArrayList<@Nullable Object> {
+
+        Copies(int size) {
+            super(size);
+        }
+
+        /**
+         * @param value The next Java object
+         */
+        public void put(@Nullable Object value) {
+            add(value);
+        }
+    }
+
+    /**
+     * A list of strings that a function of JavaScript fills.
+     */
+    public static final class Strings extends ArrayList<@Nullable String> {
+
+        Strings(int size) {
+            super(size);
+        }
+
+        /**
+         * @param value The next string
+         */
+        public void put(@Nullable String value) {
+            add(value);
+        }
     }
 }

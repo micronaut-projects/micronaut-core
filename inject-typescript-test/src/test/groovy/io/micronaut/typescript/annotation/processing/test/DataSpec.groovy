@@ -297,6 +297,52 @@ export class Ticket {
         sources["app.Library"].contains('this.micronautJsBean.call("titles", Library.micronautConverter2, new Object[]{JsBean.copied(books)})')
     }
 
+    void "the lists of a data class are copied whatever their length, with what is null in them"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Singleton } from "java:jakarta.inject";
+
+@Introspected
+export class Word {
+    constructor(readonly text: string) {
+    }
+}
+
+@Introspected
+export class Page {
+    constructor(readonly tags: (string | null)[], readonly words: (Word | null)[]) {
+    }
+}
+
+@Singleton
+export class Pages {
+    page(count: number): Page {
+        const tags: (string | null)[] = [];
+        const words: (Word | null)[] = [];
+        for (let i = 0; i < count; i++) {
+            tags.push(i === 1 ? null : "t" + i);
+            words.push(i === 1 ? null : new Word("w" + i));
+        }
+        return new Page(tags, words);
+    }
+}
+''')
+        def pages = getBean(context, "app.Pages")
+        JsEventLoop loop = eventLoops(context).loops()[0]
+
+        expect: "a list of every length the function has a way for: none, one to four, and more"
+        (0..7).every { int count ->
+            def page = loop.submit { pages.page(count) }.get(5, TimeUnit.SECONDS)
+            List<String> tags = (0..<count).collect { it == 1 ? null : "t" + it }
+            page.tags == tags && page.tags instanceof ArrayList && page.words.size() == count && page.words instanceof ArrayList &&
+                (0..<count).every { it == 1 ? page.words[it] == null : page.words[it].text == "w" + it }
+        }
+
+        cleanup:
+        context?.close()
+    }
+
     void "JavaScript makes the Java copy of a data class whose constructor is given every property (D39), as Java would"() {
         given:
         ApplicationContext context = buildContext('''\
