@@ -35,8 +35,14 @@ Every test runs:
 
 * after a change of resources or configuration;
 * when a changed class declares compile-time constants, which javac inlines without a reference to follow;
-* after any change, when a test source directory holds TypeScript: a test written in TypeScript is a class of JUnit in the class output of the tests, and is not followed to the sources it depends on;
 * with `test.selection=all`.
+
+A test written in TypeScript is a class of JUnit in the class output of the tests, and reaches the application through a module, which no class file names. It is followed by its sources instead: a change runs the tests whose source reaches a changed source through its imports, those of types included, since a bean is handed to a class by the type the class names. Two things widen that:
+
+* A test that calls the application from outside depends on all of it, and runs after every change of the application. That is a test whose source, or a source it reaches, imports from `java:io.micronaut.runtime.server` or `java:io.micronaut.http.client`, takes `ApplicationContext`, `BeanContext` or `BeanLocator` from `java:io.micronaut.context`, or calls `fetch`.
+* A source among the tests that is no test, such as a bean that stands in for one of the application, is part of the application of every test. A change of one runs every test written in TypeScript, and so does a change of a source of the application in another language.
+
+What imports do not show is not followed, as with class references in Java: a bean that is found by an interface it implements, a filter, a listener. The key `a` of the console runs every test.
 
 A change that does not compile runs nothing and is reported, and the last results stand.
 

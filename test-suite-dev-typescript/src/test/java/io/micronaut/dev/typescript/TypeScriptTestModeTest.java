@@ -32,21 +32,7 @@ class TypeScriptTestModeTest {
     void aChangeOfTheApplicationOrOfATestCompilesBothAndRunsTheTestsOnANewGeneration() throws Exception {
         TypeScriptFixture fixture = TypeScriptFixture.create(project);
         Path test = writeTest(fixture, "one");
-        Files.write(project.resolve("cp.argfile"), TypeScriptFixture.testClasspath().stream().map(Path::toString).toList());
-        Path manifest = project.resolve("dev.properties");
-        Files.writeString(manifest, """
-            micronaut.dev.mode=test
-            micronaut.dev.reloadable=build/classes/typescript,build/classes/java
-            micronaut.dev.compile-classpath=@cp.argfile
-            micronaut.dev.processor-path=@cp.argfile
-            micronaut.dev.sources.typescript=src/main/typescript
-            micronaut.dev.sources.java=src/main/java
-            micronaut.dev.compile.typescript.output=build/classes/typescript
-            micronaut.dev.compile.java.output=build/classes/java
-            micronaut.dev.test.sources.typescript=src/test/typescript
-            micronaut.dev.test.compile.typescript.output=build/test-classes/typescript
-            micronaut.dev.test.reports=build/test-results
-            """);
+        Path manifest = writeManifest();
 
         DevRuntime runtime = new MicronautDevMain().launch(DevManifest.load(manifest), new String[0]);
         try {
@@ -87,6 +73,94 @@ class TypeScriptTestModeTest {
         } finally {
             runtime.close();
         }
+    }
+
+    @Test
+    void anEditRunsTheTestsWhoseSourcesReachWhatChanged() throws Exception {
+        TypeScriptFixture fixture = TypeScriptFixture.create(project);
+        writeTest(fixture, "one");
+        // a module of functions, which has no class, and the test of it
+        Path clock = fixture.project().resolve("src/main/typescript/app/clock.ts");
+        Files.writeString(clock, "export function hour(): number {\n    return 12;\n}\n");
+        Path clockTest = fixture.project().resolve("src/test/typescript/app/ClockTest.ts");
+        String clockTestSource = """
+            import { MicronautTest } from "java:io.micronaut.test.extensions.junit5.annotation";
+            import { Assertions, Test } from "java:org.junit.jupiter.api";
+            import { hour } from "./clock";
+
+            @MicronautTest
+            export class ClockTest {
+                @Test
+                tells(): void {
+                    Assertions.assertEquals(%s, hour());
+                }
+            }
+            """;
+        Files.writeString(clockTest, clockTestSource.formatted("12"));
+        Path manifest = writeManifest();
+
+        DevRuntime runtime = new MicronautDevMain().launch(DevManifest.load(manifest), new String[0]);
+        try {
+            TestRunSummary first = runtime.lastTestRun().orElseThrow();
+            assertEquals(2, first.passed(), first.toString());
+
+            // the body of the function changes: no class does, and the one test that imports the module runs
+            Files.writeString(clock, "export function hour(): number {\n    return 13;\n}\n");
+            runtime.changed(List.of(clock), List.of());
+            TestRunSummary second = runtime.awaitTestRun(2, TIMEOUT);
+            assertEquals(1, second.failed(), second.toString());
+            assertEquals(0, second.passed(), second.toString());
+            assertEquals(Set.of("app.ClockTest"), runtime.failedTestClasses());
+
+            // a change of that test runs it alone
+            Files.writeString(clockTest, clockTestSource.formatted("13"));
+            runtime.changed(List.of(clockTest), List.of());
+            TestRunSummary third = runtime.awaitTestRun(3, TIMEOUT);
+            assertEquals(1, third.passed(), third.toString());
+            assertTrue(third.isSuccess(), third.toString());
+
+            // the bean changes: the test that is handed it runs, and not the test of the function
+            fixture.writeHello("two");
+            runtime.changed(List.of(fixture.hello()), List.of());
+            TestRunSummary fourth = runtime.awaitTestRun(4, TIMEOUT);
+            assertEquals(1, fourth.failed(), fourth.toString());
+            assertEquals(0, fourth.passed(), fourth.toString());
+            assertEquals(Set.of("app.GreeterTest"), runtime.failedTestClasses());
+
+            // a source that no test reaches: no test runs
+            Path unused = fixture.project().resolve("src/main/typescript/app/unused.ts");
+            Files.writeString(unused, "export const unused = 1;\n");
+            runtime.changed(List.of(unused), List.of());
+            assertEquals(4, runtime.testRuns());
+
+            // the test that failed follows the bean, and runs alone
+            writeTest(fixture, "two");
+            runtime.changed(List.of(fixture.project().resolve("src/test/typescript/app/GreeterTest.ts")), List.of());
+            TestRunSummary fifth = runtime.awaitTestRun(5, TIMEOUT);
+            assertTrue(fifth.isSuccess(), fifth.toString());
+            assertEquals(1, fifth.passed(), fifth.toString());
+        } finally {
+            runtime.close();
+        }
+    }
+
+    private Path writeManifest() throws Exception {
+        Files.write(project.resolve("cp.argfile"), TypeScriptFixture.testClasspath().stream().map(Path::toString).toList());
+        Path manifest = project.resolve("dev.properties");
+        Files.writeString(manifest, """
+            micronaut.dev.mode=test
+            micronaut.dev.reloadable=build/classes/typescript,build/classes/java
+            micronaut.dev.compile-classpath=@cp.argfile
+            micronaut.dev.processor-path=@cp.argfile
+            micronaut.dev.sources.typescript=src/main/typescript
+            micronaut.dev.sources.java=src/main/java
+            micronaut.dev.compile.typescript.output=build/classes/typescript
+            micronaut.dev.compile.java.output=build/classes/java
+            micronaut.dev.test.sources.typescript=src/test/typescript
+            micronaut.dev.test.compile.typescript.output=build/test-classes/typescript
+            micronaut.dev.test.reports=build/test-results
+            """);
+        return manifest;
     }
 
     private Path writeTest(TypeScriptFixture fixture, String suffix) throws Exception {

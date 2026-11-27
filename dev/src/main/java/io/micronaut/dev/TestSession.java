@@ -89,6 +89,8 @@ final class TestSession {
 
     private static final Logger LOG = LoggerFactory.getLogger(TestSession.class);
     private static final String FAILED_LABEL = "failed";
+    // where the build of the TypeScript sources keeps what it writes beside the classes of an output
+    private static final String TYPESCRIPT_OUTPUT = "META-INF/micronaut/typescript/";
 
     private final DevRuntime runtime;
     private final DevManifest manifest;
@@ -284,8 +286,13 @@ final class TestSession {
             }
             changed.removeAll(removedTests);
             boolean fileTestsChanged = fileTestsChanged(tests.sourceRoots(), allSources, allTestSources, changed);
+            // the tests written in TypeScript that the changed sources reach: their classes reach the application
+            // through modules, which no class file names
+            changed.addAll(typeScriptTests(allSources, allTestSources, changes));
+            // what the build of the TypeScript sources writes beside the classes follows its sources, and is no resource
             boolean resourcesChanged = resources.values().stream().anyMatch(change -> !change.changed().isEmpty() || !change.deleted().isEmpty())
-                || !changes.changedResources().isEmpty() || !changes.removedResources().isEmpty();
+                || changes.changedResources().stream().anyMatch(name -> !name.startsWith(TYPESCRIPT_OUTPUT))
+                || changes.removedResources().stream().anyMatch(name -> !name.startsWith(TYPESCRIPT_OUTPUT));
             synchronized (this) {
                 owedChanges.addAll(changed);
                 owedAll |= full || resourcesChanged || fileTestsChanged || constants || !settings.affectedOnly() && !changed.isEmpty();
@@ -602,8 +609,36 @@ final class TestSession {
         return names;
     }
 
+    // Whether the tests of a language are classes of the outputs. Those written in TypeScript are: the build writes
+    // one for each test file, and what a change of them or of the application affects is read from their sources
     private static boolean isJvmKind(SourceKind kind) {
-        return kind == SourceKind.JAVA || kind == SourceKind.KOTLIN || kind == SourceKind.GROOVY;
+        return kind == SourceKind.JAVA || kind == SourceKind.KOTLIN || kind == SourceKind.GROOVY || kind == SourceKind.TYPESCRIPT;
+    }
+
+    private Set<String> typeScriptTests(Map<SourceKind, SourceChanges> sources, Map<SourceKind, SourceChanges> testSources, ChangeSet changes) {
+        List<Path> testRoots = roots(tests.sourceRoots());
+        if (testRoots.isEmpty()) {
+            return Set.of();
+        }
+        Set<String> outputs = new LinkedHashSet<>(changes.changedResources());
+        outputs.addAll(changes.removedResources());
+        boolean other = sources.entrySet().stream()
+            .anyMatch(entry -> entry.getKey() != SourceKind.TYPESCRIPT && (!entry.getValue().changed().isEmpty() || !entry.getValue().deleted().isEmpty()));
+        return TypeScriptAffectedTests.of(roots(manifest.sourceRoots()), testRoots, files(sources), files(testSources), outputs, other);
+    }
+
+    private static List<Path> roots(List<SourceRoot> roots) {
+        return roots.stream().filter(root -> root.kind() == SourceKind.TYPESCRIPT).map(SourceRoot::path).toList();
+    }
+
+    private static Set<Path> files(Map<SourceKind, SourceChanges> sources) {
+        SourceChanges changes = sources.get(SourceKind.TYPESCRIPT);
+        if (changes == null) {
+            return Set.of();
+        }
+        Set<Path> files = new LinkedHashSet<>(changes.changed());
+        files.addAll(changes.deleted());
+        return files;
     }
 
     private List<Path> applicationOutputs() {
