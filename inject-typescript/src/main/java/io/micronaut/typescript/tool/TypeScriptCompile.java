@@ -163,6 +163,7 @@ public final class TypeScriptCompile {
     private @Nullable Path testsIn;
     private List<Path> documentation = List.of();
     private boolean incremental;
+    private boolean sourceMaps;
     // a digest of what the declarations of the Java API were written from, once they are written
     private String declared = "";
     private List<String> compiledSources = List.of();
@@ -276,6 +277,31 @@ public final class TypeScriptCompile {
     }
 
     /**
+     * Has each module carry its source map, for a debugger: a debugger that attaches to the application then shows
+     * the TypeScript sources, by the files they were compiled from, and stops where a breakpoint is set in one. The
+     * modules are larger by their maps, which name the files of the machine that compiled them: it is for a run
+     * that is debugged, and not for what is shipped.
+     *
+     * @param sourceMaps Whether the modules carry their source maps
+     * @return This compilation
+     */
+    public TypeScriptCompile sourceMaps(boolean sourceMaps) {
+        this.sourceMaps = sourceMaps;
+        return this;
+    }
+
+    // The address of a source for a debugger: the file of the first source directory that has the path
+    private @Nullable String sourceAddress(String path) {
+        for (Path directory : sourceDirectories) {
+            Path file = directory.resolve(path);
+            if (Files.isRegularFile(file)) {
+                return file.toUri().toString();
+            }
+        }
+        return null;
+    }
+
+    /**
      * Runs a compilation from the command line. The arguments are {@code --tsc}, {@code --sources},
      * {@code --classpath}, {@code --output} and {@code --work}, each followed by its value, lists in the form of a
      * class path. {@code --node-modules} takes the directory of the npm packages of the project. {@code --packages} takes
@@ -284,7 +310,8 @@ public final class TypeScriptCompile {
      * {@code --name} takes the name of the package other sources import these from. {@code --tests-in} takes the
      * directory of the tests of the sources, as {@link #testsIn} says. {@code --documentation} takes the jars and
      * directories of the Java sources the declarations are documented from, as {@link #documentation} says.
-     * {@code --incremental true} keeps the output and compiles the sources that changed, as {@link #incremental} says. An
+     * {@code --incremental true} keeps the output and compiles the sources that changed, as {@link #incremental} says.
+     * {@code --source-maps true} has each module carry its source map, as {@link #sourceMaps} says. An
      * argument that starts with {@code -A} is an option of the processors.
      *
      * @param args The arguments
@@ -327,6 +354,7 @@ public final class TypeScriptCompile {
             compile.documentation(paths(named.get("documentation")));
         }
         compile.incremental(Boolean.parseBoolean(named.get("incremental")));
+        compile.sourceMaps(Boolean.parseBoolean(named.get("source-maps")));
         if (!compile.run(System.err)) {
             System.exit(1);
         }
@@ -420,6 +448,8 @@ public final class TypeScriptCompile {
             Supplier<TypeScriptCompiler> compiler = () -> {
                 if (started[0] == null) {
                     started[0] = kept == null ? TypeScriptCompiler.start(tsc, project, before.names()) : kept.compiler(tsc, project, before.names());
+                    // a compiler that is kept for a session serves a compilation that asks otherwise as well
+                    started[0].sourceMaps(sourceMaps ? this::sourceAddress : null);
                 }
                 return started[0];
             };
@@ -496,7 +526,8 @@ public final class TypeScriptCompile {
     // What the output depends on beside the sources: the compiler, the class path as the declarations of the Java
     // API were written from it, the options and the directories
     String configuration() {
-        return tsc + "\n" + declared + "\n" + options + "\n" + packages + "\n" + name + "\n" + nodeModules + " " + installed(nodeModules) + "\n" + sourceDirectories + "\n" + tools();
+        return tsc + "\n" + declared + "\n" + options + "\n" + packages + "\n" + name + "\n" + nodeModules + " " + installed(nodeModules) + "\n" + sourceDirectories + "\n" + tools()
+            + (sourceMaps ? "\nwith source maps" : "");
     }
 
     // Makes the node_modules directory of the project the one that was named, or removes it where none is. A link

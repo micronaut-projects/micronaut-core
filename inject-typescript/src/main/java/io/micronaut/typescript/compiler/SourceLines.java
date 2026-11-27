@@ -17,6 +17,10 @@ package io.micronaut.typescript.compiler;
 
 import io.micronaut.core.annotation.Internal;
 
+import org.jspecify.annotations.Nullable;
+
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -33,8 +37,40 @@ final class SourceLines {
 
     private static final Pattern MAPPINGS = Pattern.compile("\"mappings\"\\s*:\\s*\"([^\"]*)\"");
     private static final String BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    private static final Pattern SOURCES = Pattern.compile("\"sources\"\\s*:\\s*\\[[^\\]]*]");
+    private static final Pattern SOURCE_ROOT = Pattern.compile("\"sourceRoot\"\\s*:\\s*\"[^\"]*\"");
+    private static final String COMMENT = "//# sourceMappingURL=";
 
     private SourceLines() {
+    }
+
+    /**
+     * Puts the source map of a module into the module, as the comment at its end that names the map: a debugger
+     * that is shown the module then shows the TypeScript source, and stops where a breakpoint is set in it. The
+     * compiler names the map as a file beside the module, which is no file a debugger can read where the modules
+     * are resources of a class path.
+     *
+     * @param javaScript The module, as the compiler emitted it
+     * @param sourceMap The source map of the module, version 3
+     * @param address The address of the TypeScript source for a debugger, as a {@code file:} address of the file a
+     *     developer edits, or null to leave what the compiler wrote, a path from the module to the source
+     * @return The module with its map inside it
+     */
+    static String inlined(String javaScript, String sourceMap, @Nullable String address) {
+        String map = sourceMap.strip();
+        if (address != null) {
+            String quoted = '"' + address.replace("\\", "\\\\").replace("\"", "\\\"") + '"';
+            map = SOURCES.matcher(map).replaceFirst(Matcher.quoteReplacement("\"sources\":[" + quoted + "]"));
+            map = SOURCE_ROOT.matcher(map).replaceFirst(Matcher.quoteReplacement("\"sourceRoot\":\"\""));
+        }
+        String comment = COMMENT + "data:application/json;base64," + Base64.getEncoder().encodeToString(map.getBytes(StandardCharsets.UTF_8)) + "\n";
+        // the comment the compiler wrote is the last line of the module
+        int named = javaScript.lastIndexOf(COMMENT);
+        int ends = named < 0 ? -1 : javaScript.indexOf('\n', named);
+        if (named >= 0 && (ends < 0 || ends >= javaScript.stripTrailing().length())) {
+            return javaScript.substring(0, named) + comment;
+        }
+        return (javaScript.endsWith("\n") ? javaScript : javaScript + "\n") + comment;
     }
 
     /**

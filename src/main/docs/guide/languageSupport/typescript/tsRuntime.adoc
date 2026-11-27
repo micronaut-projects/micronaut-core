@@ -226,7 +226,9 @@ micronaut:
     inspect-suspend: false
 ----
 
-The application prints the address to open, and runs whether or not a debugger is attached; with `inspect-suspend` the JavaScript waits for one before its first statement. The debugger shows the JavaScript the compiler emitted, which is the TypeScript source without its types, on every event loop. Whoever reaches the port runs code in the application, so it is for development and not for production.
+The application prints the address to open, and runs whether or not a debugger is attached; with `inspect-suspend` the JavaScript waits for one before its first statement. A debugger stops every event loop that reaches a breakpoint. Whoever reaches the port runs code in the application, so it is for development and not for production.
+
+The debugger shows the JavaScript the compiler emitted, which is the TypeScript source without its types, unless the sources were compiled with their source maps: the compile tool takes `--source-maps true`, and `TypeScriptCompile.sourceMaps(true)` says the same. Each module then ends with its source map, which names the file the source was compiled from. A debugger shows that file, and stops where a breakpoint is set in it. The modules are larger by their maps, and the maps name files of the machine that compiled them, so it is an option for a run that is debugged and not for what is shipped.
 
 == The compiler
 

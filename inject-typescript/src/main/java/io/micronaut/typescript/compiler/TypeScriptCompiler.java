@@ -41,6 +41,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -118,6 +119,8 @@ public final class TypeScriptCompiler implements AutoCloseable {
 
     private final Path tsc;
     private final Path project;
+    // gives the address of a source to a debugger, where the modules carry their source maps
+    private volatile @Nullable Function<String, @Nullable String> sourceAddresses;
     private final TscSyntax syntax = TscSyntax.forVersion(TscApiClient.COMPILER_VERSION);
     // the process of the compiler, started again where it dies (BL25)
     private TscApiClient client;
@@ -234,6 +237,21 @@ public final class TypeScriptCompiler implements AutoCloseable {
 
     private static String jsonString(String value) {
         return '"' + value.replace("\\", "\\\\").replace("\"", "\\\"") + '"';
+    }
+
+    /**
+     * Has each module carry its source map, in the comment at its end, for a debugger: it then shows the TypeScript
+     * source of a module and stops where a breakpoint is set in it. Without this the modules name a map the
+     * compiler wrote beside them, which is not kept.
+     *
+     * @param addresses Gives the address a debugger finds a source by, as the {@code file:} address of the file,
+     *     for the path of the source below the source directory; null where the path is all there is. Null to
+     *     leave the modules as the compiler emits them.
+     * @return This compiler
+     */
+    public TypeScriptCompiler sourceMaps(@Nullable Function<String, @Nullable String> addresses) {
+        this.sourceAddresses = addresses;
+        return this;
     }
 
     /**
@@ -614,15 +632,21 @@ public final class TypeScriptCompiler implements AutoCloseable {
                 if (Files.exists(declaration)) {
                     declarations.put(path, Files.readString(declaration));
                 }
-                javaScript.put("/" + module, Files.readString(file));
+                String written = Files.readString(file);
                 // the compiler writes the source map beside the module
                 Path sourceMap = file.resolveSibling(file.getFileName() + ".map");
                 if (Files.exists(sourceMap)) {
-                    String table = SourceLines.table(Files.readString(sourceMap), path);
+                    String map = Files.readString(sourceMap);
+                    String table = SourceLines.table(map, path);
                     if (!table.isEmpty()) {
                         sourceLines.put("/" + module, table);
                     }
+                    Function<String, @Nullable String> addresses = sourceAddresses;
+                    if (addresses != null) {
+                        written = SourceLines.inlined(written, map, addresses.apply(path));
+                    }
                 }
+                javaScript.put("/" + module, written);
             } catch (IOException e) {
                 throw new TypeScriptCompilationException(List.of("The compiler wrote no JavaScript for " + path + " to " + file));
             }

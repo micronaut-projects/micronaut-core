@@ -159,6 +159,7 @@ final class TypeScriptCompilation implements AutoCloseable {
             if (arguments.testsIn() != null) {
                 compile.testsIn(arguments.testsIn());
             }
+            compile.sourceMaps(arguments.sourceMaps());
             List<String> messages = new ArrayList<>();
             boolean compiled = compile.run(messages::add);
             for (String message : messages) {
@@ -430,10 +431,11 @@ final class TypeScriptCompilation implements AutoCloseable {
      * @param name The name of the package other sources import these from, or null
      * @param work The directory the tool keeps to itself, null for the one beside the class output
      * @param testsIn The directory of the tests of the sources, which leaves the test files among them out, or null
+     * @param sourceMaps Whether each module carries its source map, for a debugger
      * @param processorOptions The options of the processors, each as {@code -Aname=value}
      */
     record Arguments(@Nullable Path tsc, @Nullable Path nodeModules, @Nullable List<String> packages, @Nullable String name, @Nullable Path work,
-                     @Nullable Path testsIn, List<String> processorOptions) {
+                     @Nullable Path testsIn, boolean sourceMaps, List<String> processorOptions) {
 
         static Arguments of(List<String> options, List<CompileDiagnostic> diagnostics) {
             Map<String, String> named = new HashMap<>();
@@ -442,11 +444,11 @@ final class TypeScriptCompilation implements AutoCloseable {
                 String option = options.get(i);
                 if (option.startsWith("-A")) {
                     processorOptions.add(option);
-                } else if (Set.of("--tsc", "--node-modules", "--packages", "--name", "--work", "--tests-in").contains(option) && i + 1 < options.size()) {
+                } else if (Set.of("--tsc", "--node-modules", "--packages", "--name", "--work", "--tests-in", "--source-maps").contains(option) && i + 1 < options.size()) {
                     named.put(option, options.get(++i));
                 } else {
                     diagnostics.add(error("Unknown option of the TypeScript compilation: " + option
-                        + ". The options are --tsc, --node-modules, --packages, --name, --work and --tests-in, each followed by its value, and the -A options of the processors"));
+                        + ". The options are --tsc, --node-modules, --packages, --name, --work, --tests-in and --source-maps, each followed by its value, and the -A options of the processors"));
                 }
             }
             String tsc = named.get("--tsc");
@@ -470,6 +472,7 @@ final class TypeScriptCompilation implements AutoCloseable {
                 named.get("--name"),
                 work == null ? null : Path.of(work).toAbsolutePath().normalize(),
                 testsIn == null ? null : Path.of(testsIn).toAbsolutePath().normalize(),
+                Boolean.parseBoolean(named.get("--source-maps")),
                 processorOptions);
         }
     }

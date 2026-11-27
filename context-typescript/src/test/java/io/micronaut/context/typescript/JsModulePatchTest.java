@@ -24,7 +24,13 @@ import org.graalvm.polyglot.Value;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.SeekableByteChannel;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.StandardOpenOption;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -518,6 +524,44 @@ class JsModulePatchTest {
         assertEquals("open = {}", tricky.substring(type.members().get(9).start(), type.members().get(9).end()));
         assertTrue(tricky.substring(type.members().get(8).start(), type.members().get(8).end()).endsWith("half++ / 2;\n    }"));
         assertEquals("export function plain() {\n    return \"}\";\n}", tricky.substring(items.get(2).start(), items.get(2).end()));
+    }
+
+    @Test
+    void theCommentThatNamesTheSourceMapOfAModuleStaysItsLastLine() throws IOException {
+        JsModuleFileSystem patchable = new JsModuleFileSystem().patchable()
+            .module("/app/mapped.js", "export const one = 1;\n//# sourceMappingURL=data:application/json;base64,e30=\n")
+            .module("/app/plain.js", "export const two = 2;\n")
+            // a comment of that kind that is not the last line is a line of the module as any other
+            .module("/app/early.js", "//# sourceMappingURL=early.js.map\nexport const three = 3;\n");
+
+        List<String> mapped = served(patchable, "/app/mapped.js");
+        // a debugger reads the comment where nothing but a comment follows it: what patches the module is before it
+        assertEquals("export const one = 1;", mapped.get(0));
+        assertTrue(mapped.get(mapped.size() - 1).startsWith("//# sourceMappingURL=data:application/json;base64,"), mapped.toString());
+        assertEquals(1, mapped.stream().filter(line -> line.startsWith(JsModuleFileSystem.MODULE_FUNCTION + "(")).count());
+        // and no line of the module is another than it was
+        assertEquals(List.of("export const one = 1;", "", JsModuleFileSystem.MODULE_FUNCTION + "(\"/app/mapped.js\", () => eval(" + JsModuleFileSystem.MODULE_FUNCTION + ".script));",
+            "//# sourceMappingURL=data:application/json;base64,e30="), mapped);
+
+        List<String> plain = served(patchable, "/app/plain.js");
+        assertTrue(plain.get(plain.size() - 1).startsWith(JsModuleFileSystem.MODULE_FUNCTION + "("), plain.toString());
+        List<String> early = served(patchable, "/app/early.js");
+        assertEquals("//# sourceMappingURL=early.js.map", early.get(0));
+        assertTrue(early.get(early.size() - 1).startsWith(JsModuleFileSystem.MODULE_FUNCTION + "("), early.toString());
+
+        // a module that is not patched is served as it is
+        assertEquals(List.of("export const one = 1;", "//# sourceMappingURL=data:application/json;base64,e30="),
+            served(new JsModuleFileSystem().module("/app/mapped.js", "export const one = 1;\n//# sourceMappingURL=data:application/json;base64,e30=\n"), "/app/mapped.js"));
+    }
+
+    private static List<String> served(JsModuleFileSystem modules, String path) throws IOException {
+        try (SeekableByteChannel channel = modules.newByteChannel(modules.parsePath(path), Set.of(StandardOpenOption.READ))) {
+            ByteBuffer bytes = ByteBuffer.allocate((int) channel.size());
+            while (bytes.hasRemaining() && channel.read(bytes) >= 0) {
+                // until the module is read
+            }
+            return List.of(new String(bytes.array(), 0, bytes.position(), StandardCharsets.UTF_8).stripTrailing().split("\n"));
+        }
     }
 
     private static void assertRefused(String reason, String now) {

@@ -785,8 +785,13 @@ public final class JsModuleFileSystem implements FileSystem {
                 // on a line of its own after the last, so that no line of the module is another. The function takes
                 // nothing: a parameter would be a name of the scope the script is evaluated in, before one of the module.
                 byte[] hook = ("\n" + MODULE_FUNCTION + "(" + quote(key(real)) + ", () => eval(" + MODULE_FUNCTION + ".script));\n").getBytes(StandardCharsets.UTF_8);
-                byte[] hooked = java.util.Arrays.copyOf(content, content.length + hook.length);
-                System.arraycopy(hook, 0, hooked, content.length, hook.length);
+                // before the comment that names the source map of the module, where it ends with one: a debugger
+                // reads the comment only where nothing but a comment follows it
+                int end = sourceMapComment(content);
+                byte[] hooked = new byte[content.length + hook.length];
+                System.arraycopy(content, 0, hooked, 0, end);
+                System.arraycopy(hook, 0, hooked, end, hook.length);
+                System.arraycopy(content, end, hooked, end + hook.length, content.length - end);
                 content = hooked;
             }
         }
@@ -794,6 +799,28 @@ public final class JsModuleFileSystem implements FileSystem {
             throw new NoSuchFileException(path.toString());
         }
         return content;
+    }
+
+    // Where the comment that names a source map starts, if it is the last line of a module, or else where the module ends
+    private static int sourceMapComment(byte[] module) {
+        int end = module.length;
+        while (end > 0 && (module[end - 1] == '\n' || module[end - 1] == '\r')) {
+            end--;
+        }
+        int line = end;
+        while (line > 0 && module[line - 1] != '\n') {
+            line--;
+        }
+        byte[] comment = "//# sourceMappingURL=".getBytes(StandardCharsets.US_ASCII);
+        if (end - line < comment.length) {
+            return module.length;
+        }
+        for (int i = 0; i < comment.length; i++) {
+            if (module[line + i] != comment[i]) {
+                return module.length;
+            }
+        }
+        return line;
     }
 
     private static byte @Nullable [] load(ClassLoader classLoader, String path) {
