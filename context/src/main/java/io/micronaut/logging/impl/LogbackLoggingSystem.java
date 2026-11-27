@@ -19,6 +19,7 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.LoggerContext;
 import io.micronaut.context.annotation.Property;
 import io.micronaut.context.annotation.Requires;
+import io.micronaut.context.env.DevelopmentMode;
 import io.micronaut.context.env.Environment;
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
@@ -56,8 +57,8 @@ public final class LogbackLoggingSystem implements LoggingSystem {
     }
 
     /**
-     * In development mode the application's resources are on the environment's class loader only, which Logback's
-     * own lookup does not search: the refresh looks the configuration up among them.
+     * In development mode, and in its test mode, the application's resources are on the environment's class loader
+     * only, which Logback's own lookup does not search: the refresh looks the configuration up among them.
      *
      * @param logbackExternalConfigLocation The location of the logback configuration file set via logback properties
      * @param logbackXmlLocation The location of the logback configuration file set via micronaut properties
@@ -70,7 +71,16 @@ public final class LogbackLoggingSystem implements LoggingSystem {
         @Nullable @Property(name = "logger.config") String logbackXmlLocation,
         Environment environment
     ) {
-        this(logbackExternalConfigLocation, logbackXmlLocation, environment.isDevelopmentMode() ? environment.getClassLoader() : null);
+        this(logbackExternalConfigLocation, logbackXmlLocation, applicationResources(environment));
+    }
+
+    /**
+     * @param environment The environment
+     * @return The class loader that holds the application's resources where Logback's own lookup does not find them:
+     *     that of the environment under a development launcher, whether it runs the application or its tests
+     */
+    static @Nullable ClassLoader applicationResources(Environment environment) {
+        return environment.isDevelopmentMode() || DevelopmentMode.isTestMode(environment) ? environment.getClassLoader() : null;
     }
 
     private LogbackLoggingSystem(@Nullable String logbackExternalConfigLocation,
