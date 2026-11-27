@@ -116,3 +116,37 @@ And with the nested data copied in JavaScript too, which was slower before BL132
 | --- | ---: | ---: | ---: | ---: |
 | json | 1 | 44,854 | 19,078 | 43% |
 | json | 4 | 90,508 | 76,974 | 85% |
+
+## Where the JSON route's time went, and what was done about it (27 November 2026)
+
+Profiled with async-profiler on a running server and with the JMH benchmark `benchmarks-typescript`, which runs
+one exchange through the server's pipeline on the server's event loop with no socket. On one loop a request to the
+JSON route took 25.0 µs in Java and 53.7 µs in TypeScript: the sockets (7 µs), the serializing (13.5 and 14.3 µs)
+and the HTTP server (4 µs) cost the same in both, the route's own TypeScript 1.2 µs, and the copy of the response
+into Java objects 26.5 µs, over half of which was the engine asking the run time's type mappings about each value
+handed to `List.add`.
+
+| Exchange in JMH, µs | |
+| --- | ---: |
+| Java | 12.6 |
+| TypeScript before | 26.2 |
+| TypeScript with lists made without `List.add`, generated serializers, and one call into Java for an object and what it holds | 19.5 |
+| `/json-flat`: one call for an item, written by hand, which is what the generated copy can come down to | 16.9 |
+| `/json-bytes`: the JSON written as bytes by functions of TypeScript | 21.7 |
+| `/json-java`: Java records made by TypeScript | 24.3 |
+| `/json-written`, `/json-joined`: the JSON built as text in TypeScript | 37 |
+| `/json-stringify`: `JSON.stringify` | 49 |
+
+On the server that is 32,821 requests a second on one loop where it was 19,060, with Java at 43,219.
+
+What is left is the call from JavaScript into Java, about 50 ns each and one for an item, the JavaScript of the copy
+functions, which check what they read, and the route. Writing the JSON in JavaScript is no way round it: GraalJS
+builds strings slowly, and a loop that writes bytes runs at about half the speed of Jackson.
+
+```bash
+./gradlew :benchmarks-typescript:jmhJar -Pmicronaut.typescript.tsc=<tsc>
+java -jar benchmarks-typescript/build/libs/benchmarks-typescript-*-jmh.jar JsonRouteBenchmark -p lang=java,typescript -p route=JSON
+```
+
+`-p route=JSON_FLAT,JSON_BYTES,JSON_JAVA,JSON_WRITTEN,JSON_JOINED,JSON_STRINGIFY` with `-p lang=typescript` runs the
+experiments, and `-prof "async:libPath=<libasyncProfiler>;output=collapsed;event=cpu;threads=true"` profiles a run.
