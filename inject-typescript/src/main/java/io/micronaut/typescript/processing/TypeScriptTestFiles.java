@@ -102,6 +102,13 @@ final class TypeScriptTestFiles {
             if (!runnable) {
                 continue;
             }
+            if (module.packageName().isEmpty()) {
+                // the class that runs the tests of a file is a bean, and a bean has a package: said here with the file,
+                // where the bean itself is a class the developer never wrote
+                context.fail("The test file [" + file + "] is directly under its source directory. Move it into a directory below it: "
+                    + "the directory is the package of the class that runs its tests, and a bean of Micronaut cannot be in the default package.", null);
+                continue;
+            }
             String base = file.substring(0, file.lastIndexOf('.'));
             String directory = module.packageName().replace('.', '/');
             String path = directory.isEmpty() ? base : directory + "/" + base;

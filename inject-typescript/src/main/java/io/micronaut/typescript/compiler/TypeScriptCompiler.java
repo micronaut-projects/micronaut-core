@@ -682,7 +682,26 @@ public final class TypeScriptCompiler implements AutoCloseable {
         String position = start == null ? "" : "(" + (TscResponse.member(start, "line").getIntValue() + 1) + ","
             + (TscResponse.member(start, "character").getIntValue() + 1) + ")";
         String name = file == null ? "" : project.relativize(Path.of(file.getStringValue())) + position + ": ";
-        return name + "TS" + TscResponse.member(diagnostic, "code").getIntValue() + ": " + TscResponse.member(diagnostic, "text").getStringValue();
+        StringBuilder text = new StringBuilder(name).append("TS").append(TscResponse.member(diagnostic, "code").getIntValue()).append(": ")
+            .append(TscResponse.member(diagnostic, "text").getStringValue());
+        chain(diagnostic, 1, text);
+        return text.toString();
+    }
+
+    // What the compiler says below the first line of an error, each line further in than the one it explains: the
+    // first line says that a type does not fit, and these say which member of it and why
+    private static void chain(JsonNode diagnostic, int depth, StringBuilder text) {
+        JsonNode chain = TscResponse.optional(diagnostic, "messageChain");
+        if (chain == null || !chain.isArray()) {
+            return;
+        }
+        for (JsonNode next : chain.values()) {
+            JsonNode said = TscResponse.optional(next, "text");
+            if (said != null && said.isString()) {
+                text.append('\n').append("  ".repeat(depth)).append(said.getStringValue());
+            }
+            chain(next, depth + 1, text);
+        }
     }
 
     /**

@@ -337,6 +337,22 @@ test("asks for what is not there", ({ context }) => {
         refused.errors.any { it.contains("wrong.test.ts(10,") && it.contains("'context' does not exist on type 'TestContext & {") }
     }
 
+    void "a bean directly under the source directory is refused with the file and what to do (BL201)"() {
+        when: "a bean is in no directory, and so in no package"
+        List<String> errors = buildErrors("", '''\
+import { Singleton } from "java:jakarta.inject";
+
+@Singleton
+export class Top {
+}
+''')
+
+        then:
+        errors.size() == 1
+        errors[0].contains(".ts:4: Micronaut beans cannot be in the default package: the class Top is in a file directly under the source directory. "
+            + "Move the file into a directory below it")
+    }
+
     void "a test file written against Vitest runs on Vitest's runner, with beans of the application"() {
         given:
         ApplicationContext context = buildContext(

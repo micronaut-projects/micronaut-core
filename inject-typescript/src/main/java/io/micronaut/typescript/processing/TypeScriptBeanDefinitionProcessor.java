@@ -1145,6 +1145,11 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             }
         } catch (ProcessingException e) {
             String message = e.getMessage();
+            if (message != null && classElement.getPackageName().isEmpty() && message.contains("default package")) {
+                // what a Java developer knows and a TypeScript developer does not: the directory is the package
+                message += ": the class " + classElement.getSimpleName() + " is in a file directly under the source directory. Move the file into a directory below it, "
+                    + "which is the package of its classes";
+            }
             visitorContext.fail(message == null ? "Unknown error processing " + classElement.getName() : message,
                 e.getElement() != null ? e.getElement() : classElement);
         }
