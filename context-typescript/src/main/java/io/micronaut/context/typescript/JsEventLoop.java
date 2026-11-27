@@ -652,15 +652,9 @@ public final class JsEventLoop implements AutoCloseable {
                 return null;
             });
         if (JsConsole.isAvailable()) {
-            target.eval("js", JsConsole.SOURCE).executeVoid(
-                (ProxyExecutable) arguments -> {
-                    JsConsole.log(arguments[0].asInt(), arguments[1].asString());
-                    return null;
-                },
-                (ProxyExecutable) arguments -> JsConsole.isEnabled(arguments[0].asInt()),
-                // the context of the application imports the module; another context of the loop has no modules, and runs its text
-                (ProxyExecutable) arguments -> target.equals(context) ? importModule(JsNodeModules.path("util").toString()) : target.eval(JsNodeModules.utilSource()),
-                (ProxyExecutable) arguments -> (System.nanoTime() - created) / 1_000_000d);
+            // the context of the application imports the module; another context of the loop has no modules, and runs its text
+            JsConsole.install(target.eval("js", JsConsole.SOURCE),
+                arguments -> target.equals(context) ? importModule(JsNodeModules.path("util").toString()) : target.eval(JsNodeModules.utilSource()), created);
         }
     }
 

@@ -310,4 +310,50 @@ declare module "micronaut" {
      * The declared type of the parameter is that of what the schema answers. The compiler does not compare the two.
      */
     export function Checked<Input, Output>(schema: StandardSchema<Input, Output>): CheckedParameter<Input>;
+
+    /** A level of a logger, the most severe first. */
+    export type LogLevel = "error" | "warn" | "info" | "debug" | "trace";
+
+    /**
+     * The fields of a line of a log: each is a key and a value of the logging event, beside its message. A number,
+     * a string, a boolean and a date are written as they are, an array as a list and an object as a map.
+     */
+    export type LogFields = Readonly<Record<string, unknown>>;
+
+    /**
+     * A logger with a name, as a class of Java has one, which logs with the logging system of the application:
+     *
+     * ```
+     * const log = new Logger("shop.orders");
+     *
+     * log.info("Order placed", { order: order.id, total: order.total });
+     * log.error("Payment refused", { order: order.id }, error);
+     * ```
+     *
+     * The name is what a level is set by, as `logger.levels.shop: DEBUG` in the configuration sets it for every
+     * logger whose name starts with `shop.`. The fields are no part of the message: an encoder that writes JSON
+     * writes each as a property, and a pattern of Logback writes them with `%kvp`. A message that is a function is
+     * called only if the level is on.
+     *
+     * `console` logs too, with a logger named after the module that calls it, and formats its arguments into the
+     * message.
+     */
+    export class Logger {
+        /**
+         * @param name The name of the logger, with a dot between its parts
+         * @param fields Fields that every line of this logger has
+         */
+        constructor(name: string, fields?: LogFields);
+        readonly name: string;
+        /** The fields every line of this logger has. */
+        readonly fields: LogFields;
+        /** A logger of the same name whose lines have these fields too. */
+        with(fields: LogFields): Logger;
+        isEnabled(level: LogLevel): boolean;
+        error(message: string | (() => string), fields?: LogFields | Error | null, error?: unknown): void;
+        warn(message: string | (() => string), fields?: LogFields | Error | null, error?: unknown): void;
+        info(message: string | (() => string), fields?: LogFields | Error | null, error?: unknown): void;
+        debug(message: string | (() => string), fields?: LogFields | Error | null, error?: unknown): void;
+        trace(message: string | (() => string), fields?: LogFields | Error | null, error?: unknown): void;
+    }
 }

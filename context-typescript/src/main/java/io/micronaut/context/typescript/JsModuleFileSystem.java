@@ -94,6 +94,9 @@ public final class JsModuleFileSystem implements FileSystem {
     private static final Path JAVA_ROOT = JsModulePath.of("/micronaut-java");
     private static final String JAVA_MODULE_SUFFIX = ".mjs";
     private static final String MODULE_MIME_TYPE = "application/javascript+module";
+    // The module the build has a module of the application import its console from, by the name of its logger
+    private static final String CONSOLE_SCHEME = "micronaut-console:";
+    private static final Path CONSOLE_ROOT = JsModulePath.of("/micronaut-console");
     // The module an application imports `annotation` from, to declare annotations of its own
     private static final String HELPER_MODULE = "micronaut";
     private static final Path HELPER_MODULE_PATH = JAVA_ROOT.resolve("micronaut-helpers" + JAVA_MODULE_SUFFIX);
@@ -194,6 +197,72 @@ public final class JsModuleFileSystem implements FileSystem {
             Object.defineProperty(replaced, "name", { value: name });
             Object.defineProperty(prototype, name, { ...Object.getOwnPropertyDescriptor(prototype, name), value: replaced });
         };
+        // A logger with a name, whose lines have fields. Without a logging system the lines go to the console.
+        const LEVELS = ["error", "warn", "info", "debug", "trace"];
+        export class Logger {
+            #logger;
+            #fields;
+            constructor(name, fields) {
+                if (typeof name !== "string" || name === "") {
+                    throw new TypeError('A logger is created with its name, such as new Logger("shop.orders")');
+                }
+                this.name = name;
+                this.#fields = fields == null ? null : Object.freeze({ ...fields });
+                this.#logger = globalThis.__micronautLog?.logger(name);
+            }
+            get fields() {
+                return this.#fields ?? Object.freeze({});
+            }
+            with(fields) {
+                return new Logger(this.name, { ...this.#fields, ...fields });
+            }
+            isEnabled(level) {
+                const index = LEVELS.indexOf(level);
+                if (index < 0) {
+                    throw new TypeError("A level is one of " + LEVELS.join(", ") + ", and not " + String(level));
+                }
+                return this.#logger === undefined || globalThis.__micronautLog.enabled(index, this.#logger);
+            }
+            #line(level, message, fields, error) {
+                const log = globalThis.__micronautLog;
+                if (this.#logger !== undefined && !log.enabled(level, this.#logger)) {
+                    return;
+                }
+                if (fields instanceof Error) {
+                    error = fields;
+                    fields = undefined;
+                }
+                const text = String(typeof message === "function" ? message() : message);
+                const all = this.#fields === null ? fields : fields == null ? this.#fields : { ...this.#fields, ...fields };
+                if (this.#logger !== undefined) {
+                    log.line(level, this.#logger, text, all ?? null, error ?? null);
+                } else {
+                    const rest = [];
+                    if (all != null) {
+                        rest.push(all);
+                    }
+                    if (error != null) {
+                        rest.push(error);
+                    }
+                    console[LEVELS[level]](this.name + ": " + text, ...rest);
+                }
+            }
+            error(message, fields, error) {
+                this.#line(0, message, fields, error);
+            }
+            warn(message, fields, error) {
+                this.#line(1, message, fields, error);
+            }
+            info(message, fields, error) {
+                this.#line(2, message, fields, error);
+            }
+            debug(message, fields, error) {
+                this.#line(3, message, fields, error);
+            }
+            trace(message, fields, error) {
+                this.#line(4, message, fields, error);
+            }
+        }
         export const Checked = (schema) => {
             const standard = schema?.["~standard"];
             if (typeof standard?.validate !== "function") {
@@ -516,6 +585,9 @@ public final class JsModuleFileSystem implements FileSystem {
         if ("java".equals(uri.getScheme())) {
             return javaModulePath(uri.getSchemeSpecificPart());
         }
+        if (CONSOLE_SCHEME.equals(uri.getScheme() + ":")) {
+            return CONSOLE_ROOT.resolve(uri.getSchemeSpecificPart() + JAVA_MODULE_SUFFIX);
+        }
         if ("node".equals(uri.getScheme())) {
             return JsNodeModules.path(uri.getSchemeSpecificPart());
         }
@@ -531,6 +603,10 @@ public final class JsModuleFileSystem implements FileSystem {
         int scheme = path.lastIndexOf(JAVA_SCHEME);
         if (scheme >= 0) {
             return javaModulePath(path.substring(scheme + JAVA_SCHEME.length()));
+        }
+        int console = path.lastIndexOf(CONSOLE_SCHEME);
+        if (console >= 0) {
+            return CONSOLE_ROOT.resolve(path.substring(console + CONSOLE_SCHEME.length()) + JAVA_MODULE_SUFFIX);
         }
         String node = JsNodeModules.schemeName(path);
         if (node != null) {
@@ -609,7 +685,7 @@ public final class JsModuleFileSystem implements FileSystem {
                 return node;
             }
         }
-        if (name == null || real.startsWith(JAVA_ROOT) || exists(real)) {
+        if (name == null || real.startsWith(JAVA_ROOT) || real.startsWith(CONSOLE_ROOT) || exists(real)) {
             return real;
         }
         // TypeScript imports another source without its extension, and the compiler emits the import as written:
@@ -688,6 +764,11 @@ public final class JsModuleFileSystem implements FileSystem {
             content = HELPER_MODULE_SOURCE.getBytes(StandardCharsets.UTF_8);
         } else if (node != null) {
             content = JsNodeModules.content(node);
+        } else if (real.startsWith(CONSOLE_ROOT)) {
+            // the console of the logger the path names; where the context has no logging system, the console it has
+            String file = real.getFileName().toString();
+            String logger = file.substring(0, file.length() - JAVA_MODULE_SUFFIX.length());
+            content = ("export default globalThis." + JsConsole.MODULE_CONSOLE + "?.(" + quote(logger) + ") ?? globalThis.console;\n").getBytes(StandardCharsets.UTF_8);
         } else if (real.startsWith(JAVA_ROOT)) {
             String file = real.getFileName().toString();
             JavaModule module = javaModules.get(file.substring(0, file.length() - JAVA_MODULE_SUFFIX.length()));

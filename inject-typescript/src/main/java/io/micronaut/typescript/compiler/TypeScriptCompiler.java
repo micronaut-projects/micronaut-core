@@ -104,8 +104,9 @@ public final class TypeScriptCompiler implements AutoCloseable {
     private static final int CATEGORY_ERROR = 1;
     private static final String KEEP_CONTEXT = "micronaut.typescript.await-context";
     // What the build writes into the JavaScript it emits, beside what the compiler emits: a number that goes up when
-    // that changes, so that what was emitted before is emitted again. 2: the functions that wait keep their context
-    private static final int EMITTED_FORM = 2;
+    // that changes, so that what was emitted before is emitted again. 2: the functions that wait keep their context.
+    // 3: a module imports the console of its own logger
+    private static final int EMITTED_FORM = 3;
     // The errors of a name that has no value where it is used: one that only refers to a type (TS2693), and a
     // variable, a class or an enum used before its declaration (TS2448, TS2449, TS2450)
     private static final Set<Integer> NO_VALUE_YET = Set.of(2693, 2448, 2449, 2450);
@@ -402,7 +403,7 @@ public final class TypeScriptCompiler implements AutoCloseable {
         // the JavaScript is emitted from the sources as they were written, but for the decorators of Java annotations
         Map<String, String> sourceLines = new LinkedHashMap<>();
         Map<String, String> declarations = new LinkedHashMap<>();
-        Map<String, String> javaScript = emit(emitted(first, all, parsed, files.keySet()).params(), sources, sourceLines, declarations);
+        Map<String, String> javaScript = emit(emitted(first, all, parsed, files.keySet(), sourceRoot).params(), sources, sourceLines, declarations);
         Snapshot copy = annotated(first, all, parsed);
         TypeScriptModelExtractor extractor = copy == null
             ? new TypeScriptModelExtractor(client, snapshotId, projectId, sourceRoot)
@@ -480,16 +481,18 @@ public final class TypeScriptCompiler implements AutoCloseable {
     }
 
     // The snapshot the JavaScript is emitted from: a copy of the sources without the decorators that apply a Java
-    // annotation, with each await of a publisher of one result marked, and with the functions that wait written to
-    // keep the context of their call, if a source has any of the three. A decorator is taken out by spaces in its
-    // place, so what is put around the awaits is put in by the offsets of the source.
-    private Snapshot emitted(Snapshot checked, Map<String, String> all, List<TscSourceFile> parsed, Set<String> files) {
+    // annotation, with each await of a publisher of one result marked, with the functions that wait written to
+    // keep the context of their call, and with the import of the console of its logger in a module that logs, if a
+    // source has any of the four. A decorator is taken out by spaces in its place, so what is put around the awaits
+    // is put in by the offsets of the source.
+    private Snapshot emitted(Snapshot checked, Map<String, String> all, List<TscSourceFile> parsed, Set<String> files, String sourceRoot) {
         Map<String, String> removed = JavaAnnotationDecorators.removed(parsed, files);
         Map<String, List<SourceWraps.Wrap>> wraps = new LinkedHashMap<>();
         SinglePublisherAwaits.marked(client, checked.params(), parsed, files).forEach((file, marks) -> wraps.computeIfAbsent(file, ignored -> new ArrayList<>()).addAll(marks));
         if (keepsContext()) {
             ContextAwaits.wraps(parsed, files).forEach((file, kept) -> wraps.computeIfAbsent(file, ignored -> new ArrayList<>()).addAll(kept));
         }
+        ModuleConsoles.imports(parsed, files, sourceRoot).forEach((file, imported) -> wraps.computeIfAbsent(file, ignored -> new ArrayList<>()).addAll(imported));
         if (removed.isEmpty() && wraps.isEmpty()) {
             return checked;
         }

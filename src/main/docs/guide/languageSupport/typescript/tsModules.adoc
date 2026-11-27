@@ -48,7 +48,7 @@ The classes of the application have to be on the class path the tests are compil
 
 == The `micronaut` module
 
-The module `micronaut` belongs to the framework. It exports `annotation`, with which an application declares annotations, `provided`, the body of a method the framework implements, `Checked`, with which a schema checks a parameter (<<tsSchemas, Schemas and Web Responses>>), and the number types `int` and `long`.
+The module `micronaut` belongs to the framework. It exports `annotation`, with which an application declares annotations, `provided`, the body of a method the framework implements, `Checked`, with which a schema checks a parameter (<<tsSchemas, Schemas and Web Responses>>), `Logger`, a logger whose lines have fields (<<tsRuntime, A logger with fields>>), and the number types `int` and `long`.
 
 == Modules of Node.js
 

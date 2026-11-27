@@ -72,7 +72,7 @@ A test of the run time checks each of these names, so the two lists are what the
 
 === The console
 
-`console` logs with SLF4J, so that what an application writes to its console goes where the rest of its log goes. Everything is logged by one logger, `micronaut.typescript.console`:
+`console` logs with SLF4J, so that what an application writes to its console goes where the rest of its log goes, with the time and the thread the logging of the application gives each line:
 
 |===
 |Method |Level
@@ -95,12 +95,51 @@ A test of the run time checks each of these names, so the two lists are what the
 
 The arguments are written as Node.js writes them: a format string with `%s`, `%d`, `%i`, `%f`, `%j`, `%o` and `%O` is filled in, and an object is inspected as `util.inspect` of `node:util` inspects it. An object of Java is what its `toString()` gives. Nothing is formatted for a level that is off. `console.table` writes no table, and `console.group` indents what is logged until `console.groupEnd`.
 
-[source,xml]
+A module of the application logs with a logger of its own, which is named after the module as a logger of Java is named after its class: the path of the source under the source directory, with a dot for each slash. What `shop/orders.ts` writes to its console is logged by `shop.orders`.
+
+snippet::docs.logging[tags="console", indent=0, source="main", language="typescript"]
+
+<1> Logged by `docs.logging`, at `DEBUG`.
+
+So a level is set for a module or for a directory of modules, in the configuration of the application or in that of the logging system:
+
+[source,json]
 ----
-<logger name="micronaut.typescript.console" level="DEBUG"/>
+{
+  "logger": {
+    "levels": {
+      "shop": "DEBUG",
+      "shop.prices": "WARN"
+    }
+  }
+}
 ----
 
+The build gives a module its console: a module that names `console` imports it, before everything else it imports, from an address the run time answers. Three kinds of module keep the console of the global object, whose logger is `micronaut.typescript.console`: one that declares something named `console`, the modules of an npm package, and a test file.
+
+A console of a module calls the method that the console of the global object has by then. A test that puts a function in the place of `console.warn` therefore sees what every module of the application warns of:
+
+snippet::docs.logging[tags="spy", indent=0, source="test", language="typescript"]
+
 Where SLF4J has nothing to log with, the console of GraalJS stays, which writes to standard output.
+
+=== A logger with fields
+
+`Logger` of the module `micronaut` is a logger with a name of its choice, whose lines have fields beside their message:
+
+snippet::docs.logging[tags="logger", indent=0, source="main", language="typescript"]
+
+snippet::docs.logging[tags="fields", indent=4, source="main", language="typescript"]
+
+<1> The name is what a level is set by. A dot separates its parts.
+<2> A logger of the same name, whose lines all have the field.
+<3> The fields are no part of the message. Each is a key and a value of the logging event: an encoder that writes JSON writes it as a property, and a pattern of Logback writes the fields of a line with `%kvp`.
+<4> An error is the last argument, or the second where the line has no fields. It is logged as an exception is, with its stack.
+<5> A message that is a function is called only if the level is on. `log.isEnabled("debug")` says whether it is.
+
+A whole number is a field of Java that is a `Long`, another number a `Double`, a `Date` an `Instant`, an array a `List` and an object a `Map`, with objects inside them to a depth of six. The methods are `error`, `warn`, `info`, `debug` and `trace`. The message is logged as it is given: a logger fills in no format string, which a template literal does.
+
+Neither the console nor a logger adds what the diagnostic context of the logging system holds; a pattern or an encoder that writes it does so for these lines as for any other.
 
 === The process
 

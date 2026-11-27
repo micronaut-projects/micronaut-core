@@ -42,6 +42,8 @@ dependencies {
         exclude(group = "io.micronaut")
     }
     testImplementation(libs.junit.jupiter.api)
+    // what the logging example logged, as the logging system was handed it
+    testImplementation(libs.logback.classic)
     // the customizers of the Netty pipeline in the guide
     testImplementation(libs.logbook.netty)
     testImplementation(libs.junit.jupiter.params)
