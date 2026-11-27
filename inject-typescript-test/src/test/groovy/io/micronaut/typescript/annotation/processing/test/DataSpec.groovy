@@ -420,6 +420,10 @@ export class Items {
         items.class.classLoader.loadClass("app.Rating").getDeclaredFields()*.name.contains("micronautDataCopy")
         !items.class.classLoader.loadClass("app.Special").getDeclaredFields()*.name.contains("micronautDataCopy")
 
+        and: "a class that holds nothing but values is made by one call, and one that holds a list of objects is not"
+        items.class.classLoader.loadClass("app.Rating").getDeclaredMethods()*.name.containsAll(["micronautFlat", "micronautInto"])
+        !itemType.getDeclaredMethods()*.name.contains("micronautFlat")
+
         when: "an object of the class is copied on its loop"
         def item = onLoop { items.item() }
 

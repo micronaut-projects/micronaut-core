@@ -17,19 +17,26 @@ package io.micronaut.typescript.processing;
 
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.ast.ClassElement;
+import io.micronaut.inject.ast.ConstructorElement;
+import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.polyglot.processing.GuestConversions;
+import io.micronaut.polyglot.processing.JavaSignatures;
 import io.micronaut.sourcegen.model.ClassDef;
 import io.micronaut.sourcegen.model.ClassTypeDef;
 import io.micronaut.sourcegen.model.ExpressionDef;
 import io.micronaut.sourcegen.model.FieldDef;
+import io.micronaut.sourcegen.model.MethodDef;
 import io.micronaut.sourcegen.model.StatementDef;
 import io.micronaut.sourcegen.model.TypeDef;
+import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.element.Modifier;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
@@ -38,6 +45,11 @@ import java.util.function.Predicate;
  * properties where reading them costs nothing and calls the constructor of the Java type once, where Java reading
  * them enters the JavaScript context for each. The run time evaluates it once on each event loop
  * ({@code JsDataCopy}), and the generated {@code fromPolyglotValue} asks it first.
+ *
+ * <p>An object whose properties are numbers, booleans, strings, lists of strings and objects of data classes that
+ * have nothing but the first three is handed to Java in one call, with what it holds among the arguments: a call
+ * into Java costs the same whatever it does, and such an object took three. The generated type has two methods for
+ * it, one that makes the object and one that adds it to a list as well, for the elements of a list.</p>
  *
  * <p>The function converts what it can tell at once: a number to a primitive number or its box, a boolean, a
  * string, and an array of strings to a list; an object of a data class that JavaScript copies too, and an array of
@@ -53,6 +65,12 @@ final class TypeScriptDataCopies {
     private static final ClassTypeDef JS_DATA_COPY = ClassTypeDef.of("io.micronaut.context.typescript.JsDataCopy");
     private static final ClassTypeDef CLASS = ClassTypeDef.of(Class.class);
     private static final String FIELD = "micronautDataCopy";
+    private static final String FLAT = "micronautFlat";
+    private static final String INTO = "micronautInto";
+    private static final ClassTypeDef ARRAY_LIST = ClassTypeDef.of(ArrayList.class);
+    private static final ClassTypeDef STRING = ClassTypeDef.of(String.class);
+    // how many strings of a list are arguments of the call that makes the object; a longer list is made before it
+    private static final int STRINGS_IN_CALL = 4;
     private static final Map<String, String> NUMBERS = Map.of("int", "0", "long", "0", "double", "0", "boolean", "false");
     private static final Map<String, String> BOXES = Map.of("java.lang.String", "string", "java.lang.Integer", "number",
         "java.lang.Long", "number", "java.lang.Double", "number", "java.lang.Boolean", "boolean");
@@ -97,6 +115,7 @@ final class TypeScriptDataCopies {
         List<ExpressionDef> nested = new ArrayList<>();
         List<String> reads = new ArrayList<>();
         List<String> arguments = new ArrayList<>();
+        Map<Integer, Integer> nestedOf = new HashMap<>();
         for (int i = 0; i < parameters.length; i++) {
             ClassElement type = parameters[i].getType();
             String local = "p" + i;
@@ -119,6 +138,7 @@ final class TypeScriptDataCopies {
             if (copiedByJs.test(type)) {
                 // an object of a data class that JavaScript copies too: by its function
                 reads.add("const " + local + " = one(" + nested.size() + ", " + member + ", " + slot + ");");
+                nestedOf.put(i, nested.size());
                 nested.add(new ExpressionDef.Constant(CLASS, ClassTypeDef.of(type.getName())));
             } else if (element != null && copiedByJs.test(element)) {
                 // a list of them: an ArrayList filled by that function
@@ -132,6 +152,10 @@ final class TypeScriptDataCopies {
                 reads.add("const " + local + " = " + slot + ".convert(" + member + ");");
             }
             arguments.add(local);
+        }
+        Flat flat = Flat.of(parameters, copiedByJs, nestedOf);
+        if (flat != null) {
+            flat.addMethods(builder, thisType);
         }
         StringBuilder source = new StringBuilder()
             .append("(function (Type, javaType, nested, ...c) {\n")
@@ -149,10 +173,14 @@ final class TypeScriptDataCopies {
             .append("    if (a === null || a === undefined) return null;\n")
             .append("    if (!Array.isArray(a)) return convert.convert(a);\n")
             .append("    const copy = copyOf(i);\n")
+            // where the class of the elements has it, the function that makes the Java object and adds it to the
+            // list in one call
+            .append("    const into = copy.into;\n")
             .append("    const list = lists.copies(a.length);\n")
             .append("    for (let k = 0; k < a.length; k++) {\n")
             .append("      const e = a[k];\n")
-            .append("      list.put(e == null ? null : (copy(e) ?? each.convert(e)));\n")
+            .append("      if (e == null) list.put(null);\n")
+            .append("      else if (into === undefined || !into(list, e)) list.put(copy(e) ?? each.convert(e));\n")
             .append("    }\n")
             .append("    return list;\n")
             .append("  };\n")
@@ -176,13 +204,47 @@ final class TypeScriptDataCopies {
             .append("    }\n")
             .append("    return list;\n")
             .append("  };\n")
-            .append("  return function (v) {\n")
-            .append("    if (v === null || typeof v !== 'object' || Object.getPrototypeOf(v) !== Type.prototype) return null;\n");
+            .append("  const own = Type.prototype;\n")
+            .append("  const held = [];\n")
+            .append("  const heldBy = (i) => held[i] ?? (held[i] = nested[i].static.micronautDataCopy.type().prototype);\n");
+        if (flat != null) {
+            // One call into Java for the object and what it holds: a call costs the same whatever it does, and an
+            // object with a list of strings and an object of another data class took three. With a list, the call
+            // adds the object to it as well. Anything the function cannot hand over as arguments, as an object of a
+            // class that extends the declared one, has it answer FALLBACK, and the object is copied as before.
+            // written twice, for an object by itself and for one of a list, so that neither asks which it is
+            String given = String.join(", ", flat.arguments);
+            source.append("  const flatOne = (v) => {\n")
+                .append("    if (v === null || typeof v !== 'object' || Object.getPrototypeOf(v) !== own) return FALLBACK;\n");
+            for (String read : flat.reads) {
+                source.append("    ").append(read).append('\n');
+            }
+            source.append("    return Copy.").append(FLAT).append('(').append(given).append(");\n")
+                .append("  };\n")
+                .append("  const flatInto = (list, v) => {\n")
+                .append("    if (typeof v !== 'object' || Object.getPrototypeOf(v) !== own) return false;\n");
+            for (String read : flat.reads) {
+                source.append("    ").append(read.replace("return FALLBACK;", "return false;")).append('\n');
+            }
+            source.append("    Copy.").append(INTO).append("(list").append(given.isEmpty() ? "" : ", ").append(given).append(");\n")
+                .append("    return true;\n")
+                .append("  };\n");
+        }
+        source.append("  const copy = function (v) {\n");
+        if (flat != null) {
+            source.append("    const made = flatOne(v);\n")
+                .append("    if (made !== FALLBACK) return made;\n");
+        }
+        source.append("    if (v === null || typeof v !== 'object' || Object.getPrototypeOf(v) !== own) return null;\n");
         for (String read : reads) {
             source.append("    ").append(read).append('\n');
         }
         source.append("    return new Copy(").append(String.join(", ", arguments)).append(");\n")
-            .append("  };\n")
+            .append("  };\n");
+        if (flat != null) {
+            source.append("  copy.into = flatInto;\n");
+        }
+        source.append("  return copy;\n")
             .append("})");
         List<ExpressionDef> created = new ArrayList<>();
         created.add(ExpressionDef.constant(modulePath));
@@ -196,6 +258,131 @@ final class TypeScriptDataCopies {
             .initializer(JS_DATA_COPY.instantiate(created)).build());
         return value -> thisType.getStaticField(FIELD, JS_DATA_COPY).invoke("copy", TypeDef.OBJECT, value)
             .newLocal("copied", copied -> copied.isNonNull().doIf(copied.cast(thisType).returning()));
+    }
+
+    // What a property is to the one call: a number, a boolean or a string, null where it may be
+    private static String @Nullable [] simple(ClassElement type, String local, String member) {
+        if (type.getArrayDimensions() != 0) {
+            return null;
+        }
+        if (type.isPrimitive()) {
+            String kind = "boolean".equals(type.getName()) ? "boolean" : "number";
+            return new String[] {"const " + local + " = " + member + "; if (" + local + " != null && typeof " + local + " !== '" + kind + "') return FALLBACK;",
+                "(" + local + " ?? " + NUMBERS.get(type.getName()) + ")"};
+        }
+        String box = BOXES.get(type.getName());
+        return box == null ? null : new String[] {
+            "const " + local + " = " + member + "; if (" + local + " != null && typeof " + local + " !== '" + box + "') return FALLBACK;", "(" + local + " ?? null)"};
+    }
+
+    private static ParameterElement[] widest(ClassElement type) {
+        ParameterElement[] widest = new ParameterElement[0];
+        for (ConstructorElement constructor : type.getEnclosedElements(ElementQuery.of(ConstructorElement.class))) {
+            widest = constructor.getParameters().length >= widest.length ? constructor.getParameters() : widest;
+        }
+        return widest;
+    }
+
+    /**
+     * How an object and what it holds are handed to Java in one call: the statements of JavaScript that read the
+     * arguments, the arguments, and what the Java method does with its parameters.
+     */
+    private static final class Flat {
+        final List<String> reads = new ArrayList<>();
+        final List<String> arguments = new ArrayList<>();
+        private final List<TypeDef> parameterTypes = new ArrayList<>();
+        // for each parameter of the constructor, what makes its argument of the parameters of the method from an index on
+        private final List<BiFunction<List<? extends ExpressionDef>, Integer, ExpressionDef>> made = new ArrayList<>();
+        private final List<Integer> taken = new ArrayList<>();
+
+        /**
+         * @return The plan, or null where a property is none the call can take: every property is a number, a
+         *     boolean, a string, a list of strings, or an object of a data class of which every property is one of
+         *     the first three
+         */
+        static @Nullable Flat of(ParameterElement[] parameters, Predicate<ClassElement> copiedByJs, Map<Integer, Integer> nestedOf) {
+            Flat flat = new Flat();
+            for (int i = 0; i < parameters.length; i++) {
+                ClassElement type = parameters[i].getType();
+                String local = "f" + i;
+                String member = "v[" + quoted(parameters[i].getName()) + "]";
+                String[] simple = simple(type, local, member);
+                ClassElement element = GuestConversions.kindOf(type, declared -> false) == GuestConversions.Kind.LIST ? type.getFirstTypeArgument().orElse(null) : null;
+                if (simple != null) {
+                    flat.reads.add(simple[0]);
+                    flat.arguments.add(simple[1]);
+                    flat.parameterTypes.add(JavaSignatures.sourceSignatureType(parameters[i].getGenericType()));
+                    flat.made.add((given, from) -> given.get(from));
+                    flat.taken.add(1);
+                } else if (element != null && element.getArrayDimensions() == 0 && "java.lang.String".equals(element.getName())) {
+                    String count = "n" + i;
+                    String rest = "r" + i;
+                    flat.reads.add("const " + local + " = " + member + "; let " + count + " = -1; let " + rest + " = null;");
+                    flat.reads.add("if (" + local + " != null) {");
+                    flat.reads.add("  if (!Array.isArray(" + local + ")) return FALLBACK;");
+                    flat.reads.add("  " + count + " = " + local + ".length;");
+                    flat.reads.add("  for (let k = 0; k < " + count + "; k++) { const e = " + local + "[k]; if (e != null && typeof e !== 'string') return FALLBACK; }");
+                    flat.reads.add("  if (" + count + " > " + STRINGS_IN_CALL + ") " + rest + " = strings(" + local + ");");
+                    flat.reads.add("}");
+                    flat.arguments.add(count);
+                    flat.parameterTypes.add(TypeDef.primitive("int"));
+                    for (int k = 0; k < STRINGS_IN_CALL; k++) {
+                        flat.arguments.add("(" + count + " > " + k + " ? " + local + "[" + k + "] ?? null : null)");
+                        flat.parameterTypes.add(STRING);
+                    }
+                    flat.arguments.add(rest);
+                    flat.parameterTypes.add(ARRAY_LIST);
+                    flat.made.add((given, from) -> JS_DATA_COPY.invokeStatic("stringList", ClassTypeDef.of(List.class),
+                        new ArrayList<ExpressionDef>(given.subList(from, from + STRINGS_IN_CALL + 2))));
+                    flat.taken.add(STRINGS_IN_CALL + 2);
+                } else if (nestedOf.containsKey(i) && copiedByJs.test(type)) {
+                    ParameterElement[] held = widest(type);
+                    flat.reads.add("const " + local + " = " + member + "; if (" + local + " == null || typeof " + local + " !== 'object' || Object.getPrototypeOf("
+                        + local + ") !== heldBy(" + nestedOf.get(i) + ")) return FALLBACK;");
+                    for (int j = 0; j < held.length; j++) {
+                        String[] inner = simple(held[j].getType(), local + "_" + j, local + "[" + quoted(held[j].getName()) + "]");
+                        if (inner == null) {
+                            return null;
+                        }
+                        flat.reads.add(inner[0]);
+                        flat.arguments.add(inner[1]);
+                        flat.parameterTypes.add(JavaSignatures.sourceSignatureType(held[j].getGenericType()));
+                    }
+                    ClassTypeDef heldType = ClassTypeDef.of(type.getName());
+                    int count = held.length;
+                    flat.made.add((given, from) -> heldType.instantiate(new ArrayList<ExpressionDef>(given.subList(from, from + count))));
+                    flat.taken.add(count);
+                } else {
+                    return null;
+                }
+            }
+            // the Java method has a limit of parameters, and a call with very many is no gain
+            return flat.parameterTypes.size() > 60 ? null : flat;
+        }
+
+        // The two methods of the generated type: one that makes the object, and one that adds it to a list as well
+        void addMethods(ClassDef.ClassDefBuilder builder, ClassTypeDef thisType) {
+            MethodDef.MethodDefBuilder one = MethodDef.builder(FLAT).addModifiers(Modifier.PUBLIC, Modifier.STATIC).returns(thisType);
+            MethodDef.MethodDefBuilder into = MethodDef.builder(INTO).addModifiers(Modifier.PUBLIC, Modifier.STATIC).returns(TypeDef.primitive("boolean"))
+                .addParameter("into", ARRAY_LIST);
+            for (int i = 0; i < parameterTypes.size(); i++) {
+                one.addParameter("a" + i, parameterTypes.get(i));
+                into.addParameter("a" + i, parameterTypes.get(i));
+            }
+            builder.addMethod(one.buildStatic(parameters -> thisType.instantiate(constructed(parameters, 0)).returning()));
+            builder.addMethod(into.buildStatic(parameters ->
+                parameters.get(0).invoke("add", TypeDef.primitive("boolean"), thisType.instantiate(constructed(parameters, 1))).returning()));
+        }
+
+        private List<ExpressionDef> constructed(List<? extends ExpressionDef> parameters, int from) {
+            List<ExpressionDef> values = new ArrayList<>();
+            int next = from;
+            for (int i = 0; i < made.size(); i++) {
+                values.add(made.get(i).apply(parameters, next));
+                next += taken.get(i);
+            }
+            return values;
+        }
     }
 
     private static String quoted(String name) {

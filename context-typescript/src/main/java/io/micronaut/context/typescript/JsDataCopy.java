@@ -113,6 +113,53 @@ public final class JsDataCopy {
     // list that is filled by a method of one form is not asked.
 
     /**
+     * @return The class of JavaScript this copies the objects of, on the loop of the calling thread: what the function
+     *     of a class that holds one compares the object with
+     */
+    public Value type() {
+        JsEventLoop loop = JsEventLoop.current();
+        if (loop == null) {
+            throw new IllegalStateException("A JavaScript object is copied on its event loop");
+        }
+        return loop.exported(module, exportName);
+    }
+
+    /**
+     * The list of strings of an object that one call makes with what it holds.
+     *
+     * @param size How many strings the list has, or a negative number where there is no list
+     * @param first The first string, where there is one
+     * @param second The second
+     * @param third The third
+     * @param fourth The fourth
+     * @param longer The list, where it has more than four
+     * @return The list
+     */
+    public static @Nullable List<@Nullable String> stringList(int size, @Nullable String first, @Nullable String second, @Nullable String third, @Nullable String fourth,
+                                                             @Nullable ArrayList<@Nullable String> longer) {
+        if (size < 0) {
+            return null;
+        }
+        if (longer != null) {
+            return longer;
+        }
+        List<@Nullable String> list = new ArrayList<>(size);
+        if (size > 0) {
+            list.add(first);
+        }
+        if (size > 1) {
+            list.add(second);
+        }
+        if (size > 2) {
+            list.add(third);
+        }
+        if (size > 3) {
+            list.add(fourth);
+        }
+        return list;
+    }
+
+    /**
      * @param first The string
      * @return A list of it
      */
