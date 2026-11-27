@@ -1,0 +1,155 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.context.typescript;
+
+import io.micronaut.context.polyglot.PolyglotValueConverter;
+import io.netty.channel.EventLoopGroup;
+import io.netty.channel.MultiThreadIoEventLoopGroup;
+import io.netty.channel.nio.NioIoHandler;
+import org.graalvm.polyglot.Engine;
+import org.graalvm.polyglot.Value;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * The lines of the TypeScript sources an engine ran, from what the coverage tool of GraalVM counted of the JavaScript.
+ */
+class JsCoverageTest {
+
+    private static final PolyglotValueConverter<Integer> INT = Value::asInt;
+
+    // what a compiler emits for a class of twelve lines, and the build's table of the lines it was emitted for:
+    // the source, then for each line of the JavaScript the columns at which a line of the source starts
+    private static final String MODULE = """
+        const helper = (value) => value;
+        export class Priced {
+            price(sku) {
+                if (sku === "salt") {
+                    return helper(120);
+                }
+                return 0;
+            }
+            unused() {
+                return 1;
+            }
+        }
+        """;
+    private static final String LINES = "shop/priced.ts\n\n0:3\n4:5\n8:6\n12:7\n8:8\n8:9\n4:10\n4:11\n8:12\n4:13\n0:14\n";
+
+    @TempDir
+    Path directory;
+
+    @Test
+    void theLinesOfTheSourceThatRanAreWrittenWhenTheEngineCloses() throws Exception {
+        JsCoverage coverage = JsCoverage.in(directory.resolve("reports").toString());
+        assertNotNull(coverage);
+        Engine engine = coverage.build(Engine.newBuilder("js").option("engine.WarnInterpreterOnly", "false"));
+        EventLoopGroup netty = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
+        JsModuleFileSystem modules = new JsModuleFileSystem();
+        modules.module("/shop/priced.js", MODULE);
+        modules.sourceLines("/shop/priced.js", LINES);
+        // a module that has no table, as one of an npm package: none of its lines is a line of a source
+        modules.module("/node_modules/tax/index.js", "export class Tax {\n    of(cents) {\n        return cents / 5;\n    }\n}\n");
+        JsEventLoopGroup group = JsEventLoopGroup.create(engine, netty, modules, JsEventLoop.hostAccess(List.of()), null);
+        try {
+            assertEquals(120, new JsBean(group, "/shop/priced.js", "Priced").callAsync("price", INT, "salt").get(30, TimeUnit.SECONDS));
+            assertEquals(24, new JsBean(group, "/node_modules/tax/index.js", "Tax").callAsync("of", INT, 120).get(30, TimeUnit.SECONDS));
+        } finally {
+            group.close();
+            netty.shutdownGracefully(0, 1, TimeUnit.SECONDS).get();
+            engine.close();
+        }
+
+        Path report = coverage.write(modules::sourceLines);
+
+        assertNotNull(report);
+        List<String> lines = Files.readAllLines(report);
+        assertEquals(1, lines.stream().filter(line -> line.startsWith("SF:")).count(), lines.toString());
+        assertTrue(lines.contains("SF:shop/priced.ts"), lines.toString());
+        // the lines of the method that ran, by their numbers in the source: the branch taken, and not the return after it
+        assertTrue(lines.contains("DA:6,1"), lines.toString());
+        assertTrue(lines.contains("DA:7,1"), lines.toString());
+        assertTrue(lines.contains("DA:9,0"), lines.toString());
+        // and of the method that did not
+        assertTrue(lines.contains("DA:12,0"), lines.toString());
+        // the line the build wrote before the class is a line of no source
+        assertTrue(lines.stream().noneMatch(line -> line.startsWith("DA:1,") || line.startsWith("DA:0,")), lines.toString());
+        // nothing is left in the directory but the report
+        try (Stream<Path> files = Files.list(directory.resolve("reports"))) {
+            assertEquals(List.of(report), files.toList());
+        }
+    }
+
+    @Test
+    void aLineOfTheSourceRanWhereAnyLineEmittedForItDid() {
+        JsSourceLines table = JsSourceLines.parse("shop/orders.ts\n0:4\n0:4 20:5\n\n4:7\n4:7\n");
+        String report = JsCoverage.typeScript("""
+            TN:
+            SN:orders.js
+            SF:/shop/orders.js
+            FN:1,place
+            FN:1,:module:eval
+            FN:3,__helper
+            FNDA:2,place
+            FNDA:1,:module:eval
+            FNDA:9,__helper
+            FNF:3
+            FNH:3
+            DA:1,2
+            DA:2,0
+            DA:3,9
+            DA:4,0
+            DA:5,3
+            LF:5
+            LH:3
+            end_of_record
+            TN:
+            SF:/node_modules/vitest/dist/index.js
+            DA:1,1
+            LF:1
+            LH:1
+            end_of_record
+            """, path -> path.equals("/shop/orders.js") ? table : null);
+
+        assertEquals("""
+            TN:
+            SF:shop/orders.ts
+            FN:4,place
+            FNDA:2,place
+            FNF:1
+            FNH:1
+            DA:4,2
+            DA:5,0
+            DA:7,3
+            LF:3
+            LH:2
+            end_of_record
+            """, report);
+        assertEquals("", JsCoverage.typeScript("TN:\nSF:/node_modules/vitest/dist/index.js\nDA:1,1\nend_of_record\n", path -> null));
+        assertNull(JsCoverage.in(null));
+    }
+}

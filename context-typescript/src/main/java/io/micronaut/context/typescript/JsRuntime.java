@@ -58,6 +58,7 @@ public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListen
     private static final List<JsRuntime> RUNNING = new CopyOnWriteArrayList<>();
 
     private final Engine engine;
+    private final @Nullable JsCoverage coverage;
     private final JsModuleFileSystem modules;
     private final JsEventLoopGroup group;
     private final @Nullable JsBlockedLoopWatch blockedLoopWatch;
@@ -97,7 +98,8 @@ public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListen
             // a development mode gives a module that is running what its methods do after an edit
             modules.patchable();
         }
-        Engine created = engine(configuration, new JsExceptions(errors, modules));
+        JsCoverage counted = JsCoverage.in(configuration.getCoverage());
+        Engine created = engine(configuration, new JsExceptions(errors, modules), counted);
         try {
             // another language of the application may have mappings of its own, which say nothing about JavaScript
             List<TargetTypeMapping<?>> data = mappings.stream()
@@ -128,6 +130,7 @@ public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListen
         // a method marked to run on an executor runs in a worker context of it, on the threads of that executor
         this.group.workers(name -> beanContext.findBean(ExecutorService.class, Qualifiers.byName(name)).orElse(null), configuration.getWorkers());
         this.engine = created;
+        this.coverage = counted;
         this.modules = modules;
         this.blockedLoopWatch = blockedLoopWatch(configuration, beanContext, group);
         RUNNING.add(this);
@@ -149,14 +152,15 @@ public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListen
         return new JsBlockedLoopWatch(watched, limit);
     }
 
-    private static Engine engine(JsConfiguration configuration, JsExceptions exceptions) {
+    private static Engine engine(JsConfiguration configuration, JsExceptions exceptions, @Nullable JsCoverage coverage) {
         Engine.Builder builder = Engine.newBuilder("js").option("engine.WarnInterpreterOnly", "false").exceptionHandler(exceptions);
         String inspect = configuration.getInspect();
         if (inspect == null) {
-            return builder.build();
+            return coverage == null ? builder.build() : coverage.build(builder);
         }
         try {
-            return builder.option("inspect", inspect).option("inspect.Suspend", Boolean.toString(configuration.isInspectSuspend())).build();
+            builder.option("inspect", inspect).option("inspect.Suspend", Boolean.toString(configuration.isInspectSuspend()));
+            return coverage == null ? builder.build() : coverage.build(builder);
         } catch (IllegalArgumentException e) {
             // the engine knows no such option where the inspector is not there
             String message = String.valueOf(e.getMessage());
@@ -281,6 +285,10 @@ public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListen
         }
         group.close();
         engine.close();
+        if (coverage != null) {
+            // the tool wrote what the engine counted as it closed
+            coverage.write(modules::sourceLines);
+        }
     }
 
     /**

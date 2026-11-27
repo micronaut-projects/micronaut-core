@@ -39,6 +39,7 @@ public final class JsConfiguration {
     private int workers = 4;
     private @Nullable String inspect;
     private boolean inspectSuspend;
+    private @Nullable String coverage;
     private @Nullable Duration blockedLoopWarning;
     private HostClassLookup hostClassLookup = HostClassLookup.ALL;
     private @Nullable List<String> processEnv;
@@ -199,6 +200,26 @@ public final class JsConfiguration {
      */
     public void setInspectSuspend(boolean inspectSuspend) {
         this.inspectSuspend = inspectSuspend;
+    }
+
+    /**
+     * @return The directory the application writes which lines of its TypeScript sources it ran into, or null
+     */
+    public @Nullable String getCoverage() {
+        return coverage;
+    }
+
+    /**
+     * Sets the directory the application writes a report into when it closes, of the lines of its TypeScript
+     * sources that it ran: a file in the LCOV format, with each source by its path below the source directory. It
+     * takes the coverage tool of GraalVM on the class path, {@code org.graalvm.tools:coverage-tool}, and is meant
+     * for a run of tests, where each application writes a file of its own and what runs the tests adds them up.
+     * Counting slows the JavaScript down. By default nothing is counted.
+     *
+     * @param coverage The directory
+     */
+    public void setCoverage(@Nullable String coverage) {
+        this.coverage = coverage == null || coverage.isBlank() ? null : coverage.strip();
     }
 
     /**

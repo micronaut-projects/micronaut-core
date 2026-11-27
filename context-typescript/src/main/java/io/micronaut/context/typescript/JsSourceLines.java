@@ -68,6 +68,30 @@ final class JsSourceLines {
 
     /**
      * @param line A line of the module, counted from one
+     * @return The lines of the source that line was emitted for, each once and counted from one: none where nothing
+     *     of the source is there, as on a line the build wrote
+     */
+    int[] sources(int line) {
+        if (line < 1 || line > lines.length) {
+            return new int[0];
+        }
+        int[] entries = lines[line - 1];
+        int[] found = new int[entries.length / 2];
+        int count = 0;
+        for (int i = 1; i < entries.length; i += 2) {
+            boolean seen = entries[i] == 0;
+            for (int j = 0; j < count && !seen; j++) {
+                seen = found[j] == entries[i];
+            }
+            if (!seen) {
+                found[count++] = entries[i];
+            }
+        }
+        return count == found.length ? found : java.util.Arrays.copyOf(found, count);
+    }
+
+    /**
+     * @param line A line of the module, counted from one
      * @param column A column of that line, counted from one
      * @return The line of the source it was emitted for, counted from one, or zero if nothing of the source is there
      */

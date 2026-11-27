@@ -41,6 +41,8 @@ dependencies {
     testImplementation(libs.managed.netty.handler)
     // a Mono is awaited and a Flux iterated
     testImplementation(libs.managed.reactor)
+    // the lines an engine ran are counted by the coverage tool of GraalVM, which an application adds where it wants them
+    testRuntimeOnly("org.graalvm.tools:coverage-tool:$graalVersion")
     // what the console of JavaScript logs is read from the logger
     testImplementation(libs.logback.classic)
     // the HTTP comparison serves the same route from Java and from TypeScript

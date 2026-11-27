@@ -18,9 +18,15 @@ Hooks, `it.each`, `it.skip`, fixtures through `test.extend`, timeouts, the match
 * Inline snapshots do not work.
 * JUnit runs a file whole. The system property `micronaut.typescript.vitest.name` selects tests by their names, as `vitest -t` does: a regular expression, looked for in the names of the suites of a test and its own. Each test is reported as it ends, with its time.
 * Each test file runs in an application context of its own.
-* `it.concurrent` runs tests of a file at the same time, on the one event loop of the file. There is no report of coverage.
+* `it.concurrent` runs tests of a file at the same time, on the one event loop of the file.
 
 The run time is written for version 5 of Vitest. The build warns where another version is installed.
+
+== Coverage
+
+An application says which lines of its TypeScript sources it ran where `micronaut.typescript.coverage` names a directory and the coverage tool of GraalVM, `org.graalvm.tools:coverage-tool`, is on the class path, in the version of the GraalJS artifacts. Set the property as a system property of the tests, so that the application of every test file has it. As it closes, each application writes a file into the directory, in the LCOV format, with every source by its path below the source directory: the tool counts the lines of the emitted JavaScript, and the run time writes them as the lines of the source they were emitted for.
+
+Each test file has an application of its own, so a run leaves one file for each. Whoever started the run adds them up. A line counts as run where any application ran it. A source that no test loaded is in none of the files. The Vitest package, the npm packages of the application and what the build writes around the sources are left out. Counting slows the JavaScript down, so leave the property unset for the runs that do not need it.
 
 == The application of a test file
 
