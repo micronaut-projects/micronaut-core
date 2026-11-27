@@ -15,6 +15,10 @@ configurations.create(TypeScriptExtension.COMPILER_CONFIGURATION) {
 dependencies {
     typescriptCompiler(project(":micronaut-inject-typescript"))
     typescriptCompiler("io.micronaut.serde:micronaut-serde-jackson:${libs.versions.micronaut.serde.get()}")
+    // the visitors of Micronaut Serialization, which write a serializer and a deserializer for a type that is data
+    typescriptCompiler("io.micronaut.serde:micronaut-serde-processor:${libs.versions.micronaut.serde.get()}") {
+        exclude(group: "io.micronaut")
+    }
 }
 
 extensions.create("typescript", TypeScriptExtension, project, tools)
