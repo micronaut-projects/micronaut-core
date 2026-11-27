@@ -107,3 +107,16 @@ snippet::example.ticker[tags="events,close", indent=0, source="main", language="
 <3> An event can carry an object of a data class, and a name and an id.
 
 A browser opens six connections to a server over HTTP/1.1, and a stream keeps one for as long as it is open: with six streams open, the next request of the page waits for one of them to end. Over HTTP/2 the streams share a connection.
+
+== A bulkhead and a time limit
+
+`@Bulkhead` and `@TimeLimit` of `java:io.micronaut.retry.annotation` are advice on an `async` function as `@Retryable` is, on a route as on any method of a bean:
+
+snippet::io.micronaut.docs.aop.retry.ReportController[tags="routes", indent=0, language="typescript"]
+
+<1> One request of the route runs at a time. The application has one bulkhead for the method and not one for each event loop: a request is refused whichever loop the request that holds the place is served by.
+<2> The request is answered when its limit ends. The function is not stopped: nothing can end a function of JavaScript from outside, so it runs to its end and its result is dropped.
+<3> What a refused request is answered. Without an error handler it is a 500.
+<4> What a request that ran out of time is answered.
+
+A call holds its place in a bulkhead until the promise of the function settles. A call that waits for a place, with `maxWait`, does not hold the event loop while it waits. A time limit needs an `async` function: a function that returns its value at once answers on the event loop, which the limit cannot interrupt, and a call of one fails with an `IllegalStateException`.
