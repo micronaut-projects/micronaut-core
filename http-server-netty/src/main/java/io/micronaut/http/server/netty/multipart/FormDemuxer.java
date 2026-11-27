@@ -289,6 +289,12 @@ public final class FormDemuxer implements BufferConsumer {
     }
 
     private void decode(ByteBuf buf) {
+        if (state == null) {
+            // the form has ended, e.g. the input decoded just before made its reader cancel:
+            // the decoder is closed and would keep this input without ever releasing it
+            buf.release();
+            return;
+        }
         int n = buf.readableBytes();
         decoder.add(buf);
         if (forwardOutput()) {
