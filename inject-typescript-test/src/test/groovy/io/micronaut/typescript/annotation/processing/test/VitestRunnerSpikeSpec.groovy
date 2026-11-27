@@ -214,9 +214,8 @@ describe("the vitest module", () => {
         written.values().first().contains('exports[`the vitest module > matches a snapshot 1`]')
         written.values().first().contains('"title": "Dune"')
 
-        and: "a module cannot be mocked: that is done by a transform of Vite"
-        byName["mocks a module"].state == "fail"
-        byName["mocks a module"].failures[0].message.contains("Vitest mocker was not initialized")
+        and: "a call of vi.mock inside a test reaches the mocker, and replaces nothing: the build has a file wait for the calls that are its statements (ModuleMocksSpec)"
+        byName["mocks a module"].state == "pass"
 
         cleanup:
         context?.close()

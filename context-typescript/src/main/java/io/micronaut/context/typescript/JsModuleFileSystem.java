@@ -97,6 +97,10 @@ public final class JsModuleFileSystem implements FileSystem {
     // The module the build has a module of the application import its console from, by the name of its logger
     private static final String CONSOLE_SCHEME = "micronaut-console:";
     private static final Path CONSOLE_ROOT = JsModulePath.of("/micronaut-console");
+    // Where a module is found as it is, while a test has another stand in its place
+    private static final Path ACTUAL_ROOT = JsModulePath.of("/micronaut-actual");
+    // an import of a relative path, as a compiler emits it: after from, and after import with or without a parenthesis
+    private static final Pattern RELATIVE_IMPORT = Pattern.compile("(\\bfrom\\s*|\\bimport\\s*\\(?\\s*)([\"'])(\\.\\.?/[^\"'\\n]*)\\2");
     // The module an application imports `annotation` from, to declare annotations of its own
     private static final String HELPER_MODULE = "micronaut";
     private static final Path HELPER_MODULE_PATH = JAVA_ROOT.resolve("micronaut-helpers" + JAVA_MODULE_SUFFIX);
@@ -295,6 +299,8 @@ public final class JsModuleFileSystem implements FileSystem {
     private final Map<String, JavaModule> javaModules = new ConcurrentHashMap<>();
     private final Map<String, Source> imports = new ConcurrentHashMap<>();
     private final Map<String, Optional<JsSourceLines>> sourceLines = new ConcurrentHashMap<>();
+    // what stands in the place of a module, for the thread that put it there: the event loop a test runs on
+    private final Map<String, Map<Thread, byte[]>> standIns = new ConcurrentHashMap<>();
     // the path of the module behind each name a package is imported by, such as "chai" or "@vitest/utils/error"
     private final Map<String, String> packageImports = new ConcurrentHashMap<>();
     // where a module that was not added is looked for
@@ -560,8 +566,83 @@ public final class JsModuleFileSystem implements FileSystem {
         return this;
     }
 
+    /**
+     * Finds the module an import names.
+     *
+     * @param importer The absolute path of the module that imports
+     * @param specifier What it imports from: a relative path, an absolute one, or the name of a package
+     * @return The absolute path of the module, as the loader of the modules finds it
+     */
+    public String resolve(String importer, String specifier) {
+        Path named = parsePath(specifier);
+        if (specifier.startsWith(".")) {
+            Path directory = JsModulePath.of(importer).getParent();
+            named = directory == null ? named : directory.resolve(specifier);
+        }
+        return key(toRealPath(named));
+    }
+
+    /**
+     * Puts a module in the place of another for the thread that calls this, which is an event loop: a context that
+     * imports the module on that loop from now on is given what stands in, and every other loop the module itself.
+     * A test replaces a module for itself this way. A context that has imported the module already keeps it.
+     *
+     * @param path The absolute path of the module
+     * @param content The JavaScript that stands in its place
+     * @return This file system
+     */
+    public JsModuleFileSystem standIn(String path, String content) {
+        standIns.computeIfAbsent(key(path), module -> new ConcurrentHashMap<>()).put(Thread.currentThread(), content.getBytes(StandardCharsets.UTF_8));
+        return this;
+    }
+
+    /**
+     * Takes away what the calling thread put in the place of a module.
+     *
+     * @param path The absolute path of the module
+     */
+    public void removeStandIn(String path) {
+        Map<Thread, byte[]> placed = standIns.get(key(path));
+        if (placed != null) {
+            placed.remove(Thread.currentThread());
+        }
+    }
+
+    /**
+     * @param path The absolute path of a module
+     * @return The path the module itself is imported by where another stands in its place. What is imported by it is
+     *     the module as it was emitted, and what that module imports are the modules every other import finds.
+     */
+    public String actual(String path) {
+        return ACTUAL_ROOT + key(path);
+    }
+
+    // The module itself, by the path it has under the root of the modules as they are: its relative imports are
+    // written as absolute ones, since the module is read from another place than its own
+    private byte @Nullable [] actualContent(Path real) throws IOException {
+        Path module = JsModulePath.ROOT.resolve(ACTUAL_ROOT.relativize(real));
+        byte[] content = original(module);
+        if (content == null) {
+            return null;
+        }
+        Path directory = module.getParent();
+        Matcher imported = RELATIVE_IMPORT.matcher(new String(content, StandardCharsets.UTF_8));
+        StringBuilder written = new StringBuilder(content.length + 64);
+        while (imported.find()) {
+            String absolute = key(directory == null ? JsModulePath.of(imported.group(3)) : directory.resolve(imported.group(3)));
+            imported.appendReplacement(written, Matcher.quoteReplacement(imported.group(1) + imported.group(2) + absolute + imported.group(2)));
+        }
+        imported.appendTail(written);
+        return written.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
     // The lines of the source of a module, from what was added or from what the build wrote beside the module
     @Nullable JsSourceLines sourceLines(String path) {
+        String actual = ACTUAL_ROOT + "/";
+        if (key(path).startsWith(actual)) {
+            // the module itself, where a test has another in its place, has the lines of its source all the same
+            return sourceLines(key(path).substring(actual.length() - 1));
+        }
         return sourceLines.computeIfAbsent(key(path), module -> {
             byte[] table = classLoader == null ? null : load(classLoader, module + ".lines");
             return table == null ? Optional.empty() : Optional.of(JsSourceLines.parse(new String(table, StandardCharsets.UTF_8)));
@@ -685,7 +766,7 @@ public final class JsModuleFileSystem implements FileSystem {
                 return node;
             }
         }
-        if (name == null || real.startsWith(JAVA_ROOT) || real.startsWith(CONSOLE_ROOT) || exists(real)) {
+        if (name == null || real.startsWith(JAVA_ROOT) || real.startsWith(CONSOLE_ROOT) || real.startsWith(ACTUAL_ROOT) || exists(real)) {
             return real;
         }
         // TypeScript imports another source without its extension, and the compiler emits the import as written:
@@ -773,14 +854,16 @@ public final class JsModuleFileSystem implements FileSystem {
             String file = real.getFileName().toString();
             JavaModule module = javaModules.get(file.substring(0, file.length() - JAVA_MODULE_SUFFIX.length()));
             content = module == null ? null : module.source().getBytes(StandardCharsets.UTF_8);
+        } else if (real.startsWith(ACTUAL_ROOT)) {
+            content = actualContent(real);
         } else {
-            content = modules.get(key(real));
-            if (content == null && classLoader != null) {
-                content = load(classLoader, key(real));
-                if (content != null) {
-                    modules.put(key(real), content);
-                }
+            Map<Thread, byte[]> placed = standIns.isEmpty() ? null : standIns.get(key(real));
+            byte[] standIn = placed == null ? null : placed.get(Thread.currentThread());
+            if (standIn != null) {
+                // what a test put in the place of the module, for the loop the test runs on
+                return standIn;
             }
+            content = original(real);
             if (content != null && patchable && isApplicationModule(key(real))) {
                 // on a line of its own after the last, so that no line of the module is another. The function takes
                 // nothing: a parameter would be a name of the scope the script is evaluated in, before one of the module.
@@ -797,6 +880,18 @@ public final class JsModuleFileSystem implements FileSystem {
         }
         if (content == null) {
             throw new NoSuchFileException(path.toString());
+        }
+        return content;
+    }
+
+    // A module as the build emitted it or as it was added, by its path
+    private byte @Nullable [] original(Path real) {
+        byte[] content = modules.get(key(real));
+        if (content == null && classLoader != null) {
+            content = load(classLoader, key(real));
+            if (content != null) {
+                modules.put(key(real), content);
+            }
         }
         return content;
     }

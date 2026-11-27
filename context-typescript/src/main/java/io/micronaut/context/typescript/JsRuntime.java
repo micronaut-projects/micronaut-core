@@ -252,6 +252,15 @@ public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListen
         return modules.stackTrace(stack);
     }
 
+    /**
+     * @return The modules of the application, for what runs tests: a test replaces a module for the event loop it
+     *     runs on, see {@link JsModuleFileSystem#standIn(String, String)}
+     */
+    @Internal
+    public JsModuleFileSystem moduleFileSystem() {
+        return modules;
+    }
+
     JsModuleFileSystem modules() {
         return modules;
     }

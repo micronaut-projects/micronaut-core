@@ -6,6 +6,7 @@ import "./process.js";
 import { startTests } from "vitest/internal/browser";
 import { TestRunner } from "vitest";
 import { collectedOf, configuration, reportOf, suitesOf, testReport } from "./report.js";
+import { installMocker } from "./mocker.js";
 
 // A Java exception thrown in a test is an Error to JavaScript. Vitest writes the error of a failed test by walking it
 // with a WeakMap, which takes no Java object, unless the error gives what is to be written with toJSON: a Java
@@ -57,7 +58,11 @@ const snapshotEnvironment = {
 export class Driver {
     // events, where Java gives them, is told of the tests of the files once they are collected, and of each test as it
     // ends, so that JUnit ends a test when Vitest does. name selects tests, as -t does on the command line of Vitest.
-    static async run(files, beans, snapshots, events, name) {
+    // modules, where Java gives it, is what a module is put in the place of another through, for vi.mock.
+    static async run(files, beans, snapshots, events, name, modules) {
+        if (modules) {
+            installMocker(modules);
+        }
         // what `inject` of micronaut/test asks, a module the test files import
         globalThis.__micronautTestBeans = beans;
         snapshotFiles.clear();

@@ -107,7 +107,7 @@ public final class TypeScriptCompiler implements AutoCloseable {
     // What the build writes into the JavaScript it emits, beside what the compiler emits: a number that goes up when
     // that changes, so that what was emitted before is emitted again. 2: the functions that wait keep their context.
     // 3: a module imports the console of its own logger
-    private static final int EMITTED_FORM = 3;
+    private static final int EMITTED_FORM = 4;
     // The errors of a name that has no value where it is used: one that only refers to a type (TS2693), and a
     // variable, a class or an enum used before its declaration (TS2448, TS2449, TS2450)
     private static final Set<Integer> NO_VALUE_YET = Set.of(2693, 2448, 2449, 2450);
@@ -501,11 +501,19 @@ public final class TypeScriptCompiler implements AutoCloseable {
     // The snapshot the JavaScript is emitted from: a copy of the sources without the decorators that apply a Java
     // annotation, with each await of a publisher of one result marked, with the functions that wait written to
     // keep the context of their call, and with the import of the console of its logger in a module that logs, if a
-    // source has any of the four. A decorator is taken out by spaces in its place, so what is put around the awaits
-    // is put in by the offsets of the source.
+    // source has any of the four, and in a test file that mocks modules with the imports made to wait. A decorator
+    // and such an import are taken out by spaces in their place, so what is put in is put in by the offsets of the source.
     private Snapshot emitted(Snapshot checked, Map<String, String> all, List<TscSourceFile> parsed, Set<String> files, String sourceRoot) {
-        Map<String, String> removed = JavaAnnotationDecorators.removed(parsed, files);
+        Map<String, String> removed = new LinkedHashMap<>(JavaAnnotationDecorators.removed(parsed, files));
         Map<String, List<SourceWraps.Wrap>> wraps = new LinkedHashMap<>();
+        Map<String, ModuleMocks.Deferral> mocks = ModuleMocks.deferrals(parsed, files);
+        for (TscSourceFile file : parsed) {
+            ModuleMocks.Deferral deferral = mocks.get(file.fileName());
+            if (deferral != null) {
+                removed.put(file.fileName(), deferral.blank(removed.getOrDefault(file.fileName(), file.text())));
+                wraps.computeIfAbsent(file.fileName(), ignored -> new ArrayList<>()).addAll(deferral.wraps());
+            }
+        }
         SinglePublisherAwaits.marked(client, checked.params(), parsed, files).forEach((file, marks) -> wraps.computeIfAbsent(file, ignored -> new ArrayList<>()).addAll(marks));
         if (keepsContext()) {
             ContextAwaits.wraps(parsed, files).forEach((file, kept) -> wraps.computeIfAbsent(file, ignored -> new ArrayList<>()).addAll(kept));

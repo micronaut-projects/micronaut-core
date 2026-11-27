@@ -12,15 +12,32 @@ A test file is compiled with the sources it is among. A build that compiles the 
 
 == What works and what does not
 
-Hooks, `it.each`, `it.skip`, fixtures through `test.extend`, timeouts, the matchers of `expect` with `expect.soft`, `expect.poll` and `expect.assertions`, spies with `vi.fn` and `vi.spyOn`, and fake timers work as Vitest documents them.
+Hooks, `it.each`, `it.skip`, fixtures through `test.extend`, timeouts, the matchers of `expect` with `expect.soft`, `expect.poll` and `expect.assertions`, spies with `vi.fn` and `vi.spyOn`, fake timers, and `vi.mock` with what is said of it <<_mocking_a_module, below>>, work as Vitest documents them.
 
-* `vi.mock` does not work. Vitest mocks a module through a transform of Vite, which is not part of the build. Spy on a bean with `vi.spyOn`, or replace it with `@Replaces`, as in Java.
 * Inline snapshots do not work.
 * JUnit runs a file whole. The system property `micronaut.typescript.vitest.name` selects tests by their names, as `vitest -t` does: a regular expression, looked for in the names of the suites of a test and its own. Each test is reported as it ends, with its time.
 * Each test file runs in an application context of its own.
 * `it.concurrent` runs tests of a file at the same time, on the one event loop of the file.
 
 The run time is written for version 5 of Vitest. The build warns where another version is installed.
+
+== Mocking a module
+
+`vi.mock` puts something in the place of a module for a test file, as on Node: with a factory, what the factory returns, and without one, what Vitest makes of the module itself, with a mock for each function and for each method of a class. `vi.importActual`, the `importOriginal` a factory is handed, `vi.importMock`, `vi.unmock` and `vi.mocked` go with it.
+
+snippet::docs.mocking.quotes[tags="mock", indent=0, source="test", language="typescript"]
+
+<1> The call stands after the imports and takes effect before them, as Vitest has it.
+<2> The module under test imports the rates, and is given what stands in for them.
+<3> So is the module of a bean that the test asks the application for.
+<4> The module itself is still there to be imported.
+
+On Node, Vitest rewrites a test file through Vite to make the calls first. Here the build does it: in a test file that has `vi.mock` or `vi.unmock` among the statements of the file, what the file imports is imported after the last of those calls. What follows from that:
+
+* The call has to be a statement of the file. One inside a function or a hook is not seen by the build and replaces nothing. `vi.doMock` is not there either.
+* A statement between the imports and the calls runs before the imports, so it cannot use what they name. What a factory needs, declare before the call, with or without `vi.hoisted`.
+* A module is replaced for the event loop the test runs on, in what that loop imports from then on. A module the loop had imported before the test file stays as it was, and so does the application on its other event loops: a request the test sends over HTTP may be served by one of them, with the module itself. Mock a module for what the test calls directly, or for a bean it asks for with `inject`. Replace a bean, with `@MockBean` or `@Replaces`, for what is reached over HTTP.
+* `vi.resetModules` does nothing: the engine keeps a module it has loaded. A file under `__mocks__` is not looked for.
 
 == Coverage
 

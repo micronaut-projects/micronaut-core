@@ -19,6 +19,7 @@ import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.polyglot.PolyglotValueConverter;
 import io.micronaut.context.typescript.JsBeanHolder;
 import io.micronaut.context.typescript.JsEventLoop;
+import io.micronaut.context.typescript.JsModuleFileSystem;
 import io.micronaut.context.typescript.JsRuntime;
 import io.micronaut.core.annotation.Experimental;
 import org.graalvm.polyglot.Value;
@@ -199,10 +200,28 @@ public final class VitestRun {
         ProxyExecutable beans = arguments -> bean(context, loop, arguments[0]);
         ProxyObject store = snapshotStore(snapshots, update);
         String name = System.getProperty(NAME_PROPERTY);
+        ProxyObject standIns = standIns(runtime.moduleFileSystem());
         return loop.submit(() -> {
             Value driver = loop.exported(DRIVER_MODULE, DRIVER);
-            return loop.toCompletableFuture(driver.invokeMember("run", ProxyArray.fromList(new ArrayList<Object>(modules)), beans, store, events, name), read);
+            return loop.toCompletableFuture(driver.invokeMember("run", ProxyArray.fromList(new ArrayList<Object>(modules)), beans, store, events, name, standIns), read);
         }).thenCompose(Function.identity());
+    }
+
+    // What vi.mock puts a module in the place of another through: the module file system finds the module an import
+    // names, gives the event loop that asks what stands in for a module, and the module itself by another path
+    private static ProxyObject standIns(JsModuleFileSystem modules) {
+        Map<String, Object> standIns = new HashMap<>();
+        standIns.put("resolve", (ProxyExecutable) arguments -> modules.resolve(arguments[0].asString(), arguments[1].asString()));
+        standIns.put("actual", (ProxyExecutable) arguments -> modules.actual(arguments[0].asString()));
+        standIns.put("standIn", (ProxyExecutable) arguments -> {
+            modules.standIn(arguments[0].asString(), arguments[1].asString());
+            return null;
+        });
+        standIns.put("remove", (ProxyExecutable) arguments -> {
+            modules.removeStandIn(arguments[0].asString());
+            return null;
+        });
+        return ProxyObject.fromMap(standIns);
     }
 
     // What the driver reads and writes snapshot files through: the update mode, and where there is a directory, the
