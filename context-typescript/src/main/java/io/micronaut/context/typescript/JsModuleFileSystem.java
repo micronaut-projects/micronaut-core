@@ -649,6 +649,14 @@ public final class JsModuleFileSystem implements FileSystem {
         }).orElse(null);
     }
 
+    // A module as the build emitted it, as text, or null where there is none by that path
+    @Nullable String emitted(String path) {
+        String actual = ACTUAL_ROOT + "/";
+        String module = key(path).startsWith(actual) ? key(path).substring(actual.length() - 1) : key(path);
+        byte[] content = original(JsModulePath.of(module));
+        return content == null ? null : new String(content, StandardCharsets.UTF_8);
+    }
+
     /**
      * @param path The absolute path of a module
      * @return A source whose default export is the namespace of that module, with the default export of the module

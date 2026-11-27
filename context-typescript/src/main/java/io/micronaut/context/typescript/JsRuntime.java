@@ -296,7 +296,7 @@ public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListen
         engine.close();
         if (coverage != null) {
             // the tool wrote what the engine counted as it closed
-            coverage.write(modules::sourceLines);
+            coverage.write(modules::sourceLines, modules::emitted);
         }
     }
 

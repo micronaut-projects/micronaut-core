@@ -100,14 +100,15 @@ final class JsCoverage {
      * Writes the report of an engine that closed.
      *
      * @param lines Gives the table of the lines of a module by its path, or null for a module that has none
+     * @param modules Gives a module as it was emitted by its path, or null
      * @return The report, or null where the engine ran no line of a TypeScript source
      */
-    @Nullable Path write(Function<String, @Nullable JsSourceLines> lines) {
+    @Nullable Path write(Function<String, @Nullable JsSourceLines> lines, Function<String, @Nullable String> modules) {
         try {
             if (!Files.isRegularFile(raw)) {
                 return null;
             }
-            String report = typeScript(Files.readString(raw), lines);
+            String report = typeScript(Files.readString(raw), lines, modules);
             if (report.isEmpty()) {
                 return null;
             }
@@ -132,18 +133,24 @@ final class JsCoverage {
     /**
      * @param javaScript A report of the lines of modules, in the LCOV format
      * @param lines Gives the table of the lines of a module by its path, or null for a module that has none
+     * @param modules Gives a module as it was emitted by its path, or null
      * @return The report of the lines of the TypeScript sources of those modules. A line of a source is run where
-     *     any line of the JavaScript emitted for it is, and counted as often as the one that ran most.
+     *     any line of the JavaScript emitted for it is, and counted as often as the one that ran most. A method
+     *     whose body says that something else provides it, {@code return provided()}, is none of the report: a
+     *     repository of Micronaut Data is written so, and its body never runs.
      */
-    static String typeScript(String javaScript, Function<String, @Nullable JsSourceLines> lines) {
+    static String typeScript(String javaScript, Function<String, @Nullable JsSourceLines> lines, Function<String, @Nullable String> modules) {
         // a source may have been loaded as more than one module of the report: its lines are added up
         Map<String, Source> sources = new TreeMap<>();
         Source current = null;
         JsSourceLines table = null;
+        Provided provided = Provided.NONE;
         for (String line : javaScript.split("\\R")) {
             if (line.startsWith(SOURCE_FILE)) {
-                table = lines.apply(line.substring(SOURCE_FILE.length()).strip());
+                String path = line.substring(SOURCE_FILE.length()).strip();
+                table = lines.apply(path);
                 current = table == null ? null : sources.computeIfAbsent(table.source(), source -> new Source());
+                provided = table == null ? Provided.NONE : Provided.in(modules.apply(path));
             } else if (line.equals(END_OF_RECORD)) {
                 current = null;
                 table = null;
@@ -151,7 +158,11 @@ final class JsCoverage {
                 if (line.startsWith(LINE_DATA)) {
                     int comma = line.indexOf(',');
                     long count = Long.parseLong(line, comma + 1, line.length(), 10);
-                    for (int source : table.sources(Integer.parseInt(line, LINE_DATA.length(), comma, 10))) {
+                    int emitted = Integer.parseInt(line, LINE_DATA.length(), comma, 10);
+                    if (provided.body(emitted)) {
+                        continue;
+                    }
+                    for (int source : table.sources(emitted)) {
                         current.lines.merge(source, count, Math::max);
                     }
                 } else if (line.startsWith(FUNCTION_DATA)) {
@@ -162,9 +173,10 @@ final class JsCoverage {
                     current.calls.merge(line.substring(comma + 1), Long.parseLong(line, FUNCTION_DATA.length(), comma, 10), Math::max);
                 } else if (line.startsWith(FUNCTION)) {
                     int comma = line.indexOf(',');
-                    int[] declared = table.sources(Integer.parseInt(line, FUNCTION.length(), comma, 10));
+                    int emitted = Integer.parseInt(line, FUNCTION.length(), comma, 10);
+                    int[] declared = table.sources(emitted);
                     // what the engine names with a colon is none a source declares: the body of a module, an initializer
-                    if (declared.length > 0 && !line.startsWith(":", comma + 1)) {
+                    if (declared.length > 0 && !line.startsWith(":", comma + 1) && !provided.method(emitted)) {
                         current.functions.putIfAbsent(line.substring(comma + 1), declared[0]);
                     }
                 }
@@ -191,6 +203,37 @@ final class JsCoverage {
                 .append(END_OF_RECORD).append('\n');
         });
         return report.toString();
+    }
+
+    // The lines of a module that are the whole body of a method something else provides
+    private record Provided(java.util.Set<Integer> bodies) {
+        static final Provided NONE = new Provided(java.util.Set.of());
+        private static final java.util.regex.Pattern BODY = java.util.regex.Pattern.compile("return provided\\(\\);?");
+
+        static Provided in(@Nullable String module) {
+            if (module == null || !module.contains("provided()")) {
+                return NONE;
+            }
+            String[] lines = module.split("\\R", -1);
+            java.util.Set<Integer> bodies = new java.util.HashSet<>();
+            for (int i = 1; i + 1 < lines.length; i++) {
+                // the statement alone between the line that opens the method and the one that closes it
+                if (BODY.matcher(lines[i].strip()).matches() && lines[i - 1].stripTrailing().endsWith("{") && lines[i + 1].strip().equals("}")) {
+                    bodies.add(i + 1);
+                }
+            }
+            return bodies.isEmpty() ? NONE : new Provided(bodies);
+        }
+
+        // whether a line, counted from one, is such a body
+        boolean body(int line) {
+            return bodies.contains(line);
+        }
+
+        // whether the method that starts at a line has such a body
+        boolean method(int line) {
+            return bodies.contains(line + 1);
+        }
     }
 
     // The output of an engine without the line in which the coverage tool says where it writes

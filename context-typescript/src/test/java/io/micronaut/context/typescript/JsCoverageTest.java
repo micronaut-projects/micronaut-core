@@ -84,7 +84,7 @@ class JsCoverageTest {
             engine.close();
         }
 
-        Path report = coverage.write(modules::sourceLines);
+        Path report = coverage.write(modules::sourceLines, modules::emitted);
 
         assertNotNull(report);
         List<String> lines = Files.readAllLines(report);
@@ -102,6 +102,50 @@ class JsCoverageTest {
         try (Stream<Path> files = Files.list(directory.resolve("reports"))) {
             assertEquals(List.of(report), files.toList());
         }
+    }
+
+    @Test
+    void aMethodSomethingElseProvidesIsNoLineAndNoFunctionOfTheReport() {
+        String module = """
+            import { provided } from "micronaut";
+            export class Notes {
+                list(owner) {
+                    return provided();
+                }
+                count(owner) {
+                    return provided() + 1;
+                }
+            }
+            """;
+        JsSourceLines table = JsSourceLines.parse("notes/note.ts\n0:1\n0:3\n4:5\n8:6\n4:7\n4:8\n8:9\n4:10\n0:11\n");
+        String report = JsCoverage.typeScript("""
+            TN:
+            SF:/notes/note.js
+            FN:3,list
+            FN:6,count
+            FNDA:0,list
+            FNDA:0,count
+            DA:2,1
+            DA:4,0
+            DA:7,0
+            end_of_record
+            """, path -> table, path -> module);
+
+        assertEquals("""
+            TN:
+            SF:notes/note.ts
+            FN:8,count
+            FNDA:0,count
+            FNF:1
+            FNH:0
+            DA:3,1
+            DA:9,0
+            LF:2
+            LH:1
+            end_of_record
+            """, report);
+        // without the module there is nothing to tell such a body by, and its line is one that did not run
+        assertTrue(JsCoverage.typeScript("TN:\nSF:/notes/note.js\nDA:4,0\nend_of_record\n", path -> table, path -> null).contains("DA:6,0"));
     }
 
     @Test
@@ -133,7 +177,7 @@ class JsCoverageTest {
             LF:1
             LH:1
             end_of_record
-            """, path -> path.equals("/shop/orders.js") ? table : null);
+            """, path -> path.equals("/shop/orders.js") ? table : null, path -> null);
 
         assertEquals("""
             TN:
@@ -149,7 +193,7 @@ class JsCoverageTest {
             LH:2
             end_of_record
             """, report);
-        assertEquals("", JsCoverage.typeScript("TN:\nSF:/node_modules/vitest/dist/index.js\nDA:1,1\nend_of_record\n", path -> null));
+        assertEquals("", JsCoverage.typeScript("TN:\nSF:/node_modules/vitest/dist/index.js\nDA:1,1\nend_of_record\n", path -> null, path -> null));
         assertNull(JsCoverage.in(null));
     }
 }
