@@ -67,6 +67,10 @@ export class NativeController {
 
         and: "a functional interface is implemented by a proxy"
         reflection.any { it.type == [proxy: ["io.micronaut.http.filter.FilterChain"]] }
+
+        and: "but not one that describes a type, which the engine reads in the code it compiles as the application runs"
+        reflection.any { it.type == [proxy: ["java.lang.Iterable"]] }
+        !reflection.any { it.type == [proxy: ["java.lang.reflect.GenericArrayType"]] }
     }
 
     void "the metadata of a build that names its group and module is kept under those names"() {

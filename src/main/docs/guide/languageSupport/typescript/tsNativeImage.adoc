@@ -2,6 +2,8 @@ An application written in TypeScript is built into a native image as one written
 
 No build argument is needed for TypeScript. Use a GraalVM of the release line of the GraalJS artifacts on the class path.
 
+Build the image with the Gradle or the Maven plugin of GraalVM, or with a tool that does what they do. The plugins add the metadata that the https://github.com/oracle/graalvm-reachability-metadata[GraalVM reachability metadata repository] has for the libraries on the class path, and where the repository says that its metadata replaces the configuration a library brings, they leave that configuration out. An application with the Netty server does not build without this, in TypeScript or in Java: the jars of Netty ask for Netty to be initialized as the image is built, the loggers it then holds are objects of Logback, and `native-image` refuses them in the image.
+
 == What the image is told
 
 A native image has only what it was told of when it was built. Three things concern TypeScript.
@@ -17,7 +19,7 @@ The file registers:
 * The Java types written for the TypeScript classes, with their constructors, methods and fields.
 * Every Java type the sources import, and every Java type that a method, a field or a constructor of a TypeScript class names. Of each, the public methods and fields are registered whose name the JavaScript reads from an object: after a dot, or as a string. The types such a method takes and returns are treated the same way. So `request.getHeaders().get("Accept")` registers `getHeaders` of `HttpMessage`, and `get` of what it returns.
 * The public constructors of a Java class that the JavaScript has as a value, which it may create an object of with `new`.
-* A proxy for every functional interface a function can be handed to.
+* A proxy for every functional interface a function can be handed to. An interface that describes a type, such as `java.lang.reflect.GenericArrayType`, has none: GraalJS asks such an object for its parts in the code it compiles as the application runs, and `native-image` refuses to build an image in which a proxy could answer there.
 
 A method is registered on the type that declares it. An object of a class that has the method from there, such as the request of the Netty server for `HttpMessage`, is called through it.
 

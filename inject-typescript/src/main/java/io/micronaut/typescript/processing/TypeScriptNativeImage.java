@@ -62,7 +62,9 @@ import java.util.regex.Pattern;
  * such a method takes or returns: {@code request.getHeaders().get("Accept")} names {@code getHeaders} and {@code get},
  * so what the first returns has the second. A member is registered on the type that declares it, which is where the
  * engine finds it for an object of any class that has it from there.</li>
- * <li>The functional interfaces a function may be handed to, each of which is implemented by a proxy class.</li>
+ * <li>The functional interfaces a function may be handed to, each of which is implemented by a proxy class. An
+ * interface that describes a type, as {@code java.lang.reflect.GenericArrayType} does, is none of them, since a
+ * proxy class of one breaks the build of an image.</li>
  * </ul>
  *
  * <p>What the run time itself needs is in the metadata of its own module. A member whose name the JavaScript computes
@@ -365,6 +367,9 @@ final class TypeScriptNativeImage {
             separator = ",\n";
         }
         for (String function : functions) {
+            if (describesType(function)) {
+                continue;
+            }
             // the engine implements the interface with a proxy class, and reads its method to do so
             if (!registered.containsKey(function)) {
                 json.append(separator).append("    { \"type\": \"").append(function).append("\" }");
@@ -374,6 +379,22 @@ final class TypeScriptNativeImage {
             separator = ",\n";
         }
         return json.append("\n  ]\n}\n").toString();
+    }
+
+    /**
+     * Whether an interface is one of those of reflection that describe a type. No function is handed over as one,
+     * and a proxy class of one breaks the build of an image: the engine asks a generic array type for the type of
+     * its components in the code it compiles as the application runs, and with a proxy class among the classes
+     * that could answer, that code reaches every invocation handler of the image. The build of an image refuses
+     * that ("Blocklisted methods are reachable for runtime compilation").
+     *
+     * @param function The binary name of a functional interface
+     * @return Whether it is {@code java.lang.reflect.Type}, or extends it
+     */
+    private boolean describesType(String function) {
+        TypeElement described = elements.getTypeElement(java.lang.reflect.Type.class.getName());
+        TypeElement type = elements.getTypeElement(function.replace('$', '.'));
+        return described != null && type != null && types.isSubtype(types.erasure(type.asType()), types.erasure(described.asType()));
     }
 
     private String binaryName(String qualifiedName) {
