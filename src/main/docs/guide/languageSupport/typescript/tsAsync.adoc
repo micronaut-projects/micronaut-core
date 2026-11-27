@@ -84,6 +84,11 @@ snippet::docs.async.context[tags="shared", indent=0, language="typescript"]
 
 The same is written for the turns of a `for await` loop, for a `catch` and a `finally` that an await which failed leads to, and for an async generator, which goes on after a `yield` with the context it was first called with. Where the thread has the context already, which is the case unless calls are interleaved, nothing is bound.
 
+What follows an `await` has the propagated context, and nothing else of what the code before it set on its thread. Two things a library of Java keeps for the thread are lost there unless they are put into that context:
+
+* A span of OpenTelemetry that the code made the current one, with `span.makeCurrent()`. After an `await` the current span is the one of the propagated context again: that of the route, or of a method marked `@NewSpan` of Micronaut Tracing, whose advice puts its span there. Mark a method for a span that is to hold across an `await`.
+* A value that was put into the MDC of SLF4J. Add an `MdcPropagationContext` of `java:io.micronaut.context.propagation.slf4j` with the values to the context, as a filter does that is handed a `MutablePropagatedContext`, and every line a request logs has them.
+
 An `AsyncLocalStorage` of `node:async_hooks` keeps its store in the propagated context, so a store follows a call in the same way: `storage.run(store, call)` runs the call with it, and `storage.getStore()` finds it in every function of the call. See <<tsModules, Modules of Node.js>>.
 
 It is the build that writes this, into the functions it compiles. What it does not compile is left with the context of the task it runs in:
