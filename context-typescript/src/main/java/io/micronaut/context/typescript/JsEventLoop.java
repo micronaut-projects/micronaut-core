@@ -825,6 +825,17 @@ public final class JsEventLoop implements AutoCloseable {
 
     static byte[] toBytes(Value array) {
         byte[] bytes = new byte[Math.toIntExact(array.getArraySize())];
+        // an array of bytes over a buffer, as a Uint8Array is, is read from the buffer in one piece: an element at a
+        // time is a call into the context for each byte
+        if (bytes.length > 16 && array.hasMembers()) {
+            Value width = array.getMember("BYTES_PER_ELEMENT");
+            Value buffer = array.getMember("buffer");
+            Value offset = array.getMember("byteOffset");
+            if (width != null && width.fitsInInt() && width.asInt() == 1 && buffer != null && buffer.hasBufferElements() && offset != null && offset.fitsInLong()) {
+                buffer.readBuffer(offset.asLong(), bytes, 0, bytes.length);
+                return bytes;
+            }
+        }
         for (int i = 0; i < bytes.length; i++) {
             Value element = array.getArrayElement(i);
             if (!element.isNumber()) {
