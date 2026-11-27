@@ -21,6 +21,7 @@ dependencies {
     compileOnly(projects.micronautHttpNetty)
     // where the application has an HTTP client, JavaScript has fetch
     compileOnly(projects.micronautHttpClientCore)
+    compileOnly(projects.micronautHttpServer)
     // the run-time types every guest language shares
     api(projects.micronautContextPolyglot)
     // a Java publisher is awaited and iterated from JavaScript, and an async generator is a publisher to Java

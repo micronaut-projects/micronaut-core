@@ -216,12 +216,26 @@ final class TypeScriptStubs {
         return all;
     }
 
+    // What a visitor that describes the application needs of a parameter that a schema checks. Java declares it as an
+    // Object, since the schema is handed the value as it arrived: the type of what a caller sends is named by the
+    // annotation of the check, and is said as the schema of the parameter where the source says none.
+    private List<Annotation> checked(List<Annotation> annotations) {
+        Annotation check = annotations.stream().filter(annotation -> annotation.name().equals(io.micronaut.typescript.compiler.TypeScriptModel.CHECKED)).findFirst().orElse(null);
+        Object input = check == null ? null : check.members().get("input");
+        if (input == null || elements.getTypeElement(SCHEMA) == null || annotations.stream().anyMatch(annotation -> annotation.name().equals(SCHEMA))) {
+            return annotations;
+        }
+        List<Annotation> all = new ArrayList<>(annotations);
+        all.add(new Annotation(SCHEMA, Map.of("implementation", input)));
+        return all;
+    }
+
     private void index(ExecutableElement executable, List<Parameter> parameters, List<Annotation> annotations) {
         decorators.put(executable, annotations);
         List<? extends VariableElement> variables = executable.getParameters();
         for (int i = 0; i < parameters.size(); i++) {
             Parameter parameter = parameters.get(i);
-            decorators.put(variables.get(i), parameter.annotations());
+            decorators.put(variables.get(i), checked(parameter.annotations()));
             if (parameter.type().nullable()) {
                 nullable.add(variables.get(i));
             }

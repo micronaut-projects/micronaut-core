@@ -44,6 +44,14 @@ The build maps the types of a signature to Java types:
 |`Publisher<T>`
 |
 
+|`ReadableStream<Uint8Array>`, `Response`
+|`Publisher<byte[]>`, `HttpResponse`
+|Where a method returns one. See <<tsSchemas, Schemas and Web Responses>>
+
+|A type of an npm package
+|What the compiler makes of it, where that is data; `Object` otherwise
+|`z.infer<typeof Draft>` is the object type the schema answers with. See <<tsSchemas, Schemas and Web Responses>>
+
 |A class
 |The Java class the build writes for it
 |

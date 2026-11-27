@@ -114,6 +114,7 @@ public final class JsEventLoop implements AutoCloseable {
     private static final String STORE_RUN_FUNCTION = "__micronautStoreRun";
     private static final String STORE_GET_FUNCTION = "__micronautStoreGet";
     private static final String RUN_IN_FUNCTION = "__micronautRunIn";
+    private static final String CHECK_FAILED_FUNCTION = "__micronautCheckFailed";
     private static final String REJECTION_HANDLERS = """
         (caught) => {
             const original = Promise.prototype.then;
@@ -594,6 +595,10 @@ public final class JsEventLoop implements AutoCloseable {
         global.putMember(STORE_RUN_FUNCTION, (ProxyExecutable) arguments -> JsAsyncStorage.run(arguments[0], arguments[1], arguments[2]));
         global.putMember(STORE_GET_FUNCTION, (ProxyExecutable) arguments -> JsAsyncStorage.get(arguments[0]));
         global.putMember(RUN_IN_FUNCTION, (ProxyExecutable) arguments -> JsAsyncStorage.runIn(arguments[0], arguments[1]));
+        // What the module micronaut calls where a schema refuses what a parameter marked @Checked was given
+        global.putMember(CHECK_FAILED_FUNCTION, (ProxyExecutable) arguments -> {
+            throw JsConversions.refused(arguments[0], arguments[1], arguments[2]);
+        });
         // What the build writes into a module whose class marks methods @EveryLoop: a call of one from JavaScript goes
         // to the Java object of the bean, which calls the method on every loop, as a call from Java does (BL21)
         global.putMember(EVERY_LOOP_FUNCTION, target.eval("js", EVERY_LOOP).execute((ProxyExecutable) arguments -> {

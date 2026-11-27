@@ -112,6 +112,114 @@ public final class JsModuleFileSystem implements FileSystem {
         export const provided = () => {
             throw new Error("This method is provided by the framework, which has not implemented it: its class is not a bean the framework completes");
         };
+        // A parameter that a schema checks. The decorator of a parameter is handed neither the method nor a way to
+        // replace it, so the methods of a class are replaced once its module has been evaluated, in the first
+        // microtask after it, and before that where Java creates an object of a class: see JsBean.
+        const checks = new Map();
+        const applyChecks = () => {
+            const pending = Array.from(checks);
+            checks.clear();
+            for (const [prototype, methods] of pending) {
+                for (const [method, checked] of methods) {
+                    check(prototype, method, checked);
+                }
+            }
+        };
+        const AsyncFunction = (async () => {}).constructor;
+        // the names of the parameters of a method, read from its source: what a failure names the value by
+        const parameterNames = (method) => {
+            const names = [];
+            try {
+                const source = Function.prototype.toString.call(method);
+                let depth = 0, quote = "", start = -1, top = true;
+                for (let i = source.indexOf("("); i >= 0 && i < source.length; i++) {
+                    const c = source[i];
+                    if (quote) {
+                        if (c === "\\\\") i++; else if (c === quote) quote = "";
+                    } else if (c === '"' || c === "'" || c === "`") {
+                        quote = c;
+                    } else if (c === "(" || c === "[" || c === "{") {
+                        if (depth++ === 0) { start = i + 1; top = true; }
+                    } else if (c === ")" || c === "]" || c === "}") {
+                        if (--depth === 0) { if (top) names.push(source.slice(start, i)); break; }
+                    } else if (c === "," && depth === 1) {
+                        names.push(source.slice(start, i)); start = i + 1;
+                    }
+                }
+            } catch (ignored) {
+                // a failure then names the value by its place
+            }
+            return names.map((text) => /^\\s*(?:\\.\\.\\.)?\\s*([A-Za-z_$][\\w$]*)/.exec(text)?.[1]);
+        };
+        // where in the value an issue is: lines[0].sku
+        const place = (parameter, issue) => {
+            let text = parameter;
+            for (const part of issue.path ?? []) {
+                const key = typeof part === "object" && part !== null ? part.key : part;
+                text += typeof key === "number" ? `[${key}]` : text === "" ? String(key) : `.${String(key)}`;
+            }
+            return text;
+        };
+        const settle = (owner, name, parameter, result, args, index) => {
+            if (result.issues) {
+                const issues = Array.from(result.issues);
+                globalThis.__micronautCheckFailed(`${owner}.${name}`, issues.map((issue) => place(parameter, issue)), issues.map((issue) => String(issue.message)));
+            }
+            args[index] = result.value;
+        };
+        const check = (prototype, name, checked) => {
+            const original = prototype[name];
+            if (typeof original !== "function") {
+                return;
+            }
+            const names = parameterNames(original);
+            const owner = prototype.constructor?.name ?? "";
+            const waits = original instanceof AsyncFunction;
+            const replaced = function (...args) {
+                let pending;
+                for (const [index, standard] of checked) {
+                    const parameter = names[index] ?? `argument ${index + 1}`;
+                    const result = standard.validate(args[index]);
+                    if (result !== null && typeof result === "object" && typeof result.then === "function") {
+                        if (!waits) {
+                            throw new TypeError(`The schema that checks the parameter ${parameter} of ${owner}.${name} answers with a promise: declare the method async`);
+                        }
+                        (pending ??= []).push(Promise.resolve(result).then((settled) => settle(owner, name, parameter, settled, args, index)));
+                    } else {
+                        settle(owner, name, parameter, result, args, index);
+                    }
+                }
+                return pending ? Promise.all(pending).then(() => original.apply(this, args)) : original.apply(this, args);
+            };
+            Object.defineProperty(replaced, "name", { value: name });
+            Object.defineProperty(prototype, name, { ...Object.getOwnPropertyDescriptor(prototype, name), value: replaced });
+        };
+        export const Checked = (schema) => {
+            const standard = schema?.["~standard"];
+            if (typeof standard?.validate !== "function") {
+                throw new TypeError('Checked takes a Standard Schema: an object whose property "~standard" has a validate function, as a schema of Zod, Valibot or ArkType is');
+            }
+            return (target, name, index) => {
+                if (typeof name !== "string" || typeof index !== "number" || typeof target === "function") {
+                    throw new TypeError("Checked is written on a parameter of a method of a class that is not static");
+                }
+                if (checks.size === 0) {
+                    if (globalThis.__micronautChecks === undefined) {
+                        Object.defineProperty(globalThis, "__micronautChecks", { value: applyChecks });
+                    }
+                    Promise.resolve().then(applyChecks);
+                }
+                let methods = checks.get(target);
+                if (methods === undefined) {
+                    checks.set(target, methods = new Map());
+                }
+                let checked = methods.get(name);
+                if (checked === undefined) {
+                    methods.set(name, checked = []);
+                }
+                checked.push([index, standard]);
+            };
+        };
         """;
 
     private final Map<String, byte[]> modules = new ConcurrentHashMap<>();

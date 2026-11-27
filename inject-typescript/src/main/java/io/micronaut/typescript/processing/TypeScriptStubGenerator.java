@@ -1349,6 +1349,11 @@ final class TypeScriptStubGenerator {
         return parameter.getNativeType() instanceof io.micronaut.typescript.compiler.TypeScriptModel.Parameter written && written.defaulted() && !parameter.getType().isPrimitive();
     }
 
+    private static boolean isChecked(ParameterElement parameter) {
+        return parameter.getNativeType() instanceof io.micronaut.typescript.compiler.TypeScriptModel.Parameter written
+            && written.annotations().stream().anyMatch(annotation -> annotation.name().equals(io.micronaut.typescript.compiler.TypeScriptModel.CHECKED));
+    }
+
     private static ExpressionDef orDefault(ExpressionDef value) {
         return JS_BEAN.invokeStatic("orDefault", TypeDef.OBJECT, value);
     }
@@ -1745,6 +1750,11 @@ final class TypeScriptStubGenerator {
             if (i == declared.length - 1 && TypeScriptMethodElement.hasRest(method)) {
                 // each of what it takes is an argument itself, which the run time copies where it is data
                 given.set(i, parameters.get(i));
+                continue;
+            }
+            if (isChecked(declared[i])) {
+                // what a schema checks is handed over as plain data, and as nothing where Java has no value
+                given.set(i, orDefault(copied(parameters.get(i), null)));
                 continue;
             }
             String plan = copyPlan(declared[i]);

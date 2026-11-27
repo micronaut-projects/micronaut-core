@@ -265,4 +265,49 @@ declare module "micronaut" {
      * ```
      */
     export function annotated<T extends object>(type: Annotation | Annotation[], properties?: { [P in keyof T]?: Annotation | Annotation[] }): void;
+
+    /**
+     * A Standard Schema (standardschema.dev): what the schemas of Zod, Valibot, ArkType and others have in common.
+     * It says what it takes and what it answers with, and checks a value.
+     */
+    export interface StandardSchema<Input = unknown, Output = Input> {
+        readonly "~standard": {
+            readonly version: 1;
+            readonly vendor: string;
+            readonly validate: (value: unknown, ...rest: any[]) => StandardSchemaResult<Output> | Promise<StandardSchemaResult<Output>>;
+            readonly types?: { readonly input: Input; readonly output: Output } | undefined;
+        };
+    }
+
+    /** What a Standard Schema answers: the value, or what it found. */
+    export type StandardSchemaResult<Output> =
+        | { readonly value: Output; readonly issues?: undefined }
+        | { readonly issues: ReadonlyArray<{ readonly message: string; readonly path?: ReadonlyArray<PropertyKey | { readonly key: PropertyKey }> | undefined }> };
+
+    /**
+     * What `Checked` answers with: the decorator of a parameter. The type argument is what the schema takes, which
+     * the build reads to tell Java what a caller sends.
+     */
+    export type CheckedParameter<Input> = ParameterDecorator & { readonly input?: Input };
+
+    /**
+     * Has a schema check what a parameter of a method is given, before the method runs:
+     *
+     * ```
+     * export const Draft = z.object({ title: z.string().min(1), pages: z.number().int().default(1) });
+     * export type Draft = z.infer<typeof Draft>;
+     *
+     * @Post("/")
+     * add(@Body @Checked(Draft) draft: Draft): Book { ... }
+     * ```
+     *
+     * Java hands the method the value as it arrived, a body of JSON as plain objects and arrays, and nothing as
+     * `undefined`. The schema is given that value, and the method is given what the schema answers, with its
+     * defaults and its conversions. Where the schema finds an issue the method does not run: a
+     * `SchemaValidationException` of `java:io.micronaut.context.typescript` is thrown, which an HTTP server answers
+     * with the status 400 and the issues. A schema that answers with a promise needs a method that is `async`.
+     *
+     * The declared type of the parameter is that of what the schema answers. The compiler does not compare the two.
+     */
+    export function Checked<Input, Output>(schema: StandardSchema<Input, Output>): CheckedParameter<Input>;
 }

@@ -74,6 +74,8 @@ final class TypeScriptModelExtractor {
     private static final String JAVA_INTERFACE_FUNCTION = "javaInterface";
     private static final String HELPER_MODULE_NAME = "micronaut";
     private static final String PROVIDED_FUNCTION = "provided";
+    // where the modules of the packages of npm are
+    private static final String PACKAGES = "/node_modules/";
 
     /** The types of the helper module, as the Java types they stand for. */
     private static final Map<String, String> HELPER_TYPES = Map.ofEntries(
@@ -876,6 +878,8 @@ final class TypeScriptModelExtractor {
                 if (kind != null) {
                     switch (kind) {
                         case "Parameter", "PropertySignature", "PropertyDeclaration" -> name.insert(0, capitalized(file.text(file.child(current, "name"))));
+                        // what the schema that checks a parameter takes, which is not what the parameter is given
+                        case "Decorator" -> name.insert(0, "Input");
                         case "MethodDeclaration", "MethodSignature" -> {
                             if (file.child(current, "type") == inner) {
                                 name.insert(0, "Result");
@@ -1304,7 +1308,15 @@ final class TypeScriptModelExtractor {
             for (int parameter : file.list(member, "parameters")) {
                 int parameterName = file.child(parameter, "name");
                 String text = file.is(parameterName, "Identifier") ? file.text(parameterName) : null;
-                parameters.add(new Parameter(text != null ? text : "arg" + parameters.size(), declaredType(parameter), annotations(parameter),
+                List<Annotation> annotations = annotations(parameter);
+                int check = check(parameter);
+                // Java hands a parameter that a schema checks over as it arrived, and the schema says what the
+                // method is given: the declared type is that of the schema's result, which Java has no value of
+                TypeReference declared = check != 0 ? TypeReference.OBJECT.asNullable() : declaredType(parameter);
+                if (check != 0) {
+                    annotations.add(new Annotation(TypeScriptModel.CHECKED, checkedInput(check)));
+                }
+                parameters.add(new Parameter(text != null ? text : "arg" + parameters.size(), declared, annotations,
                     file.child(parameter, "dotDotDotToken") != 0, file.child(parameter, "initializer") != 0));
             }
             int returnNode = file.child(member, "type");
@@ -1315,6 +1327,32 @@ final class TypeScriptModelExtractor {
             boolean isAbstract = inInterface || has(member, "AbstractKeyword") || isProvided(member);
             return new Method(name, has(member, "StaticKeyword"), isAbstract, typeParameters(member), parameters, returnType, annotations(member))
                 .withThrown(thrown(member));
+        }
+
+        // The call of the decorator of the helper module that has a schema check a parameter, @Checked(Draft), or zero
+        private int check(int parameter) {
+            for (int modifier : file.list(parameter, "modifiers")) {
+                int expression = file.is(modifier, "Decorator") ? file.child(modifier, "expression") : 0;
+                if (expression == 0 || !file.is(expression, "CallExpression")) {
+                    continue;
+                }
+                Resolved callee = resolved(file.child(expression, "expression"));
+                if (callee != null && callee.qualifiedName().equals(HELPER_MODULE + PackageTypes.CHECKED)) {
+                    return expression;
+                }
+            }
+            return 0;
+        }
+
+        // What the schema of a check takes, as far as Java has a type for it: the type argument of the decorator,
+        // which the build writes where the source leaves it to the compiler. A visitor that describes the
+        // application reads it from the annotation.
+        private Map<String, Object> checkedInput(int check) {
+            List<Integer> typeArguments = file.list(check, "typeArguments");
+            TypeReference input = typeArguments.isEmpty() ? TypeReference.OBJECT : type(typeArguments.get(0));
+            boolean named = !input.typeVariable() && input.arguments().isEmpty() && !input.equals(TypeReference.OBJECT) && !input.equals(TypeReference.OBJECT.asNullable())
+                && input.name().indexOf('[') < 0 && !Set.of("double", "boolean", "int", "long", "void").contains(input.name());
+            return named ? Map.of("input", new ClassValue(input.name())) : Map.of();
         }
 
         // The Java exceptions the documentation comment of a method says it throws: @throws {IOException}, or as
@@ -1783,6 +1821,10 @@ final class TypeScriptModelExtractor {
             } else if (qualified.startsWith("\"")) {
                 // a type of the application, exported by the module of another file or of this one
                 int end = qualified.lastIndexOf("\".");
+                if (isOfPackage(qualified.substring(1, end))) {
+                    // a type of an npm package, which Java has no type for
+                    return null;
+                }
                 String typePackage = packageOf(qualified.substring(1, end));
                 java = (typePackage.isEmpty() ? "" : typePackage + ".") + qualified.substring(end + 2);
                 TypeReference aliased = aliased(java, arguments);
@@ -1794,6 +1836,14 @@ final class TypeScriptModelExtractor {
             } else if (ASYNC_ITERABLES.contains(qualified)) {
                 // what an async generator returns: Java subscribes to it. Only the type of an item has a meaning there
                 return TypeReference.of("org.reactivestreams.Publisher", arguments.isEmpty() ? TypeReference.OBJECT : arguments.get(0));
+            } else if (qualified.equals("ReadableStream")) {
+                // a stream of the web: Java subscribes to what is read from it. One of bytes, which is what a
+                // response is written from, has an array of bytes for each chunk
+                boolean bytes = typeArguments.isEmpty() || Set.of("Uint8Array", "Buffer").contains(file.sourceText(typeArguments.get(0)).strip());
+                return TypeReference.of("org.reactivestreams.Publisher", bytes ? TypeReference.of("byte[]") : arguments.get(0));
+            } else if (qualified.equals("Response")) {
+                // the response of the Fetch standard, which the run time makes the response of the server
+                return TypeReference.of("io.micronaut.http.HttpResponse", TypeReference.OBJECT);
             } else if (qualified.equals("Record")) {
                 return TypeReference.of("java.util.Map", TypeReference.of("java.lang.String"), arguments.size() > 1 ? arguments.get(1) : TypeReference.OBJECT);
             } else {
@@ -1885,6 +1935,13 @@ final class TypeScriptModelExtractor {
                     return TypeReference.OBJECT;
                 }
             }
+        }
+
+        // Whether a module is none of the application: a file of an installed package, or a module that is only
+        // declared, by its name, as those of Node.js are
+        private boolean isOfPackage(String module) {
+            boolean file = module.startsWith("/") || module.length() > 2 && module.charAt(1) == ':';
+            return !file || module.contains(PACKAGES) && !module.toLowerCase(Locale.ROOT).startsWith(sourceRoot.toLowerCase(Locale.ROOT));
         }
 
         private boolean isNull(int typeNode) {

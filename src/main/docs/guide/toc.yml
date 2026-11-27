@@ -426,6 +426,7 @@ languageSupport:
     tsProvided: Methods the Framework Implements
     tsData: Data Classes
     tsShapes: Interfaces and Type Aliases
+    tsSchemas: Schemas and Web Responses
     tsTypes: Type Mapping
     tsExceptions: Exceptions
     tsModules: Modules, Packages and npm

@@ -1,0 +1,79 @@
+A TypeScript application often describes its data with a library of schemas, as Zod, Valibot or ArkType are. A schema is a value: it checks data when the application runs, and the compiler works the type of the data out of it, so the two cannot drift apart. Micronaut reads both, and the data need not be written a second time as classes.
+
+== The type a schema stands for
+
+[source,typescript]
+----
+import { z } from "zod";
+
+export const Draft = z.object({
+    title: z.string().min(1),
+    seats: z.number().int().min(1).default(1),
+});
+export type Draft = z.infer<typeof Draft>; // <1>
+----
+<1> To the compiler this is `{ title: string; seats: number }`.
+
+The type is declared by the package, with types of its own that mean nothing to Java. So the build asks the compiler what a type that a source takes from an npm package comes to, and reads the answer as if the source had written it out: an object type is data, as <<tsShapes, an interface with only properties>> is, and has a Java bean once a signature names it. The bean has the name of the alias. Where a signature names the type without one, as `z.infer<typeof Draft>[]`, it is named after the place, like any object type written in place.
+
+A type of a package that is no data, as the class of a schema itself, is an object of JavaScript to Java.
+
+== A parameter that a schema checks
+
+The decorator `Checked` of the module `micronaut` has a schema check what a parameter is given, before the method runs. It takes a link:https://standardschema.dev[Standard Schema], which is what the schemas of these libraries have in common, so no adapter is needed for any of them:
+
+snippet::docs.schemas[tags="routes", indent=0, source="main", language="typescript"]
+
+<1> The body is handed to the schema as it arrived, and the route is given what the schema answers with: its defaults are filled in, and what the schema does not know is gone.
+<2> A query value is text, or `undefined` where the request has none. A schema that converts, as `z.coerce.number().default(10)` does, makes it the number the route declares.
+<3> A schema that answers with a promise, because it looks something up, needs a method that is `async`. On another method the call fails and says so.
+
+Java declares such a parameter as an `Object`, and does not convert it: the schema is the one judge of the value. A body of JSON reaches the schema as plain objects and arrays, and nothing as `undefined`.
+
+Where the schema finds issues the method does not run. A `SchemaValidationException` of `java:io.micronaut.context.typescript` is thrown, with every issue and where in the value it is, and an HTTP server answers it with the status 400, as it answers what Jakarta Validation refused:
+
+[source,json]
+----
+{"message": "Bad Request", "_embedded": {"errors": [
+    {"message": "ticket.title: a ticket has a title", "path": "ticket.title"},
+    {"message": "ticket.seats: a ticket is for one seat or more", "path": "ticket.seats"}]}}
+----
+
+The check belongs to the method and not to the route. A method of any bean can have one, and a call from TypeScript is checked as a call from Java is:
+
+snippet::docs.schemas[tags="method", indent=0, source="main", language="typescript"]
+
+<1> `desk.sell({ title: "" })` throws, whoever calls it.
+
+Nothing about a schema is particular to a library. One written by hand is an object with the property `~standard`:
+
+snippet::docs.schemas[tags="schema", indent=0, source="main", language="typescript"]
+
+<1> `StandardSchema` of the module `micronaut` names what the schema takes and what it answers with.
+<2> What a caller may leave out, the schema fills in.
+
+== What a description of the application says
+
+A schema says two types: what it takes and what it answers with. They differ where the schema has a default or converts a value: a caller may leave `seats` out, and the route always has it. A visitor that describes the application, as the one of Micronaut OpenAPI, is told both. The parameter carries the annotation `@Checked` of `io.micronaut.context.typescript`, whose member `input` names a Java bean of what the schema takes, and where the annotations of OpenAPI are on the class path of the build, that bean is said as the schema of the parameter. What a route returns is described by its declared type, which is what the schema answers with.
+
+The description has the types and which properties are required. It does not have what only the schema knows when it runs: a length, a pattern, a range, the value of a default.
+
+== A Response and a stream of the web
+
+A route can answer with a `Response` of the Fetch standard, as it would on a run time of the web, and with a `ReadableStream`:
+
+snippet::docs.schemas[tags="response", indent=0, source="main", language="typescript"]
+
+<1> The status, the headers and the body are those of the response of the server. A body that the response holds whole, a string, bytes or what `Response.json` writes, is sent with its length.
+<2> A stream is sent as it is read, a chunk at a time and no faster than the connection takes it. So is a `Response` whose body is a stream.
+
+A `Promise` of either is awaited. To Java a `Response` is an `HttpResponse`, and a `ReadableStream` a `Publisher` of byte arrays.
+
+== What to know
+
+* The compiler does not compare the declared type of a parameter with the schema that checks it. Declare it as the type the schema answers with: `z.infer<typeof Draft>` for the schema `Draft`.
+* A `number` of a schema is a `double` to Java, also where the schema says `int()`: the type has no place for it. Such a number is written to JSON as `1.0`.
+* A union of string literals inside such a type, as `z.enum(["low", "high"])` gives, is a `String` to Java, and an enum only where an alias of its own names it.
+* A property that may be left out is one that may be null to Java, and is described so, though the schema may refuse `null`.
+* `Checked` is written on a parameter of a method. A constructor parameter, a static method and a class the configuration is bound to cannot have it.
+* A module with a checked method is not patched in place in development mode: an edit of it starts the application again.

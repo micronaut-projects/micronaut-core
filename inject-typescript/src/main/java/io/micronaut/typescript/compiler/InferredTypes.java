@@ -102,28 +102,30 @@ final class InferredTypes {
      * @param missing The declarations that leave their type out
      * @param sources Gives a file of the project, parsed, for the path the compiler knows it by. Null for a file
      *     that is not worth parsing for the type of one declaration.
-     * @return The text of every source that leaves a type out, with the types written in, by the name of its file
+     * @param more What else is written into the sources, by the source: see {@link PackageTypes}
+     * @return The text of every source that something is written into, by the name of its file
      */
-    static Map<String, String> write(TscApiClient client, Map<String, Object> session, List<Missing> missing, Function<String, @Nullable TscSourceFile> sources) {
-        if (missing.isEmpty()) {
-            return Map.of();
-        }
-        @Nullable String[] types = print(client, session, missing);
-        narrow(client, session, missing, types, sources);
-        Map<TscSourceFile, List<Insertion>> insertions = new LinkedHashMap<>();
-        for (int i = 0; i < types.length; i++) {
-            if (types[i] != null) {
-                Missing declaration = missing.get(i);
-                insertions.computeIfAbsent(declaration.file(), ignored -> new ArrayList<>()).add(new Insertion(declaration.position(), ": " + types[i]));
+    static Map<String, String> write(TscApiClient client, Map<String, Object> session, List<Missing> missing, Function<String, @Nullable TscSourceFile> sources,
+                                     Map<TscSourceFile, List<Edit>> more) {
+        Map<TscSourceFile, List<Edit>> edits = new LinkedHashMap<>();
+        more.forEach((file, places) -> edits.put(file, new ArrayList<>(places)));
+        if (!missing.isEmpty()) {
+            @Nullable String[] types = print(client, session, missing);
+            narrow(client, session, missing, types, sources);
+            for (int i = 0; i < types.length; i++) {
+                if (types[i] != null) {
+                    Missing declaration = missing.get(i);
+                    edits.computeIfAbsent(declaration.file(), ignored -> new ArrayList<>()).add(new Edit(declaration.position(), declaration.position(), ": " + types[i]));
+                }
             }
         }
         Map<String, String> written = new LinkedHashMap<>();
-        insertions.forEach((file, places) -> {
+        edits.forEach((file, places) -> {
             StringBuilder text = new StringBuilder(file.text());
             // from the end of the file, so that a place is where it was when its turn comes
-            places.sort(Comparator.comparingInt(Insertion::position).reversed());
-            for (Insertion place : places) {
-                text.insert(place.position(), place.text());
+            places.sort(Comparator.comparingInt(Edit::start).reversed());
+            for (Edit place : places) {
+                text.replace(place.start(), place.end(), place.text());
             }
             written.put(file.fileName(), text.toString());
         });
@@ -624,9 +626,10 @@ final class InferredTypes {
     /**
      * What is written into a source.
      *
-     * @param position Where
-     * @param text The annotation
+     * @param start Where it starts
+     * @param end Where what it replaces ends: the start, for what is only added
+     * @param text What is written
      */
-    private record Insertion(int position, String text) {
+    record Edit(int start, int end, String text) {
     }
 }

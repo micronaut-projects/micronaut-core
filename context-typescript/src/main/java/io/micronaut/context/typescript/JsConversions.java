@@ -65,6 +65,8 @@ public final class JsConversions {
      * GraalJS converts it.
      */
     public static final PolyglotValueConverter<Object> ANY = JsConversions::any;
+    // the types of the HTTP server a web Response is made a value of, by name: an application may have no server
+    private static final Set<String> RESPONSE_TYPES = Set.of("io.micronaut.http.HttpResponse", "io.micronaut.http.MutableHttpResponse");
 
     private static final String PLAIN_OBJECT = "Object";
     // the plans the generated types name, each parsed once
@@ -222,6 +224,8 @@ public final class JsConversions {
      *     an enum constant, and otherwise converts as GraalJS does for a Java method that takes the type
      */
     public static <T> PolyglotValueConverter<T> of(Class<T> type) {
+        // a route may answer with a Response of the Fetch standard, which is no Java object
+        boolean response = RESPONSE_TYPES.contains(type.getName());
         return value -> {
             if (isNull(value)) {
                 return null;
@@ -229,6 +233,10 @@ public final class JsConversions {
             Object host = hostObject(value, type);
             if (host != null) {
                 return type.cast(host);
+            }
+            Object answered = response ? JsResponses.of(value) : null;
+            if (answered != null) {
+                return type.cast(answered);
             }
             if (type.isEnum() && value.isString()) {
                 return ConversionService.SHARED.convertRequired(value.asString(), type);
@@ -614,6 +622,16 @@ public final class JsConversions {
         }
         // not what the type declared: as the value itself says
         return copyToJs(loop, value);
+    }
+
+    // What is thrown where a schema refuses what a parameter marked @Checked was given: the module micronaut names
+    // the method, and for each issue where it is and what the schema says of it
+    static SchemaValidationException refused(Value method, Value paths, Value messages) {
+        java.util.List<SchemaValidationException.Issue> issues = new java.util.ArrayList<>();
+        for (long i = 0; i < messages.getArraySize(); i++) {
+            issues.add(new SchemaValidationException.Issue(paths.getArrayElement(i).asString(), messages.getArrayElement(i).asString()));
+        }
+        return new SchemaValidationException(method.asString(), issues);
     }
 
     /**

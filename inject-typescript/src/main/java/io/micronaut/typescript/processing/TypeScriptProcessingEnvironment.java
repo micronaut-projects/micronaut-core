@@ -462,7 +462,17 @@ final class TypeScriptProcessingEnvironment {
             type.typeParameters().forEach(parameter -> bounds(parameter, named));
             for (Method method : type.methods()) {
                 names(method.returnType(), named);
-                method.parameters().forEach(parameter -> names(parameter.type(), named));
+                for (Parameter parameter : method.parameters()) {
+                    names(parameter.type(), named);
+                    // what the schema that checks a parameter takes is what a caller sends: Java has a type for it,
+                    // which the annotation of the parameter names
+                    for (Annotation annotation : parameter.annotations()) {
+                        if (annotation.name().equals(io.micronaut.typescript.compiler.TypeScriptModel.CHECKED)
+                            && annotation.members().get("input") instanceof io.micronaut.typescript.compiler.TypeScriptModel.ClassValue input) {
+                            named.add(input.name());
+                        }
+                    }
+                }
                 method.typeParameters().forEach(parameter -> bounds(parameter, named));
             }
             type.fields().forEach(field -> names(field.type(), named));

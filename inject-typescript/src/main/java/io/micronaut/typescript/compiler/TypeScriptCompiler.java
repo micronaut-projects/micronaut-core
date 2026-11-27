@@ -536,7 +536,9 @@ public final class TypeScriptCompiler implements AutoCloseable {
     private @Nullable Snapshot annotated(Snapshot checked, Map<String, String> all, List<TscSourceFile> parsed) {
         List<InferredTypes.Missing> missing = InferredTypes.missing(parsed);
         missing.removeIf(declaration -> !all.containsKey(declaration.file().fileName()));
-        if (missing.isEmpty()) {
+        // what a source takes from an npm package, as a type a schema stands for, is written out as well
+        Map<TscSourceFile, List<InferredTypes.Edit>> ofPackages = PackageTypes.write(client, checked.params(), parsed, all.keySet());
+        if (missing.isEmpty() && ofPackages.isEmpty()) {
             return null;
         }
         // a source is found by the path the compiler names it by. A declaration of the Java API is parsed when the
@@ -562,7 +564,7 @@ public final class TypeScriptCompiler implements AutoCloseable {
                 }
             }
             return sources.get(path);
-        }));
+        }, ofPackages));
         inferred.keySet().retainAll(all.keySet());
         if (inferred.isEmpty()) {
             return null;

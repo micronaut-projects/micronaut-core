@@ -1011,6 +1011,21 @@ final class JsFetch {
             define("FormData", FormData);
             define("Request", Request);
             define("Response", Response);
+            // What Java takes a response apart with where a route answers with one, see JsResponses: the status, its
+            // text, the headers, and the body, whole where the response holds it whole and as its stream otherwise
+            Object.defineProperty(globalThis, "__micronautAnswer", {
+                value: (response) => {
+                    if (!(response instanceof Response)) {
+                        return null;
+                    }
+                    const body = bodyOf(response);
+                    if (response.bodyUsed || body?.stream?.locked) {
+                        throw new TypeError("The body of the response has been read or is being read");
+                    }
+                    const streamed = body !== null && body.stream !== undefined;
+                    return [response.status, response.statusText, [...response.headers].flat(), body === null || streamed ? null : body.bytes, streamed ? body.stream : null];
+                }
+            });
             if (typeof globalThis.fetch === "undefined") {
                 // there where the application has an HTTP client, which is known once it has started
                 Object.defineProperty(globalThis, "fetch", {

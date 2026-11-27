@@ -78,6 +78,8 @@ public final class JsBean {
     // how the build names the call of an accessor, as JavaScript names the function of one
     private static final String GETTER = "get ";
     private static final String SETTER = "set ";
+    // what the module micronaut defines once a class has a parameter that a schema checks: it replaces the methods
+    private static final String CHECKS_FUNCTION = "__micronautChecks";
 
     // whether the calls go to the class itself, which are those of its static methods, and no object is created
     private boolean classOnly;
@@ -1377,6 +1379,12 @@ public final class JsBean {
                     hold(loop, null);
                     throw e;
                 }
+            }
+            // the methods of a class with a parameter that a schema checks are replaced before the object is handed
+            // on: a caller inside JavaScript may call one before the microtask that would replace them has run
+            Value checks = loop.context().getBindings("js").getMember(CHECKS_FUNCTION);
+            if (checks != null && checks.canExecute()) {
+                checks.execute();
             }
             advise(loop, instance);
             Object implemented = implementation;

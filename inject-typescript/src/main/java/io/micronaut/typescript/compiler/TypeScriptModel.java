@@ -28,6 +28,9 @@ import java.util.Map;
 @Experimental
 public final class TypeScriptModel {
 
+    /** The annotation a parameter has to Java where a schema of TypeScript checks it. */
+    public static final String CHECKED = "io.micronaut.context.typescript.Checked";
+
     private TypeScriptModel() {
     }
 
