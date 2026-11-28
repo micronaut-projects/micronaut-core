@@ -1,0 +1,286 @@
+A developer who knows https://nestjs.com[NestJS] knows most of what an application on Micronaut is made of: classes with decorators, controllers, services that are injected through constructors, validation at the edge, and tests written against Vitest. What changes is what reads the decorators and what runs the result. This page takes the ideas of NestJS one by one, with the application of Nest's own documentation, the cats, written both ways.
+
+The Micronaut code on this page is compiled and run by the tests of the framework. The NestJS code is as Nest's documentation writes it.
+
+== At a glance
+
+[cols="2,3,2"]
+|===
+|NestJS |Micronaut |More
+
+|`@Module`, with `providers`, `controllers`, `imports` and `exports`
+|Nothing. The build finds the beans, and a bean is there for the whole application.
+|<<tsModules, Modules, Packages and npm>>
+
+|`@Injectable()`
+|`@Singleton`, or another scope: `@Prototype`, `@RequestScope`, `@Refreshable`
+|<<scopes, Scopes>>, <<tsEventLoops, Event Loops and State>>
+
+|Injection by class, or by a token with `@Inject('TOKEN')` where the type is an interface
+|Injection by type. An interface and a type argument are injection points, since the build reads the types. `@Named` tells two beans of a type apart.
+|<<qualifiers, Bean Qualifiers>>
+
+|A provider with `useFactory`
+|A `@Factory` class with `@Bean` methods
+|<<factories, Bean Factories>>
+
+|`@Controller('cats')`, `@Get(':id')`, `@Param('id')`, `@Query()`, `@Body()`, `@Headers()`
+|`@Controller("/cats")`, `@Get("/{id}")`, a parameter with the name of the path variable, `@QueryValue`, `@Body`, `@Header`
+|<<tsDecorators, Annotations as Decorators>>
+
+|Pipes: `ParseIntPipe`, and `ValidationPipe` with a class of `class-validator`
+|The declared type: a parameter typed `int` is converted, and a body is bound to its class. The constraints of Jakarta Validation with `@Valid`, or a schema with `@Checked`.
+|<<datavalidation, Data Validation>>, <<tsSchemas, Schemas and Web Responses>>
+
+|Exception filters, and the exceptions of `@nestjs/common` as `NotFoundException`
+|Methods marked `@Error`, and `HttpStatusException`. A route that returns `null` is answered 404.
+|<<errorHandling, Error Handling>>, <<tsExceptions, Exceptions>>
+
+|Middleware and guards
+|A class marked `@ServerFilter`, with methods for the request and for the response
+|<<filters, HTTP Filters>>
+
+|Interceptors, on route handlers
+|Around advice, on a method of any bean
+|<<aop, Aspect Oriented Programming>>
+
+|`ConfigService`
+|A class marked `@ConfigurationProperties`, or a field marked `@Value`
+|<<configurationProperties, Configuration Properties>>
+
+|`OnModuleInit`, `OnApplicationBootstrap`, `OnApplicationShutdown`
+|`@PostConstruct`, `@PreDestroy`, and listeners of the events of the application
+|<<lifecycle, Life-Cycle Methods>>, <<contextEvents, Context Events>>
+
+|`@Cron()` and `@Interval()` of `@nestjs/schedule`
+|`@Scheduled`
+|<<scheduling, Scheduled Tasks>>
+
+|`@OnEvent()` of `@nestjs/event-emitter`
+|`@EventListener`, and the `ApplicationEventPublisher`
+|<<contextEvents, Context Events>>
+
+|A client for HTTP that is injected
+|An interface or an abstract class marked `@Client`, whose methods the framework implements; or `fetch`
+|<<clientAnnotation, Declarative HTTP Clients>>, <<tsProvided, Methods the Framework Implements>>
+
+|`Test.createTestingModule()`, and Supertest
+|A test file of Vitest that runs inside the application: `inject(Bean)`, `fetch`, and `@MockBean`
+|<<tsTesting, Testing>>
+
+|A `Promise` from a handler; work that blocks goes to a worker thread or another process
+|A `Promise` from a route; a method marked `@ExecuteOn` leaves the event loop
+|<<tsAsync, Promises and Blocking Calls>>
+
+|`AsyncLocalStorage`
+|`AsyncLocalStorage` of `node:async_hooks`, and the propagated context of Micronaut, which follow a function across its awaits
+|<<tsAsync, Promises and Blocking Calls>>
+|===
+
+== A controller and its service
+
+In NestJS a controller and the service it is handed are two classes, and a module that lists them:
+
+[source,typescript]
+.NestJS
+----
+@Injectable()
+export class CatsService {
+  private readonly cats: Cat[] = [];
+
+  create(cat: CreateCatDto): Cat { /* ... */ }
+  findAll(): Cat[] { return this.cats; }
+  findOne(id: number): Cat | undefined { /* ... */ }
+}
+
+@Controller('cats')
+export class CatsController {
+  constructor(private readonly catsService: CatsService) {}
+
+  @Post()
+  create(@Body() createCatDto: CreateCatDto) {
+    return this.catsService.create(createCatDto);
+  }
+
+  @Get()
+  findAll(): Cat[] {
+    return this.catsService.findAll();
+  }
+
+  @Get(':id')
+  findOne(@Param('id', ParseIntPipe) id: number) {
+    const cat = this.catsService.findOne(id);
+    if (!cat) {
+      throw new NotFoundException();
+    }
+    return cat;
+  }
+}
+
+@Module({
+  controllers: [CatsController],
+  providers: [CatsService],
+})
+export class CatsModule {}
+----
+
+On Micronaut there are the two classes, and no module:
+
+snippet::docs.nestjs.cats[tags="service", indent=0, source="test", language="typescript"]
+
+<1> `@Singleton` is what `@Injectable()` is. Nothing lists the class: the build finds it.
+<2> This is the line with no counterpart in NestJS, and the one to remember. Micronaut runs the application on several event loops, and a bean has an object on each of them, so a list kept in a field would be a list for each loop. `@OneObject` gives the bean one object, as a provider of NestJS has. A bean without state does not need it. See <<tsEventLoops, Event Loops and State>>.
+<3> What the constructor takes is injected by its type, as in NestJS.
+<4> `@PostConstruct` is where `onModuleInit()` would be.
+
+snippet::docs.nestjs.cats[tags="controller", indent=0, source="test", language="typescript"]
+
+<1> `@Validated` has the parameters of the routes checked; see below.
+<2> The service is injected as in NestJS.
+<3> The body is bound to the class the parameter declares. There is no pipe to add, and none to forget.
+<4> A path is written `/{id}`, and the variable is the parameter of the same name.
+<5> `int` is a type of Micronaut for a signature: the variable is converted to a whole number, and a request with another value is answered 400. A route that returns `null` is answered 404, so there is no exception to throw; `throw new HttpStatusException(HttpStatus.NOT_FOUND, "...")` is the counterpart of `NotFoundException` where one is wanted.
+<6> An error the service throws is answered here: see below.
+
+== Validation
+
+NestJS validates a body with a pipe and a class whose properties carry the decorators of `class-validator`:
+
+[source,typescript]
+.NestJS
+----
+export class CreateCatDto {
+  @IsString()
+  @IsNotEmpty()
+  name: string;
+
+  @IsInt()
+  @Min(0)
+  age: number;
+
+  @IsString()
+  breed: string;
+}
+
+// main.ts
+app.useGlobalPipes(new ValidationPipe());
+----
+
+On Micronaut the class carries the constraints of Jakarta Validation, and its types are checked as the body is bound:
+
+snippet::docs.nestjs.cats[tags="data", indent=0, source="test", language="typescript"]
+
+<1> A class that is read from JSON and written to it is marked `@Serdeable`.
+<2> The constraints are those of `jakarta.validation.constraints`, imported as Java types are.
+<3> A property typed `int` is a whole number, and the type is a check and not only a hint to the compiler: `"two"` is refused where the body is bound, before any constraint is asked. A number with a fraction is not refused, as `@IsInt()` would refuse it: it is cut to a whole number, and `2.5` is bound as `2`.
+<4> What a route answers with can be an interface: the build reads its properties and writes them as JSON.
+
+A project that describes its API with Zod, or with another library that implements Standard Schema, keeps its schemas: see <<tsSchemas, Schemas and Web Responses>>.
+
+== Errors
+
+An exception filter of NestJS is a class that catches an exception and writes the response:
+
+[source,typescript]
+.NestJS
+----
+@Catch(TooManyCats)
+export class TooManyCatsFilter implements ExceptionFilter {
+  catch(exception: TooManyCats, host: ArgumentsHost) {
+    host.switchToHttp().getResponse().status(409).json({ message: exception.message });
+  }
+}
+----
+
+On Micronaut it is a method, which returns what the response is, as a route does. The error is a class of TypeScript that extends `Error`:
+
+snippet::docs.nestjs.cats[tags="error", indent=0, source="test", language="typescript"]
+
+The method `full` of the controller above is marked `@Error` for it, here imported under the name `OnError` since `Error` is taken. In a controller it answers for the routes of that controller; with `global: true` it answers for all.
+
+== A guard
+
+A guard of NestJS decides whether a request reaches its handler:
+
+[source,typescript]
+.NestJS
+----
+@Injectable()
+export class KeyGuard implements CanActivate {
+  canActivate(context: ExecutionContext): boolean {
+    const request = context.switchToHttp().getRequest();
+    return request.method === 'GET' || request.headers['x-key'] === 'secret';
+  }
+}
+----
+
+On Micronaut a filter does, and the same class is what middleware and an interceptor of a response would be:
+
+snippet::docs.nestjs.cats[tags="filter", indent=0, source="test", language="typescript"]
+
+<1> The pattern says which paths the filter is for.
+<2> A method marked `@RequestFilter` runs before the route, and one marked `@ResponseFilter` after it.
+<3> `null` lets the request go on. A response ends it there.
+
+An application that signs its users in does not write this filter: Micronaut Security closes the routes and reads `@Secured`.
+
+== Configuration
+
+Where NestJS asks a `ConfigService` for a value by its name, Micronaut binds a class to a part of the configuration:
+
+[source,typescript]
+.NestJS
+----
+constructor(private readonly config: ConfigService) {}
+
+const limit = this.config.get<number>('CATS_LIMIT', 3);
+----
+
+snippet::docs.nestjs.cats[tags="configuration", indent=0, source="test", language="typescript"]
+
+<1> The class holds what the configuration has under `cats`, from any of its sources: a file, an environment variable as `CATS_LIMIT`, a system property.
+<2> A property has its type, and the value it has where the configuration says nothing.
+
+The class is a bean, and the service above is handed it through its constructor.
+
+== Tests
+
+A test of NestJS builds a module for itself and calls it with Supertest:
+
+[source,typescript]
+.NestJS
+----
+const moduleRef = await Test.createTestingModule({ imports: [CatsModule] }).compile();
+const app = moduleRef.createNestApplication();
+await app.init();
+
+await request(app.getHttpServer())
+  .post('/cats')
+  .send({ name: 'Felix', age: 2, breed: 'tuxedo' })
+  .expect(201);
+----
+
+A test on Micronaut is a file of Vitest too. It runs inside the application, which is started for the file, with everything in it:
+
+snippet::docs.nestjs.cats[tags="test", indent=0, language="typescript"]
+
+<1> `inject` hands a test a bean of the application.
+<2> The server of the application, which the test calls with `fetch`.
+<3> A bean is called directly, where a test of NestJS would ask the module for it with `moduleRef.get()`.
+
+See <<tsTesting, Testing>> for mocks, and for the configuration of a test file.
+
+== What is different
+
+* **The decorators are read by the build.** NestJS reads them when the application starts, from metadata the compiler emits. Micronaut reads them when the application is built, with the types as the compiler has them, and writes what the framework needs. An injection point nothing satisfies is an error of the build, and an interface is a type to inject, since it is still there when the build reads it. See <<tsDecorators, Annotations as Decorators>>.
+* **There are no modules to list things in.** A bean is found by the build and is there for the whole application. What decides whether a bean exists is a condition on it, as `@Requires`.
+* **Several event loops in one process.** NestJS runs on one thread, and several processes use several cores. Micronaut runs the application on the event loops of its server, several in one process, and each has the objects of the application for itself. State that the application keeps belongs in a bean marked `@OneObject`, or outside the process. See <<tsEventLoops, Event Loops and State>>.
+* **The types are checked when the application runs.** A body is bound to the class a route declares, and `int` and `long` are types a signature can name. See <<tsTypes, Type Mapping>>.
+* **A decorator is not a function that runs.** A decorator of an annotation is read by the build and left out of the JavaScript, so its values are literals and constants. See <<tsDecorators, Annotations as Decorators>>.
+* **The libraries are Java's.** The run time is GraalJS inside a JVM, with no Node.js. The annotations and the classes of Micronaut and of the JDK are imported with the `java:` scheme, as the examples above import them. See <<tsJavaImports, Importing Java Types>>.
+
+== What is not there
+
+* A package of npm that needs a module of Node.js the run time does not have, as `fs`, `net` or `http`, fails where it asks for it. That rules out the middleware of Express and of Fastify, the drivers of databases and the ORMs of npm; their places are taken by the modules of Micronaut. Packages of plain JavaScript are loaded. See <<tsModules, Modules, Packages and npm>>.
+* A dynamic module, as `ConfigModule.forRoot()`, has no counterpart, since there are no modules: a library configures itself from the configuration of the application.
+* <<tsLimitations, Limitations>> lists what else is missing.

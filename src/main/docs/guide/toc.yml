@@ -418,6 +418,7 @@ languageSupport:
   typescript:
     title: Micronaut for TypeScript
     tsRuntime: Runtime Requirements
+    tsFromNestJS: Coming from NestJS
     tsEventLoops: Event Loops and State
     tsAsync: Promises and Blocking Calls
     tsDecorators: Annotations as Decorators
