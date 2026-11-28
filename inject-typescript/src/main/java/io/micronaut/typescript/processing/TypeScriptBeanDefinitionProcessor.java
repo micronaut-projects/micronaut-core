@@ -604,13 +604,14 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     // through a function of the run time, which the build writes at the start of the block.
     // An annotation that TypeScript declares is a function at run time. Its module tells it the Java type the build
     // wrote for it, which is what the annotation is where a Java method takes a class. So is an interface declared
-    // with javaInterface.
-    private static String namingAnnotations(String source, List<Type> types) {
+    // with javaInterface, and so is an abstract class that is an interface to Java, whose bean the framework
+    // implements: no object of it exists in JavaScript by which the class would be known.
+    private static String namingAnnotations(String source, List<Type> types, TypeScriptProcessingEnvironment current) {
         StringBuilder named = new StringBuilder();
         for (Type type : types) {
             boolean declaredInterface = type.kind() == TypeScriptModel.TypeKind.INTERFACE && type.methods().isEmpty() && type.fields().isEmpty()
                 && JAVA_INTERFACE_CONSTANT.matcher(source).results().anyMatch(found -> found.group(1).equals(type.name()));
-            if (type.isAnnotation() || declaredInterface) {
+            if (type.isAnnotation() || declaredInterface || current.isConfigurationInterface(type)) {
                 named.append("typeof ").append(JAVA_TYPE_FUNCTION).append(" === \"function\" && ").append(JAVA_TYPE_FUNCTION).append('(')
                     .append(type.name()).append(", \"").append(type.qualifiedName()).append("\");\n");
             }
@@ -750,7 +751,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         }
         javaScript.forEach((path, source) -> {
             List<Type> types = typesOf.getOrDefault(path, List.of());
-            String written = everyLoopMethods(path, namingAnnotations(convertingCaught(path, extendingJavaBases(path, source, javaBasesOf.getOrDefault(path, List.of()), current)), types), types);
+            String written = everyLoopMethods(path, namingAnnotations(convertingCaught(path, extendingJavaBases(path, source, javaBasesOf.getOrDefault(path, List.of()), current)), types, current), types);
             Set<String> imports = emittedJavaImports(written);
             Set<String> members = TypeScriptNativeImage.memberNames(written);
             emittedImportsOf.put(path, imports);

@@ -304,6 +304,11 @@ public final class VitestRun {
         if (generated != null && JsBeanHolder.class.isAssignableFrom(generated) && context.getBean(generated) instanceof JsBeanHolder holder) {
             return holder.micronautJsBean().on(loop);
         }
+        if (generated != null && generated.isInterface()) {
+            // An abstract class whose methods the framework implements is an interface to Java: what the
+            // configuration is bound to, or an AI service. Its bean is a Java object, and there is none in TypeScript.
+            return context.getBean(generated);
+        }
         throw new IllegalArgumentException("The application has no bean of the class " + (type.hasMember("name") ? type.getMember("name") : type));
     }
 
