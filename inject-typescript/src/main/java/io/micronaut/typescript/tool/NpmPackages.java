@@ -35,6 +35,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -62,6 +63,9 @@ public final class NpmPackages {
      */
     public static final String IMPORTS = "META-INF/micronaut/typescript/package.imports";
 
+    // a warning of a file that needs modules of Node.js: the package, the file, and the modules, which are named last
+    private static final Pattern NODE_NEED = Pattern.compile(
+        "^([^:]+): (\\S+) (?:imports|requires) modules of Node\\.js the run time does not have.*\\(([^()]+)\\): ");
     private static final Pattern COMMON_JS_FILE = Pattern.compile(".*\\.(?:js|cjs|json)");
     // a name something is imported by: from "name", import "name" and import("name")
     private static final Pattern IMPORTED = Pattern.compile("(\\bfrom\\s*|\\bimport\\s*\\(?\\s*)([\"'])([^\"'\\n]+)\\2");
@@ -181,6 +185,43 @@ public final class NpmPackages {
     }
 
     /**
+     * Gives the packages that need a module of Node.js the run time does not have, one line for each package: the
+     * modules it needs, in how many of its files, and what Micronaut has in the place of each. It is what
+     * {@link #warnings()} says of the files of a package, brought together for whoever installed the package and can
+     * change none of its files.
+     *
+     * @return A line for each such package, in the order the packages were read in
+     */
+    public List<String> needs() {
+        // by package: its files that need a module, and the modules
+        Map<String, Map.Entry<Set<String>, Set<String>>> needed = new LinkedHashMap<>();
+        for (String warning : warnings) {
+            Matcher need = NODE_NEED.matcher(warning);
+            if (need.find()) {
+                Map.Entry<Set<String>, Set<String>> of = needed.computeIfAbsent(need.group(1), name -> Map.entry(new LinkedHashSet<>(), new TreeSet<>()));
+                of.getKey().add(need.group(2));
+                for (String specifier : need.group(3).split(", ", -1)) {
+                    of.getValue().add(NodeBuiltIns.module(specifier));
+                }
+            }
+        }
+        List<String> needs = new ArrayList<>();
+        needed.forEach((name, of) -> {
+            Set<String> named = of.getValue();
+            int count = of.getKey().size();
+            StringBuilder line = new StringBuilder(name).append(": needs modules of Node.js the run time does not have (").append(String.join(", ", named))
+                .append(") in ").append(count).append(count == 1 ? " file" : " files").append(". What of the package uses them fails. In their place Micronaut has");
+            String separator = " ";
+            for (String module : named) {
+                line.append(separator).append("for ").append(module).append(": ").append(NodeBuiltIns.instead(module));
+                separator = "; ";
+            }
+            needs.add(line.toString());
+        });
+        return needs;
+    }
+
+    /**
      * Writes the modules and the names they are imported by where the run time finds them on a class path.
      *
      * @param output A directory of the class path
@@ -222,6 +263,7 @@ public final class NpmPackages {
         packages.writeTo(Path.of(args[1]));
         packages.leftOut().forEach(reason -> System.err.println("Left out " + reason));
         packages.warnings().forEach(warning -> System.err.println("warning: " + warning));
+        packages.needs().forEach(need -> System.err.println("needs: " + need));
         List<String> missing = notInstalled(Path.of(args[0]), List.of(args).subList(2, args.length));
         if (!missing.isEmpty()) {
             System.err.println("error: not installed in " + args[0] + ": " + String.join(", ", missing) + ". Install the packages of the project first.");

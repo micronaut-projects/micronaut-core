@@ -305,6 +305,18 @@ class NpmPackagesTest {
             "below: /node_modules/modern/node_modules/below/index.js imports modules of Node.js the run time does not have (zlib): the module fails when it is "
                 + "loaded"), packages.warnings());
         assertEquals(List.of(), packages.leftOut());
+        // and of each package once, for whoever installed it: what it needs, in how many files, and what there is instead
+        assertEquals(List.of(
+            "tools: needs modules of Node.js the run time does not have (child_process, fs, stream) in 2 files. What of the package uses them fails. "
+                + "In their place Micronaut has for child_process: java.lang.ProcessBuilder, imported from java:java.lang; "
+                + "for fs: the ResourceLoader of Micronaut, imported from java:io.micronaut.core.io, or java.nio.file.Files, imported from java:java.nio.file; "
+                + "for stream: the streams of the web: the global ReadableStream, WritableStream and TransformStream",
+            "modern: needs modules of Node.js the run time does not have (fs, os, sea) in 1 file. What of the package uses them fails. "
+                + "In their place Micronaut has for fs: the ResourceLoader of Micronaut, imported from java:io.micronaut.core.io, or java.nio.file.Files, "
+                + "imported from java:java.nio.file; for os: process.platform and process.arch, or java.lang.System, imported from java:java.lang; "
+                + "for sea: the Java API of Micronaut or of the JDK, imported with the java: scheme",
+            "below: needs modules of Node.js the run time does not have (zlib) in 1 file. What of the package uses them fails. "
+                + "In their place Micronaut has for zlib: java.util.zip, imported with the java: scheme"), packages.needs());
     }
 
     @Test

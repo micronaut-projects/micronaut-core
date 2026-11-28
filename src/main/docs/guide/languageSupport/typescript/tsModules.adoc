@@ -109,6 +109,14 @@ A package from npm can be loaded when it needs no more of Node.js than the modul
 
 The build warns of a file of a package that imports or requires a module of Node.js the run time does not have, and names the package, the file and the module. It is a warning and no error: a package may ask for such a module in code that never runs, or catch that the module is not there. The warning changes nothing of what happens: where the file does ask for the module, that fails.
 
+It also says of each such package once what it needs, in how many of its files, and what Micronaut has in the place of each module, which is what the message of the run time says of an import:
+
+----
+needs: hashes: needs modules of Node.js the run time does not have (crypto, stream) in 1 file. What of the package uses them fails. In their place Micronaut has for crypto: the global crypto of the Web Crypto API, crypto.subtle included, or java.security, imported with the java: scheme; for stream: the streams of the web: the global ReadableStream, WritableStream and TransformStream
+----
+
+A build tool can say that line and keep the lines of the files for whoever asks: it is the one a developer who installed the package can act on, by using what is named or another package.
+
 The JavaScript of a package runs in the contexts of the application, with the access to Java that the application has: it can look up a Java class by its name and call it, and it reads `process.env`. Nothing isolates a package, and one that is installed below another is no different. A package is trusted as a Java library on the class path is. <<tsRuntime, What JavaScript may reach>> has the two options that narrow what a package reaches, and says why neither is a sandbox.
 
 == Compiling the sources that changed

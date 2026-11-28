@@ -33,6 +33,9 @@ class NodeBuiltInsSpec extends Specification {
         expect: "the modules that are not there"
         new TreeSet<String>(field(BUILD, "ABSENT") as Set<String>) == new TreeSet<String>((field(RUN_TIME, "ABSENT") as Map<String, String>).keySet())
 
+        and: "what an application uses in the place of each, which the build says of a package and the run time of an import"
+        new TreeMap<String, String>(field(BUILD, "INSTEAD") as Map<String, String>) == new TreeMap<String, String>(field(RUN_TIME, "ABSENT") as Map<String, String>)
+
         and: "the modules that are"
         new TreeSet<String>(NodeTypings.MODULES) == new TreeSet<String>((field(RUN_TIME, "PRESENT") as Map<String, String>).keySet())
     }
