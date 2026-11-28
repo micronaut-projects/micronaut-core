@@ -179,8 +179,7 @@ public interface JsonMapper {
      * @since 5.3.0
      */
     @Experimental
-    @Nullable
-    default <T> JsonValueBatchReader<T> createBatchReader(byte[] bytes, int offset, int length, boolean arrayElements, Argument<T> type) throws IOException {
+    default <T> @Nullable JsonValueBatchReader<T> createBatchReader(byte[] bytes, int offset, int length, boolean arrayElements, Argument<T> type) throws IOException {
         return null;
     }
 
