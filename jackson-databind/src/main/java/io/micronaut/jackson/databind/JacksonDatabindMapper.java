@@ -93,6 +93,11 @@ public final class JacksonDatabindMapper implements JsonMapper {
     private final JsonNodeTreeCodec treeCodec;
     @Nullable
     private final ObjectReader specializedReader;
+    /**
+     * The reader of the values of a batch for {@link #specializedReader}, created on first use.
+     */
+    @Nullable
+    private ObjectReader specializedBatchReader;
     @Nullable
     private final ObjectWriter specializedWriter;
     private final boolean allowViews;
@@ -106,7 +111,7 @@ public final class JacksonDatabindMapper implements JsonMapper {
      * reference write is atomic, and a reader that sees a stale or missing entry only recomputes
      * a value that is equal to the cached one.
      */
-    private final TypeCache<ObjectReader> @Nullable [] cachedReaders;
+    private final TypeCache<Readers> @Nullable [] cachedReaders;
     private final TypeCache<ObjectWriter> @Nullable [] cachedWriters;
 
     @Internal
@@ -138,7 +143,9 @@ public final class JacksonDatabindMapper implements JsonMapper {
         this.objectMapper = from.objectMapper;
         this.config = from.config;
         this.treeCodec = from.treeCodec;
-        this.specializedReader = from.createReader(type);
+        Readers readers = from.readers(type);
+        this.specializedReader = readers.reader;
+        this.specializedBatchReader = readers.batchReader;
         this.specializedWriter = from.createWriter(type);
         this.allowViews = allowViews;
         this.cachedReaders = null;
@@ -192,10 +199,41 @@ public final class JacksonDatabindMapper implements JsonMapper {
         if (specializedReader != null) {
             return specializedReader;
         }
-        TypeCache<ObjectReader>[] readers = Objects.requireNonNull(this.cachedReaders);
+        return readers(type).reader;
+    }
+
+    /**
+     * Get the {@link ObjectReader} of the values of a batch of the given type: the reader of the
+     * type without {@link DeserializationFeature#FAIL_ON_TRAILING_TOKENS}, since the values of a
+     * batch follow each other in one parser. Cached like {@link #createReader(Argument)}.
+     *
+     * @param type The type to read
+     * @return The reader
+     */
+    ObjectReader createBatchObjectReader(Argument<?> type) {
+        ObjectReader specialized = specializedReader;
+        if (specialized != null) {
+            ObjectReader batch = specializedBatchReader;
+            if (batch == null) {
+                batch = Readers.batchReaderOf(specialized);
+                specializedBatchReader = batch;
+            }
+            return batch;
+        }
+        Readers readers = readers(type);
+        ObjectReader batch = readers.batchReader;
+        if (batch == null) {
+            batch = Readers.batchReaderOf(readers.reader);
+            readers.batchReader = batch;
+        }
+        return batch;
+    }
+
+    private Readers readers(Argument<?> type) {
+        TypeCache<Readers>[] readers = Objects.requireNonNull(this.cachedReaders);
         int typeHash = type.typeHashCode();
         int slot = slot(typeHash, null);
-        TypeCache<ObjectReader> cached = readers[slot];
+        TypeCache<Readers> cached = readers[slot];
         if (cached != null && cached.type == type) {
             return cached.cachedValue;
         }
@@ -211,8 +249,9 @@ public final class JacksonDatabindMapper implements JsonMapper {
         if (view != null) {
             reader = reader.withView(view);
         }
-        readers[slot] = new TypeCache<>(type, view, reader);
-        return reader;
+        Readers created = new Readers(reader);
+        readers[slot] = new TypeCache<>(type, view, created);
+        return created;
     }
 
     /**
@@ -356,19 +395,15 @@ public final class JacksonDatabindMapper implements JsonMapper {
     }
 
     @Override
-    public <T> JsonValueBatchReader<T> createBatchReader(byte[] bytes, int offset, int length, boolean arrayElements, Argument<T> type) throws IOException {
-        ObjectReader reader = createReader(type);
-        if (reader.isEnabled(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)) {
-            // the values of a batch follow each other in one parser
-            reader = reader.without(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
-        }
+    public <T> JsonValueBatchReader<T> createBatchReader(byte[] bytes, int offset, int length, boolean arrayElements, boolean enclosed, Argument<T> type) throws IOException {
+        ObjectReader reader = createBatchObjectReader(type);
         // the parser is created here rather than by ObjectReader.readValues: a parser that
         // Jackson manages has a leading array taken as a wrapper of the values, so a JSON stream
         // whose first value is an array would be read as the elements of that array
         JsonParser parser;
         try {
             parser = arrayElements
-                ? arrayParser(reader, bytes, offset, length)
+                ? arrayParser(reader, bytes, offset, length, enclosed)
                 : reader.createParser(bytes, offset, length);
         } catch (StreamReadException pe) {
             throw new JsonSyntaxException(pe);
@@ -390,13 +425,11 @@ public final class JacksonDatabindMapper implements JsonMapper {
     /**
      * The parser of the elements of a batch of array elements. When the brackets of the array
      * enclose the batch, the parser reads the bytes in place, else it reads them with brackets
-     * added around.
+     * added around. The bytes around a batch that is not enclosed are not read: they may be bytes
+     * of other buffers.
      */
-    private static JsonParser arrayParser(ObjectReader reader, byte[] bytes, int offset, int length) {
-        if (offset > 0
-            && bytes[offset - 1] == '['
-            && offset + length < bytes.length
-            && bytes[offset + length] == ']') {
+    private static JsonParser arrayParser(ObjectReader reader, byte[] bytes, int offset, int length, boolean enclosed) {
+        if (enclosed) {
             return reader.createParser(bytes, offset - 1, length + 2);
         }
         return reader.createParser(new ArrayWrappedInputStream(bytes, offset, length));
@@ -507,6 +540,27 @@ public final class JacksonDatabindMapper implements JsonMapper {
      * @param cachedValue The reader or writer
      * @param <T>         The value type
      */
+    /**
+     * The reader of a type, and the reader of the values of a batch of it, created on first use.
+     * Written without synchronization: the readers are immutable, and a thread that sees no batch
+     * reader yet creates one that is equal.
+     */
+    private static final class Readers {
+        final ObjectReader reader;
+        @Nullable
+        ObjectReader batchReader;
+
+        Readers(ObjectReader reader) {
+            this.reader = reader;
+        }
+
+        static ObjectReader batchReaderOf(ObjectReader reader) {
+            return reader.isEnabled(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                ? reader.without(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                : reader;
+        }
+    }
+
     private record TypeCache<T>(Argument<?> type, @Nullable Class<?> view, T cachedValue) {
         boolean matches(Argument<?> type, @Nullable Class<?> view) {
             return this.view == view && this.type.equalsType(type);

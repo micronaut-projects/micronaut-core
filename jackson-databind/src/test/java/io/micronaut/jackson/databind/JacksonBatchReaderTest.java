@@ -8,6 +8,7 @@ import io.micronaut.json.JsonSyntaxException;
 import io.micronaut.json.JsonValueBatchReader;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.ObjectReader;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
@@ -19,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -44,6 +46,29 @@ class JacksonBatchReaderTest {
     }
 
     @Test
+    void enclosedArrayElementsAreReadInPlace() throws IOException {
+        byte[] bytes = "x[[1],[2,3]]y".getBytes(StandardCharsets.UTF_8);
+        List<List<Integer>> values = new ArrayList<>();
+        try (JsonValueBatchReader<List<Integer>> reader = MAPPER.createBatchReader(bytes, 2, 9, true, true, Argument.listOf(Integer.class))) {
+            List<Integer> value;
+            while ((value = reader.next()) != null) {
+                values.add(value);
+            }
+        }
+        assertEquals(List.of(List.of(1), List.of(2, 3)), values);
+    }
+
+    @Test
+    void theBytesAroundABatchThatIsNotEnclosedAreNotRead() throws IOException {
+        // the brackets around the range belong to someone else: they are not read
+        byte[] bytes = "[1,2]".getBytes(StandardCharsets.UTF_8);
+        assertEquals(List.of(1, 2), readAll(MAPPER, bytes, 1, 3, true, Argument.INT));
+        bytes[0] = '{';
+        bytes[4] = '5';
+        assertEquals(List.of(1, 2), readAll(MAPPER, bytes, 1, 3, true, Argument.INT));
+    }
+
+    @Test
     void arrayElementsAreReadOneByOne() throws IOException {
         List<List<Integer>> values = readAll(MAPPER, "[1],[2,3] , []", true, Argument.listOf(Integer.class));
         assertEquals(List.of(List.of(1), List.of(2, 3), List.of()), values);
@@ -52,7 +77,7 @@ class JacksonBatchReaderTest {
     @Test
     void aJsonNullIsANullValue() throws IOException {
         byte[] bytes = "1 null 2".getBytes(StandardCharsets.UTF_8);
-        try (JsonValueBatchReader<Integer> reader = MAPPER.createBatchReader(bytes, 0, bytes.length, false, Argument.of(Integer.class))) {
+        try (JsonValueBatchReader<Integer> reader = MAPPER.createBatchReader(bytes, 0, bytes.length, false, false, Argument.of(Integer.class))) {
             assertEquals(1, reader.next());
             assertNull(reader.next());
             assertEquals(2, reader.next());
@@ -63,7 +88,7 @@ class JacksonBatchReaderTest {
     @Test
     void hasNextTellsANullValueFromTheEnd() throws IOException {
         byte[] bytes = "[1] null".getBytes(StandardCharsets.UTF_8);
-        try (JsonValueBatchReader<List<Integer>> reader = MAPPER.createBatchReader(bytes, 0, bytes.length, false, Argument.listOf(Integer.class))) {
+        try (JsonValueBatchReader<List<Integer>> reader = MAPPER.createBatchReader(bytes, 0, bytes.length, false, false, Argument.listOf(Integer.class))) {
             assertTrue(reader.hasNext());
             assertTrue(reader.hasNext(), "hasNext does not consume the value");
             assertEquals(List.of(1), reader.next());
@@ -76,7 +101,7 @@ class JacksonBatchReaderTest {
     @Test
     void anEmptyBatchHasNoValue() throws IOException {
         byte[] bytes = "   ".getBytes(StandardCharsets.UTF_8);
-        try (JsonValueBatchReader<Integer> reader = MAPPER.createBatchReader(bytes, 0, bytes.length, false, Argument.of(Integer.class))) {
+        try (JsonValueBatchReader<Integer> reader = MAPPER.createBatchReader(bytes, 0, bytes.length, false, false, Argument.of(Integer.class))) {
             assertNull(reader.next());
         }
     }
@@ -116,9 +141,24 @@ class JacksonBatchReaderTest {
     }
 
     @Test
+    void theReaderOfABatchIsCreatedOncePerType() {
+        // FAIL_ON_TRAILING_TOKENS is enabled by default in Jackson 3
+        JacksonDatabindMapper mapper = new JacksonDatabindMapper();
+        Argument<Book> type = Argument.of(Book.class);
+        ObjectReader batch = mapper.createBatchObjectReader(type);
+        assertFalse(batch.isEnabled(DeserializationFeature.FAIL_ON_TRAILING_TOKENS));
+        assertSame(batch, mapper.createBatchObjectReader(Argument.of(Book.class)));
+        assertTrue(mapper.createReader(type).isEnabled(DeserializationFeature.FAIL_ON_TRAILING_TOKENS));
+
+        JacksonDatabindMapper specific = (JacksonDatabindMapper) mapper.createSpecific(type);
+        assertSame(batch, specific.createBatchObjectReader(type));
+        assertSame(specific.createBatchObjectReader(type), specific.createBatchObjectReader(type));
+    }
+
+    @Test
     void aSyntaxErrorIsAJsonSyntaxException() throws IOException {
         byte[] bytes = "1 {\"a\": } 3".getBytes(StandardCharsets.UTF_8);
-        try (JsonValueBatchReader<Object> reader = MAPPER.createBatchReader(bytes, 0, bytes.length, false, Argument.OBJECT_ARGUMENT)) {
+        try (JsonValueBatchReader<Object> reader = MAPPER.createBatchReader(bytes, 0, bytes.length, false, false, Argument.OBJECT_ARGUMENT)) {
             assertEquals(1, reader.next());
             assertThrows(JsonSyntaxException.class, reader::next);
         }
@@ -131,7 +171,7 @@ class JacksonBatchReaderTest {
 
     private static <T> List<T> readAll(JacksonDatabindMapper mapper, byte[] bytes, int offset, int length, boolean arrayElements, Argument<T> type) throws IOException {
         List<T> values = new ArrayList<>();
-        try (JsonValueBatchReader<T> reader = mapper.createBatchReader(bytes, offset, length, arrayElements, type)) {
+        try (JsonValueBatchReader<T> reader = mapper.createBatchReader(bytes, offset, length, arrayElements, false, type)) {
             T value;
             while ((value = reader.next()) != null) {
                 values.add(value);

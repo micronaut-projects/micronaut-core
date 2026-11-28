@@ -153,7 +153,7 @@ public interface JsonMapper {
     }
 
     /**
-     * Whether this mapper supports {@link #createBatchReader(byte[], int, int, boolean, Argument)}.
+     * Whether this mapper supports {@link #createBatchReader(byte[], int, int, boolean, boolean, Argument)}.
      *
      * @return {@code true} if batch reading is supported
      * @since 5.3.0
@@ -167,11 +167,16 @@ public interface JsonMapper {
      * Create a lazy batch reader over {@code length} UTF-8 JSON bytes containing multiple complete
      * values. When {@code arrayElements} is {@code true}, the values are separated by commas (as
      * inside a JSON array); otherwise they are separated by whitespace (as in a JSON stream).
+     * The reader reads no byte outside of the given range, except the brackets of an enclosed
+     * batch of array elements.
      *
      * @param bytes         The UTF-8 bytes
      * @param offset        The start offset of the first value
      * @param length        The byte length through the end of the last value
      * @param arrayElements Whether values are comma-separated array elements
+     * @param enclosed      Whether the array elements are enclosed by the brackets of their array
+     *                      at {@code bytes[offset - 1]} and {@code bytes[offset + length]}, bytes the
+     *                      caller holds like the range, so that the reader may read them
      * @param type          The target element type
      * @param <T>           The target type
      * @return A batch reader, or {@code null} if this mapper does not support batch reading
@@ -179,7 +184,7 @@ public interface JsonMapper {
      * @since 5.3.0
      */
     @Experimental
-    default <T> @Nullable JsonValueBatchReader<T> createBatchReader(byte[] bytes, int offset, int length, boolean arrayElements, Argument<T> type) throws IOException {
+    default <T> @Nullable JsonValueBatchReader<T> createBatchReader(byte[] bytes, int offset, int length, boolean arrayElements, boolean enclosed, Argument<T> type) throws IOException {
         return null;
     }
 

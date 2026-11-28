@@ -182,7 +182,7 @@ public final class JsonStreamMessageHandler<T> implements MessageBodyHandler<T>,
         }
         List<Object> elements = new ArrayList<>();
         if (length > 0) {
-            try (JsonValueBatchReader<T> reader = mapper.createBatchReader(bytes, offset, length, false, elementType)) {
+            try (JsonValueBatchReader<T> reader = mapper.createBatchReader(bytes, offset, length, false, false, elementType)) {
                 if (reader != null) {
                     while (reader.hasNext()) {
                         T element = reader.next();
