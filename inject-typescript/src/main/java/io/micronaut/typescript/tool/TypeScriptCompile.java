@@ -122,6 +122,8 @@ public final class TypeScriptCompile {
         "java.lang.Throwable", "java.lang.Exception", "java.lang.RuntimeException", "java.lang.IllegalStateException");
 
     // The Java compiler needs a source to start on: the Java types of the TypeScript ones are written while it runs
+    // the code the Java compiler gives a warning that a processor printed
+    private static final String PROCESSOR_WARNING = "compiler.warn.proc.messager";
     private static final String TRIGGER_PACKAGE = "micronaut_typescript_build";
     private static final String TRIGGER = "Sources";
     // the version of Vitest whose internals the run time uses (BL33), and where a package says its own
@@ -1083,7 +1085,7 @@ public final class TypeScriptCompile {
             processor.increment(increment);
         }
         processors.add(processor);
-        List<String> arguments = new ArrayList<>(List.of("-d", into.toString(), "-s", generated.toString(), "-parameters", "-nowarn"));
+        List<String> arguments = new ArrayList<>(List.of("-d", into.toString(), "-s", generated.toString(), "-parameters"));
         if (!against.isEmpty()) {
             arguments.add("-classpath");
             arguments.add(String.join(File.pathSeparator, against.stream().map(Path::toString).toList()));
@@ -1097,8 +1099,10 @@ public final class TypeScriptCompile {
             compiledJava = task.call();
         }
         for (Diagnostic<? extends JavaFileObject> diagnostic : diagnostics.getDiagnostics()) {
-            if (diagnostic.getKind() == Diagnostic.Kind.ERROR || diagnostic.getKind() == Diagnostic.Kind.WARNING
-                || diagnostic.getKind() == Diagnostic.Kind.MANDATORY_WARNING) {
+            // A warning is said where a processor reports it: about the sources, which their author can change.
+            // What the Java compiler itself warns of is about the Java types the build writes, and is not said.
+            if (diagnostic.getKind() == Diagnostic.Kind.ERROR || diagnostic.getKind() == Diagnostic.Kind.MANDATORY_WARNING
+                || diagnostic.getKind() == Diagnostic.Kind.WARNING && PROCESSOR_WARNING.equals(diagnostic.getCode())) {
                 messages.accept(diagnostic.getKind().name().toLowerCase(Locale.ENGLISH) + ": " + diagnostic.getMessage(Locale.ENGLISH));
             }
         }

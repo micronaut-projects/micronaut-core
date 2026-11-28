@@ -795,6 +795,70 @@ export class Baskets {
         Files.getLastModifiedTime(declarations) == written
     }
 
+    void "what the processors warn of is said, with the source and the line"() {
+        given: "a bean that keeps a count, of which every event loop has its own"
+        write("shop/visits.ts", '''\
+import { Singleton } from "java:jakarta.inject";
+
+@Singleton
+export class Visits {
+    private count = 0;
+
+    seen(): number {
+        return ++this.count;
+    }
+}
+''')
+
+        when:
+        compile()
+
+        then: "the warning of the processor is among what the tool says"
+        messages.readLines().count { it.startsWith("warning: ") && it.contains("shop/visits.ts:4") && it.contains("[count]") && it.contains("every event loop has its own object of the bean") } == 1
+
+        when: "a test file keeps what a hook finds in a variable, as test files do, and a module of the application counts in one"
+        nodeModules = Path.of(System.getProperty("micronaut.typescript.node-modules"))
+        write("shop/visits.test.ts", '''\
+import { beforeAll, expect, test } from "vitest";
+
+let found: number;
+
+beforeAll(() => {
+    found = 1;
+});
+
+test("what the hook found is there", () => {
+    expect(found).toBe(1);
+});
+''')
+        write("shop/hits.ts", '''\
+let hits = 0;
+
+export function hit(): number {
+    return ++hits;
+}
+''')
+        compile()
+
+        then: "the module is warned of, by its path below the sources and its line, and the test file is not"
+        messages.readLines().count { it.startsWith("warning: shop/hits.ts:1: The variable [hits] is assigned by a function") } == 1
+        !messages.contains("[found]")
+
+        when: "another source is edited"
+        write("clock/clock.ts", CLOCK.replace('return "noon";', 'return "one";'))
+
+        then: "the bean is not compiled again, and is not warned of again"
+        compile() == ["clock/clock.ts"]
+        !messages.contains("[count]")
+
+        when: "the option that leaves the messages about state out"
+        write("shop/visits.ts", Files.readString(source.resolve("shop/visits.ts")) + "\n")
+
+        then:
+        compile(["-Amicronaut.typescript.loop.state.messages=false"]).contains("shop/visits.ts")
+        !messages.contains("[count]")
+    }
+
     void "another class path, another option or an output that is gone compile every source"() {
         given:
         compile()

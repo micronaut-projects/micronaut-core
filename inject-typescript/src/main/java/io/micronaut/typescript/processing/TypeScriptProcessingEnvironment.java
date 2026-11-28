@@ -162,8 +162,7 @@ final class TypeScriptProcessingEnvironment {
             String file = module.fileName().substring(module.fileName().lastIndexOf('/') + 1);
             String path = "/" + (module.packageName().isEmpty() ? "" : module.packageName().replace('.', '/') + "/")
                 + (file.contains(".") ? file.substring(0, file.lastIndexOf('.')) : file) + ".js";
-            // the source as a message names it: its path below the source directory
-            String source = (module.packageName().isEmpty() ? "" : module.packageName().replace('.', '/') + "/") + file;
+            String source = source(module);
             for (Type type : module.types()) {
                 Type declared = types.get(type.qualifiedName());
                 if (declared != null && declared.isClass() && type.isClass() && declared.exportName() != null && !compiledBefore.contains(type.qualifiedName())
@@ -313,6 +312,15 @@ final class TypeScriptProcessingEnvironment {
             line = lines.get(qualifiedName);
         }
         return line == null ? source : source + ":" + line;
+    }
+
+    /**
+     * @param module A module of the sources
+     * @return The source as a message names it: its path below the source directory
+     */
+    static String source(Module module) {
+        String file = module.fileName().substring(module.fileName().lastIndexOf('/') + 1);
+        return (module.packageName().isEmpty() ? "" : module.packageName().replace('.', '/') + "/") + file;
     }
 
     /**

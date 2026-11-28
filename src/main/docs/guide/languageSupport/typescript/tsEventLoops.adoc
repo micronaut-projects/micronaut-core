@@ -24,6 +24,8 @@ snippet::docs.books[tags="bean", indent=0, source="main", language="typescript"]
 
 The build warns when a method of a singleton assigns a field, and when a function assigns a variable of its module. Changing an array, a `Map` or a `Set` that a field or a variable holds counts too: `push`, `set`, `add`, `delete` and the other methods that change one, an element assigned, `items[i] = item`. A field holds such a collection if its type or the value it starts as says so; a method of the same name on any other object is not taken for a change. Mark a field with `@LoopLocal` from `java:io.micronaut.context.typescript` to say that a value for each loop is what is meant. A variable of a module takes no decorator: tag its documentation comment `@LoopLocal` instead, as in `/** Each loop counts its own. @LoopLocal */`.
 
+Each warning names the source file and the line of the class, and is a warning: the build goes on. A project that wants none of them passes the processor option `micronaut.typescript.loop.state.messages=false`, as it passes any other option of an annotation processor.
+
 == One object
 
 A counter, a session, or anything else that a second call must see belongs to a bean with one object. Mark the class with `@OneObject` from `java:io.micronaut.context.typescript`:

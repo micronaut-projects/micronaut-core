@@ -1297,10 +1297,15 @@ final class TypeScriptModelExtractor {
             }
             TypeScriptAssignments assignments = new TypeScriptAssignments(file, null);
             assignments.ofModule();
-            return declared.entrySet().stream()
-                .filter(variable -> assignments.isReassigned(variable.getKey(), variable.getValue()))
-                .map(Map.Entry::getKey)
-                .toList();
+            List<String> reassigned = new ArrayList<>();
+            declared.forEach((variable, declaration) -> {
+                if (assignments.isReassigned(variable, declaration)) {
+                    reassigned.add(variable);
+                    // where it is declared, for the message about it
+                    mark(Module.VARIABLE + variable, declaration);
+                }
+            });
+            return reassigned;
         }
 
         private Method method(int member, String name, boolean inInterface) {

@@ -84,7 +84,8 @@ public final class TypeScriptModel {
      *     event loop has its own copy of them.
      * @param javaImports What the module imports from Java, other than what it imports as a type only
      * @param lines The line of the source a declaration is written on, counted from one: by the name of a type, or by
-     *     the name of a type and of its member with a dot between them, {@code constructor} for the constructor
+     *     the name of a type and of its member with a dot between them, {@code constructor} for the constructor.
+     *     The line of a variable among {@code reassignedVariables} is there by {@link #VARIABLE} and its name.
      * @param superArguments What the constructor of a class passes to {@code super()}, by the name of the class. A
      *     class whose constructor does not call it is not among them.
      * @param documentation The documentation comment of a declaration, as {@link TypeScriptDocumentation#clean} gives
@@ -93,6 +94,9 @@ public final class TypeScriptModel {
      */
     public record Module(String fileName, String packageName, List<Type> types, List<String> reassignedVariables, List<JavaImport> javaImports,
                          Map<String, Integer> lines, Map<String, List<SuperArgument>> superArguments, Map<String, String> documentation) {
+
+        /** What comes before the name of a variable in the key of its line: no name of a type has a space. */
+        public static final String VARIABLE = "variable ";
     }
 
     /**

@@ -372,6 +372,10 @@ export class Counter {
         warnings.find { it.contains("[hits]") }.contains("Tag its documentation comment @LoopLocal")
         !warnings.any { it.contains("[served]") }
         warnings.find { it.contains("[hits]") }.contains("every event loop has its own copy of the module")
+
+        and: "each names the source and the line the variable is declared on"
+        warnings.find { it.contains("[hits]") } ==~ /(?s)app\/\w+\.ts:4: The variable \[hits] is assigned by a function.*/
+        warnings.find { it.contains("[limits]") } ==~ /(?s)app\/\w+\.ts:7: The variable \[limits] is assigned by a function.*/
     }
 
     void "the messages about the state of a loop can be switched off"() {

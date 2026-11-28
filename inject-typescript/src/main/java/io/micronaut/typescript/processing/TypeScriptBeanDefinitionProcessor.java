@@ -409,8 +409,15 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         }
         if (stateMessages) {
             for (Module module : modules) {
+                if (TypeScriptTestFiles.isTestFile(module.fileName())) {
+                    // A test file is loaded once, by the loop that runs its tests: a variable that a hook assigns
+                    // for the tests to read, as the address of the server, is how a test file is written.
+                    continue;
+                }
                 for (String variable : module.reassignedVariables()) {
-                    visitorContext.warn("The variable [" + variable + "] of the module [" + module.fileName() + "] is assigned by a function, and every event loop has its own copy of the module: "
+                    Integer line = module.lines().get(Module.VARIABLE + variable);
+                    visitorContext.warn(TypeScriptProcessingEnvironment.source(module) + (line == null ? "" : ":" + line) + ": The variable [" + variable
+                        + "] is assigned by a function, and every event loop has its own copy of the module: "
                         + "what one loop assigns, the others do not see. Tag its documentation comment @LoopLocal if a value for each event loop is what is meant. " + ADVICE, null);
                 }
             }
