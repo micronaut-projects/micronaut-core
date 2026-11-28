@@ -351,6 +351,27 @@ class NpmPackagesTest {
         assertEquals(List.of(), packages.leftOut());
     }
 
+    @Test
+    void aPackageThatIsALinkIsReadWhereTheLinkLeads() throws IOException {
+        // as npm installs a package from a directory beside the project, and pnpm every package
+        Path beside = directory.resolve("packages");
+        write(beside, "words/package.json", "{\"name\": \"words\", \"type\": \"module\", \"exports\": \"./index.js\"}");
+        write(beside, "words/index.js", "import { readFileSync } from 'node:fs';\nexport { count } from './lib/count.js';");
+        write(beside, "words/lib/count.js", "export const count = text => text.split(' ').length;");
+        Path nodeModules = Files.createDirectories(directory.resolve("node_modules"));
+        Files.createSymbolicLink(nodeModules.resolve("words"), beside.resolve("words"));
+
+        NpmPackages packages = NpmPackages.read(nodeModules, List.of("words"));
+
+        assertEquals(Map.of("words", "/node_modules/words/index.js"), packages.imports());
+        assertEquals(List.of("/node_modules/words/index.js", "/node_modules/words/lib/count.js"), packages.files().keySet().stream().sorted().toList());
+        assertEquals(List.of("words: /node_modules/words/index.js imports modules of Node.js the run time does not have (node:fs): the module fails when it is loaded"),
+            packages.warnings());
+        Path output = directory.resolve("classes");
+        packages.writeTo(output);
+        assertTrue(Files.isRegularFile(output.resolve("META-INF/micronaut/typescript/modules/node_modules/words/lib/count.js")));
+    }
+
     private static void write(Path nodeModules, String path, String content) throws IOException {
         Path file = nodeModules.resolve(path);
         Files.createDirectories(file.getParent());

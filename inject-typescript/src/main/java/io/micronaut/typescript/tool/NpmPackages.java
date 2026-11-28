@@ -423,9 +423,12 @@ public final class NpmPackages {
         packageNames.put(base, name);
         boolean module = "module".equals(text(description.get("type")));
         List<String> moduleFiles = new ArrayList<>();
-        try (Stream<Path> walk = Files.walk(directory)) {
+        // A package that is a link, as npm installs one from a directory beside the project and pnpm installs every
+        // package, is read where the link leads: a walk does not follow the link it starts at.
+        Path root = Files.isSymbolicLink(directory) ? directory.toRealPath() : directory;
+        try (Stream<Path> walk = Files.walk(root)) {
             for (Path file : walk.filter(Files::isRegularFile).sorted().toList()) {
-                Path relative = directory.relativize(file);
+                Path relative = root.relativize(file);
                 if (!relative.startsWith(NODE_MODULES) && isModule(file, module)) {
                     moduleFiles.add(relative.toString().replace('\\', '/'));
                 }
