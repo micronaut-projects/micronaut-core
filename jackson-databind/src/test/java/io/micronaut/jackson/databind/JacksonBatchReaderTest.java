@@ -8,6 +8,7 @@ import io.micronaut.json.JsonSyntaxException;
 import io.micronaut.json.JsonValueBatchReader;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.ObjectReader;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
@@ -19,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -113,6 +115,21 @@ class JacksonBatchReaderTest {
             .build());
         assertEquals(List.of(1, 2, 3), readAll(mapper, "1 2 3", false, Argument.INT));
         assertEquals(List.of(1, 2, 3), readAll(mapper, "1,2,3", true, Argument.INT));
+    }
+
+    @Test
+    void theReaderOfABatchIsCreatedOncePerType() {
+        // FAIL_ON_TRAILING_TOKENS is enabled by default in Jackson 3
+        JacksonDatabindMapper mapper = new JacksonDatabindMapper();
+        Argument<Book> type = Argument.of(Book.class);
+        ObjectReader batch = mapper.createBatchObjectReader(type);
+        assertFalse(batch.isEnabled(DeserializationFeature.FAIL_ON_TRAILING_TOKENS));
+        assertSame(batch, mapper.createBatchObjectReader(Argument.of(Book.class)));
+        assertTrue(mapper.createReader(type).isEnabled(DeserializationFeature.FAIL_ON_TRAILING_TOKENS));
+
+        JacksonDatabindMapper specific = (JacksonDatabindMapper) mapper.createSpecific(type);
+        assertSame(batch, specific.createBatchObjectReader(type));
+        assertSame(specific.createBatchObjectReader(type), specific.createBatchObjectReader(type));
     }
 
     @Test
