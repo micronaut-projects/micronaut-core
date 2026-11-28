@@ -16,9 +16,11 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A batch reader decodes each value of a batch as it would decode the value on its own.
@@ -55,6 +57,19 @@ class JacksonBatchReaderTest {
             assertNull(reader.next());
             assertEquals(2, reader.next());
             assertNull(reader.next());
+        }
+    }
+
+    @Test
+    void hasNextTellsANullValueFromTheEnd() throws IOException {
+        byte[] bytes = "[1] null".getBytes(StandardCharsets.UTF_8);
+        try (JsonValueBatchReader<List<Integer>> reader = MAPPER.createBatchReader(bytes, 0, bytes.length, false, Argument.listOf(Integer.class))) {
+            assertTrue(reader.hasNext());
+            assertTrue(reader.hasNext(), "hasNext does not consume the value");
+            assertEquals(List.of(1), reader.next());
+            assertTrue(reader.hasNext());
+            assertNull(reader.next());
+            assertFalse(reader.hasNext());
         }
     }
 

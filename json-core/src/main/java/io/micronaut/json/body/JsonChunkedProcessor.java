@@ -83,6 +83,7 @@ final class JsonChunkedProcessor {
     private byte @Nullable [] scratch;
     private byte @Nullable [] scannedBytes;
     private int scannedOffset;
+    private int scannedLength;
     /**
      * The failure of the scan of a piece, thrown once the values before it were handed over.
      */
@@ -125,6 +126,7 @@ final class JsonChunkedProcessor {
             firstRegionContinues = false;
             scannedBytes = null;
             scannedOffset = 0;
+            scannedLength = 0;
             failure = null;
             ReadBuffer view = piece.duplicate();
             if (view.useFastHeapBuffer(this::scan) != null) {
@@ -188,6 +190,7 @@ final class JsonChunkedProcessor {
         int offset = heap.arrayOffset() + heap.position();
         scannedBytes = array;
         scannedOffset = offset;
+        scannedLength = heap.remaining();
         scan(array, offset, heap.remaining());
         return Boolean.TRUE;
     }
@@ -257,9 +260,19 @@ final class JsonChunkedProcessor {
                 if (framing >= 0) {
                     int firstStart = r[k];
                     int lastEnd = r[regionCount - 1];
-                    skip(piece, firstStart - consumed);
-                    consumed = lastEnd;
-                    batchOut.accept(scannedBytes, scannedOffset + firstStart, lastEnd - firstStart, batchCount, framing == 1, piece.split(lastEnd - firstStart));
+                    if (framing == 1 && (firstStart == 0 || lastEnd == scannedLength)) {
+                        // the batch reader may read the bytes around array elements, to find the
+                        // brackets of the array: where those are outside of the piece, they are
+                        // bytes of other buffers, so the elements are handed over in a copy
+                        byte[] copy = Arrays.copyOfRange(scannedBytes, scannedOffset + firstStart, scannedOffset + lastEnd);
+                        skip(piece, lastEnd - consumed);
+                        consumed = lastEnd;
+                        batchOut.accept(copy, 0, copy.length, batchCount, true, null);
+                    } else {
+                        skip(piece, firstStart - consumed);
+                        consumed = lastEnd;
+                        batchOut.accept(scannedBytes, scannedOffset + firstStart, lastEnd - firstStart, batchCount, framing == 1, piece.split(lastEnd - firstStart));
+                    }
                     k = regionCount;
                 }
             }
