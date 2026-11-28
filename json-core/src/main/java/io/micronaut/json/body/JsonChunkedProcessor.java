@@ -142,7 +142,7 @@ final class JsonChunkedProcessor {
                 }
                 piece.duplicate().toArray(bytes, 0);
                 scan(bytes, 0, length);
-                emitCopying(piece, bytes, out, batchOut);
+                emitCopying(piece, bytes, length, out, batchOut);
             }
         } finally {
             scannedBytes = null;
@@ -227,6 +227,24 @@ final class JsonChunkedProcessor {
         }
     }
 
+    /**
+     * Whether the brackets of the array enclose a batch of its elements in the bytes of a piece.
+     * The bytes outside of the piece are not read: they may be bytes of other buffers.
+     *
+     * @param bytes      The bytes of the piece
+     * @param base       The offset of the piece in the bytes
+     * @param length     The length of the piece
+     * @param firstStart The start of the batch in the piece
+     * @param lastEnd    The end of the batch in the piece
+     * @return Whether the byte before the batch is {@code [} and the byte after it is {@code ]}
+     */
+    private static boolean enclosed(byte[] bytes, int base, int length, int firstStart, int lastEnd) {
+        return firstStart > 0
+            && lastEnd < length
+            && bytes[base + firstStart - 1] == '['
+            && bytes[base + lastEnd] == ']';
+    }
+
     private void addRegion(int start, int end) {
         int[] r = regions;
         if (regionCount + 2 > r.length) {
@@ -260,19 +278,10 @@ final class JsonChunkedProcessor {
                 if (framing >= 0) {
                     int firstStart = r[k];
                     int lastEnd = r[regionCount - 1];
-                    if (framing == 1 && (firstStart == 0 || lastEnd == scannedLength)) {
-                        // the batch reader may read the bytes around array elements, to find the
-                        // brackets of the array: where those are outside of the piece, they are
-                        // bytes of other buffers, so the elements are handed over in a copy
-                        byte[] copy = Arrays.copyOfRange(scannedBytes, scannedOffset + firstStart, scannedOffset + lastEnd);
-                        skip(piece, lastEnd - consumed);
-                        consumed = lastEnd;
-                        batchOut.accept(copy, 0, copy.length, batchCount, true, null);
-                    } else {
-                        skip(piece, firstStart - consumed);
-                        consumed = lastEnd;
-                        batchOut.accept(scannedBytes, scannedOffset + firstStart, lastEnd - firstStart, batchCount, framing == 1, piece.split(lastEnd - firstStart));
-                    }
+                    boolean enclosed = framing == 1 && enclosed(scannedBytes, scannedOffset, scannedLength, firstStart, lastEnd);
+                    skip(piece, firstStart - consumed);
+                    consumed = lastEnd;
+                    batchOut.accept(scannedBytes, scannedOffset + firstStart, lastEnd - firstStart, batchCount, framing == 1, enclosed, piece.split(lastEnd - firstStart));
                     k = regionCount;
                 }
             }
@@ -296,7 +305,7 @@ final class JsonChunkedProcessor {
      * are views of the copy, only the parts of the values that span pieces are split off the
      * piece.
      */
-    private void emitCopying(ReadBuffer piece, byte[] bytes, Consumer<? super ReadBuffer> out, @Nullable BatchConsumer batchOut) {
+    private void emitCopying(ReadBuffer piece, byte[] bytes, int length, Consumer<? super ReadBuffer> out, @Nullable BatchConsumer batchOut) {
         int consumed = 0;
         int[] r = regions;
         int k = 0;
@@ -317,7 +326,8 @@ final class JsonChunkedProcessor {
                     }
                     int firstStart = r[k];
                     int lastEnd = r[regionCount - 1];
-                    batchOut.accept(bytes, firstStart, lastEnd - firstStart, batchCount, framing == 1, null);
+                    boolean enclosed = framing == 1 && enclosed(bytes, 0, length, firstStart, lastEnd);
+                    batchOut.accept(bytes, firstStart, lastEnd - firstStart, batchCount, framing == 1, enclosed, null);
                     k = regionCount;
                 }
             }
@@ -464,6 +474,6 @@ final class JsonChunkedProcessor {
 
     @FunctionalInterface
     interface BatchConsumer {
-        void accept(byte[] bytes, int offset, int length, int count, boolean arrayElements, @Nullable ReadBuffer owner);
+        void accept(byte[] bytes, int offset, int length, int count, boolean arrayElements, boolean enclosed, @Nullable ReadBuffer owner);
     }
 }

@@ -395,7 +395,7 @@ public final class JacksonDatabindMapper implements JsonMapper {
     }
 
     @Override
-    public <T> JsonValueBatchReader<T> createBatchReader(byte[] bytes, int offset, int length, boolean arrayElements, Argument<T> type) throws IOException {
+    public <T> JsonValueBatchReader<T> createBatchReader(byte[] bytes, int offset, int length, boolean arrayElements, boolean enclosed, Argument<T> type) throws IOException {
         ObjectReader reader = createBatchObjectReader(type);
         // the parser is created here rather than by ObjectReader.readValues: a parser that
         // Jackson manages has a leading array taken as a wrapper of the values, so a JSON stream
@@ -403,7 +403,7 @@ public final class JacksonDatabindMapper implements JsonMapper {
         JsonParser parser;
         try {
             parser = arrayElements
-                ? arrayParser(reader, bytes, offset, length)
+                ? arrayParser(reader, bytes, offset, length, enclosed)
                 : reader.createParser(bytes, offset, length);
         } catch (StreamReadException pe) {
             throw new JsonSyntaxException(pe);
@@ -425,13 +425,11 @@ public final class JacksonDatabindMapper implements JsonMapper {
     /**
      * The parser of the elements of a batch of array elements. When the brackets of the array
      * enclose the batch, the parser reads the bytes in place, else it reads them with brackets
-     * added around.
+     * added around. The bytes around a batch that is not enclosed are not read: they may be bytes
+     * of other buffers.
      */
-    private static JsonParser arrayParser(ObjectReader reader, byte[] bytes, int offset, int length) {
-        if (offset > 0
-            && bytes[offset - 1] == '['
-            && offset + length < bytes.length
-            && bytes[offset + length] == ']') {
+    private static JsonParser arrayParser(ObjectReader reader, byte[] bytes, int offset, int length, boolean enclosed) {
+        if (enclosed) {
             return reader.createParser(bytes, offset - 1, length + 2);
         }
         return reader.createParser(new ArrayWrappedInputStream(bytes, offset, length));
