@@ -480,7 +480,7 @@ abstract sealed class RouteResult {
                 } catch (Throwable t) {
                     return ExecutionFlow.error(t);
                 }
-                return ExecutionFlow.just(value == null || value == EMPTY ? emptyResponse(request, routeInfo) : response.body(value));
+                return ExecutionFlow.just(singleBodyResponse(request, response, value, routeInfo));
             }
             // the single value is the body, an empty publisher is a missing body
             ExecutionFlow<Object> flow = subscribeSingle(propagatedContext, request, bodyPublisher, routeInfo);
@@ -490,8 +490,7 @@ abstract sealed class RouteResult {
                 if (error != null) {
                     return ExecutionFlow.error(error);
                 }
-                @Nullable Object value = immediate.getValue();
-                return ExecutionFlow.just(value == null || value == EMPTY ? emptyResponse(request, routeInfo) : response.body(value));
+                return ExecutionFlow.just(singleBodyResponse(request, response, immediate.getValue(), routeInfo));
             }
             return flow.map(b -> b == EMPTY ? emptyResponse(request, routeInfo) : response.body(b));
         }
@@ -509,6 +508,13 @@ abstract sealed class RouteResult {
         return ExecutionFlow.just(response
             .contentType(mediaType)
             .body(ReactivePropagation.propagate(propagatedContext, streamingBody)));
+    }
+
+    private MutableHttpResponse<?> singleBodyResponse(HttpRequest<?> request,
+                                                      MutableHttpResponse<?> response,
+                                                      @Nullable Object value,
+                                                      RouteInfo<?> routeInfo) {
+        return value == null || value == EMPTY ? emptyResponse(request, routeInfo) : response.body(value);
     }
 
     /**
