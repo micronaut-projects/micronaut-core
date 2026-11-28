@@ -512,22 +512,6 @@ public final class JacksonDatabindMapper implements JsonMapper {
     }
 
     /**
-     * One entry of the per-type reader or writer cache. The reader or writer for a type depends
-     * on the type (including its type arguments) and on the {@link JsonView} class on the
-     * argument, so an entry matches an argument that has the same type and the same view; the
-     * {@link Argument} instance need not be the same, which matters for arguments created per
-     * request with {@link Argument#ofInstance(Object)}.
-     *
-     * <p>The caches are fixed-size arrays indexed by type hash. A type whose slot is taken by
-     * another type simply replaces that entry, so the cache never grows past its size and a
-     * lookup never allocates.
-     *
-     * @param type        The argument the value was created for
-     * @param view        The {@link JsonView} class of {@code type}, or {@code null}
-     * @param cachedValue The reader or writer
-     * @param <T>         The value type
-     */
-    /**
      * The reader of a type, and the reader of the values of a batch of it, created on first use.
      * Written without synchronization: the readers are immutable, and a thread that sees no batch
      * reader yet creates one that is equal.
@@ -548,6 +532,22 @@ public final class JacksonDatabindMapper implements JsonMapper {
         }
     }
 
+    /**
+     * One entry of the per-type reader or writer cache. The reader or writer for a type depends
+     * on the type (including its type arguments) and on the {@link JsonView} class on the
+     * argument, so an entry matches an argument that has the same type and the same view; the
+     * {@link Argument} instance need not be the same, which matters for arguments created per
+     * request with {@link Argument#ofInstance(Object)}.
+     *
+     * <p>The caches are fixed-size arrays indexed by type hash. A type whose slot is taken by
+     * another type simply replaces that entry, so the cache never grows past its size and a
+     * lookup never allocates.
+     *
+     * @param type        The argument the value was created for
+     * @param view        The {@link JsonView} class of {@code type}, or {@code null}
+     * @param cachedValue The reader or writer
+     * @param <T>         The value type
+     */
     private record TypeCache<T>(Argument<?> type, @Nullable Class<?> view, T cachedValue) {
         boolean matches(Argument<?> type, @Nullable Class<?> view) {
             return this.view == view && this.type.equalsType(type);
