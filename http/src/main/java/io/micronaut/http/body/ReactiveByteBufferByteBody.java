@@ -152,23 +152,12 @@ public final class ReactiveByteBufferByteBody extends BaseStreamingByteBody<Reac
                 task.run();
                 return;
             }
-            submitUnlocked(task);
-        }
-
-        /**
-         * Run an item, a {@link Runnable}, a {@link ReadBuffer} to add or {@link #COMPLETE}, on a
-         * thread that does not hold the lock: right away when no other thread works and nothing
-         * is queued before it, otherwise once the items queued before it ran.
-         *
-         * @param item The item to run
-         */
-        private void submitUnlocked(Object item) {
             if (workQueue.isEmpty() && lock.tryLock()) {
                 try {
                     if (workQueue.isEmpty()) {
-                        runItem(item);
+                        task.run();
                     } else {
-                        workQueue.add(item);
+                        workQueue.add(task);
                     }
                     drainLocked();
                 } finally {
@@ -179,7 +168,7 @@ public final class ReactiveByteBufferByteBody extends BaseStreamingByteBody<Reac
                 }
                 return;
             }
-            workQueue.add(item);
+            workQueue.add(task);
             drain();
         }
 
@@ -199,17 +188,13 @@ public final class ReactiveByteBufferByteBody extends BaseStreamingByteBody<Reac
         private void drainLocked() {
             Object todo;
             while ((todo = workQueue.poll()) != null) {
-                runItem(todo);
-            }
-        }
-
-        private void runItem(Object item) {
-            if (item instanceof ReadBuffer rb) {
-                super.add(rb);
-            } else if (item == COMPLETE) {
-                super.complete();
-            } else {
-                ((Runnable) item).run();
+                if (todo instanceof ReadBuffer rb) {
+                    super.add(rb);
+                } else if (todo == COMPLETE) {
+                    super.complete();
+                } else {
+                    ((Runnable) todo).run();
+                }
             }
         }
 
@@ -223,22 +208,11 @@ public final class ReactiveByteBufferByteBody extends BaseStreamingByteBody<Reac
          * @param task The task to run
          */
         private void submitUpstream(Runnable task) {
-            submitItem(task);
-        }
-
-        /**
-         * Pass on an item of the upstream like {@link #submitUpstream}: a task, a
-         * {@link ReadBuffer} to add or {@link #COMPLETE}. The bytes and the completion are queued
-         * as they are, without a task that wraps them.
-         *
-         * @param item The item to pass on
-         */
-        private void submitItem(Object item) {
             if (lock.isHeldByCurrentThread()) {
                 // the outermost submit on this thread runs it once the running task completed
-                workQueue.add(item);
+                workQueue.add(task);
             } else {
-                submitUnlocked(item);
+                submit(task);
             }
         }
 
@@ -259,7 +233,28 @@ public final class ReactiveByteBufferByteBody extends BaseStreamingByteBody<Reac
 
         @Override
         public void add(ReadBuffer rb) {
-            submitItem(rb);
+            if (lock.isHeldByCurrentThread()) {
+                workQueue.add(rb);
+                return;
+            }
+            if (workQueue.isEmpty() && lock.tryLock()) {
+                try {
+                    if (workQueue.isEmpty()) {
+                        super.add(rb);
+                    } else {
+                        workQueue.add(rb);
+                    }
+                    drainLocked();
+                } finally {
+                    lock.unlock();
+                }
+                if (!workQueue.isEmpty()) {
+                    drain();
+                }
+                return;
+            }
+            workQueue.add(rb);
+            drain();
         }
 
         @Override
@@ -274,7 +269,28 @@ public final class ReactiveByteBufferByteBody extends BaseStreamingByteBody<Reac
 
         @Override
         public void complete() {
-            submitItem(COMPLETE);
+            if (lock.isHeldByCurrentThread()) {
+                workQueue.add(COMPLETE);
+                return;
+            }
+            if (workQueue.isEmpty() && lock.tryLock()) {
+                try {
+                    if (workQueue.isEmpty()) {
+                        super.complete();
+                    } else {
+                        workQueue.add(COMPLETE);
+                    }
+                    drainLocked();
+                } finally {
+                    lock.unlock();
+                }
+                if (!workQueue.isEmpty()) {
+                    drain();
+                }
+                return;
+            }
+            workQueue.add(COMPLETE);
+            drain();
         }
 
         @Override
