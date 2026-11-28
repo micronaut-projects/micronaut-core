@@ -53,7 +53,6 @@ import tools.jackson.core.json.JsonFactory;
 import tools.jackson.databind.DeserializationContext;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JacksonModule;
-import tools.jackson.databind.MappingIterator;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.ObjectReader;
 import tools.jackson.databind.ObjectWriter;
@@ -358,26 +357,33 @@ public final class JacksonDatabindMapper implements JsonMapper {
 
     @Override
     public <T> JsonValueBatchReader<T> createBatchReader(byte[] bytes, int offset, int length, boolean arrayElements, Argument<T> type) throws IOException {
+        ObjectReader reader = createReader(type);
+        if (reader.isEnabled(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)) {
+            // the values of a batch follow each other in one parser
+            reader = reader.without(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+        }
+        // the parser is created here rather than by ObjectReader.readValues: a parser that
+        // Jackson manages has a leading array taken as a wrapper of the values, so a JSON stream
+        // whose first value is an array would be read as the elements of that array
+        JsonParser parser;
         try {
-            ObjectReader reader = createReader(type);
-            if (arrayElements) {
-                JsonParser parser = reader.createParser(new ArrayWrappedInputStream(bytes, offset, length));
-                try {
-                    JsonToken first = parser.nextToken();
-                    if (first != JsonToken.START_ARRAY) {
-                        parser.close();
-                        throw new IOException("Expected START_ARRAY token");
-                    }
-                    parser.clearCurrentToken();
-                    return new MappingIteratorBatchReader<>(reader.readValues(parser));
-                } catch (RuntimeException | Error e) {
-                    parser.close();
-                    throw e;
-                }
-            }
-            return new MappingIteratorBatchReader<>(reader.readValues(bytes, offset, length));
+            parser = arrayElements
+                ? reader.createParser(new ArrayWrappedInputStream(bytes, offset, length))
+                : reader.createParser(bytes, offset, length);
         } catch (StreamReadException pe) {
             throw new JsonSyntaxException(pe);
+        }
+        try {
+            if (arrayElements && parser.nextToken() != JsonToken.START_ARRAY) {
+                throw new IOException("Expected START_ARRAY token");
+            }
+            return new ParserBatchReader<>(reader, parser, arrayElements);
+        } catch (StreamReadException pe) {
+            parser.close();
+            throw new JsonSyntaxException(pe);
+        } catch (IOException | RuntimeException | Error e) {
+            parser.close();
+            throw e;
         }
     }
 
@@ -528,20 +534,59 @@ public final class JacksonDatabindMapper implements JsonMapper {
         }
     }
 
-    private static final class MappingIteratorBatchReader<T> implements JsonValueBatchReader<T> {
-        private final MappingIterator<T> iterator;
+    /**
+     * Reads the values of a batch from one parser. Each value is decoded by
+     * {@link ObjectReader#readValue(JsonParser)}, as a value that is read on its own: with its own
+     * deserialization context, so object ids don't carry over from one value to the next, and
+     * with the handling of the root value, e.g. {@link DeserializationFeature#UNWRAP_ROOT_VALUE}.
+     *
+     * @param <T> The value type
+     */
+    private static final class ParserBatchReader<T> implements JsonValueBatchReader<T> {
+        private final ObjectReader reader;
+        private final JsonParser parser;
+        private final boolean arrayElements;
+        /**
+         * Whether the parser points at the first token of the next value.
+         */
+        private boolean atValue;
+        private boolean done;
 
-        MappingIteratorBatchReader(MappingIterator<T> iterator) {
-            this.iterator = iterator;
+        ParserBatchReader(ObjectReader reader, JsonParser parser, boolean arrayElements) {
+            this.reader = reader;
+            this.parser = parser;
+            this.arrayElements = arrayElements;
+        }
+
+        /**
+         * Move the parser to the first token of the next value.
+         *
+         * @return Whether there is a next value
+         */
+        private boolean advance() {
+            if (atValue) {
+                return true;
+            }
+            if (done) {
+                return false;
+            }
+            JsonToken token = parser.nextToken();
+            if (token == null || arrayElements && token == JsonToken.END_ARRAY) {
+                done = true;
+                return false;
+            }
+            atValue = true;
+            return true;
         }
 
         @Override
         public @Nullable T next() throws IOException {
             try {
-                if (!iterator.hasNext()) {
+                if (!advance()) {
                     return null;
                 }
-                return iterator.next();
+                atValue = false;
+                return reader.readValue(parser);
             } catch (StreamReadException pe) {
                 throw new JsonSyntaxException(pe);
             }
@@ -549,7 +594,7 @@ public final class JacksonDatabindMapper implements JsonMapper {
 
         @Override
         public void close() {
-            iterator.close();
+            parser.close();
         }
     }
 

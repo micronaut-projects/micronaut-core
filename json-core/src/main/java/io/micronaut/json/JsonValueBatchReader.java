@@ -23,7 +23,8 @@ import java.io.IOException;
 
 /**
  * Lazy reader over a contiguous batch of complete JSON values backed by a byte array, allowing a
- * {@link JsonMapper} to reuse parser and deserialization context state across values in a chunk.
+ * {@link JsonMapper} to read the values of a chunk with one parser. Each value decodes as it
+ * would on its own, e.g. without object ids shared between values.
  *
  * @param <T> The element type
  * @since 5.3.0
