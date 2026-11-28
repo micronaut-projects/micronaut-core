@@ -443,7 +443,14 @@ abstract sealed class RouteResult {
                 .defaultIfEmpty(EMPTY);
             return ReactiveExecutionFlow.fromPublisher(ReactivePropagation.propagate(propagatedContext, lazy));
         }
-        return ReactiveExecutionFlow.fromPublisherEager(publisher, propagatedContext, ServerRequestContext.KEY, request);
+        ExecutionFlow<Object> flow = ReactiveExecutionFlow.fromPublisherEager(publisher, propagatedContext, ServerRequestContext.KEY, request);
+        if (flow.tryComplete() != null) {
+            // the callers read a completed flow's null value as an empty publisher
+            return flow;
+        }
+        // an empty publisher that completes later leaves a null value, which flatMap skips:
+        // mark it as empty, as the lazy path does
+        return flow.map(o -> o == null ? EMPTY : o);
     }
 
     ExecutionFlow<MutableHttpResponse<?>> processPublisherBody(PropagatedContext propagatedContext,
@@ -492,7 +499,7 @@ abstract sealed class RouteResult {
                 }
                 return ExecutionFlow.just(singleBodyResponse(request, response, immediate.getValue(), routeInfo));
             }
-            return flow.map(b -> b == EMPTY ? emptyResponse(request, routeInfo) : response.body(b));
+            return flow.map(b -> singleBodyResponse(request, response, b, routeInfo));
         }
         MediaType mediaType = response.getContentType().orElseGet(() -> owner.resolveDefaultResponseContentType(request, routeInfo));
 
