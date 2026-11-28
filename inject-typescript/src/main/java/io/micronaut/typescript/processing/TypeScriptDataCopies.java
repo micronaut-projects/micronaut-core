@@ -283,6 +283,18 @@ final class TypeScriptDataCopies {
         return widest;
     }
 
+    private static String quoted(String name) {
+        StringBuilder quoted = new StringBuilder("'");
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (c == '\'' || c == '\\') {
+                quoted.append('\\');
+            }
+            quoted.append(c);
+        }
+        return quoted.append('\'').toString();
+    }
+
     /**
      * How an object and what it holds are handed to Java in one call: the statements of JavaScript that read the
      * arguments, the arguments, and what the Java method does with its parameters.
@@ -383,17 +395,5 @@ final class TypeScriptDataCopies {
             }
             return values;
         }
-    }
-
-    private static String quoted(String name) {
-        StringBuilder quoted = new StringBuilder("'");
-        for (int i = 0; i < name.length(); i++) {
-            char c = name.charAt(i);
-            if (c == '\'' || c == '\\') {
-                quoted.append('\\');
-            }
-            quoted.append(c);
-        }
-        return quoted.append('\'').toString();
     }
 }
