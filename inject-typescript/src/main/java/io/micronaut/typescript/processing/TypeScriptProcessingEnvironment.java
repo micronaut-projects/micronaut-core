@@ -108,6 +108,7 @@ final class TypeScriptProcessingEnvironment {
 
     private static final String BYTES = "byte[]";
     // what the configuration is bound to an interface of getters by
+    private static final Set<String> ALLOWS_REFLECTION = Set.of("io.micronaut.core.annotation.AllowsReflection");
     private static final Set<String> CONFIGURATION_INTERFACES = Set.of("io.micronaut.context.annotation.ConfigurationProperties", "io.micronaut.context.annotation.EachProperty");
 
     private final JavaVisitorContext java;
@@ -424,8 +425,26 @@ final class TypeScriptProcessingEnvironment {
             || type.constructor() != null && !type.constructor().parameters().isEmpty()) {
             return false;
         }
-        return type.annotations().stream().anyMatch(annotation -> CONFIGURATION_INTERFACES.contains(annotation.name()))
-            && type.methods().stream().allMatch(method -> !method.isStatic() && method.isAbstract());
+        return type.methods().stream().allMatch(method -> !method.isStatic() && method.isAbstract())
+            && (type.annotations().stream().anyMatch(annotation -> CONFIGURATION_INTERFACES.contains(annotation.name())) || allowsReflection(type));
+    }
+
+    /**
+     * Whether a framework reads the Java type of an abstract class by reflection, and so needs it to be a Java
+     * interface that carries the annotations of the source: the class is one whose every method the framework
+     * implements, and it is marked {@code @AllowsReflection}, by itself, by an annotation that carries the hint, as
+     * the one of an AI service does, or by a mapper of the build. A proxy of the JDK implements an interface and
+     * nothing else, and what creates it reads the annotations from the interface and not from Micronaut.
+     *
+     * @param type A type of the sources
+     * @return Whether its Java type is an interface with the annotations of the source
+     */
+    boolean isReflectedInterface(Type type) {
+        return allowsReflection(type) && isConfigurationInterface(type);
+    }
+
+    private boolean allowsReflection(Type type) {
+        return hasStereotype(type.annotations(), ALLOWS_REFLECTION, new HashSet<>());
     }
 
     /**

@@ -231,9 +231,20 @@ final class TypeScriptStubGenerator {
         for (ClassElement extended : element.getInterfaces()) {
             builder.addSuperinterface(JavaSignatures.parameterizedType(extended));
         }
+        // What a framework reads by reflection has the annotations of the source (@AllowsReflection). Its bean
+        // definition is the one written for the TypeScript class, so the Java processor leaves this type alone.
+        boolean reflected = environment.isReflectedInterface(element.getNativeType());
+        if (reflected) {
+            builder.addAnnotation(AnnotationDef.builder(ClassTypeDef.of("io.micronaut.core.annotation.Vetoed")).build());
+            element.getNativeType().annotations().forEach(annotation -> builder.addAnnotation(annotations.annotation(annotation)));
+        }
         for (MethodElement method : declaredMethods(element)) {
             if (!method.isStatic()) {
-                builder.addMethod(signature(method, Modifier.PUBLIC, Modifier.ABSTRACT).build());
+                MethodDef.MethodDefBuilder signature = signature(method, reflected, Modifier.PUBLIC, Modifier.ABSTRACT);
+                if (reflected && method.getNativeType() instanceof Method declared) {
+                    declared.annotations().forEach(annotation -> signature.addAnnotation(annotations.annotation(annotation)));
+                }
+                builder.addMethod(signature.build());
             }
         }
         return builder.build();
@@ -413,7 +424,7 @@ final class TypeScriptStubGenerator {
         Set<String> blockingFields = new HashSet<>();
         for (ConstructorElement constructor : element.getEnclosedElements(ElementQuery.of(ConstructorElement.class))) {
             MethodDef.MethodDefBuilder definition = MethodDef.constructor().addModifiers(Modifier.PUBLIC);
-            addParameters(definition, constructor);
+            addParameters(definition, constructor, false);
             ParameterElement[] constructorParameters = constructor.getParameters();
             // the constructor of a test takes the run time last, which the TypeScript constructor is not given
             int injected = test ? constructorParameters.length - 1 : constructorParameters.length;
@@ -830,7 +841,7 @@ final class TypeScriptStubGenerator {
         ParameterElement[] created = new ParameterElement[0];
         for (ConstructorElement constructor : element.getEnclosedElements(ElementQuery.of(ConstructorElement.class))) {
             MethodDef.MethodDefBuilder definition = MethodDef.constructor().addModifiers(Modifier.PUBLIC);
-            addParameters(definition, constructor);
+            addParameters(definition, constructor, false);
             ParameterElement[] constructorParameters = constructor.getParameters();
             if (constructorParameters.length >= created.length) {
                 // the constructor of the body, which has every parameter: the one an object of JavaScript is copied with
@@ -1871,6 +1882,11 @@ final class TypeScriptStubGenerator {
     }
 
     private MethodDef.MethodDefBuilder signature(MethodElement method, Modifier... modifiers) {
+        return signature(method, false, modifiers);
+    }
+
+    // With the annotations of the parameters, for a type that is read by reflection
+    private MethodDef.MethodDefBuilder signature(MethodElement method, boolean annotated, Modifier... modifiers) {
         MethodDef.MethodDefBuilder definition = MethodDef.builder(method.getName()).addModifiers(modifiers)
             .returns(JavaSignatures.sourceSignatureType(method.getGenericReturnType()));
         // a method that implements a Java method has the types of that one, and so its type variables
@@ -1884,7 +1900,7 @@ final class TypeScriptStubGenerator {
             // no more than that method, which it declares already
             addThrown(definition, method);
         }
-        addParameters(definition, method);
+        addParameters(definition, method, annotated);
         return definition;
     }
 
@@ -1929,10 +1945,14 @@ final class TypeScriptStubGenerator {
         }
     }
 
-    private void addParameters(MethodDef.MethodDefBuilder definition, MethodElement method) {
+    private void addParameters(MethodDef.MethodDefBuilder definition, MethodElement method, boolean annotated) {
         for (ParameterElement parameter : method.getParameters()) {
             String name = parameter.getName();
-            definition.addParameter(SourceVersion.isKeyword(name) ? name + "_" : name, JavaSignatures.sourceSignatureType(parameter.getGenericType()));
+            ParameterDef.ParameterDefBuilder written = ParameterDef.builder(SourceVersion.isKeyword(name) ? name + "_" : name, JavaSignatures.sourceSignatureType(parameter.getGenericType()));
+            if (annotated && parameter.getNativeType() instanceof io.micronaut.typescript.compiler.TypeScriptModel.Parameter declared) {
+                declared.annotations().forEach(annotation -> written.addAnnotation(annotations.annotation(annotation)));
+            }
+            definition.addParameter(written.build());
         }
     }
 
