@@ -96,6 +96,8 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
     private static final Set<String> HTTP_METHODS = Set.of("Get", "Post", "Put", "Delete", "Patch", "Head", "Options", "Trace").stream()
         .map(name -> "io.micronaut.http.annotation." + name).collect(java.util.stream.Collectors.toUnmodifiableSet());
     private static final String BODY = "io.micronaut.http.annotation.Body";
+    // of Micronaut Views, which Core does not depend on
+    private static final String VIEW = "io.micronaut.views.View";
     private static final String QUERY_VALUE = "io.micronaut.http.annotation.QueryValue";
     private static final String PATH_VARIABLE = "io.micronaut.http.annotation.PathVariable";
     private static final String PRODUCES = "io.micronaut.http.annotation.Produces";
@@ -175,6 +177,16 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
             break;
         }
         if (method == null) {
+            return;
+        }
+        if (element.hasAnnotation(VIEW)) {
+            // A route that answers with a page of Micronaut Views. What it returns is what the page is rendered
+            // from on the server, and the route answers HTML: a page has nothing to call, and wants the type of
+            // what it is rendered from, which is declared as the type of any route is.
+            ClassElement model = ClientTypes.delivered(element.getGenericReturnType());
+            if (!ClientTypes.isNothing(model)) {
+                types.type(model);
+            }
             return;
         }
         controller.routes().add(route(controller, element, method, uri));

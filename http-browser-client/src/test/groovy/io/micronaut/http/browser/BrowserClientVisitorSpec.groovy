@@ -306,6 +306,42 @@ export interface Book {
         client.contains("export class HttpError extends Error {")
     }
 
+    void "a route that answers with a page gives the client the type of what the page is rendered from, and no function"() {
+        when:
+        String client = client(TYPES + '''
+@Introspected
+record Shelf(String name, List<Author> authors) {
+}
+
+@Controller("/")
+class BookController {
+    @Get("/")
+    @io.micronaut.views.View("ShelfPage")
+    Shelf page() {
+        return null;
+    }
+
+    @Get("/names")
+    List<String> names() {
+        return List.of();
+    }
+}
+''')
+
+        then: "the page has the type of its props"
+        client.contains('''\
+export interface Shelf {
+    name: string;
+    authors: Author[];
+}
+''')
+
+        and: "the route of the page is nothing to call, and the other route is"
+        !client.contains("page(")
+        !client.contains("Promise<Shelf>")
+        client.contains("names(options?: CallOptions): Promise<string[]>")
+    }
+
     void "a property has the name it has in JSON"() {
         when:
         String client = client('''
