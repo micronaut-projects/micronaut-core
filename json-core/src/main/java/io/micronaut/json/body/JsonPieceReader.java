@@ -143,8 +143,13 @@ final class JsonPieceReader<T> implements PieceReader<T> {
             batch.reader = reader;
         }
         @Nullable T element;
+        boolean more;
         try {
             element = reader.next();
+            // a parser checks what follows a value only when it reads on: it reads on before the
+            // value is returned, so that e.g. a number followed by "x" fails as it does on its
+            // own, and the batch has to end after its last value. The next value reuses the token
+            more = reader.hasNext();
         } catch (IOException e) {
             values.poll();
             batch.close();
@@ -156,17 +161,9 @@ final class JsonPieceReader<T> implements PieceReader<T> {
         }
         if (--batch.remaining <= 0) {
             values.poll();
-            try {
-                // a parser checks what follows a value only when it reads on: the batch has to
-                // end after its last value, e.g. a number at the end of an array must not be
-                // followed by "x", as it must not when it is read on its own
-                if (reader.hasNext()) {
-                    throw new CodecException("Error decoding JSON stream for type [" + type.getName() + "]: more values than the batch has");
-                }
-            } catch (IOException e) {
-                throw new CodecException("Error decoding JSON stream for type [" + type.getName() + "]: " + e.getMessage(), e);
-            } finally {
-                batch.close();
+            batch.close();
+            if (more) {
+                throw new CodecException("Error decoding JSON stream for type [" + type.getName() + "]: more values than the batch has");
             }
         }
         return element;
