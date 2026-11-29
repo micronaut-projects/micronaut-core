@@ -23,6 +23,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.Reader;
 import java.io.SequenceInputStream;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -117,6 +119,33 @@ class JacksonBatchReadingSettingsTest {
         // the stream is split at the space in the string, read in one buffer too
         assertFailed(streamOutcome(mapper, "'hello world' 'x'"));
         assertFailed(wholeStreamOutcome(mapper, "'hello world' 'x'"));
+    }
+
+    @Test
+    void aStreamReadWholeGivesTheMapperTheRangeOfItsValuesOnly() {
+        List<int[]> ranges = new ArrayList<>();
+        JsonMapper delegate = new JacksonDatabindMapper();
+        JsonMapper bounded = (JsonMapper) Proxy.newProxyInstance(JsonMapper.class.getClassLoader(), new Class<?>[] {JsonMapper.class}, (proxy, method, args) -> {
+            if (method.getName().equals("createBatchReader")) {
+                // the offset is at the first value, the length through the end of the last
+                byte[] bytes = (byte[]) args[0];
+                int offset = (int) args[1];
+                int length = (int) args[2];
+                ranges.add(new int[] {offset, length});
+                assertTrue(length > 0, "an empty range");
+                assertFalse(Character.isWhitespace(bytes[offset]), "the range starts with whitespace");
+                assertFalse(Character.isWhitespace(bytes[offset + length - 1]), "the range ends with whitespace");
+            }
+            try {
+                return method.invoke(delegate, args);
+            } catch (InvocationTargetException e) {
+                throw e.getCause();
+            }
+        });
+        assertEquals(List.of(1, 2), readStreamWhole(bounded, " 1 2\n", Integer.class));
+        assertEquals(1, ranges.size());
+        assertEquals(List.of(), readStreamWhole(bounded, " \r\n\t", Integer.class));
+        assertEquals(1, ranges.size(), "the mapper was asked to read a stream of whitespace only");
     }
 
     @Test

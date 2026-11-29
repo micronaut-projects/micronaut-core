@@ -189,22 +189,37 @@ public final class JsonStreamMessageHandler<T> implements MessageBodyHandler<T>,
             } catch (JsonSyntaxException e) {
                 throw new CodecException("Error decoding JSON stream for type [" + elementType.getName() + "]: " + e.getMessage(), e);
             }
-            try (JsonValueBatchReader<T> reader = mapper.createBatchReader(bytes, offset, length, false, false, elementType)) {
-                while (reader.hasNext()) {
-                    T element = reader.next();
-                    if (element == null) {
-                        throw new CodecException("A JSON null is not an element of a JSON array or stream");
-                    }
-                    elements.add(element);
-                }
-            } catch (IOException e) {
-                throw new CodecException("Error decoding JSON stream for type [" + elementType.getName() + "]: " + e.getMessage(), e);
+            // the range of a batch starts at its first value and ends with its last
+            int start = offset;
+            int end = offset + length;
+            while (start < end && JsonCounter.ws(bytes[start])) {
+                start++;
+            }
+            while (end > start && JsonCounter.ws(bytes[end - 1])) {
+                end--;
+            }
+            if (start < end) {
+                readValues(elementType, mapper, bytes, start, end - start, elements);
             }
         }
         if (byteBuffer instanceof ReferenceCounted counted) {
             counted.release();
         }
         return (T) elements;
+    }
+
+    private static <T> void readValues(Argument<T> elementType, JsonMapper mapper, byte[] bytes, int offset, int length, List<Object> elements) throws CodecException {
+        try (JsonValueBatchReader<T> reader = mapper.createBatchReader(bytes, offset, length, false, false, elementType)) {
+            while (reader.hasNext()) {
+                T element = reader.next();
+                if (element == null) {
+                    throw new CodecException("A JSON null is not an element of a JSON array or stream");
+                }
+                elements.add(element);
+            }
+        } catch (IOException e) {
+            throw new CodecException("Error decoding JSON stream for type [" + elementType.getName() + "]: " + e.getMessage(), e);
+        }
     }
 
     @Override

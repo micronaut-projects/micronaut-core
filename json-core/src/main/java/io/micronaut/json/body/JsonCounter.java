@@ -541,7 +541,11 @@ public final class JsonCounter {
         throw new JsonSyntaxException("After top-level scalars, there must be whitespace before the next node");
     }
 
-    private static boolean ws(byte b) {
+    /**
+     * @param b The byte
+     * @return Whether the byte is JSON whitespace
+     */
+    static boolean ws(byte b) {
         return b == ' ' || b == '\n' || b == '\r' || b == '\t';
     }
 
