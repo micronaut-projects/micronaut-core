@@ -41,6 +41,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -227,7 +228,8 @@ public final class JsonConverterRegistrar implements TypeConverterRegistrar {
             && (length == 1 || !Character.isUpperCase(key.charAt(1))))) {
             return key;
         }
-        return NameUtils.decapitalize(NameUtils.dehyphenate(key));
+        // null only for a null name
+        return Objects.requireNonNull(NameUtils.decapitalize(NameUtils.dehyphenate(key)));
     }
 
     private List<?> correctKeys(List<?> list) {
