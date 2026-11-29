@@ -249,6 +249,56 @@ class ReactivePropagationSpec extends Specification {
         }
     }
 
+    def "a subscriber that cancels a second subscription keeps the first"() {
+        given:
+        PropagatedContext context = PropagatedContext.empty().plus(new PropagatedElement())
+        List<Subscription> handles = []
+        Subscriber<Object> subscriber = new EmptySubscriber<Object>() {
+            @Override
+            void onSubscribe(Subscription s) {
+                handles << s
+            }
+        }
+        Subscriber<Object> propagating = ReactivePropagation.propagate(context, subscriber)
+        RecordingSubscription first = new RecordingSubscription()
+        RecordingSubscription second = new RecordingSubscription()
+
+        when:
+        propagating.onSubscribe(first)
+        propagating.onSubscribe(second)
+        // rule 2.5: the second subscription is cancelled, the first is still used
+        handles[1].cancel()
+        handles[0].request(3)
+
+        then:
+        handles.size() == 2
+        second.cancelled
+        second.requested == 0
+        !first.cancelled
+        first.requested == 3
+
+        when:
+        handles[0].cancel()
+
+        then:
+        first.cancelled
+    }
+
+    static class RecordingSubscription implements Subscription {
+        long requested
+        boolean cancelled
+
+        @Override
+        void request(long n) {
+            requested += n
+        }
+
+        @Override
+        void cancel() {
+            cancelled = true
+        }
+    }
+
     static class PropagatedElement implements PropagatedContextElement {
     }
 }
