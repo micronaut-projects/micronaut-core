@@ -66,4 +66,30 @@ class JsonStreamMessageHandlerSpec extends Specification {
         cleanup:
         ctx.close()
     }
+
+    def "a JSON stream is refused the same way whether its values are read in one batch or one by one"() {
+        given:
+        def ctx = ApplicationContext.run()
+        def reader = ctx.getBean(JsonStreamMessageHandler)
+
+        when:
+        // Integer is read in one batch, Object one value at a time
+        reader.read(Argument.listOf(type), null, null, NettyByteBufferFactory.DEFAULT.wrap(bytes as byte[]))
+
+        then:
+        def e = thrown(CodecException)
+        e.message.contains(message)
+
+        cleanup:
+        ctx.close()
+
+        where:
+        type    | bytes                                                           | message
+        Integer | [0xef, 0xbb, 0xbf] + ('1 2'.getBytes(StandardCharsets.UTF_8) as List) | 'UTF-8 BOM not allowed'
+        Object  | [0xef, 0xbb, 0xbf] + ('1 2'.getBytes(StandardCharsets.UTF_8) as List) | 'UTF-8 BOM not allowed'
+        Integer | '1 2'.getBytes(StandardCharsets.UTF_16BE) as List               | 'Input must be legal UTF-8 JSON'
+        Object  | '1 2'.getBytes(StandardCharsets.UTF_16BE) as List               | 'Input must be legal UTF-8 JSON'
+        Integer | '1 2'.getBytes(StandardCharsets.UTF_16LE) as List               | 'Input must be legal UTF-8 JSON'
+        Object  | '1 2'.getBytes(StandardCharsets.UTF_16LE) as List               | 'Input must be legal UTF-8 JSON'
+    }
 }
