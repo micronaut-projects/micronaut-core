@@ -56,6 +56,15 @@ class JacksonBatchReadingSettingsTest {
     }
 
     @Test
+    void aMapperThatDoesNotReadInBatchesRefusesToCreateABatchReader() {
+        JacksonDatabindMapper mapper = mapper(StreamReadConstraints.builder().maxTokenCount(2).build());
+        assertFalse(mapper.supportsBatchReading());
+        byte[] bytes = "1,2".getBytes(StandardCharsets.UTF_8);
+        assertThrows(UnsupportedOperationException.class, () -> mapper.createBatchReader(bytes, 0, bytes.length, true, false, Argument.of(Integer.class)));
+        assertThrows(UnsupportedOperationException.class, () -> mapper.createBatchReader(bytes, 0, bytes.length, false, false, Argument.of(Integer.class)));
+    }
+
+    @Test
     void aDocumentLengthLimitAppliesToEachElement() throws IOException {
         JacksonDatabindMapper mapper = mapper(StreamReadConstraints.builder().maxDocumentLength(4).build());
         assertFalse(mapper.supportsBatchReading());
