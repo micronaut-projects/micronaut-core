@@ -105,15 +105,6 @@ public final class JsonCounter {
     }
 
     /**
-     * RFC 4627 allows JSON to be encoded as UTF-8, UTF-16 or UTF-32. It also specifies a charset
-     * detection algorithm using 0x00 bytes. Later standards (RFC 8259) only permit UTF-8, but
-     * Jackson still allows other charsets, and it detects the charset of every node it is given
-     * separately. To avoid potential parser differential vulnerabilities, we forbid 0x00 bytes
-     * among the first four bytes of the input and of every top-level node. They never appear in
-     * valid UTF-8 JSON, and if the input is UTF-16 or UTF-32, one of them is 0. Checking only
-     * these bytes allows us to avoid the work in the hot loops below.
-     */
-    /**
      * Check the start of an input that one parser reads whole, as {@link #feed} checks it: a
      * parser detects the charset of its input once, from the first bytes, so only those are
      * checked, and a UTF-8 BOM is not allowed.
@@ -136,6 +127,15 @@ public final class JsonCounter {
         }
     }
 
+    /**
+     * RFC 4627 allows JSON to be encoded as UTF-8, UTF-16 or UTF-32. It also specifies a charset
+     * detection algorithm using 0x00 bytes. Later standards (RFC 8259) only permit UTF-8, but
+     * Jackson still allows other charsets, and it detects the charset of every node it is given
+     * separately. To avoid potential parser differential vulnerabilities, we forbid 0x00 bytes
+     * among the first four bytes of the input and of every top-level node. They never appear in
+     * valid UTF-8 JSON, and if the input is UTF-16 or UTF-32, one of them is 0. Checking only
+     * these bytes allows us to avoid the work in the hot loops below.
+     */
     private void checkCharset(byte[] buf, int start, int end) throws JsonSyntaxException {
         if (position < charsetCheckEnd) {
             // only look at the bytes of this range that are among the checked bytes
