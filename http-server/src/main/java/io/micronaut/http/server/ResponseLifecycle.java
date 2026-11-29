@@ -705,33 +705,35 @@ public abstract class ResponseLifecycle {
         // written yet; the pieces that were written already are closed by the pieces
         ExecutionFlow<Publisher<ByteBody>> piecesFlow = ResponsePieces.write(bodyPublisher, writePiece, pieces::close, this::discardItem);
         ImperativeExecutionFlow<Publisher<ByteBody>> immediate = piecesFlow.tryComplete();
+        ExecutionFlow<ByteBodyHttpResponse<?>> concatenated;
         if (immediate != null) {
             Throwable error = immediate.getError();
-            if (error != null) {
-                return handleStreamingError(request, error);
-            }
-            return concatenatePieces(request, response, isJson, Objects.requireNonNull(immediate.getValue()));
+            concatenated = error != null
+                ? ExecutionFlow.<ByteBodyHttpResponse<?>>error(error)
+                : concatenatePieces(response, isJson, Objects.requireNonNull(immediate.getValue()));
+        } else {
+            concatenated = piecesFlow.<ByteBodyHttpResponse<?>>flatMap(items -> concatenatePieces(response, isJson, items));
         }
-        return piecesFlow.<ByteBodyHttpResponse<?>>flatMap(items -> concatenatePieces(request, response, isJson, items))
-            .onErrorResume(t -> handleStreamingError(request, t));
+        // the one recovery of both timing paths: a failure of the error response itself reaches
+        // the caller, whenever the first piece arrived
+        return concatenated.onErrorResume(t -> handleStreamingError(request, t));
     }
 
     /**
      * Concatenate the pieces of a streamed body into the body of the response. The same on both
      * timing paths of {@link #mapToHttpContent}: a failure of the concatenation, whatever its type,
-     * is a streaming error, and the pieces that the concatenation did not take are abandoned.
+     * is a failed flow, answered as a streaming error by the caller, and the pieces that the
+     * concatenation did not take are abandoned.
      *
-     * @param request  The request
      * @param response The response
      * @param isJson   Whether the pieces are the elements of a JSON array
      * @param items    The pieces
      * @return The response
      */
     @SuppressWarnings("java:S1181") // as the mapping of a flow, an Error of a concatenator is answered whenever the first piece arrives
-    private ExecutionFlow<? extends ByteBodyHttpResponse<?>> concatenatePieces(HttpRequest<?> request,
-                                                                               MutableHttpResponse<?> response,
-                                                                               BooleanSupplier isJson,
-                                                                               Publisher<ByteBody> items) {
+    private ExecutionFlow<ByteBodyHttpResponse<?>> concatenatePieces(MutableHttpResponse<?> response,
+                                                                     BooleanSupplier isJson,
+                                                                     Publisher<ByteBody> items) {
         CloseableByteBody byteBody;
         try {
             byteBody = isJson.getAsBoolean() ? concatenateJson(items) : concatenate(items);
@@ -741,7 +743,7 @@ public abstract class ResponseLifecycle {
                 // already, and the body, to the pieces: they close it and cancel the body
                 pieces.abandon();
             }
-            return handleStreamingError(request, t);
+            return ExecutionFlow.error(t);
         }
         return ExecutionFlow.just(ByteBodyHttpResponseWrapper.wrap(response, byteBody));
     }
