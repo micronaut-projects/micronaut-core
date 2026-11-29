@@ -156,6 +156,19 @@ class JacksonBatchReaderTest {
     }
 
     @Test
+    void mappersSpecializedForATypeShareItsBatchReader() {
+        JacksonDatabindMapper mapper = new JacksonDatabindMapper();
+        Argument<Book> type = Argument.of(Book.class);
+        // specialized before the general mapper created the batch reader
+        JacksonDatabindMapper first = (JacksonDatabindMapper) mapper.createSpecific(type);
+        JacksonDatabindMapper second = (JacksonDatabindMapper) mapper.createSpecific(type);
+        ObjectReader batch = first.createBatchObjectReader(type);
+        assertSame(batch, second.createBatchObjectReader(type));
+        assertSame(batch, mapper.createBatchObjectReader(type));
+        assertSame(batch, ((JacksonDatabindMapper) first.createSpecific(type)).createBatchObjectReader(type));
+    }
+
+    @Test
     void aSyntaxErrorIsAJsonSyntaxException() throws IOException {
         byte[] bytes = "1 {\"a\": } 3".getBytes(StandardCharsets.UTF_8);
         try (JsonValueBatchReader<Object> reader = MAPPER.createBatchReader(bytes, 0, bytes.length, false, false, Argument.OBJECT_ARGUMENT)) {

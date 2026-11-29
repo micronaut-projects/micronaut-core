@@ -29,6 +29,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -103,6 +104,22 @@ class JacksonBatchReadingSettingsTest {
         // the whole piece would read one string where the elements are two, and then a null
         assertEquals(outcome(mapper, "['a,", "b','c']"), outcome(mapper, "['a,b','c']"));
         assertEquals(streamOutcome(mapper, "'hello ", "world' 'x'"), streamOutcome(mapper, "'hello world' 'x'"));
+        // the stream is split at the space in the string, read in one buffer too
+        assertFailed(streamOutcome(mapper, "'hello world' 'x'"));
+        assertFailed(wholeStreamOutcome(mapper, "'hello world' 'x'"));
+    }
+
+    @Test
+    void aTopLevelKeywordNeedsWhitespaceBeforeTheNextValueOfAStream() {
+        JacksonDatabindMapper mapper = new JacksonDatabindMapper();
+        assertTrue(mapper.supportsBatchReading());
+        // scalars are coerced to strings
+        assertEquals(List.of("true", "x", "false", "y"), wholeStreamOutcome(mapper, "true \"x\"\nfalse \"y\""));
+        assertEquals(List.of("true", "x", "false", "y"), streamOutcome(mapper, "true \"x\"\nfalse \"y\""));
+        for (String json : List.of("true\"false\"", "\"a\" false\"x\"", "true{}", "false[]")) {
+            assertFailed(streamOutcome(mapper, json));
+            assertFailed(wholeStreamOutcome(mapper, json));
+        }
     }
 
     @Test
@@ -187,6 +204,22 @@ class JacksonBatchReadingSettingsTest {
             return e.getClass().getName() + ": " + message.lines().findFirst().orElse(message);
         }
         return values;
+    }
+
+    /**
+     * @return The strings of a JSON stream read in one buffer, or the failure
+     */
+    private static Object wholeStreamOutcome(JsonMapper mapper, String json) {
+        try {
+            return readStreamWhole(mapper, json, String.class);
+        } catch (Exception e) {
+            String message = String.valueOf(e.getMessage());
+            return e.getClass().getName() + ": " + message.lines().findFirst().orElse(message);
+        }
+    }
+
+    private static void assertFailed(Object outcome) {
+        assertInstanceOf(String.class, outcome, () -> "expected a failure, read " + outcome);
     }
 
     private static JacksonDatabindMapper mapper(StreamReadConstraints constraints) {
