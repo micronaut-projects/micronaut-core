@@ -246,7 +246,7 @@ class JsonPieceReaderTest {
     void aMalformedElementDoesNotHideTheElementBeforeIt() throws IOException {
         // in one batch, and with each element framed on its own: the parser reads on into the
         // malformed element before the one before it is returned
-        for (List<String> pieces : List.of(List.of("[1,?]"), List.of("[1,", "?]"), List.of("[1, {\"a\":?}]"), List.of("[1,", "{\"a\":?}]"))) {
+        for (List<String> pieces : List.of(List.of("[1,?]"), List.of("[1,", "?]"), List.of("[1,/]"), List.of("[1,", "/]"), List.of("[1,2x,", "3]"), List.of("[1, {\"a\":?}]"), List.of("[1,", "{\"a\":?}]"))) {
             PieceReader<Integer> reader = arrayReader(Argument.of(Integer.class), 1024);
             for (String text : pieces) {
                 reader.read(piece(text));
