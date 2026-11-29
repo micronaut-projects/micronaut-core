@@ -295,8 +295,17 @@ public final class InputStreamByteBody extends InternalByteBody implements Close
                     }
                     break;
                 }
+                T item;
                 try {
-                    s.onNext(rbf != null ? (T) rbf.adapt(bytes) : (T) bytes);
+                    item = rbf != null ? (T) rbf.adapt(bytes) : (T) bytes;
+                } catch (Throwable e) {
+                    // the bytes cannot be delivered: the body fails, the subscriber did nothing wrong
+                    finish();
+                    s.onError(e);
+                    return;
+                }
+                try {
+                    s.onNext(item);
                 } catch (Throwable e) {
                     // a subscriber that throws is cancelled (rule 2.13)
                     synchronized (this) {

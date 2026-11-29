@@ -3,6 +3,7 @@ package io.micronaut.http.body.stream
 import io.micronaut.core.io.buffer.ByteArrayBufferFactory
 import io.micronaut.http.body.ByteBodyFactory
 import io.micronaut.core.io.buffer.ReadBuffer
+import io.micronaut.core.io.buffer.ReadBufferFactory
 import org.reactivestreams.Subscriber
 import org.reactivestreams.Subscription
 import spock.lang.Specification
@@ -152,7 +153,8 @@ class InputStreamByteBodySpec extends Specification {
 
         when:
         subscription.request(1)
-        readStarted.await(10, TimeUnit.SECONDS)
+        // the cancellation must come while the read runs
+        assert readStarted.await(10, TimeUnit.SECONDS)
         subscription.cancel()
         readMayEnd.countDown()
 
@@ -195,6 +197,36 @@ class InputStreamByteBodySpec extends Specification {
 
         when:
         body.toReadBufferPublisher().subscribe(recorder(received, { subscription = it }))
+        subscription.request(1)
+
+        then:
+        received == [failure]
+        closed.count == 0
+    }
+
+    def "a read buffer factory that fails fails the subscriber once and closes the stream"() {
+        given:
+        def failure = new IllegalStateException("cannot adapt")
+        def closed = new CountDownLatch(1)
+        def stream = new ByteArrayInputStream("abc".getBytes(StandardCharsets.UTF_8)) {
+            @Override
+            void close() {
+                closed.countDown()
+            }
+        }
+        def readBufferFactory = new ReadBufferFactory() {
+            @Override
+            ReadBuffer adapt(byte[] array) {
+                throw failure
+            }
+        }
+        def body = InputStreamByteBody.create(stream, OptionalLong.empty(), Runnable::run, new ByteBodyFactory(ByteArrayBufferFactory.INSTANCE, readBufferFactory) {})
+        def received = []
+        Subscription subscription = null
+
+        when:
+        body.toReadBufferPublisher().subscribe(recorder(received, { subscription = it }))
+        subscription.request(1)
         subscription.request(1)
 
         then:

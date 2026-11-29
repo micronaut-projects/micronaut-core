@@ -122,6 +122,11 @@ public final class StringBodyReader implements TypedMessageBodyReader<String>, C
      */
     private static final class DecodingPieceReader implements PieceReader<String> {
         private static final java.nio.ByteBuffer EMPTY = java.nio.ByteBuffer.allocate(0);
+        /**
+         * The largest output buffer kept for the next piece: a larger one, for an unusually large
+         * piece, is used once, so that a long stream does not hold on to it.
+         */
+        private static final int MAX_REUSABLE_CHARS = 16 * 1024;
 
         private final Charset charset;
         private final boolean utf8;
@@ -220,7 +225,9 @@ public final class StringBodyReader implements TypedMessageBodyReader<String>, C
             CharBuffer out = reusableOut;
             if (out == null || out.capacity() < needed) {
                 out = CharBuffer.allocate(needed);
-                reusableOut = out;
+                if (needed <= MAX_REUSABLE_CHARS) {
+                    reusableOut = out;
+                }
             } else {
                 out.clear();
             }
