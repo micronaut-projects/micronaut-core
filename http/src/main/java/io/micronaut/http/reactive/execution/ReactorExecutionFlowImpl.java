@@ -107,9 +107,11 @@ final class ReactorExecutionFlowImpl implements ReactiveExecutionFlow<Object> {
                                               @Nullable Object contextKey,
                                               @Nullable Object contextValue) {
         ExecutionFlow<T> immediate = immediate(publisher);
-        if (immediate != null) {
+        if (immediate != null && (contextKey == null || immediate.tryComplete() != null)) {
             return immediate;
         }
+        // a caller that adds to the context observes it: the result of a pending flow is
+        // delivered through the subscriber below, which binds the propagated context
         // the flow has a single result: for a multi-valued publisher take the first item and
         // cancel the rest, like Mono.from does
         Mono<T> mono = Mono.from(publisher);
