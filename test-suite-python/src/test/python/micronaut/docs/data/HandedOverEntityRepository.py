@@ -29,7 +29,7 @@ class ShelvedBook:
 @Requires(property="spec.name", value="HandedOverEntitySpec")
 @JdbcRepository(dialect=Dialect.H2)
 class ShelvedBookRepository(CrudRepository[ShelvedBook, int], Protocol):
-    pass
+    def findByTitle(self, title: str) -> ShelvedBook: ...
 
 
 def _describe(books) -> str:
@@ -77,6 +77,22 @@ def _optional(repository, book_id: int) -> str:
     ])
 
 
+def _direct(repository) -> str:
+    saved = repository.save(ShelvedBook(None, "D", 40, ShelfStatus.TO_READ))
+    found = repository.findByTitle("D")
+    found.pages += 1
+    found.status = ShelfStatus.DONE
+    updated = repository.update(found)
+    again = repository.findByTitle("D")
+    return "|".join([
+        ",".join(sorted({type(b).__name__ for b in (saved, found, updated, again)})),
+        str(saved.id is not None and saved.id == again.id),
+        str(dataclasses.asdict(again)["pages"]),
+        str(again.status is ShelfStatus.DONE),
+        str(again.getPages() == again.pages),
+    ])
+
+
 # A route that runs in the context the entities' Python objects were created in, and one that runs in a
 # pooled context, which is handed copies of those objects
 @Requires(property="spec.name", value="HandedOverEntitySpec")
@@ -97,6 +113,10 @@ class HandedOverController:
     def edit_all(self) -> str:
         return _edit_all(self.books)
 
+    @Get("/direct")
+    def direct(self) -> str:
+        return _direct(self.books)
+
 
 @Requires(property="spec.name", value="HandedOverEntitySpec")
 @Controller("/handed-over-pooled")
@@ -116,3 +136,7 @@ class PooledHandedOverController:
     @Get("/edit-all")
     def edit_all(self) -> str:
         return _edit_all(self.books)
+
+    @Get("/direct")
+    def direct(self) -> str:
+        return _direct(self.books)

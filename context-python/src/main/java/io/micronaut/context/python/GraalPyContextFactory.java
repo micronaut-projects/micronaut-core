@@ -229,8 +229,9 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
             except KeyError:
                 pass  # already registered in this context
 
-            # A wrapper Python reaches by iterating or indexing a Java collection (a repository result), or as
-            # the content of a Java Optional (findById(...).orElse(None)), is handed over as the Python object
+            # A wrapper Python reaches by iterating or indexing a Java collection (a repository result), as the
+            # content of a Java Optional (findById(...).orElse(None)), or as the result of a method of an AOP
+            # bean (a repository's findByTitle(...)), is handed over as the Python object
             # it wraps, so that reading its attributes is plain Python attribute access rather than a call
             # through the proxy for every read
             import java
@@ -291,12 +292,33 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
                     else:
                         empty_action()
 
+            # A wrapper a method of an AOP bean returns (a repository's save(...) or findByTitle(...), a
+            # declarative client's call) is handed over too: the view wraps the bound Java methods of the bean
+            foreign_executable = type(host_members.pythonObject)
+
+            def handing_over(method):
+                def call(*arguments):
+                    return handed_over(method(*arguments))
+                return call
+
+            class HandingOverIntercepted:
+                __slots__ = ()
+
+                def __getattribute__(self, name):
+                    member = super().__getattribute__(name)
+                    if type(member) is foreign_executable and not name.startswith('__'):
+                        return handing_over(member)
+                    return member
+
             for java_type, view in (('java.lang.Iterable', UnwrappingJavaIterable), ('java.util.List', UnwrappingJavaList),
-                                    ('java.util.Optional', HandingOverJavaOptional)):
+                                    ('java.util.Optional', HandingOverJavaOptional),
+                                    ('io.micronaut.aop.Intercepted', HandingOverIntercepted)):
                 try:
                     polyglot.register_interop_type(java.type(java_type), view)
                 except KeyError:
                     pass  # already registered in this context
+                except (ImportError, TypeError):
+                    pass  # excluded by graalpy.context.host-class-lookup
         """, "micronaut-java-wrapper-view.py").cached(true).buildLiteral();
 
     private final ApplicationContext applicationContext;

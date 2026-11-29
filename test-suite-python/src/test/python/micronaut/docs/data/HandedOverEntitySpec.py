@@ -10,9 +10,10 @@ from org.junit.jupiter.api import Test
 from .HandedOverEntityRepository import ShelfStatus, ShelvedBook, ShelvedBookRepository
 
 
-# The entities of a Java collection that Python iterates or indexes are handed over as their Python
-# objects (plain attribute reads, dataclasses.asdict, isinstance), and the attributes Python writes on them
-# reach the Java wrappers that the collection holds, so that saving the collection saves the writes.
+# The entities of a Java collection that Python iterates or indexes, the content of a Java Optional, and the
+# entity a repository method returns are handed over as their Python objects (plain attribute reads,
+# dataclasses.asdict, isinstance), and the attributes Python writes on them reach the Java wrappers, so that
+# saving the collection or the entity saves the writes.
 # :test-suite-python:test --tests "*HandedOverEntitySpec*"
 @MicronautTest(transactional=False)
 @Property(name="spec.name", value="HandedOverEntitySpec")
@@ -41,6 +42,11 @@ class HandedOverEntitySpec:
         self._seed()
         edited = self.client.toBlocking().retrieve(f"{path}/edit-all")
         assert edited == "[('A!', 11), ('B!', 21), ('C!', 31)]", edited
+
+    def _check_direct(self, path):
+        self._seed()
+        described = self.client.toBlocking().retrieve(f"{path}/direct")
+        assert described == "ShelvedBook|True|41|True|True", described
 
     def _check_optional(self, path):
         self._seed()
@@ -71,3 +77,11 @@ class HandedOverEntitySpec:
     @Test
     def writesToIteratedEntitiesAreSavedFromAPooledContext(self) -> None:
         self._check_edit_all("/handed-over-pooled")
+
+    @Test
+    def directlyReturnedEntityIsAPythonObject(self) -> None:
+        self._check_direct("/handed-over")
+
+    @Test
+    def directlyReturnedEntityIsAPythonObjectInAPooledContext(self) -> None:
+        self._check_direct("/handed-over-pooled")

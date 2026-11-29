@@ -136,7 +136,7 @@ _MICRONAUT_HOST_MEMBER = "__micronaut_value_coercible_host__"
 _micronaut_host_members = None
 
 
-def _micronaut_track_writes(cls):
+def _micronaut_track_writes(cls, value, reference):
     """Makes an attribute written on an instance that carries a wrapper back-reference reach the wrapper."""
     if cls.__dict__.get("__micronaut_writes_tracked__"):
         return
@@ -145,7 +145,6 @@ def _micronaut_track_writes(cls):
         import java
         _micronaut_host_members = java.type("io.micronaut.context.python.PythonHostMembers")
     original = cls.__setattr__
-    original_getattr = getattr(cls, "__getattr__", None)
     host_members = _micronaut_host_members
 
     def __setattr__(self, name, value):
@@ -155,25 +154,49 @@ def _micronaut_track_writes(cls):
             if reference is not None:
                 host_members.written(reference, name, getattr(self, name))
 
-    # the JavaBean accessors of the wrapper (point.getX(), point.setX(1)), which code written against the
-    # wrapper calls; looked up only when the object has no attribute of that name
-    def __getattr__(self, name):
-        if name.startswith(("get", "set", "is")):
-            reference = self.__dict__.get(_MICRONAUT_HOST_MEMBER)
-            if reference is not None:
-                alias = host_members.accessorAlias(reference, name)
-                if alias is not None:
-                    kind, attribute = alias.split(":", 1)
-                    if kind == "get":
-                        return lambda: getattr(self, attribute)
-                    return lambda value: setattr(self, attribute, value)
-        if original_getattr is not None:
-            return original_getattr(self, name)
-        raise AttributeError(f"'{type(self).__name__}' object has no attribute '{name}'")
-
     type.__setattr__(cls, "__setattr__", __setattr__)
-    type.__setattr__(cls, "__getattr__", __getattr__)
     type.__setattr__(cls, "__micronaut_writes_tracked__", True)
+    _micronaut_install_accessor_aliases(cls, value, reference, host_members)
+
+
+def _micronaut_accessor_getter(alias, attribute):
+    def getter(self):
+        return getattr(self, attribute)
+    getter.__name__ = getter.__qualname__ = alias
+    return getter
+
+
+def _micronaut_accessor_setter(alias, attribute):
+    def setter(self, value):
+        setattr(self, attribute, value)
+    setter.__name__ = setter.__qualname__ = alias
+    return setter
+
+
+def _micronaut_install_accessor_aliases(cls, value, reference, host_members):
+    """Installs the JavaBean accessors of the wrapper (point.getX(), point.setX(1)) on the class of its object.
+
+    Code written against the wrapper calls them. They are methods of the class rather than answers of a
+    __getattr__, which Truffle interop sees as members that are both readable and insertable; a class that
+    already has a member of the name keeps it.
+    """
+    names = set(getattr(cls, "__dataclass_fields__", ()))
+    names.update(name for name in value.__dict__ if not name.startswith("__"))
+    for klass in cls.__mro__:
+        names.update(name for name, member in vars(klass).items() if isinstance(member, property))
+    if not names:
+        return
+    aliases = list(host_members.accessorAliases(reference, sorted(names)))
+    installed = []
+    for i in range(0, len(aliases), 3):
+        alias, kind, attribute = str(aliases[i]), str(aliases[i + 1]), str(aliases[i + 2])
+        if hasattr(cls, alias):
+            continue
+        accessor = _micronaut_accessor_getter if kind == "get" else _micronaut_accessor_setter
+        type.__setattr__(cls, alias, accessor(alias, attribute))
+        installed.append(alias)
+    if installed:
+        host_members.accessorAliasesInstalled(reference, installed)
 
 
 def __micronaut_hand_over(size, *arguments):
@@ -207,8 +230,8 @@ def __micronaut_attach_wrappers(result, *arguments):
         if attributes is None:
             result[index] = wrapper
         else:
-            _micronaut_track_writes(type(value))
             attributes[_MICRONAUT_HOST_MEMBER] = reference
+            _micronaut_track_writes(type(value), value, reference)
 
 
 def __micronaut_python_dict(keys, values):

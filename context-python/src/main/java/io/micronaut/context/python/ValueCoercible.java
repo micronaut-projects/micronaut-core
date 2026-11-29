@@ -123,6 +123,12 @@ public interface ValueCoercible extends Boxed<Value>, ProxyObject {
                 return PythonCoercion.pythonObjectInCurrentContext(this);
             };
         }
+        if (PythonHostMembers.isInstalledAccessorAlias(getClass(), key)) {
+            // an accessor alias installed on the class of the object (see PythonHostMembers.accessorAliases)
+            // is still answered by the wrapper, which keeps its Java fields in sync
+            Object getter = generatedGetter(key);
+            return getter != null ? getter : generatedSetter(key);
+        }
         Value value = asPolyglotValue();
         // getMember answers null for a missing member: one interop call where hasMember made it two
         Value member = value.getMember(key);
@@ -161,7 +167,7 @@ public interface ValueCoercible extends Boxed<Value>, ProxyObject {
         Set<String> keys = new LinkedHashSet<>();
         if (value.hasMembers()) {
             for (String key : value.getMemberKeys()) {
-                if (!key.startsWith(RUNTIME_MEMBER_PREFIX)) {
+                if (!key.startsWith(RUNTIME_MEMBER_PREFIX) && !PythonHostMembers.isInstalledAccessorAlias(getClass(), key)) {
                     keys.add(key);
                 }
             }

@@ -18,6 +18,7 @@ package io.micronaut.context.python;
 import io.micronaut.aop.InterceptedProxy;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.UsedByGeneratedCode;
+import io.micronaut.core.naming.NameUtils;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.proxy.ProxyExecutable;
@@ -30,9 +31,11 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -62,6 +65,13 @@ public final class PythonHostMembers {
         }
     };
 
+    private static final ClassValue<Set<String>> INSTALLED_ACCESSOR_ALIASES = new ClassValue<>() {
+        @Override
+        protected Set<String> computeValue(Class<?> type) {
+            return ConcurrentHashMap.newKeySet();
+        }
+    };
+    private static final String[] ACCESSOR_PREFIXES = {"get", "is", "set"};
     private static final String HAND_OVER = "__micronaut_hand_over";
     private static final String ATTACH_WRAPPERS = "__micronaut_attach_wrappers";
     private static final String PYTHON_LIST_OF = "__micronaut_python_list_of";
@@ -167,30 +177,75 @@ public final class PythonHostMembers {
     }
 
     /**
-     * The JavaBean accessor of the wrapper of a handed-over object that a Python attribute lookup did not
-     * find on the object ({@code point.getX()}): {@code get:x} for a getter alias of the attribute
-     * {@code x}, {@code set:x} for a setter alias, or {@code null}.
+     * The JavaBean accessor aliases of the wrapper of a handed-over object ({@code getX}, {@code isX},
+     * {@code setX} for an attribute {@code x}) that Python installs on the class of the object, so that
+     * code written against the wrapper ({@code point.getX()}, {@code point.setX(1)}) runs on the object.
+     * <p>
+     * They are installed as methods of the class rather than answered by a {@code __getattr__}: Truffle
+     * interop sees a member only {@code __getattr__} answers as readable and also insertable, and rejects
+     * that combination when Java asks the object whether it has the member.
      *
      * @param reference The back-reference the object keeps
-     * @param name The attribute looked up
-     * @return The accessor kind and attribute, or {@code null}
+     * @param names The attribute names of the object, a Python list
+     * @return Triples of the alias, {@code get} or {@code set}, and the attribute
      */
     @UsedByGeneratedCode
-    public static @Nullable String accessorAlias(Value reference, Value name) {
-        if (reference.isHostObject()
+    public static String[] accessorAliases(Value reference, Value names) {
+        if (!(reference.isHostObject()
             && reference.asHostObject() instanceof ValueCoercible.HostObjectReference(Object owner)
-            && owner instanceof ValueCoercible.GeneratedPropertyMembers members) {
-            String key = name.asString();
-            String getter = members.micronautValueCoercibleGetterPropertyName(key);
-            if (getter != null) {
-                return "get:" + getter;
-            }
-            String setter = members.micronautValueCoercibleSetterPropertyName(key);
-            if (setter != null) {
-                return "set:" + setter;
+            && owner instanceof ValueCoercible.GeneratedPropertyMembers members)) {
+            return new String[0];
+        }
+        Map<String, String[]> aliases = new LinkedHashMap<>();
+        for (long i = 0; i < names.getArraySize(); i++) {
+            String capitalized = NameUtils.capitalize(names.getArrayElement(i).asString());
+            for (String prefix : ACCESSOR_PREFIXES) {
+                String alias = prefix + capitalized;
+                String getter = members.micronautValueCoercibleGetterPropertyName(alias);
+                if (getter != null) {
+                    aliases.putIfAbsent(alias, new String[] {alias, "get", getter});
+                    continue;
+                }
+                String setter = members.micronautValueCoercibleSetterPropertyName(alias);
+                if (setter != null) {
+                    aliases.putIfAbsent(alias, new String[] {alias, "set", setter});
+                }
             }
         }
-        return null;
+        List<String> triples = new ArrayList<>(aliases.size() * 3);
+        aliases.values().forEach(triple -> triples.addAll(List.of(triple)));
+        return triples.toArray(new String[0]);
+    }
+
+    /**
+     * Records the accessor aliases Python installed on the class of a handed-over object
+     * ({@link #accessorAliases(Value, Value)}): the proxy of a wrapper of that class keeps resolving them
+     * itself, through the wrapper, rather than calling the methods installed on its object.
+     *
+     * @param reference The back-reference the object keeps
+     * @param aliases The installed aliases, a Python list
+     */
+    @UsedByGeneratedCode
+    public static void accessorAliasesInstalled(Value reference, Value aliases) {
+        if (reference.isHostObject()
+            && reference.asHostObject() instanceof ValueCoercible.HostObjectReference(Object owner)) {
+            Set<String> installed = INSTALLED_ACCESSOR_ALIASES.get(owner.getClass());
+            for (long i = 0; i < aliases.getArraySize(); i++) {
+                installed.add(aliases.getArrayElement(i).asString());
+            }
+        }
+    }
+
+    /**
+     * Whether Python installed the given accessor alias on the class of the objects of a wrapper class.
+     *
+     * @param wrapperClass The class of the wrapper
+     * @param key The member name
+     * @return {@code true} for an installed alias
+     */
+    static boolean isInstalledAccessorAlias(Class<?> wrapperClass, String key) {
+        Set<String> installed = INSTALLED_ACCESSOR_ALIASES.get(wrapperClass);
+        return !installed.isEmpty() && installed.contains(key);
     }
 
     private static Value handOverOne(Object element) {
