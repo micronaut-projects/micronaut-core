@@ -103,7 +103,7 @@ class JacksonBatchReadingSettingsTest {
         byte[] bytes = "\"a\\x\"".getBytes(StandardCharsets.UTF_8);
         // the elements of an array, and a JSON stream
         for (boolean arrayElements : new boolean[] {true, false}) {
-            try (JsonValueBatchReader<String> reader = mapper.createBatchReader(bytes, 0, bytes.length, arrayElements, Argument.STRING)) {
+            try (JsonValueBatchReader<String> reader = mapper.createBatchReader(bytes, 0, bytes.length, arrayElements, false, Argument.STRING)) {
                 assertThrows(JsonSyntaxException.class, reader::skip, () -> "skipped a malformed escape, array elements: " + arrayElements);
             }
         }
