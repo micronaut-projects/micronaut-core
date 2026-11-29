@@ -745,6 +745,9 @@ public final class JacksonDatabindMapper implements JsonMapper {
             try {
                 if (advance()) {
                     atValue = false;
+                    // a parser decodes a string when it is asked for, and skipChildren only skips
+                    // the tokens of an object or an array
+                    parser.finishToken();
                     parser.skipChildren();
                 }
             } catch (StreamReadException pe) {
