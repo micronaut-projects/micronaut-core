@@ -709,10 +709,10 @@ public abstract class ResponseLifecycle {
         if (immediate != null) {
             Throwable error = immediate.getError();
             concatenated = error != null
-                ? ExecutionFlow.<ByteBodyHttpResponse<?>>error(error)
+                ? ExecutionFlow.error(error)
                 : concatenatePieces(response, isJson, Objects.requireNonNull(immediate.getValue()));
         } else {
-            concatenated = piecesFlow.<ByteBodyHttpResponse<?>>flatMap(items -> concatenatePieces(response, isJson, items));
+            concatenated = piecesFlow.flatMap(items -> concatenatePieces(response, isJson, items));
         }
         // the one recovery of both timing paths: a failure of the error response itself reaches
         // the caller, whenever the first piece arrived
