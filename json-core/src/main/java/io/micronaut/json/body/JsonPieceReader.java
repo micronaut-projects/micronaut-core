@@ -140,11 +140,6 @@ final class JsonPieceReader<T> implements PieceReader<T> {
                 batch.close();
                 throw new CodecException("Error decoding JSON stream for type [" + type.getName() + "]: " + e.getMessage(), e);
             }
-            if (reader == null) {
-                values.poll();
-                batch.close();
-                throw new IllegalStateException("Batch reader unavailable");
-            }
             batch.reader = reader;
         }
         @Nullable T element;
