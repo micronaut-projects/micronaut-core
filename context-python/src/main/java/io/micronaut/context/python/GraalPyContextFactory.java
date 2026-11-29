@@ -246,14 +246,26 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
                 while iterator.hasNext():
                     yield handed_over(iterator.next())
 
+            def handed_over_in_batches(collection):
+                # one Java call hands over a batch of elements as a Python list; the batches grow, so a small
+                # collection takes one call, and a loop that stops early on a large one converts few elements
+                iterator = collection.iterator()
+                size = 64
+                while True:
+                    batch = host_members.pythonElements(iterator, size)
+                    yield from batch
+                    if len(batch) < size:
+                        return
+                    size = min(size * 4, 4096)
+
             class UnwrappingJavaIterable:
                 __slots__ = ()
 
                 def __iter__(self):
-                    # a collection holds its elements already: one Java call hands them all over as a Python
-                    # list, where a lazy iterable (a cursor, a generator) is handed over element by element
+                    # a collection holds its elements already and is handed over in batches, where a lazy
+                    # iterable (a cursor, a generator) is handed over element by element
                     if isinstance(self, collection_type):
-                        return iter(host_members.pythonElements(self))
+                        return handed_over_in_batches(self)
                     return lazily_handed_over(self)
 
             class UnwrappingJavaList:

@@ -24,13 +24,15 @@ import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.proxy.ProxyExecutable;
 import org.jspecify.annotations.Nullable;
 
+import java.lang.ref.WeakReference;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
-import java.util.Collection;
+import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -73,7 +75,6 @@ public final class PythonHostMembers {
     };
     private static final String[] ACCESSOR_PREFIXES = {"get", "is", "set"};
     private static final String HAND_OVER = "__micronaut_hand_over";
-    private static final String ATTACH_WRAPPERS = "__micronaut_attach_wrappers";
     private static final String PYTHON_LIST_OF = "__micronaut_python_list_of";
 
     private PythonHostMembers() {
@@ -99,7 +100,7 @@ public final class PythonHostMembers {
 
     /**
      * The value Python is handed for an element of a Java list it indexes, as
-     * {@link #pythonElements(Value)} hands over the elements it iterates.
+     * {@link #pythonElements(Value, int)} hands over the elements it iterates.
      * <p>
      * Python calls it with a {@link Value}, which reaches Java without the target type mappings an
      * {@code Object} parameter runs: those probe a proxy through its members, each a call back into
@@ -114,22 +115,29 @@ public final class PythonHostMembers {
     }
 
     /**
-     * The elements of a Java collection as a new Python list of the context the caller runs in, in one
-     * call for the collection a Python loop iterates rather than one for each attribute it reads: the
-     * element that is a generated wrapper is handed over as its Python object, so that its attributes are
-     * read as plain Python attributes, rather than through the proxy of the wrapper.
+     * The next elements of a Java iterator, at most {@code max}, as a new Python list of the context the
+     * caller runs in: one call for a batch of the elements a Python loop iterates rather than one for each
+     * attribute it reads. The element that is a generated wrapper is handed over as its Python object, so
+     * that its attributes are read as plain Python attributes, rather than through the proxy of the wrapper.
+     * A list shorter than {@code max} is the last one.
      * <p>
-     * The object keeps a back-reference to the wrapper, and its class reports the attributes Python
-     * writes on it ({@link #written(Value, Value, Value)}), so that the Java code that holds the wrapper
-     * (the collection a loop updates and saves) reads what Python wrote. An AOP proxy is handed over as
-     * it is, so that its advice still applies.
+     * The object is associated with the wrapper, and its class reports the attributes Python writes on it
+     * ({@link #written(Value, Value, Value)}), so that the Java code that holds the wrapper (the collection
+     * a loop updates and saves) reads what Python wrote. An AOP proxy is handed over as it is, so that its
+     * advice still applies.
      *
-     * @param collection The collection, a Java {@link Collection}
+     * @param iterator The iterator, a Java {@link Iterator}
+     * @param max The maximum number of elements
      * @return The Python list
      */
     @UsedByGeneratedCode
-    public static Value pythonElements(Value collection) {
-        return handOver(collection.asHostObject() instanceof Collection<?> c ? c.toArray() : new Object[0]);
+    public static Value pythonElements(Value iterator, int max) {
+        Iterator<?> elements = (Iterator<?>) iterator.asHostObject();
+        List<Object> batch = new ArrayList<>(Math.min(max, 64));
+        while (batch.size() < max && elements.hasNext()) {
+            batch.add(elements.next());
+        }
+        return handOver(batch.toArray());
     }
 
     /**
@@ -143,16 +151,14 @@ public final class PythonHostMembers {
      */
     @UsedByGeneratedCode
     public static void written(Value reference, Value name, Value value) {
-        if (reference.isHostObject()
-            && reference.asHostObject() instanceof ValueCoercible.HostObjectReference(Object owner)
-            && owner instanceof ValueCoercible.GeneratedPropertyMembers members) {
+        if (wrapper(reference) instanceof ValueCoercible.GeneratedPropertyMembers members) {
             members.micronautValueCoerciblePutMember(name.asString(), value);
         }
     }
 
     /**
      * The content of a Java {@link Optional} Python reads ({@code get()}, {@code orElseThrow()}), handed
-     * over as {@link #pythonElements(Value)} hands over the elements of a collection.
+     * over as {@link #pythonElements(Value, int)} hands over the elements of a collection.
      *
      * @param optional The optional
      * @return The content
@@ -164,7 +170,7 @@ public final class PythonHostMembers {
 
     /**
      * The content of a Java {@link Optional} Python reads with {@code orElse(other)}, handed over as
-     * {@link #pythonElements(Value)} hands over the elements of a collection, or the other value.
+     * {@link #pythonElements(Value, int)} hands over the elements of a collection, or the other value.
      *
      * @param optional The optional
      * @param other The value of an empty optional
@@ -191,9 +197,7 @@ public final class PythonHostMembers {
      */
     @UsedByGeneratedCode
     public static String[] accessorAliases(Value reference, Value names) {
-        if (!(reference.isHostObject()
-            && reference.asHostObject() instanceof ValueCoercible.HostObjectReference(Object owner)
-            && owner instanceof ValueCoercible.GeneratedPropertyMembers members)) {
+        if (!(wrapper(reference) instanceof ValueCoercible.GeneratedPropertyMembers members)) {
             return new String[0];
         }
         Map<String, String[]> aliases = new LinkedHashMap<>();
@@ -227,8 +231,8 @@ public final class PythonHostMembers {
      */
     @UsedByGeneratedCode
     public static void accessorAliasesInstalled(Value reference, Value aliases) {
-        if (reference.isHostObject()
-            && reference.asHostObject() instanceof ValueCoercible.HostObjectReference(Object owner)) {
+        Object owner = wrapper(reference);
+        if (owner != null) {
             Set<String> installed = INSTALLED_ACCESSOR_ALIASES.get(owner.getClass());
             for (long i = 0; i < aliases.getArraySize(); i++) {
                 installed.add(aliases.getArrayElement(i).asString());
@@ -248,6 +252,48 @@ public final class PythonHostMembers {
         return !installed.isEmpty() && installed.contains(key);
     }
 
+    /**
+     * The wrapper a back-reference a handed-over object keeps refers to, or {@code null}.
+     *
+     * @param reference A {@link ValueCoercible.HostObjectReference} or a {@link HandedOverOwner}
+     * @return The wrapper, or {@code null} when the reference is neither or its wrapper was collected
+     */
+    private static @Nullable Object wrapper(Value reference) {
+        if (!reference.isHostObject()) {
+            return null;
+        }
+        return switch (reference.asHostObject()) {
+            case ValueCoercible.HostObjectReference(Object owner) -> owner;
+            case HandedOverOwner owner -> owner.wrapper.get();
+            default -> null;
+        };
+    }
+
+    /**
+     * The back-reference a copy that a wrapper of another context was handed over as keeps to the
+     * wrapper: weak, as the copy is kept for the context the wrapper is handed over in
+     * ({@link PythonCoercion#handedOverObject(ValueCoercible)}). Once the wrapper is collected, the
+     * writes of Python code that still holds the copy reach no wrapper, and Java code the copy is handed
+     * to ({@code repository.update(book)}) wraps it anew.
+     */
+    public static final class HandedOverOwner {
+        private final WeakReference<Object> wrapper;
+
+        HandedOverOwner(Object wrapper) {
+            this.wrapper = new WeakReference<>(wrapper);
+        }
+
+        /**
+         * The back-reference Java reads to find the wrapper of an object it is handed.
+         *
+         * @return The reference, or {@code null} once the wrapper was collected
+         */
+        public ValueCoercible.@Nullable HostObjectReference hostObjectReference() {
+            Object owner = wrapper.get();
+            return owner == null ? null : new ValueCoercible.HostObjectReference(owner);
+        }
+    }
+
     private static Value handOverOne(Object element) {
         return handOver(new Object[] {element}).getArrayElement(0);
     }
@@ -256,16 +302,20 @@ public final class PythonHostMembers {
         Context context = Context.getCurrent();
         Object[] items = new Object[elements.length];
         int[] wrapperIndexes = new int[elements.length];
-        ValueCoercible[] wrappers = new ValueCoercible[elements.length];
         int wrapperCount = 0;
+        // a wrapper listed twice is handed over as one object
+        PythonCoercion.HandedOver[] handed = new PythonCoercion.HandedOver[elements.length];
+        Map<ValueCoercible, PythonCoercion.HandedOver> handedObjects = null;
         for (int i = 0; i < elements.length; i++) {
             Object element = elements[i];
             if (element instanceof ValueCoercible wrapper && !(element instanceof InterceptedProxy<?>)
                 && !(element instanceof Enum<?>) && element instanceof ValueCoercible.GeneratedPropertyMembers) {
-                items[i] = PythonCoercion.pythonObjectInCurrentContext(wrapper);
-                wrapperIndexes[wrapperCount] = i;
-                wrappers[i] = wrapper;
-                wrapperCount++;
+                if (handedObjects == null) {
+                    handedObjects = new IdentityHashMap<>();
+                }
+                handed[i] = handedObjects.computeIfAbsent(wrapper, PythonCoercion::handedOverObject);
+                items[i] = handed[i].object();
+                wrapperIndexes[wrapperCount++] = i;
             } else {
                 items[i] = element;
             }
@@ -273,34 +323,20 @@ public final class PythonHostMembers {
         if (wrapperCount == 0) {
             return PythonContextRuntime.helper(context, PYTHON_LIST_OF).execute(items);
         }
-        // the elements enter Python with the call, followed by the indexes of the objects of wrappers: Python
-        // answers with the list, or, the first time, with the list and the indexes of the objects that do not
-        // keep their back-reference yet
-        Object[] arguments = new Object[1 + items.length + wrapperCount];
+        // the elements enter Python with the call, followed by a triple for each object of a wrapper: its
+        // index, the back-reference to the wrapper, which Python associates with an object that has none yet,
+        // and the wrapper, which replaces an object that cannot keep it
+        Object[] arguments = new Object[1 + items.length + wrapperCount * 3];
         arguments[0] = items.length;
         System.arraycopy(items, 0, arguments, 1, items.length);
         for (int i = 0; i < wrapperCount; i++) {
-            arguments[1 + items.length + i] = wrapperIndexes[i];
+            Object wrapper = elements[wrapperIndexes[i]];
+            int at = 1 + items.length + i * 3;
+            arguments[at] = wrapperIndexes[i];
+            arguments[at + 1] = handed[wrapperIndexes[i]].reference();
+            arguments[at + 2] = wrapper;
         }
-        Value handed = PythonContextRuntime.helper(context, HAND_OVER).execute(arguments);
-        if (!handed.hasHashEntries()) {
-            return handed;
-        }
-        Value list = handed.getHashValue("list");
-        Value unattached = handed.getHashValue("unattached");
-        long unattachedCount = unattached.getArraySize();
-        if (unattachedCount > 0) {
-            Object[] attachments = new Object[1 + (int) unattachedCount * 3];
-            attachments[0] = list;
-            for (int i = 0; i < unattachedCount; i++) {
-                int index = unattached.getArrayElement(i).asInt();
-                attachments[1 + i * 3] = index;
-                attachments[2 + i * 3] = new ValueCoercible.HostObjectReference(wrappers[index]);
-                attachments[3 + i * 3] = wrappers[index];
-            }
-            PythonContextRuntime.helper(context, ATTACH_WRAPPERS).execute(attachments);
-        }
-        return list;
+        return PythonContextRuntime.helper(context, HAND_OVER).execute(arguments);
     }
 
     private static Object invoke(Object receiver, String name, List<MethodHandle> handles, Value[] arguments) {

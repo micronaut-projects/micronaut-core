@@ -872,6 +872,13 @@ final class PythonContextRegistry {
          */
         final Map<Value, Value> viewedValues = Collections.synchronizedMap(new WeakHashMap<>());
         /**
+         * The copies wrappers of another context were last handed over as to Python code of this one
+         * ({@link PythonHostMembers}), by the object the wrapper holds, with the state of the wrapper they
+         * were made from. Weakly keyed like {@link #viewedValues}; a copy refers to its wrapper weakly, so
+         * nothing here keeps the wrapper, and with it the key, alive.
+         */
+        final Map<Value, PythonCoercion.HandedOverCopy> handedOverCopies = Collections.synchronizedMap(new WeakHashMap<>());
+        /**
          * The Enum member of this context a member of another context's Enum class is read as, by that
          * foreign member, or the foreign member itself when this context has no such class. Enum members
          * are finite singletons, so the map stays as small as the Enum classes the contexts share.
@@ -898,6 +905,7 @@ final class PythonContextRegistry {
             classes.clear();
             scopedProxies.clear();
             viewedValues.clear();
+            handedOverCopies.clear();
             foreignEnumMembers.clear();
             runtimeModule.set(null);
             registered = false;

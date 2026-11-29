@@ -93,6 +93,43 @@ def _direct(repository) -> str:
     ])
 
 
+def _refresh(repository) -> str:
+    books = repository.findAll()
+    before = books[0].pages
+    # through the Java wrapper the list holds, not the handed-over object
+    books.get(0).setPages(before + 1000)
+    return str(books[0].pages - before)
+
+
+def _early_exit(repository) -> str:
+    import java
+    # a list Java holds in constant space: handing all of it over would exhaust the heap
+    many = java.type("java.util.Collections").nCopies(200_000_000, repository.findAll().get(0))
+    first = next(iter(many))
+    return type(first).__name__
+
+
+def _kept(repository) -> str:
+    import gc
+    import time
+    import java
+    references = java.type("java.lang.ref.WeakReference")
+    system = java.type("java.lang.System")
+    books = repository.findAll()
+    # a loop over the same list reads the same objects again
+    same = [b for b in books][0] is [b for b in books][0]
+    wrapper = references(books.get(0))
+    del books
+    for _ in range(100):
+        gc.collect()
+        system.gc()
+        if wrapper.get() is None:
+            break
+        time.sleep(0.02)
+    # the objects handed over do not keep the wrappers of a result that is no longer used
+    return f"{same}|{wrapper.get() is None}"
+
+
 # A route that runs in the context the entities' Python objects were created in, and one that runs in a
 # pooled context, which is handed copies of those objects
 @Requires(property="spec.name", value="HandedOverEntitySpec")
@@ -117,6 +154,18 @@ class HandedOverController:
     def direct(self) -> str:
         return _direct(self.books)
 
+    @Get("/refresh")
+    def refresh(self) -> str:
+        return _refresh(self.books)
+
+    @Get("/early-exit")
+    def early_exit(self) -> str:
+        return _early_exit(self.books)
+
+    @Get("/kept")
+    def kept(self) -> str:
+        return _kept(self.books)
+
 
 @Requires(property="spec.name", value="HandedOverEntitySpec")
 @Controller("/handed-over-pooled")
@@ -140,3 +189,15 @@ class PooledHandedOverController:
     @Get("/direct")
     def direct(self) -> str:
         return _direct(self.books)
+
+    @Get("/refresh")
+    def refresh(self) -> str:
+        return _refresh(self.books)
+
+    @Get("/early-exit")
+    def early_exit(self) -> str:
+        return _early_exit(self.books)
+
+    @Get("/kept")
+    def kept(self) -> str:
+        return _kept(self.books)

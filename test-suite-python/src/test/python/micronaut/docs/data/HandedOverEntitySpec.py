@@ -48,6 +48,21 @@ class HandedOverEntitySpec:
         described = self.client.toBlocking().retrieve(f"{path}/direct")
         assert described == "ShelvedBook|True|41|True|True", described
 
+    def _check_refresh(self, path):
+        self._seed()
+        refreshed = self.client.toBlocking().retrieve(f"{path}/refresh")
+        assert refreshed == "1000", refreshed
+
+    def _check_early_exit(self, path):
+        self._seed()
+        first = self.client.toBlocking().retrieve(f"{path}/early-exit")
+        assert first == "ShelvedBook", first
+
+    def _check_kept(self, path):
+        self._seed()
+        kept = self.client.toBlocking().retrieve(f"{path}/kept")
+        assert kept == "True|True", kept
+
     def _check_optional(self, path):
         self._seed()
         book = self.books.findAll()[0]
@@ -85,3 +100,27 @@ class HandedOverEntitySpec:
     @Test
     def directlyReturnedEntityIsAPythonObjectInAPooledContext(self) -> None:
         self._check_direct("/handed-over-pooled")
+
+    @Test
+    def aJavaWriteToTheWrapperIsReadByTheNextHandOver(self) -> None:
+        self._check_refresh("/handed-over")
+
+    @Test
+    def aJavaWriteToTheWrapperIsReadByTheNextHandOverInAPooledContext(self) -> None:
+        self._check_refresh("/handed-over-pooled")
+
+    @Test
+    def aLoopThatStopsEarlyHandsOverFewElements(self) -> None:
+        self._check_early_exit("/handed-over")
+
+    @Test
+    def aLoopThatStopsEarlyHandsOverFewElementsInAPooledContext(self) -> None:
+        self._check_early_exit("/handed-over-pooled")
+
+    @Test
+    def handedOverObjectsDoNotKeepAnUnusedResult(self) -> None:
+        self._check_kept("/handed-over")
+
+    @Test
+    def handedOverObjectsDoNotKeepAnUnusedResultInAPooledContext(self) -> None:
+        self._check_kept("/handed-over-pooled")
