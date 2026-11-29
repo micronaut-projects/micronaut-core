@@ -195,9 +195,10 @@ final class ResponsePieces<T> implements Subscriber<T>, Publisher<ByteBody>, Sub
     /**
      * A response that is abandoned before anyone took its pieces cancels the body. The hook of a
      * flow also runs when the flow is cancelled after it completed: the pieces then belong to
-     * their subscriber.
+     * their subscriber. A caller that was given the pieces and does not subscribe to them abandons
+     * them too.
      */
-    private void abandon() {
+    void abandon() {
         synchronized (this) {
             if (claimed) {
                 return;

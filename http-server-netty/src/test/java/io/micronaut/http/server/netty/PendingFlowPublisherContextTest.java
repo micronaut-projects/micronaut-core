@@ -106,7 +106,8 @@ class PendingFlowPublisherContextTest {
             // completes on another thread, after the route returned, that does not carry the
             // context of the request
             PropagatedContext.empty().propagate(() -> {
-                timer.schedule(() -> flow.complete(new Value()), 50, TimeUnit.MILLISECONDS);
+                // long enough for the server to attach to the flow first, even on a slow machine
+                timer.schedule(() -> flow.complete(new Value()), 200, TimeUnit.MILLISECONDS);
             });
             return ReactiveExecutionFlow.toPublisher(flow);
         }
