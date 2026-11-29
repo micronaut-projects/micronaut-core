@@ -741,6 +741,18 @@ public final class JacksonDatabindMapper implements JsonMapper {
         }
 
         @Override
+        public void skip() throws IOException {
+            try {
+                if (advance()) {
+                    atValue = false;
+                    parser.skipChildren();
+                }
+            } catch (StreamReadException pe) {
+                throw new JsonSyntaxException(pe);
+            }
+        }
+
+        @Override
         public void close() {
             parser.close();
         }

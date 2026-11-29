@@ -66,6 +66,26 @@ class JacksonBatchReadingSettingsTest {
     }
 
     @Test
+    void aValueBeforeAMalformedOneIsBoundOnce() throws IOException {
+        JacksonDatabindMapper mapper = new JacksonDatabindMapper(tools.jackson.databind.json.JsonMapper.builder().build());
+        // in one batch, and with each element framed on its own
+        for (List<String> pieces : List.of(List.of("[{\"v\":1},?]"), List.of("[{\"v\":1},", "?]"))) {
+            Counted.CALLS.set(0);
+            try (PieceReader<Counted> reader = new JsonMessageHandler<Counted>(mapper).openPieceReader(Argument.of(Counted.class), null, null, Long.MAX_VALUE)) {
+                for (String piece : pieces) {
+                    reader.read(ReadBufferFactory.getJdkFactory().adapt(piece.getBytes(StandardCharsets.UTF_8)));
+                }
+                reader.complete();
+                Counted first = reader.poll();
+                assertEquals(1, first == null ? null : first.v(), () -> "the first element of " + pieces);
+                assertEquals(1, Counted.CALLS.get(), () -> "bound the first element of " + pieces + " again");
+                assertThrows(Exception.class, reader::poll, () -> "returned the malformed element of " + pieces);
+                assertEquals(1, Counted.CALLS.get(), () -> "bound the first element of " + pieces + " again");
+            }
+        }
+    }
+
+    @Test
     void aMapperThatDoesNotReadInBatchesRefusesToCreateABatchReader() {
         JacksonDatabindMapper mapper = mapper(StreamReadConstraints.builder().maxTokenCount(2).build());
         assertFalse(mapper.supportsBatchReading());
@@ -184,6 +204,17 @@ class JacksonBatchReadingSettingsTest {
     /**
      * @return The strings of a JSON array read piecewise from the given pieces, or the failure
      */
+    /**
+     * Counts its bindings.
+     */
+    record Counted(int v) {
+        static final java.util.concurrent.atomic.AtomicInteger CALLS = new java.util.concurrent.atomic.AtomicInteger();
+
+        Counted {
+            CALLS.incrementAndGet();
+        }
+    }
+
     private static Object outcome(JsonMapper mapper, String... pieces) {
         try {
             return readPiecewise(mapper, String.class, pieces);
