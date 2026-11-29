@@ -125,6 +125,12 @@ class JacksonBatchReadingSettingsTest {
         }
     }
 
+    @Test
+    void aBatchReaderHasNoSkipThatFallsBackToReading() throws NoSuchMethodException {
+        // a default could only skip a value by reading it with next(), which binds it
+        assertFalse(JsonValueBatchReader.class.getMethod("skip").isDefault());
+    }
+
     /**
      * @return A mapper that counts the values its batch readers read, also once specialized
      */
