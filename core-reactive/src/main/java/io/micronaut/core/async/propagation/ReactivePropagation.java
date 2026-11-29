@@ -25,6 +25,8 @@ import reactor.core.CoreSubscriber;
 import org.jspecify.annotations.Nullable;
 import reactor.util.context.Context;
 
+import java.util.Objects;
+
 /**
  * Reactive propagation of {@link PropagatedContext}.
  *
@@ -120,7 +122,6 @@ public final class ReactivePropagation {
      */
     private static final class PropagatingSubscriber<T> implements CoreSubscriber<T>, Subscription, Runnable {
 
-        private static final int ON_SUBSCRIBE = 0;
         private static final int ON_NEXT = 1;
         private static final int ON_ERROR = 2;
         private static final int ON_COMPLETE = 3;
@@ -134,7 +135,7 @@ public final class ReactivePropagation {
          * attached). The pair is one immutable holder, so a racing read sees a consistent one.
          */
         private @Nullable AugmentedContext augmentedContext;
-        private @Nullable Subscription upstream;
+        private volatile @Nullable Subscription upstream;
         private int pendingSignal;
         private @Nullable Object pendingValue;
 
@@ -161,20 +162,36 @@ public final class ReactivePropagation {
 
         @Override
         public void onSubscribe(Subscription s) {
+            // rule 2.13
+            Objects.requireNonNull(s, "Subscription");
             Subscription handle;
-            if (upstream == null) {
-                upstream = s;
+            if (setFirstUpstream(s)) {
                 handle = this;
             } else {
-                // another subscription, which the subscriber is to cancel (rule 2.5): it gets a
-                // handle of its own, the first handle keeps its upstream
+                // another subscription, which the subscriber is to cancel (rule 2.5), possibly
+                // concurrently with the first: it gets a handle of its own, the first handle keeps
+                // its upstream
                 handle = new PropagatingSubscription(propagatedContext, s);
             }
             if (propagatedContext.isBound()) {
                 actual.onSubscribe(handle);
             } else {
-                deliver(ON_SUBSCRIBE, handle);
+                // not through the pending signal fields, which only serial signals of the first
+                // subscription use
+                propagatedContext.propagate(() -> actual.onSubscribe(handle));
             }
+        }
+
+        /**
+         * @param s A subscription
+         * @return Whether it is the first subscription, which this handle then delivers to
+         */
+        private synchronized boolean setFirstUpstream(Subscription s) {
+            if (upstream == null) {
+                upstream = s;
+                return true;
+            }
+            return false;
         }
 
         @Override
@@ -252,7 +269,6 @@ public final class ReactivePropagation {
             Object value = pendingValue;
             pendingValue = null;
             switch (signal) {
-                case ON_SUBSCRIBE -> actual.onSubscribe((Subscription) value);
                 case ON_NEXT -> actual.onNext((T) value);
                 case ON_ERROR -> actual.onError((Throwable) value);
                 case ON_COMPLETE -> actual.onComplete();
