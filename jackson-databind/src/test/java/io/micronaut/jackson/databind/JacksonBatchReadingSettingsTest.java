@@ -58,35 +58,28 @@ class JacksonBatchReadingSettingsTest {
     }
 
     @Test
+    void aLimitThatTheNextElementExceedsDoesNotHideTheElementBeforeIt() throws IOException {
+        JacksonDatabindMapper mapper = mapper(StreamReadConstraints.builder().maxNumberLength(2).build());
+        // in one batch, and with each element framed on its own
+        for (List<String> pieces : List.of(List.of("[1,123]"), List.of("[1,", "123]"))) {
+            try (PieceReader<Integer> reader = new JsonMessageHandler<Integer>(mapper).openPieceReader(Argument.of(Integer.class), null, null, Long.MAX_VALUE)) {
+                for (String piece : pieces) {
+                    reader.read(ReadBufferFactory.getJdkFactory().adapt(piece.getBytes(StandardCharsets.UTF_8)));
+                }
+                reader.complete();
+                assertEquals(1, reader.poll(), () -> "the first element of " + pieces);
+                assertThrows(Exception.class, reader::poll, () -> "returned the number of " + pieces);
+            }
+        }
+    }
+
+    @Test
     void aMapperThatDoesNotReadInBatchesRefusesToCreateABatchReader() {
         JacksonDatabindMapper mapper = mapper(StreamReadConstraints.builder().maxTokenCount(2).build());
         assertFalse(mapper.supportsBatchReading());
         byte[] bytes = "1,2".getBytes(StandardCharsets.UTF_8);
         assertThrows(UnsupportedOperationException.class, () -> mapper.createBatchReader(bytes, 0, bytes.length, true, false, Argument.of(Integer.class)));
         assertThrows(UnsupportedOperationException.class, () -> mapper.createBatchReader(bytes, 0, bytes.length, false, false, Argument.of(Integer.class)));
-    }
-
-    @Test
-    void aMalformedValueFailsWhenItIsReadAndNotBeforeTheValueBeforeItIsReturned() throws IOException {
-        JacksonDatabindMapper mapper = new JacksonDatabindMapper(tools.jackson.databind.json.JsonMapper.builder().build());
-        // the elements of an array, and a JSON stream
-        for (boolean arrayElements : new boolean[] {true, false}) {
-            byte[] bytes = (arrayElements ? "1,?" : "1 ?").getBytes(StandardCharsets.UTF_8);
-            try (JsonValueBatchReader<Integer> reader = mapper.createBatchReader(bytes, 0, bytes.length, arrayElements, false, Argument.of(Integer.class))) {
-                assertEquals(1, reader.next());
-                assertTrue(reader.hasNext());
-                assertThrows(JsonSyntaxException.class, reader::next);
-                assertFalse(reader.hasNext());
-            }
-            // what follows the value is part of it: it fails before the value is returned
-            byte[] trailing = (arrayElements ? "1x,2" : "1x 2").getBytes(StandardCharsets.UTF_8);
-            try (JsonValueBatchReader<Object> reader = mapper.createBatchReader(trailing, 0, trailing.length, arrayElements, false, Argument.OBJECT_ARGUMENT)) {
-                assertThrows(JsonSyntaxException.class, () -> {
-                    reader.next();
-                    reader.hasNext();
-                });
-            }
-        }
     }
 
     @Test

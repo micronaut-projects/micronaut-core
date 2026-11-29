@@ -40,6 +40,10 @@ import java.util.function.Function;
 @Internal
 final class JsonPieceReader<T> implements PieceReader<T> {
 
+    private static final byte[] ARRAY_START = {(byte) '['};
+    private static final byte[] ARRAY_END = {(byte) ']'};
+    private static final byte[] STREAM_END = {(byte) '\n'};
+
     private final JsonChunkedProcessor processor;
     private final Function<ReadBuffer, @Nullable T> valueReader;
     private final @Nullable JsonMapper batchMapper;
@@ -142,24 +146,37 @@ final class JsonPieceReader<T> implements PieceReader<T> {
             }
             batch.reader = reader;
         }
+        Exception nextFailure = batch.nextFailure;
+        if (nextFailure != null) {
+            values.poll();
+            batch.close();
+            throw decodingFailure(type, nextFailure);
+        }
         @Nullable T element;
         boolean more;
         try {
             element = reader.next();
             // a parser checks what follows a value only when it reads on: it reads on before the
             // value is returned, so that e.g. a number followed by "x" fails as it does on its
-            // own, and the batch has to end after its last value. A malformed next value fails
-            // when it is read, not here (JsonValueBatchReader#hasNext), and the next value reuses
-            // the token
-            more = reader.hasNext();
-        } catch (IOException e) {
+            // own, and the batch has to end after its last value. The next value reuses the token
+            try {
+                more = reader.hasNext();
+            } catch (IOException | RuntimeException e) {
+                // reading on fails on the next value too, e.g. on a limit: that value fails when
+                // it is polled, as it does if the batch ends before it, and this value fails only
+                // if it fails on its own
+                readAlone(batch, mapper, type);
+                if (batch.remaining <= 1) {
+                    throw e;
+                }
+                batch.nextFailure = e;
+                batch.remaining--;
+                return element;
+            }
+        } catch (IOException | RuntimeException e) {
             values.poll();
             batch.close();
-            throw new CodecException("Error decoding JSON stream for type [" + type.getName() + "]: " + e.getMessage(), e);
-        } catch (RuntimeException e) {
-            values.poll();
-            batch.close();
-            throw e;
+            throw decodingFailure(type, e);
         }
         if (--batch.remaining <= 0) {
             values.poll();
@@ -169,6 +186,53 @@ final class JsonPieceReader<T> implements PieceReader<T> {
             }
         }
         return element;
+    }
+
+    /**
+     * Read the value of a batch that was read last on its own, as it is read if the batch ends
+     * after it. Only called once reading on after the value failed, to tell whether the value
+     * failed or what follows it: the processor separates the values of a batch by whitespace
+     * and at most one comma (JsonChunkedProcessor#detectBatchFraming), so the value is found
+     * again as the processor found it.
+     *
+     * @throws IOException If the value fails on its own
+     */
+    private static <T> void readAlone(BatchEntry<T> batch, JsonMapper mapper, Argument<T> type) throws IOException {
+        int index = batch.count - batch.remaining;
+        JsonCounter counter = new JsonCounter();
+        if (batch.arrayElements) {
+            counter.unwrapTopLevelArray();
+            counter.feed(ARRAY_START, 0, 1);
+        }
+        long base = counter.position();
+        int found = 0;
+        // the batch, then what ends its last value
+        byte[][] inputs = {batch.bytes, batch.arrayElements ? ARRAY_END : STREAM_END};
+        for (byte[] input : inputs) {
+            int i = input == batch.bytes ? batch.offset : 0;
+            int end = input == batch.bytes ? batch.offset + batch.length : input.length;
+            while (i < end) {
+                i = counter.feed(input, i, end);
+                JsonCounter.BufferRegion region = counter.pollFlushedRegion();
+                if (region != null && found++ == index) {
+                    int start = batch.offset + Math.toIntExact(region.start() - base);
+                    int length = Math.toIntExact(Math.min(region.end() - base, batch.length) - (region.start() - base));
+                    try (JsonValueBatchReader<T> alone = mapper.createBatchReader(batch.bytes, start, length, batch.arrayElements, false, type)) {
+                        alone.next();
+                        alone.hasNext();
+                    }
+                    return;
+                }
+            }
+        }
+        throw new IllegalStateException("The batch has fewer values than it was created with");
+    }
+
+    private static RuntimeException decodingFailure(Argument<?> type, Exception e) {
+        if (e instanceof RuntimeException re) {
+            return re;
+        }
+        return new CodecException("Error decoding JSON stream for type [" + type.getName() + "]: " + e.getMessage(), e);
     }
 
     @Override
@@ -199,13 +263,19 @@ final class JsonPieceReader<T> implements PieceReader<T> {
         final int length;
         final boolean arrayElements;
         final boolean enclosed;
+        final int count;
         int remaining;
         @Nullable JsonValueBatchReader<T> reader;
+        /**
+         * The failure to read on after the last value read, which the next poll throws.
+         */
+        @Nullable Exception nextFailure;
 
         BatchEntry(byte[] bytes, int offset, int length, int remaining, boolean arrayElements, boolean enclosed) {
             this.bytes = bytes;
             this.offset = offset;
             this.length = length;
+            this.count = remaining;
             this.remaining = remaining;
             this.arrayElements = arrayElements;
             this.enclosed = enclosed;

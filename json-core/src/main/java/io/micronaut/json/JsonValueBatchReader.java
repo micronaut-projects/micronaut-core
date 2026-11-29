@@ -33,13 +33,10 @@ import java.io.IOException;
 public interface JsonValueBatchReader<T> extends Closeable {
 
     /**
-     * Check whether another value is available in the batch. It fails if what follows the last
-     * value read is not a separator, e.g. {@code 2x}, but not if the next value is malformed:
-     * that value fails in {@link #next()}, so that the values before it are read as they would
-     * be if the next value were in another batch.
+     * Check whether another value is available in the batch.
      *
      * @return {@code true} if another value is available
-     * @throws IOException If what follows the last value read is malformed
+     * @throws IOException If advancing the parser fails
      */
     boolean hasNext() throws IOException;
 
