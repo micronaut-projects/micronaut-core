@@ -161,20 +161,39 @@ public final class ReactivePropagation {
 
         @Override
         public void onSubscribe(Subscription s) {
-            this.upstream = s;
-            if (propagatedContext.isBound()) {
-                actual.onSubscribe(this);
+            Subscription handle;
+            if (upstream == null) {
+                upstream = s;
+                handle = this;
             } else {
-                deliver(ON_SUBSCRIBE, this);
+                // another subscription, which the subscriber is to cancel (rule 2.5): it gets a
+                // handle of its own, the first handle keeps its upstream
+                handle = new PropagatingSubscription(propagatedContext, s);
+            }
+            if (propagatedContext.isBound()) {
+                actual.onSubscribe(handle);
+            } else {
+                deliver(ON_SUBSCRIBE, handle);
             }
         }
 
         @Override
         public void request(long n) {
             Subscription s = upstream;
-            if (s == null) {
-                return;
+            if (s != null) {
+                request(propagatedContext, s, n);
             }
+        }
+
+        @Override
+        public void cancel() {
+            Subscription s = upstream;
+            if (s != null) {
+                cancel(propagatedContext, s);
+            }
+        }
+
+        private static void request(PropagatedContext propagatedContext, Subscription s, long n) {
             if (propagatedContext.isBound()) {
                 s.request(n);
             } else {
@@ -182,12 +201,7 @@ public final class ReactivePropagation {
             }
         }
 
-        @Override
-        public void cancel() {
-            Subscription s = upstream;
-            if (s == null) {
-                return;
-            }
+        private static void cancel(PropagatedContext propagatedContext, Subscription s) {
             if (propagatedContext.isBound()) {
                 s.cancel();
             } else {
@@ -253,6 +267,24 @@ public final class ReactivePropagation {
          * @param context    The downstream context with the propagated context
          */
         private record AugmentedContext(Context downstream, Context context) {
+        }
+
+        /**
+         * The handle of a subscription after the first, with the context bound for its calls.
+         *
+         * @param propagatedContext The context
+         * @param upstream          The subscription
+         */
+        private record PropagatingSubscription(PropagatedContext propagatedContext, Subscription upstream) implements Subscription {
+            @Override
+            public void request(long n) {
+                PropagatingSubscriber.request(propagatedContext, upstream, n);
+            }
+
+            @Override
+            public void cancel() {
+                PropagatingSubscriber.cancel(propagatedContext, upstream);
+            }
         }
     }
 
