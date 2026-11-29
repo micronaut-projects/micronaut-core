@@ -631,7 +631,7 @@ public final class PythonCoercion {
      * wrapper holds the object, so the two form a cycle that goes away with both. A wrapper of another
      * context is handed over as a copy reconstructed in the entered context. The copy is kept, so that a
      * loop over the same collection reads the same objects, while the property values of the wrapper are
-     * those it was made from or that Python wrote on it ({@link #wrapperState(ValueCoercible)}): a value
+     * those it was made from ({@link #wrapperState(ValueCoercible)}), and Python wrote nothing on it: a value
      * Java set on the wrapper since is read from a new copy. The copy keeps a weak back-reference
      * ({@link PythonHostMembers.HandedOverOwner}): the kept copy would otherwise keep the wrapper, and the
      * object it holds, which is the key of the copy, reachable for the lifetime of the context.
@@ -689,36 +689,6 @@ public final class PythonCoercion {
                 return null;
             }
             state[i++] = propertyValue;
-        }
-        return state;
-    }
-
-    /**
-     * The state of a wrapper ({@link #wrapperState(ValueCoercible)}) with the current value of one property
-     * read again, or {@code null} when that value is not immutable, so that the copy is no longer kept.
-     *
-     * @param coercible The wrapper
-     * @param state The state
-     * @param property The property
-     * @return The new state, the given one when the wrapper has no such property, or {@code null}
-     */
-    static Object @Nullable [] withProperty(ValueCoercible coercible, Object[] state, String property) {
-        BeanIntrospection<Object> introspection = INTROSPECTIONS.get(coercible.getClass()).orElse(null);
-        if (introspection == null) {
-            return null;
-        }
-        int i = 0;
-        for (BeanProperty<Object, Object> beanProperty : introspection.getBeanProperties()) {
-            if (beanProperty.getName().equals(property) && i < state.length) {
-                Object propertyValue = beanProperty.isWriteOnly() ? null : beanProperty.get(coercible);
-                if (propertyValue != null && !isImmutableValue(propertyValue)) {
-                    return null;
-                }
-                Object[] updated = state.clone();
-                updated[i] = propertyValue;
-                return updated;
-            }
-            i++;
         }
         return state;
     }

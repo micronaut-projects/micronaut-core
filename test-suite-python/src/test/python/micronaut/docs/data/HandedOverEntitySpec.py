@@ -73,6 +73,11 @@ class HandedOverEntitySpec:
         read = self.client.toBlocking().retrieve(f"{path}/two-properties")
         assert read == "99", read
 
+    def _check_python_then_java(self, path):
+        self._seed()
+        read = self.client.toBlocking().retrieve(f"{path}/python-then-java")
+        assert read == "2", read
+
     def _check_mutable(self, path):
         mutable = self.client.toBlocking().retrieve(f"{path}/mutable")
         assert mutable == "1|2", mutable
@@ -162,3 +167,11 @@ class HandedOverEntitySpec:
     @Test
     def aJavaWriteToOnePropertyAndAPythonWriteToAnotherAreReadInAPooledContext(self) -> None:
         self._check_two_properties("/handed-over-pooled")
+
+    @Test
+    def aJavaWriteAfterAPythonWriteToTheSamePropertyIsRead(self) -> None:
+        self._check_python_then_java("/handed-over")
+
+    @Test
+    def aJavaWriteAfterAPythonWriteToTheSamePropertyIsReadInAPooledContext(self) -> None:
+        self._check_python_then_java("/handed-over-pooled")

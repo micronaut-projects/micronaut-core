@@ -140,6 +140,16 @@ def _two_properties(repository) -> str:
     return str(books[0].pages - original)
 
 
+def _python_then_java(repository) -> str:
+    books = repository.findAll()
+    book = books[0]
+    original = book.pages
+    # Python writes a property on the copy, then Java sets the same property on the wrapper
+    book.pages = original + 1
+    books.get(0).setPages(original + 2)
+    return str(books[0].pages - original)
+
+
 def _mutable(mapper) -> str:
     import java
     shelves = java.type("java.util.ArrayList")()
@@ -212,6 +222,10 @@ class HandedOverController:
     def mutable(self) -> str:
         return _mutable(self.mapper)
 
+    @Get("/python-then-java")
+    def python_then_java(self) -> str:
+        return _python_then_java(self.books)
+
     @Get("/two-properties")
     def two_properties(self) -> str:
         return _two_properties(self.books)
@@ -260,6 +274,10 @@ class PooledHandedOverController:
     @Get("/mutable")
     def mutable(self) -> str:
         return _mutable(self.mapper)
+
+    @Get("/python-then-java")
+    def python_then_java(self) -> str:
+        return _python_then_java(self.books)
 
     @Get("/two-properties")
     def two_properties(self) -> str:

@@ -156,8 +156,8 @@ public final class PythonHostMembers {
         if (owner instanceof ValueCoercible.GeneratedPropertyMembers members) {
             members.micronautValueCoerciblePutMember(name.asString(), value);
             if (reference.asHostObject() instanceof HandedOverOwner handedOverOwner) {
-                // the copy and its wrapper agree on this property again: a value Java sets on it later is told apart
-                handedOverOwner.written(owner, name.asString());
+                // the copy is no longer known to agree with its wrapper: the next hand-over makes a new one
+                handedOverOwner.written();
             }
         }
     }
@@ -397,7 +397,7 @@ public final class PythonHostMembers {
      * to ({@code repository.update(book)}) wraps it anew.
      * <p>
      * It also holds the property values of the wrapper the copy agrees with, which a write Python makes
-     * on the copy updates ({@link #written(Value, Value, Value)}).
+     * on the copy forgets ({@link #written(Value, Value, Value)}).
      */
     public static final class HandedOverOwner {
         private final WeakReference<Object> wrapper;
@@ -423,13 +423,12 @@ public final class PythonHostMembers {
         }
 
         /**
-         * Records the value Python wrote on the copy, which the wrapper now holds as well, for that property
-         * alone: a value Java set on another property since the copy was made still differs from the copy.
+         * Forgets the property values the copy agrees with after Python wrote on it, so that the next
+         * hand-over makes a new copy from the wrapper. Reading the value Python wrote back from the wrapper
+         * instead could read a value another thread set on it meanwhile, which the copy does not have.
          */
-        private void written(Object owner, String property) {
-            state.updateAndGet(current -> current == null || !(owner instanceof ValueCoercible coercible)
-                ? current
-                : PythonCoercion.withProperty(coercible, current, property));
+        private void written() {
+            state.set(null);
         }
     }
 }
