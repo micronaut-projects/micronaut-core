@@ -114,8 +114,8 @@ def _refresh(repository) -> str:
 
 def _early_exit(repository) -> str:
     import java
-    # a large list that fails beyond 10,000 reads: a hand-over of all of it fails rather than exhausting the heap
-    many = java.type("micronaut.docs.data.CountingList")(repository.findAll().get(0), 200_000_000, 10_000)
+    # a list that fails beyond 64 reads, the first batch: a hand-over of all of it fails, cheaply
+    many = java.type("micronaut.docs.data.CountingList")(repository.findAll().get(0), 128, 64)
     first = next(iter(many))
     return f"{type(first).__name__}|{many.getReads() <= 64}"
 
@@ -127,6 +127,16 @@ def _write_back(repository) -> str:
     first.pages = original + 1
     # Java sets the value the copy was made with back on the wrapper
     books.get(0).setPages(original)
+    return str(books[0].pages - original)
+
+
+def _two_properties(repository) -> str:
+    books = repository.findAll()
+    book = books[0]
+    original = book.pages
+    # Java sets one property on the wrapper, then Python writes another on the copy
+    books.get(0).setPages(original + 99)
+    book.title = book.title + "*"
     return str(books[0].pages - original)
 
 
@@ -202,6 +212,10 @@ class HandedOverController:
     def mutable(self) -> str:
         return _mutable(self.mapper)
 
+    @Get("/two-properties")
+    def two_properties(self) -> str:
+        return _two_properties(self.books)
+
     @Get("/kept")
     def kept(self) -> str:
         return _kept(self.books)
@@ -246,6 +260,10 @@ class PooledHandedOverController:
     @Get("/mutable")
     def mutable(self) -> str:
         return _mutable(self.mapper)
+
+    @Get("/two-properties")
+    def two_properties(self) -> str:
+        return _two_properties(self.books)
 
     @Get("/kept")
     def kept(self) -> str:

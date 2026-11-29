@@ -693,6 +693,36 @@ public final class PythonCoercion {
         return state;
     }
 
+    /**
+     * The state of a wrapper ({@link #wrapperState(ValueCoercible)}) with the current value of one property
+     * read again, or {@code null} when that value is not immutable, so that the copy is no longer kept.
+     *
+     * @param coercible The wrapper
+     * @param state The state
+     * @param property The property
+     * @return The new state, the given one when the wrapper has no such property, or {@code null}
+     */
+    static Object @Nullable [] withProperty(ValueCoercible coercible, Object[] state, String property) {
+        BeanIntrospection<Object> introspection = INTROSPECTIONS.get(coercible.getClass()).orElse(null);
+        if (introspection == null) {
+            return null;
+        }
+        int i = 0;
+        for (BeanProperty<Object, Object> beanProperty : introspection.getBeanProperties()) {
+            if (beanProperty.getName().equals(property) && i < state.length) {
+                Object propertyValue = beanProperty.isWriteOnly() ? null : beanProperty.get(coercible);
+                if (propertyValue != null && !isImmutableValue(propertyValue)) {
+                    return null;
+                }
+                Object[] updated = state.clone();
+                updated[i] = propertyValue;
+                return updated;
+            }
+            i++;
+        }
+        return state;
+    }
+
     private static boolean isImmutableValue(Object value) {
         return value instanceof String || value instanceof Number || value instanceof Boolean
             || value instanceof Character || value instanceof Enum<?> || value instanceof UUID;

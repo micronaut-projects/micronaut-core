@@ -39,6 +39,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Members of Java objects that GraalPy host interop does not expose: the public methods a public
@@ -155,8 +156,8 @@ public final class PythonHostMembers {
         if (owner instanceof ValueCoercible.GeneratedPropertyMembers members) {
             members.micronautValueCoerciblePutMember(name.asString(), value);
             if (reference.asHostObject() instanceof HandedOverOwner handedOverOwner) {
-                // the copy and its wrapper agree again: a value Java sets on the wrapper later is told apart
-                handedOverOwner.written(owner);
+                // the copy and its wrapper agree on this property again: a value Java sets on it later is told apart
+                handedOverOwner.written(owner, name.asString());
             }
         }
     }
@@ -400,11 +401,11 @@ public final class PythonHostMembers {
      */
     public static final class HandedOverOwner {
         private final WeakReference<Object> wrapper;
-        private volatile Object @Nullable [] state;
+        private final AtomicReference<Object @Nullable []> state;
 
         HandedOverOwner(Object wrapper, Object @Nullable [] state) {
             this.wrapper = new WeakReference<>(wrapper);
-            this.state = state;
+            this.state = new AtomicReference<>(state);
         }
 
         /**
@@ -418,11 +419,17 @@ public final class PythonHostMembers {
         }
 
         Object @Nullable [] state() {
-            return state;
+            return state.get();
         }
 
-        private void written(Object owner) {
-            state = owner instanceof ValueCoercible coercible ? PythonCoercion.wrapperState(coercible) : null;
+        /**
+         * Records the value Python wrote on the copy, which the wrapper now holds as well, for that property
+         * alone: a value Java set on another property since the copy was made still differs from the copy.
+         */
+        private void written(Object owner, String property) {
+            state.updateAndGet(current -> current == null || !(owner instanceof ValueCoercible coercible)
+                ? current
+                : PythonCoercion.withProperty(coercible, current, property));
         }
     }
 }
