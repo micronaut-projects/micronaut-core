@@ -711,7 +711,13 @@ public abstract class ResponseLifecycle {
                 return handleStreamingError(request, error);
             }
             Publisher<ByteBody> items = Objects.requireNonNull(immediate.getValue());
-            CloseableByteBody byteBody = isJson.getAsBoolean() ? concatenateJson(items) : concatenate(items);
+            CloseableByteBody byteBody;
+            try {
+                byteBody = isJson.getAsBoolean() ? concatenateJson(items) : concatenate(items);
+            } catch (RuntimeException e) {
+                // as a failure of the mapping below reaches the handler
+                return handleStreamingError(request, e);
+            }
             return ExecutionFlow.just(ByteBodyHttpResponseWrapper.wrap(response, byteBody));
         }
         return piecesFlow.map(items -> {
