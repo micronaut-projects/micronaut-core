@@ -77,7 +77,7 @@ class JacksonBatchReadingSettingsTest {
     void aValueBeforeAMalformedOneIsBoundOnce() throws IOException {
         JacksonDatabindMapper mapper = new JacksonDatabindMapper(tools.jackson.databind.json.JsonMapper.builder().build());
         // in one batch, and with each element framed on its own, of an array and of a JSON stream
-        for (List<String> pieces : List.of(List.of("[{\"v\":1},?]"), List.of("[{\"v\":1},", "?]"), List.of("{\"v\":1} ?"), List.of("{\"v\":1} ", "?"))) {
+        for (List<String> pieces : List.of(List.of("[{\"v\":1},?]"), List.of("[{\"v\":1},", "?]"), List.of("{\"v\":1} ?\n"), List.of("{\"v\":1} ", "?"))) {
             Counted.CALLS.set(0);
             Argument<Counted> type = Argument.of(Counted.class);
             boolean array = pieces.get(0).startsWith("[");
