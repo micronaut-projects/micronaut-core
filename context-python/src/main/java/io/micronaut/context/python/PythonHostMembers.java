@@ -151,8 +151,13 @@ public final class PythonHostMembers {
      */
     @UsedByGeneratedCode
     public static void written(Value reference, Value name, Value value) {
-        if (wrapper(reference) instanceof ValueCoercible.GeneratedPropertyMembers members) {
+        Object owner = wrapper(reference);
+        if (owner instanceof ValueCoercible.GeneratedPropertyMembers members) {
             members.micronautValueCoerciblePutMember(name.asString(), value);
+            if (reference.asHostObject() instanceof HandedOverOwner handedOverOwner) {
+                // the copy and its wrapper agree again: a value Java sets on the wrapper later is told apart
+                handedOverOwner.written(owner);
+            }
         }
     }
 
@@ -269,31 +274,6 @@ public final class PythonHostMembers {
         };
     }
 
-    /**
-     * The back-reference a copy that a wrapper of another context was handed over as keeps to the
-     * wrapper: weak, as the copy is kept for the context the wrapper is handed over in
-     * ({@link PythonCoercion#handedOverObject(ValueCoercible)}). Once the wrapper is collected, the
-     * writes of Python code that still holds the copy reach no wrapper, and Java code the copy is handed
-     * to ({@code repository.update(book)}) wraps it anew.
-     */
-    public static final class HandedOverOwner {
-        private final WeakReference<Object> wrapper;
-
-        HandedOverOwner(Object wrapper) {
-            this.wrapper = new WeakReference<>(wrapper);
-        }
-
-        /**
-         * The back-reference Java reads to find the wrapper of an object it is handed.
-         *
-         * @return The reference, or {@code null} once the wrapper was collected
-         */
-        public ValueCoercible.@Nullable HostObjectReference hostObjectReference() {
-            Object owner = wrapper.get();
-            return owner == null ? null : new ValueCoercible.HostObjectReference(owner);
-        }
-    }
-
     private static Value handOverOne(Object element) {
         return handOver(new Object[] {element}).getArrayElement(0);
     }
@@ -406,5 +386,43 @@ public final class PythonHostMembers {
             }
         }
         return methods;
+    }
+
+    /**
+     * The back-reference a copy that a wrapper of another context was handed over as keeps to the
+     * wrapper: weak, as the copy is kept for the context the wrapper is handed over in
+     * ({@link PythonCoercion#handedOverObject(ValueCoercible)}). Once the wrapper is collected, the
+     * writes of Python code that still holds the copy reach no wrapper, and Java code the copy is handed
+     * to ({@code repository.update(book)}) wraps it anew.
+     * <p>
+     * It also holds the property values of the wrapper the copy agrees with, which a write Python makes
+     * on the copy updates ({@link #written(Value, Value, Value)}).
+     */
+    public static final class HandedOverOwner {
+        private final WeakReference<Object> wrapper;
+        private volatile Object @Nullable [] state;
+
+        HandedOverOwner(Object wrapper, Object @Nullable [] state) {
+            this.wrapper = new WeakReference<>(wrapper);
+            this.state = state;
+        }
+
+        /**
+         * The back-reference Java reads to find the wrapper of an object it is handed.
+         *
+         * @return The reference, or {@code null} once the wrapper was collected
+         */
+        public ValueCoercible.@Nullable HostObjectReference hostObjectReference() {
+            Object owner = wrapper.get();
+            return owner == null ? null : new ValueCoercible.HostObjectReference(owner);
+        }
+
+        Object @Nullable [] state() {
+            return state;
+        }
+
+        private void written(Object owner) {
+            state = owner instanceof ValueCoercible coercible ? PythonCoercion.wrapperState(coercible) : null;
+        }
     }
 }

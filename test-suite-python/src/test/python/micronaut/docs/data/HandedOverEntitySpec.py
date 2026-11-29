@@ -56,12 +56,21 @@ class HandedOverEntitySpec:
     def _check_early_exit(self, path):
         self._seed()
         first = self.client.toBlocking().retrieve(f"{path}/early-exit")
-        assert first == "ShelvedBook", first
+        assert first == "ShelvedBook|True", first
 
     def _check_kept(self, path):
         self._seed()
         kept = self.client.toBlocking().retrieve(f"{path}/kept")
         assert kept == "True|True", kept
+
+    def _check_write_back(self, path):
+        self._seed()
+        written = self.client.toBlocking().retrieve(f"{path}/write-back")
+        assert written == "0", written
+
+    def _check_mutable(self, path):
+        mutable = self.client.toBlocking().retrieve(f"{path}/mutable")
+        assert mutable == "1|2", mutable
 
     def _check_optional(self, path):
         self._seed()
@@ -124,3 +133,19 @@ class HandedOverEntitySpec:
     @Test
     def handedOverObjectsDoNotKeepAnUnusedResultInAPooledContext(self) -> None:
         self._check_kept("/handed-over-pooled")
+
+    @Test
+    def aJavaWriteAfterAPythonWriteIsRead(self) -> None:
+        self._check_write_back("/handed-over")
+
+    @Test
+    def aJavaWriteAfterAPythonWriteIsReadInAPooledContext(self) -> None:
+        self._check_write_back("/handed-over-pooled")
+
+    @Test
+    def aCollectionJavaChangesInPlaceIsRead(self) -> None:
+        self._check_mutable("/handed-over")
+
+    @Test
+    def aCollectionJavaChangesInPlaceIsReadInAPooledContext(self) -> None:
+        self._check_mutable("/handed-over-pooled")

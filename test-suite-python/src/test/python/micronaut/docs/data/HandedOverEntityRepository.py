@@ -4,12 +4,14 @@ from enum import Enum
 from typing import Annotated, Protocol
 
 from micronaut.context.annotation import Requires
+from micronaut.core.annotation import Introspected, ReflectiveAccess
 from micronaut.context.python.scope import ContextPooled
 from micronaut.data.annotation import GeneratedValue, Id, MappedEntity
 from micronaut.data.jdbc.annotation import JdbcRepository
 from micronaut.data.model.query.builder.sql import Dialect
 from micronaut.data.repository import CrudRepository
 from micronaut.http.annotation import Controller, Get
+from micronaut.json import JsonMapper
 
 
 class ShelfStatus(Enum):
@@ -24,6 +26,15 @@ class ShelvedBook:
     title: str
     pages: int
     status: ShelfStatus
+
+
+# a value with a collection, which can change in place
+@ReflectiveAccess
+@Introspected
+@dataclass
+class Shelf:
+    name: str
+    tags: list[str]
 
 
 @Requires(property="spec.name", value="HandedOverEntitySpec")
@@ -103,10 +114,30 @@ def _refresh(repository) -> str:
 
 def _early_exit(repository) -> str:
     import java
-    # a list Java holds in constant space: handing all of it over would exhaust the heap
-    many = java.type("java.util.Collections").nCopies(200_000_000, repository.findAll().get(0))
+    # a large list that fails beyond 10,000 reads: a hand-over of all of it fails rather than exhausting the heap
+    many = java.type("micronaut.docs.data.CountingList")(repository.findAll().get(0), 200_000_000, 10_000)
     first = next(iter(many))
-    return type(first).__name__
+    return f"{type(first).__name__}|{many.getReads() <= 64}"
+
+
+def _write_back(repository) -> str:
+    books = repository.findAll()
+    first = books[0]
+    original = first.pages
+    first.pages = original + 1
+    # Java sets the value the copy was made with back on the wrapper
+    books.get(0).setPages(original)
+    return str(books[0].pages - original)
+
+
+def _mutable(mapper) -> str:
+    import java
+    shelves = java.type("java.util.ArrayList")()
+    shelves.add(mapper.readValue('{"name":"a","tags":["t"]}', Shelf))
+    before = len(shelves[0].tags)
+    # Java appends to the list the wrapper holds, which stays the same list
+    java.type("micronaut.docs.data.HandOverProbes").append(shelves.get(0), "tags", "u")
+    return f"{before}|{len(shelves[0].tags)}"
 
 
 def _kept(repository) -> str:
@@ -135,8 +166,9 @@ def _kept(repository) -> str:
 @Requires(property="spec.name", value="HandedOverEntitySpec")
 @Controller("/handed-over")
 class HandedOverController:
-    def __init__(self, books: ShelvedBookRepository):
+    def __init__(self, books: ShelvedBookRepository, mapper: JsonMapper):
         self.books = books
+        self.mapper = mapper
 
     @Get("/optional/{bookId}")
     def optional(self, bookId: int) -> str:
@@ -161,6 +193,14 @@ class HandedOverController:
     @Get("/early-exit")
     def early_exit(self) -> str:
         return _early_exit(self.books)
+
+    @Get("/write-back")
+    def write_back(self) -> str:
+        return _write_back(self.books)
+
+    @Get("/mutable")
+    def mutable(self) -> str:
+        return _mutable(self.mapper)
 
     @Get("/kept")
     def kept(self) -> str:
@@ -171,8 +211,9 @@ class HandedOverController:
 @Controller("/handed-over-pooled")
 @ContextPooled
 class PooledHandedOverController:
-    def __init__(self, books: ShelvedBookRepository):
+    def __init__(self, books: ShelvedBookRepository, mapper: JsonMapper):
         self.books = books
+        self.mapper = mapper
 
     @Get("/optional/{bookId}")
     def optional(self, bookId: int) -> str:
@@ -197,6 +238,14 @@ class PooledHandedOverController:
     @Get("/early-exit")
     def early_exit(self) -> str:
         return _early_exit(self.books)
+
+    @Get("/write-back")
+    def write_back(self) -> str:
+        return _write_back(self.books)
+
+    @Get("/mutable")
+    def mutable(self) -> str:
+        return _mutable(self.mapper)
 
     @Get("/kept")
     def kept(self) -> str:

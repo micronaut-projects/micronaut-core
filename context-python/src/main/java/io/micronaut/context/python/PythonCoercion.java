@@ -25,7 +25,6 @@ import io.micronaut.core.beans.BeanIntrospection;
 import io.micronaut.core.beans.BeanIntrospector;
 import io.micronaut.core.beans.BeanProperty;
 import io.micronaut.core.convert.ConversionService;
-import java.lang.ref.WeakReference;
 import java.lang.reflect.Array;
 import java.math.BigDecimal;
 import java.time.Duration;
@@ -37,6 +36,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -44,7 +44,6 @@ import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -94,6 +93,16 @@ public final class PythonCoercion {
     private static final AsyncMemberAdapter ASYNC_MEMBER_ADAPTER = new AsyncMemberAdapter();
 
     private static final ScopedValue<ContextConversion> CURRENT_CONTEXT_CONVERSION = ScopedValue.newInstance();
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static final ClassValue<Optional<BeanIntrospection<Object>>> INTROSPECTIONS = new ClassValue<>() {
+        @Override
+        protected Optional<BeanIntrospection<Object>> computeValue(Class<?> type) {
+            // the class loader of the generated class, which an application's shared introspector may not see
+            ClassLoader classLoader = type.getClassLoader();
+            BeanIntrospector introspector = classLoader == null ? BeanIntrospector.SHARED : BeanIntrospector.forClassLoader(classLoader);
+            return (Optional) introspector.findIntrospection(type);
+        }
+    };
 
     private PythonCoercion() {
     }
@@ -620,9 +629,10 @@ public final class PythonCoercion {
      * <p>
      * The wrapper's own object, when it belongs to the entered context, keeps a strong back-reference: the
      * wrapper holds the object, so the two form a cycle that goes away with both. A wrapper of another
-     * context is handed over as a copy reconstructed in the entered context, which is kept, so that a loop
-     * over the same collection reads the same objects, until the state of the wrapper changes: a field Java
-     * changed since the copy was made is read with its new value. The copy keeps a weak back-reference
+     * context is handed over as a copy reconstructed in the entered context. The copy is kept, so that a
+     * loop over the same collection reads the same objects, while the property values of the wrapper are
+     * those it was made from or that Python wrote on it ({@link #wrapperState(ValueCoercible)}): a value
+     * Java set on the wrapper since is read from a new copy. The copy keeps a weak back-reference
      * ({@link PythonHostMembers.HandedOverOwner}): the kept copy would otherwise keep the wrapper, and the
      * object it holds, which is the key of the copy, reachable for the lifetime of the context.
      *
@@ -639,23 +649,33 @@ public final class PythonCoercion {
         Map<Value, HandedOverCopy> copies = PythonContextRegistry.state(current).handedOverCopies;
         if (state != null) {
             HandedOverCopy cached = copies.get(value);
-            if (cached != null && cached.isOf(state)) {
+            if (cached != null && Arrays.equals(cached.owner().state(), state)) {
                 return new HandedOver(cached.copy(), cached.owner());
             }
         }
-        HandedOverCopy copy = new HandedOverCopy(coercePooledValue(pooled, current),
-            new PythonHostMembers.HandedOverOwner(coercible), state == null ? null : kept(state));
+        PythonHostMembers.HandedOverOwner owner = new PythonHostMembers.HandedOverOwner(coercible, state);
+        HandedOverCopy copy = new HandedOverCopy(coercePooledValue(pooled, current), owner);
         if (state != null) {
             copies.put(value, copy);
+        } else {
+            copies.remove(value);
         }
-        return new HandedOver(copy.copy(), copy.owner());
+        return new HandedOver(copy.copy(), owner);
     }
 
     /**
-     * The values of the bean properties of a wrapper, or {@code null} for a wrapper without a bean
-     * introspection, whose copies are not kept. A write-only property has no value.
+     * The property values of a wrapper a kept copy is compared with, or {@code null} when its copies are
+     * not kept: a wrapper without a bean introspection, or one with a property value that can change
+     * without being replaced (a collection, a map, a nested object), which its copy holds a copy of.
+     * <p>
+     * The values are immutable (numbers, strings, booleans, enum constants, {@code null}), so they are
+     * compared by equality, as a primitive property boxes a new object for each read, and holding them
+     * keeps nothing else reachable.
+     *
+     * @param coercible The wrapper
+     * @return The values, or {@code null}
      */
-    private static Object @Nullable [] wrapperState(ValueCoercible coercible) {
+    static Object @Nullable [] wrapperState(ValueCoercible coercible) {
         BeanIntrospection<Object> introspection = INTROSPECTIONS.get(coercible.getClass()).orElse(null);
         if (introspection == null) {
             return null;
@@ -664,87 +684,18 @@ public final class PythonCoercion {
         Object[] state = new Object[properties.size()];
         int i = 0;
         for (BeanProperty<Object, Object> property : properties) {
-            state[i++] = property.isWriteOnly() ? NO_VALUE : property.get(coercible);
+            Object propertyValue = property.isWriteOnly() ? null : property.get(coercible);
+            if (propertyValue != null && !isImmutableValue(propertyValue)) {
+                return null;
+            }
+            state[i++] = propertyValue;
         }
         return state;
-    }
-
-    /**
-     * The state a kept copy remembers: an immutable value (a number, string, boolean, enum constant) as
-     * it is, compared by equality, as a primitive property boxes a new object for each read; any other
-     * value weakly, compared by identity, so that the copy does not keep it (a nested wrapper, which may
-     * refer back to the wrapper) reachable.
-     */
-    private static Object[] kept(Object[] state) {
-        Object[] kept = new Object[state.length];
-        for (int i = 0; i < state.length; i++) {
-            Object value = state[i];
-            kept[i] = value == null || value == NO_VALUE || isImmutableValue(value) ? value : new WeakReference<>(value);
-        }
-        return kept;
     }
 
     private static boolean isImmutableValue(Object value) {
         return value instanceof String || value instanceof Number || value instanceof Boolean
             || value instanceof Character || value instanceof Enum<?> || value instanceof UUID;
-    }
-
-    /** The state of a write-only property. */
-    private static final Object NO_VALUE = new Object();
-
-    @SuppressWarnings({"unchecked", "rawtypes"})
-    private static final ClassValue<Optional<BeanIntrospection<Object>>> INTROSPECTIONS = new ClassValue<>() {
-        @Override
-        protected Optional<BeanIntrospection<Object>> computeValue(Class<?> type) {
-            // the class loader of the generated class, which an application's shared introspector may not see
-            ClassLoader classLoader = type.getClassLoader();
-            BeanIntrospector introspector = classLoader == null ? BeanIntrospector.SHARED : BeanIntrospector.forClassLoader(classLoader);
-            return (Optional) introspector.findIntrospection(type);
-        }
-    };
-
-    /**
-     * The object a wrapper is handed over as, and the back-reference it keeps.
-     *
-     * @param object The Python object
-     * @param reference The back-reference: a {@link ValueCoercible.HostObjectReference} or a
-     *                  {@link PythonHostMembers.HandedOverOwner}
-     */
-    record HandedOver(Value object, Object reference) {
-    }
-
-    /**
-     * A copy a wrapper of another context was handed over as, its back-reference, and the property
-     * values of the wrapper it was made from ({@link #kept(Object[])}).
-     *
-     * @param copy The copy
-     * @param owner The back-reference
-     * @param state The property values
-     */
-    record HandedOverCopy(Value copy, PythonHostMembers.HandedOverOwner owner, Object @Nullable [] state) {
-
-        /**
-         * Whether the copy was made from the given state of its wrapper. A value remembered weakly that
-         * was collected since has changed.
-         */
-        boolean isOf(Object[] current) {
-            if (state == null || state.length != current.length) {
-                return false;
-            }
-            for (int i = 0; i < state.length; i++) {
-                Object was = state[i];
-                Object now = current[i];
-                if (was instanceof WeakReference<?> reference) {
-                    Object value = reference.get();
-                    if (value == null || value != now) {
-                        return false;
-                    }
-                } else if (!Objects.equals(was, now)) {
-                    return false;
-                }
-            }
-            return true;
-        }
     }
 
     /**
@@ -1524,5 +1475,25 @@ public final class PythonCoercion {
      * @param value The Java value
      */
     private record PythonDateTimeValue(Object value) {
+    }
+
+    /**
+     * The object a wrapper is handed over as, and the back-reference it keeps.
+     *
+     * @param object The Python object
+     * @param reference The back-reference: a {@link ValueCoercible.HostObjectReference} or a
+     *                  {@link PythonHostMembers.HandedOverOwner}
+     */
+    record HandedOver(Value object, Object reference) {
+    }
+
+    /**
+     * A copy a wrapper of another context was handed over as, and its back-reference, which holds the
+     * property values of the wrapper the copy agrees with.
+     *
+     * @param copy The copy
+     * @param owner The back-reference
+     */
+    record HandedOverCopy(Value copy, PythonHostMembers.HandedOverOwner owner) {
     }
 }
