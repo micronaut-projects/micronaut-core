@@ -65,8 +65,9 @@ final class PieceAccumulator implements Runnable {
 
     /**
      * Single-slot per-thread cache for the {@value #AGGREGATION_LIMIT}-byte staging array.
-     * Checked out when combining begins and returned on drain/release, so concurrent accumulators
-     * on the same event loop never alias the same array.
+     * Checked out when combining begins and returned once the staged bytes leave the accumulator,
+     * so concurrent accumulators on the same event loop never alias the same array, and an idle
+     * stream holds none.
      */
     private static final FastThreadLocal<byte @Nullable []> STAGING_POOL = new FastThreadLocal<>();
 
@@ -301,9 +302,7 @@ final class PieceAccumulator implements Runnable {
         int capacity = size > COMPACTION_LIMIT ? AGGREGATION_LIMIT : size;
         ByteBuf out = allocator.buffer(capacity, capacity);
         out.writeBytes(buf, 0, size);
-        if (closed) {
-            recycleStaging();
-        }
+        recycleStaging();
         return out;
     }
 
