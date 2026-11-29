@@ -1725,9 +1725,26 @@ final class UriRouteSet {
         }
     }
 
-    private record MethodRoutes(UriRouteInfo<Object, Object>[] routes,
-                                @Nullable RouteIndex index,
-                                @Nullable Map<String, int[]> exactPathCandidates) {
+    /**
+     * The routes of one HTTP method. A class, not a record: its arrays are compared by identity.
+     */
+    private static final class MethodRoutes {
+        private final UriRouteInfo<Object, Object>[] routes;
+        private final @Nullable RouteIndex index;
+        private final @Nullable Map<String, int[]> exactPathCandidates;
+
+        MethodRoutes(UriRouteInfo<Object, Object>[] routes,
+                     @Nullable RouteIndex index,
+                     @Nullable Map<String, int[]> exactPathCandidates) {
+            this.routes = routes;
+            this.index = index;
+            this.exactPathCandidates = exactPathCandidates;
+        }
+
+        UriRouteInfo<Object, Object>[] routes() {
+            return routes;
+        }
+
         int @Nullable [] candidates(String path) {
             if (exactPathCandidates != null) {
                 int[] exact = exactPathCandidates.get(path);
