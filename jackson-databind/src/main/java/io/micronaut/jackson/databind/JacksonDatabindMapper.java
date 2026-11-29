@@ -469,8 +469,7 @@ public final class JacksonDatabindMapper implements JsonMapper {
 
     @Override
     public <T> JsonValueBatchReader<T> createBatchReader(byte[] bytes, int offset, int length, boolean arrayElements, boolean enclosed, Argument<T> type) throws IOException {
-        JsonFactory elementsFactory = batchElementsFactory;
-        if (elementsFactory == null) {
+        if (batchElementsFactory == null) {
             throw new UnsupportedOperationException("Batch reading is not supported by the settings of this mapper");
         }
         BatchObjectReader reader = createBatchObjectReader(type);
@@ -758,17 +757,22 @@ public final class JacksonDatabindMapper implements JsonMapper {
                 // the location is only needed around a keyword, and is allocated
                 return;
             }
-            TokenStreamLocation location = parser.currentTokenLocation();
-            long start = location.getByteOffset();
-            if (start < 0) {
-                // a parser that decodes the bytes to characters, e.g. without canonicalized
-                // property names, counts characters only, which are bytes in a keyword
-                start = location.getCharOffset();
-            }
+            long start = tokenStart();
             if (keywordEnd >= 0 && start == keywordEnd) {
                 throw new JsonSyntaxException("After top-level scalars, there must be whitespace before the next node");
             }
             keywordEnd = keywordLength == 0 || start < 0 ? -1 : start + keywordLength;
+        }
+
+        /**
+         * @return The offset of the current token in the bytes, or in the characters of a parser
+         * that decodes the bytes to characters, e.g. without canonicalized property names: those
+         * are bytes in a keyword
+         */
+        private long tokenStart() {
+            TokenStreamLocation location = parser.currentTokenLocation();
+            long start = location.getByteOffset();
+            return start < 0 ? location.getCharOffset() : start;
         }
 
         @Override
