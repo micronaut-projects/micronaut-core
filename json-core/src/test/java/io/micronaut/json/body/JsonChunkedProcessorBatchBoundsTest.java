@@ -8,33 +8,34 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * A batch of array elements is enclosed when the brackets of the array are the bytes on either
- * side of it in the piece: the batch reader may then read them. The bytes outside of the piece
- * belong to other buffers, so a batch at the start or the end of a piece is not enclosed.
+ * A batch of array elements is enclosed in brackets that the batch reader may read. The array of
+ * a piece may only be read while it is scanned, so the batch is a copy with brackets of its own,
+ * wherever it is in the piece; a piece that is copied to be scanned has its own brackets.
  */
 class JsonChunkedProcessorBatchBoundsTest {
 
     @Test
-    void aBatchBetweenTheBracketsOfThePieceIsEnclosed() throws IOException {
+    void aBatchBetweenTheBracketsOfThePieceIsACopy() throws IOException {
         // the piece is a slice of a larger array: the bytes around it belong to someone else
         byte[] array = "xx[{\"a\":1},{\"a\":2}]yy".getBytes(StandardCharsets.UTF_8);
         Batch batch = single(feedArray(piece(array, 2, array.length - 4)));
         assertTrue(batch.enclosed);
-        assertSame(array, batch.bytes, "the batch is read in place");
+        assertNotSame(array, batch.bytes);
+        Arrays.fill(array, (byte) ' ');
         assertEquals("{\"a\":1},{\"a\":2}", batch.text());
     }
 
     @Test
-    void aBatchAtTheStartOfThePieceIsNotEnclosed() throws IOException {
+    void aBatchAtTheStartOfThePieceHasBracketsOfItsOwn() throws IOException {
         // the byte before the piece is a bracket, but not one of the piece
         byte[] array = "[{\"a\":1},{\"a\":2}]y".getBytes(StandardCharsets.UTF_8);
         JsonChunkedProcessor processor = arrayProcessor();
@@ -43,19 +44,19 @@ class JsonChunkedProcessorBatchBoundsTest {
         processor.feed(piece("[{\"a\":0},".getBytes(StandardCharsets.UTF_8), 0, 9), ReadBuffer::close, collect(batches));
         processor.feed(piece(array, 1, array.length - 2), ReadBuffer::close, collect(batches));
         Batch batch = single(batches);
-        assertFalse(batch.enclosed);
-        assertSame(array, batch.bytes, "the batch is read in place");
+        assertTrue(batch.enclosed);
+        assertNotSame(array, batch.bytes);
         assertEquals("{\"a\":1},{\"a\":2}", batch.text());
     }
 
     @Test
-    void aBatchAtTheEndOfThePieceIsNotEnclosed() throws IOException {
+    void aBatchAtTheEndOfThePieceHasBracketsOfItsOwn() throws IOException {
         // the byte after the piece is a bracket, but not one of the piece: the array ends in a
         // later piece
         byte[] array = "x[{\"a\":1},{\"a\":2}]".getBytes(StandardCharsets.UTF_8);
         Batch batch = single(feedArray(piece(array, 1, array.length - 2)));
-        assertFalse(batch.enclosed);
-        assertSame(array, batch.bytes, "the batch is read in place");
+        assertTrue(batch.enclosed);
+        assertNotSame(array, batch.bytes);
         assertEquals("{\"a\":1},{\"a\":2}", batch.text());
     }
 
@@ -71,11 +72,7 @@ class JsonChunkedProcessorBatchBoundsTest {
 
     private static Batch single(List<Batch> batches) {
         assertEquals(1, batches.size());
-        Batch batch = batches.get(0);
-        if (batch.owner != null) {
-            batch.owner.close();
-        }
-        return batch;
+        return batches.get(0);
     }
 
     private static JsonChunkedProcessor arrayProcessor() {
@@ -91,14 +88,14 @@ class JsonChunkedProcessorBatchBoundsTest {
     }
 
     private static JsonChunkedProcessor.BatchConsumer collect(List<Batch> batches) {
-        return (bytes, offset, length, count, arrayElements, enclosed, owner) -> {
+        return (bytes, offset, length, count, arrayElements, enclosed) -> {
             assertEquals(2, count);
             assertTrue(arrayElements);
             if (enclosed) {
                 assertEquals('[', bytes[offset - 1]);
                 assertEquals(']', bytes[offset + length]);
             }
-            batches.add(new Batch(bytes, offset, length, enclosed, owner));
+            batches.add(new Batch(bytes, offset, length, enclosed));
         };
     }
 
@@ -106,7 +103,7 @@ class JsonChunkedProcessorBatchBoundsTest {
         return ReadBufferFactory.getJdkFactory().adapt(ByteBuffer.wrap(array, offset, length).slice());
     }
 
-    private record Batch(byte[] bytes, int offset, int length, boolean enclosed, ReadBuffer owner) {
+    private record Batch(byte[] bytes, int offset, int length, boolean enclosed) {
         String text() {
             assertNotNull(bytes);
             return new String(bytes, offset, length, StandardCharsets.UTF_8);

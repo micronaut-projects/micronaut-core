@@ -98,10 +98,18 @@ public final class JacksonDatabindMapper implements JsonMapper {
     @Nullable
     private final ObjectReader specializedReader;
     /**
-     * The reader of the values of a batch for {@link #specializedReader}, created on first use.
+     * The cache entry of {@link #specializedReader}, which holds its batch reader once created,
+     * shared with the general mapper and the other mappers specialized for the type; or
+     * {@code null} for a reader that is not cached.
      */
     @Nullable
-    private ObjectReader specializedBatchReader;
+    private final Readers specializedReaders;
+    /**
+     * The reader of the values of a batch for a {@link #specializedReader} that has no cache
+     * entry, created on first use.
+     */
+    @Nullable
+    private BatchObjectReader specializedBatchReader;
     @Nullable
     private final ObjectWriter specializedWriter;
     private final boolean allowViews;
@@ -142,6 +150,7 @@ public final class JacksonDatabindMapper implements JsonMapper {
             .withUseBigIntegerForInts(objectMapper.deserializationConfig().isEnabled(DeserializationFeature.USE_BIG_INTEGER_FOR_INTS));
         this.treeCodec = JsonNodeTreeCodec.getInstance().withConfig(config);
         this.specializedReader = null;
+        this.specializedReaders = null;
         this.specializedWriter = null;
         this.batchElementsFactory = batchElementsFactory(objectMapper);
         this.cachedReaders = newCache();
@@ -161,11 +170,12 @@ public final class JacksonDatabindMapper implements JsonMapper {
         if (from.specializedReader != null) {
             // a mapper specialized again keeps its reader, as createReader answers with it
             this.specializedReader = from.specializedReader;
+            this.specializedReaders = from.specializedReaders;
             this.specializedBatchReader = from.specializedBatchReader;
         } else {
             Readers readers = from.readers(type);
             this.specializedReader = readers.reader;
-            this.specializedBatchReader = readers.batchReader;
+            this.specializedReaders = readers;
         }
         this.specializedWriter = from.createWriter(type);
         this.allowViews = allowViews;
@@ -179,6 +189,7 @@ public final class JacksonDatabindMapper implements JsonMapper {
         this.treeCodec = from.treeCodec;
         this.batchElementsFactory = from.batchElementsFactory;
         this.specializedReader = reader;
+        this.specializedReaders = null;
         this.specializedWriter = writer;
         this.allowViews = from.allowViews;
         this.cachedReaders = null;
@@ -232,23 +243,21 @@ public final class JacksonDatabindMapper implements JsonMapper {
      * @param type The type to read
      * @return The reader
      */
-    ObjectReader createBatchObjectReader(Argument<?> type) {
+    BatchObjectReader createBatchObjectReader(Argument<?> type) {
         ObjectReader specialized = specializedReader;
         if (specialized != null) {
-            ObjectReader batch = specializedBatchReader;
+            Readers readers = specializedReaders;
+            if (readers != null) {
+                return readers.batchReader();
+            }
+            BatchObjectReader batch = specializedBatchReader;
             if (batch == null) {
-                batch = Readers.batchReaderOf(specialized);
+                batch = new BatchObjectReader(specialized);
                 specializedBatchReader = batch;
             }
             return batch;
         }
-        Readers readers = readers(type);
-        ObjectReader batch = readers.batchReader;
-        if (batch == null) {
-            batch = Readers.batchReaderOf(readers.reader);
-            readers.batchReader = batch;
-        }
-        return batch;
+        return readers(type).batchReader();
     }
 
     private Readers readers(Argument<?> type) {
@@ -459,15 +468,16 @@ public final class JacksonDatabindMapper implements JsonMapper {
 
     @Override
     public <T> JsonValueBatchReader<T> createBatchReader(byte[] bytes, int offset, int length, boolean arrayElements, boolean enclosed, Argument<T> type) throws IOException {
-        ObjectReader reader = createBatchObjectReader(type);
+        BatchObjectReader reader = createBatchObjectReader(type);
         // the parser is created here rather than by ObjectReader.readValues: a parser that
         // Jackson manages has a leading array taken as a wrapper of the values, so a JSON stream
         // whose first value is an array would be read as the elements of that array
+        BatchObjectReader.ElementContext context = reader.newElementContext();
         JsonParser parser;
         try {
             parser = arrayElements
-                ? arrayParser(bytes, offset, length, enclosed)
-                : reader.createParser(bytes, offset, length);
+                ? arrayParser(context, bytes, offset, length, enclosed)
+                : reader.createParser(context, bytes, offset, length);
         } catch (StreamReadException pe) {
             throw new JsonSyntaxException(pe);
         }
@@ -475,7 +485,7 @@ public final class JacksonDatabindMapper implements JsonMapper {
             if (arrayElements && parser.nextToken() != JsonToken.START_ARRAY) {
                 throw new IOException("Expected START_ARRAY token");
             }
-            return new ParserBatchReader<>(reader, parser, arrayElements);
+            return new ParserBatchReader<>(reader, context, parser, arrayElements);
         } catch (StreamReadException pe) {
             parser.close();
             throw new JsonSyntaxException(pe);
@@ -492,12 +502,12 @@ public final class JacksonDatabindMapper implements JsonMapper {
      * of other buffers. The parser is created by {@link #batchElementsFactory}: the array is one
      * level of nesting more than an element has on its own.
      */
-    private JsonParser arrayParser(byte[] bytes, int offset, int length, boolean enclosed) {
+    private JsonParser arrayParser(BatchObjectReader.ElementContext context, byte[] bytes, int offset, int length, boolean enclosed) {
         JsonFactory factory = Objects.requireNonNull(batchElementsFactory);
         if (enclosed) {
-            return factory.createParser(objectMapper._deserializationContext(), bytes, offset - 1, length + 2);
+            return factory.createParser(context, bytes, offset - 1, length + 2);
         }
-        return factory.createParser(objectMapper._deserializationContext(), new ArrayWrappedInputStream(bytes, offset, length));
+        return factory.createParser(context, new ArrayWrappedInputStream(bytes, offset, length));
     }
 
     @Override
@@ -597,16 +607,19 @@ public final class JacksonDatabindMapper implements JsonMapper {
     private static final class Readers {
         final ObjectReader reader;
         @Nullable
-        ObjectReader batchReader;
+        private BatchObjectReader batchReader;
 
         Readers(ObjectReader reader) {
             this.reader = reader;
         }
 
-        static ObjectReader batchReaderOf(ObjectReader reader) {
-            return reader.isEnabled(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-                ? reader.without(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-                : reader;
+        BatchObjectReader batchReader() {
+            BatchObjectReader batch = batchReader;
+            if (batch == null) {
+                batch = new BatchObjectReader(reader);
+                batchReader = batch;
+            }
+            return batch;
         }
     }
 
@@ -669,15 +682,17 @@ public final class JacksonDatabindMapper implements JsonMapper {
     }
 
     /**
-     * Reads the values of a batch from one parser. Each value is decoded by
-     * {@link ObjectReader#readValue(JsonParser)}, as a value that is read on its own: with its own
-     * deserialization context, so object ids don't carry over from one value to the next, and
-     * with the handling of the root value, e.g. {@link DeserializationFeature#UNWRAP_ROOT_VALUE}.
+     * Reads the values of a batch from one parser. Each value is decoded as a value that is read
+     * on its own ({@link BatchObjectReader#readElement}): with its own deserialization context,
+     * which the parser delegates to, so object ids don't carry over from one value to the next,
+     * and with the handling of the root value, e.g.
+     * {@link DeserializationFeature#UNWRAP_ROOT_VALUE}.
      *
      * @param <T> The value type
      */
     private static final class ParserBatchReader<T> implements JsonValueBatchReader<T> {
-        private final ObjectReader reader;
+        private final BatchObjectReader reader;
+        private final BatchObjectReader.ElementContext context;
         private final JsonParser parser;
         private final boolean arrayElements;
         /**
@@ -685,9 +700,15 @@ public final class JacksonDatabindMapper implements JsonMapper {
          */
         private boolean atValue;
         private boolean done;
+        /**
+         * In a JSON stream, the offset of the end of the last value if it was {@code true},
+         * {@code false} or {@code null}, else {@code -1}.
+         */
+        private long keywordEnd = -1;
 
-        ParserBatchReader(ObjectReader reader, JsonParser parser, boolean arrayElements) {
+        ParserBatchReader(BatchObjectReader reader, BatchObjectReader.ElementContext context, JsonParser parser, boolean arrayElements) {
             this.reader = reader;
+            this.context = context;
             this.parser = parser;
             this.arrayElements = arrayElements;
         }
@@ -696,8 +717,9 @@ public final class JacksonDatabindMapper implements JsonMapper {
          * Move the parser to the first token of the next value.
          *
          * @return Whether there is a next value
+         * @throws JsonSyntaxException If a value follows a top-level keyword without whitespace
          */
-        private boolean advance() {
+        private boolean advance() throws JsonSyntaxException {
             if (atValue) {
                 return true;
             }
@@ -709,8 +731,28 @@ public final class JacksonDatabindMapper implements JsonMapper {
                 done = true;
                 return false;
             }
+            if (!arrayElements) {
+                checkSeparated(token);
+            }
             atValue = true;
             return true;
+        }
+
+        /**
+         * The readers that split a JSON stream into values (JsonCounter) need whitespace after a
+         * top-level scalar. A parser checks it after a number itself, but takes a keyword as
+         * ended by any byte that cannot continue it, e.g. {@code true"false"} as two values.
+         */
+        private void checkSeparated(JsonToken token) throws JsonSyntaxException {
+            long start = parser.currentTokenLocation().getByteOffset();
+            if (keywordEnd >= 0 && start == keywordEnd) {
+                throw new JsonSyntaxException("After top-level scalars, there must be whitespace before the next node");
+            }
+            keywordEnd = switch (token) {
+                case VALUE_TRUE, VALUE_NULL -> start + 4;
+                case VALUE_FALSE -> start + 5;
+                default -> -1;
+            };
         }
 
         @Override
@@ -729,7 +771,7 @@ public final class JacksonDatabindMapper implements JsonMapper {
                     return null;
                 }
                 atValue = false;
-                return reader.readValue(parser);
+                return reader.readElement(parser, context);
             } catch (StreamReadException pe) {
                 throw new JsonSyntaxException(pe);
             }
