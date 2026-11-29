@@ -744,15 +744,20 @@ public final class JacksonDatabindMapper implements JsonMapper {
          * ended by any byte that cannot continue it, e.g. {@code true"false"} as two values.
          */
         private void checkSeparated(JsonToken token) throws JsonSyntaxException {
+            int keywordLength = switch (token) {
+                case VALUE_TRUE, VALUE_NULL -> 4;
+                case VALUE_FALSE -> 5;
+                default -> 0;
+            };
+            if (keywordEnd < 0 && keywordLength == 0) {
+                // the location is only needed around a keyword, and is allocated
+                return;
+            }
             long start = parser.currentTokenLocation().getByteOffset();
-            if (keywordEnd >= 0 && start == keywordEnd) {
+            if (start == keywordEnd) {
                 throw new JsonSyntaxException("After top-level scalars, there must be whitespace before the next node");
             }
-            keywordEnd = switch (token) {
-                case VALUE_TRUE, VALUE_NULL -> start + 4;
-                case VALUE_FALSE -> start + 5;
-                default -> -1;
-            };
+            keywordEnd = keywordLength == 0 ? -1 : start + keywordLength;
         }
 
         @Override
