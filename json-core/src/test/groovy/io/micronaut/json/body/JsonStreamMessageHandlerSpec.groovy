@@ -39,15 +39,17 @@ class JsonStreamMessageHandlerSpec extends Specification {
         given:
         def ctx = ApplicationContext.run()
         def reader = ctx.getBean(JsonStreamMessageHandler)
+        // a failed read leaves the buffer to the caller
+        def buf = NettyByteBufferFactory.DEFAULT.wrap('1 null 2'.getBytes(StandardCharsets.UTF_8))
 
         when:
-        def buf = NettyByteBufferFactory.DEFAULT.wrap('1 null 2'.getBytes(StandardCharsets.UTF_8))
         reader.read(Argument.listOf(Integer), null, null, buf)
 
         then:
         thrown(CodecException)
 
         cleanup:
+        buf.release()
         ctx.close()
     }
 
@@ -71,16 +73,19 @@ class JsonStreamMessageHandlerSpec extends Specification {
         given:
         def ctx = ApplicationContext.run()
         def reader = ctx.getBean(JsonStreamMessageHandler)
+        // a failed read leaves the buffer to the caller
+        def buf = NettyByteBufferFactory.DEFAULT.wrap(bytes as byte[])
 
         when:
         // Integer is read in one batch, Object one value at a time
-        reader.read(Argument.listOf(type), null, null, NettyByteBufferFactory.DEFAULT.wrap(bytes as byte[]))
+        reader.read(Argument.listOf(type), null, null, buf)
 
         then:
         def e = thrown(CodecException)
         e.message.contains(message)
 
         cleanup:
+        buf.release()
         ctx.close()
 
         where:
