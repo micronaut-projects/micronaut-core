@@ -225,7 +225,8 @@ public final class JsonStreamMessageHandler<T> implements MessageBodyHandler<T>,
 
     @Override
     public PieceReader<T> openPieceReader(Argument<T> type, @Nullable MediaType mediaType, Headers httpHeaders, long maxElementSize) {
-        JsonMapper specific = jsonMessageHandler.getJsonMapper().createSpecific(type);
+        // the mapper this handler was specialized with for the type of the route, if it is the type
+        JsonMapper specific = jsonMessageHandler.specificMapper(type);
         return new JsonPieceReader<>(
             new JsonChunkedProcessor(maxElementSize),
             value -> {
