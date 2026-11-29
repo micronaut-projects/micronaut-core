@@ -220,7 +220,11 @@ public final class JsonConverterRegistrar implements TypeConverterRegistrar {
     }
 
     private static String correctKey(String key) {
-        if (key.isEmpty() || (!Character.isUpperCase(key.charAt(0)) && key.indexOf('-') == -1)) {
+        // a key that the correction keeps: it capitalizes the first letter and decapitalizes it
+        // again unless the next characters are upper case, so e.g. "aB" becomes "AB"
+        int length = key.length();
+        if (length == 0 || (key.indexOf('-') == -1 && key.charAt(0) >= 'a' && key.charAt(0) <= 'z'
+            && (length == 1 || !Character.isUpperCase(key.charAt(1))))) {
             return key;
         }
         return NameUtils.decapitalize(NameUtils.dehyphenate(key));
