@@ -418,12 +418,7 @@ public class NettyHttpHeaders implements MutableHttpHeaders {
             if (!it.hasNext()) {
                 return MediaType.orderedOf(first.toString());
             }
-            List<CharSequence> all = new ArrayList<>(4);
-            all.add(first);
-            do {
-                all.add(it.next());
-            } while (it.hasNext());
-            return MediaType.orderedOf(all);
+            // the value iterator visits repeated fields newest first, getAll keeps their order
         }
         return MediaType.orderedOf(getAll(HttpHeaderNames.ACCEPT));
     }
