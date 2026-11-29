@@ -432,7 +432,8 @@ public final class UriTemplateMatcher implements UriMatcher, Comparable<UriTempl
             }
             return new TwoVariableMap(names[0], uri.substring(s0, e0), names[1], uri.substring(s1, e1));
         }
-        int[] bounds = new int[names.length * 2];
+        // allocated once a variable is reached, so that a miss on the leading literal allocates nothing
+        int[] bounds = null;
         int vi = 0;
         for (int i = 0; i < segments.length; i++) {
             Segment segment = segments[i];
@@ -446,12 +447,15 @@ public final class UriTemplateMatcher implements UriMatcher, Comparable<UriTempl
                 if (end <= pos || decodesToDotSegment(uri, pos, end) || startsWithEncodedSeparator(uri, pos)) {
                     return null;
                 }
+                if (bounds == null) {
+                    bounds = new int[names.length * 2];
+                }
                 bounds[vi++] = pos;
                 bounds[vi++] = end;
                 pos = end;
             }
         }
-        if (pos != length || vi != bounds.length) {
+        if (pos != length || bounds == null || vi != bounds.length) {
             return null;
         }
         Object[] values = new Object[names.length];

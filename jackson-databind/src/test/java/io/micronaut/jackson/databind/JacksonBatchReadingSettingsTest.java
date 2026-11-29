@@ -12,12 +12,19 @@ import io.micronaut.json.body.JsonMessageHandler;
 import io.micronaut.json.body.JsonStreamMessageHandler;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.StreamReadConstraints;
+import tools.jackson.core.io.IOContext;
+import tools.jackson.core.io.InputDecorator;
 import tools.jackson.core.json.JsonFactory;
 import tools.jackson.core.json.JsonReadFeature;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.Reader;
+import java.io.SequenceInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -70,8 +77,58 @@ class JacksonBatchReadingSettingsTest {
             }
             assertEquals(List.of(List.of(List.of(1)), List.of(List.of(2))), values, "enclosed: " + enclosed);
         }
-        // an element deeper than allowed is still refused
+        // an element deeper than allowed is still refused, also in a batch with another element
         assertThrows(Exception.class, () -> readPiecewise(mapper, "[[[[1]]]]", Object.class));
+        assertThrows(Exception.class, () -> readPiecewise(mapper, "[[[1]],[[[2]]]]", Object.class));
+        byte[] deeper = "[[[1]],[[[2]]]]".getBytes(StandardCharsets.UTF_8);
+        for (boolean enclosed : new boolean[] {false, true}) {
+            try (JsonValueBatchReader<Object> reader = mapper.createBatchReader(deeper, 1, deeper.length - 2, true, enclosed, Argument.OBJECT_ARGUMENT)) {
+                assertTrue(reader.hasNext());
+                assertEquals(List.of(List.of(1)), reader.next());
+                assertThrows(Exception.class, () -> {
+                    reader.hasNext();
+                    reader.next();
+                }, "enclosed: " + enclosed);
+            }
+        }
+    }
+
+    @Test
+    void singleQuotedStringsAreReadTheSameInOnePieceAndSplit() {
+        JacksonDatabindMapper mapper = new JacksonDatabindMapper(tools.jackson.databind.json.JsonMapper.builder()
+            .enable(JsonReadFeature.ALLOW_SINGLE_QUOTES)
+            .build());
+        assertFalse(mapper.supportsBatchReading());
+        // the elements are split by standard JSON, which does not know single quotes: a parser of
+        // the whole piece would read one string where the elements are two, and then a null
+        assertEquals(outcome(mapper, "['a,", "b','c']"), outcome(mapper, "['a,b','c']"));
+        assertEquals(streamOutcome(mapper, "'hello ", "world' 'x'"), streamOutcome(mapper, "'hello world' 'x'"));
+    }
+
+    @Test
+    void anInputDecoratorDecoratesEachElement() throws IOException {
+        InputDecorator inArray = new InputDecorator() {
+            @Override
+            public InputStream decorate(IOContext ctxt, InputStream in) {
+                return new SequenceInputStream(Collections.enumeration(List.of(
+                    new ByteArrayInputStream(new byte[] {'['}), in, new ByteArrayInputStream(new byte[] {']'}))));
+            }
+
+            @Override
+            public InputStream decorate(IOContext ctxt, byte[] src, int offset, int length) {
+                return decorate(ctxt, new ByteArrayInputStream(src, offset, length));
+            }
+
+            @Override
+            public Reader decorate(IOContext ctxt, Reader r) {
+                throw new UnsupportedOperationException();
+            }
+        };
+        JacksonDatabindMapper mapper = new JacksonDatabindMapper(tools.jackson.databind.json.JsonMapper.builder(JsonFactory.builder()
+            .inputDecorator(inArray)
+            .build()).build());
+        assertFalse(mapper.supportsBatchReading());
+        assertEquals(List.of(List.of(1), List.of(2)), readPiecewise(mapper, "[1,2]", Object.class));
     }
 
     @Test
@@ -95,6 +152,43 @@ class JacksonBatchReadingSettingsTest {
         assertEquals(List.of(1, 2), readPiecewise(twice, "[1,2]", Integer.class));
     }
 
+    /**
+     * @return The strings of a JSON array read piecewise from the given pieces, or the failure
+     */
+    private static Object outcome(JsonMapper mapper, String... pieces) {
+        try {
+            return readPiecewise(mapper, String.class, pieces);
+        } catch (Exception e) {
+            String message = String.valueOf(e.getMessage());
+            return e.getClass().getName() + ": " + message.lines().findFirst().orElse(message);
+        }
+    }
+
+    /**
+     * @return The strings of a JSON stream read piecewise from the given pieces, or the failure
+     */
+    private static Object streamOutcome(JsonMapper mapper, String... pieces) {
+        List<String> values = new ArrayList<>();
+        try (PieceReader<String> reader = new JsonStreamMessageHandler<String>(mapper).openPieceReader(Argument.STRING, null, null, Long.MAX_VALUE)) {
+            for (String piece : pieces) {
+                reader.read(ReadBufferFactory.getJdkFactory().adapt(piece.getBytes(StandardCharsets.UTF_8)));
+                String value;
+                while ((value = reader.poll()) != null) {
+                    values.add(value);
+                }
+            }
+            reader.complete();
+            String value;
+            while ((value = reader.poll()) != null) {
+                values.add(value);
+            }
+        } catch (Exception e) {
+            String message = String.valueOf(e.getMessage());
+            return e.getClass().getName() + ": " + message.lines().findFirst().orElse(message);
+        }
+        return values;
+    }
+
     private static JacksonDatabindMapper mapper(StreamReadConstraints constraints) {
         return new JacksonDatabindMapper(tools.jackson.databind.json.JsonMapper.builder(JsonFactory.builder()
             .streamReadConstraints(constraints)
@@ -108,10 +202,20 @@ class JacksonBatchReadingSettingsTest {
     }
 
     private static <T> List<T> readPiecewise(JsonMapper mapper, String json, Class<T> elementType) throws IOException {
+        return readPiecewise(mapper, elementType, json);
+    }
+
+    private static <T> List<T> readPiecewise(JsonMapper mapper, Class<T> elementType, String... pieces) throws IOException {
         JsonMessageHandler<T> handler = new JsonMessageHandler<>(mapper);
         List<T> values = new ArrayList<>();
         try (PieceReader<T> reader = handler.openPieceReader(Argument.of(elementType), null, null, Long.MAX_VALUE)) {
-            reader.read(ReadBufferFactory.getJdkFactory().adapt(json.getBytes(StandardCharsets.UTF_8)));
+            for (String piece : pieces) {
+                reader.read(ReadBufferFactory.getJdkFactory().adapt(piece.getBytes(StandardCharsets.UTF_8)));
+                T value;
+                while ((value = reader.poll()) != null) {
+                    values.add(value);
+                }
+            }
             reader.complete();
             T value;
             while ((value = reader.poll()) != null) {
