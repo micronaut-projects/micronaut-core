@@ -568,14 +568,12 @@ class StreamingResponseWriterSpec extends Specification {
         writer.attach(new PipeliningServerHandlerSpec.RecordingUpstream())
         def a = Unpooled.copiedBuffer("a", StandardCharsets.UTF_8)
         def b = Unpooled.copiedBuffer("b", StandardCharsets.UTF_8)
-        ByteBuf aggregate
 
         when:
         onLoop {
             writer.open()
             writer.add(piece(a))
             writer.add(piece(b))
-            aggregate = writer.accumulator.held
             writer.dispose()
         }
 
@@ -583,7 +581,8 @@ class StreamingResponseWriterSpec extends Specification {
         sink.events == ["open", "responseWritten"]
         a.refCnt() == 0
         b.refCnt() == 0
-        aggregate.refCnt() == 0
+        writer.accumulator.held == null
+        writer.accumulator.unacknowledged() == 0
     }
 
     def 'cancellation from a sink write releases the following piece instead of retaining it'() {

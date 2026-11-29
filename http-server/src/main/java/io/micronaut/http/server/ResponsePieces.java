@@ -59,7 +59,7 @@ import java.util.function.Supplier;
  */
 @Internal
 final class ResponsePieces<T> implements Subscriber<T>, Publisher<ByteBody>, Subscription {
-    private final Function<? super T, ? extends ExecutionFlow<? extends CloseableByteBody>> writer;
+    private final PieceEncoder<? super T> encoder;
     private final Runnable onEnd;
     private final Consumer<Object> discardItem;
 
@@ -134,8 +134,8 @@ final class ResponsePieces<T> implements Subscriber<T>, Publisher<ByteBody>, Sub
     private boolean draining;
     private boolean missed;
 
-    private ResponsePieces(Function<? super T, ? extends ExecutionFlow<? extends CloseableByteBody>> writer, Runnable onEnd, Consumer<Object> discardItem) {
-        this.writer = writer;
+    private ResponsePieces(PieceEncoder<? super T> encoder, Runnable onEnd, Consumer<Object> discardItem) {
+        this.encoder = encoder;
         this.onEnd = onEnd;
         this.discardItem = discardItem;
     }
@@ -171,7 +171,18 @@ final class ResponsePieces<T> implements Subscriber<T>, Publisher<ByteBody>, Sub
                                                         Function<? super T, ? extends ExecutionFlow<? extends CloseableByteBody>> writer,
                                                         Runnable onEnd,
                                                         Consumer<Object> discardItem) {
-        ResponsePieces<T> pieces = new ResponsePieces<>(writer, onEnd, discardItem);
+        return writeDirect(body, writer::apply, onEnd, discardItem);
+    }
+
+    /**
+     * Write the items of a body to pieces using a {@link PieceEncoder} that may return a
+     * {@link CloseableByteBody} directly for synchronous writers.
+     */
+    static <T> ExecutionFlow<Publisher<ByteBody>> writeDirect(Publisher<T> body,
+                                                              PieceEncoder<? super T> encoder,
+                                                              Runnable onEnd,
+                                                              Consumer<Object> discardItem) {
+        ResponsePieces<T> pieces = new ResponsePieces<>(encoder, onEnd, discardItem);
         ReactorInterop.subscribe(body, pieces, null, discardItem);
         return pieces.createResultFlow();
     }
@@ -249,14 +260,20 @@ final class ResponsePieces<T> implements Subscriber<T>, Publisher<ByteBody>, Sub
             discardItem.accept(item);
             return;
         }
-        ExecutionFlow<? extends CloseableByteBody> flow;
+        Object encoded;
         try {
-            flow = Objects.requireNonNull(writer.apply(item), "The writer returned a null flow");
+            encoded = Objects.requireNonNull(encoder.encode(item), "The writer returned a null flow");
         } catch (Throwable e) {
             discardItem.accept(item);
             written(null, e);
             return;
         }
+        if (encoded instanceof CloseableByteBody piece) {
+            written(piece, null);
+            return;
+        }
+        @SuppressWarnings("unchecked")
+        ExecutionFlow<? extends CloseableByteBody> flow = (ExecutionFlow<? extends CloseableByteBody>) encoded;
         ImperativeExecutionFlow<? extends CloseableByteBody> complete = flow.tryComplete();
         if (complete != null) {
             written(complete.getValue(), complete.getError());
@@ -711,5 +728,17 @@ final class ResponsePieces<T> implements Subscriber<T>, Publisher<ByteBody>, Sub
         public void completeTo(CompletableFuture<Publisher<ByteBody>> future) {
             future.complete(pieces);
         }
+    }
+
+    /**
+     * Encodes an item of a streamed response body into either a {@link CloseableByteBody}
+     * directly (when synchronous, avoiding an {@link ExecutionFlow} wrapper allocation per item)
+     * or an {@link ExecutionFlow} of {@link CloseableByteBody}.
+     *
+     * @param <T> The item type
+     */
+    @FunctionalInterface
+    interface PieceEncoder<T> {
+        Object encode(T item);
     }
 }

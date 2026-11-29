@@ -137,17 +137,18 @@ final class JsonChunkedProcessor {
             if (view.useFastHeapBuffer(heap -> scan(heap, batchOut != null)) != null) {
                 emit(piece, out, batchOut);
             } else {
-                // no array to scan in place
+                // no array to scan in place; leave 1 byte of padding on each side so an array
+                // batch can be enclosed in '[' and ']' in place without an ArrayWrappedInputStream
                 view.close();
                 int length = piece.readable();
                 byte[] bytes = scratch;
-                if (bytes == null || bytes.length < length) {
-                    bytes = new byte[length];
+                if (bytes == null || bytes.length < length + 2) {
+                    bytes = new byte[length + 2];
                     scratch = bytes;
                 }
-                piece.duplicate().toArray(bytes, 0);
-                scan(bytes, 0, length);
-                emitCopying(piece, bytes, length, out, batchOut);
+                piece.duplicate().toArray(bytes, 1);
+                scan(bytes, 1, length);
+                emitCopying(piece, bytes, 1, out, batchOut);
             }
         } finally {
             batchBytes = null;
@@ -260,24 +261,6 @@ final class JsonChunkedProcessor {
         }
     }
 
-    /**
-     * Whether the brackets of the array enclose a batch of its elements in the bytes of a piece.
-     * The bytes outside of the piece are not read: they may be bytes of other buffers.
-     *
-     * @param bytes      The bytes of the piece
-     * @param base       The offset of the piece in the bytes
-     * @param length     The length of the piece
-     * @param firstStart The start of the batch in the piece
-     * @param lastEnd    The end of the batch in the piece
-     * @return Whether the byte before the batch is {@code [} and the byte after it is {@code ]}
-     */
-    private static boolean enclosed(byte[] bytes, int base, int length, int firstStart, int lastEnd) {
-        return firstStart > 0
-            && lastEnd < length
-            && bytes[base + firstStart - 1] == '['
-            && bytes[base + lastEnd] == ']';
-    }
-
     private void addRegion(int start, int end) {
         int[] r = regions;
         if (regionCount + 2 > r.length) {
@@ -337,7 +320,7 @@ final class JsonChunkedProcessor {
      * are views of the copy, only the parts of the values that span pieces are split off the
      * piece.
      */
-    private void emitCopying(ReadBuffer piece, byte[] bytes, int length, Consumer<? super ReadBuffer> out, @Nullable BatchConsumer batchOut) {
+    private void emitCopying(ReadBuffer piece, byte[] bytes, int base, Consumer<? super ReadBuffer> out, @Nullable BatchConsumer batchOut) {
         int consumed = 0;
         int[] r = regions;
         int k = 0;
@@ -351,15 +334,22 @@ final class JsonChunkedProcessor {
             }
             int batchCount = (regionCount - k) / 2;
             if (batchCount >= 2) {
-                int framing = detectBatchFraming(bytes, 0, r, k, regionCount);
+                int framing = detectBatchFraming(bytes, base, r, k, regionCount);
                 if (framing >= 0) {
                     if (bytes == scratch) {
                         scratch = null;
                     }
                     int firstStart = r[k];
                     int lastEnd = r[regionCount - 1];
-                    boolean enclosed = framing == 1 && enclosed(bytes, 0, length, firstStart, lastEnd);
-                    batchOut.accept(bytes, firstStart, lastEnd - firstStart, batchCount, framing == 1, enclosed);
+                    boolean enclosed = false;
+                    if (framing == 1) {
+                        // bytes is a private copy with >= 1 byte of padding on both sides; any
+                        // spanning prefix/suffix is split from piece, never read from bytes.
+                        bytes[base + firstStart - 1] = '[';
+                        bytes[base + lastEnd] = ']';
+                        enclosed = true;
+                    }
+                    batchOut.accept(bytes, base + firstStart, lastEnd - firstStart, batchCount, framing == 1, enclosed);
                     k = regionCount;
                 }
             }
@@ -375,7 +365,7 @@ final class JsonChunkedProcessor {
                     // the values are views of it: the next piece is copied to a new array
                     scratch = null;
                 }
-                buffer(ReadBufferFactory.getJdkFactory().adapt(java.nio.ByteBuffer.wrap(bytes, start, end - start)));
+                buffer(ReadBufferFactory.getJdkFactory().adapt(java.nio.ByteBuffer.wrap(bytes, base + start, end - start)));
             }
             flush(out);
         }

@@ -113,6 +113,8 @@ public final class JacksonDatabindMapper implements JsonMapper {
     private BatchObjectReader specializedBatchReader;
     @Nullable
     private final ObjectWriter specializedWriter;
+    private final @Nullable Writers specializedWriters;
+    private @Nullable ObjectWriter specializedStreamWriter;
     private final boolean allowViews;
     /**
      * The factory of the parsers of a batch of array elements, which allows the outer array one
@@ -134,7 +136,7 @@ public final class JacksonDatabindMapper implements JsonMapper {
      * a value that is equal to the cached one.
      */
     private final TypeCache<Readers> @Nullable [] cachedReaders;
-    private final TypeCache<ObjectWriter> @Nullable [] cachedWriters;
+    private final TypeCache<Writers> @Nullable [] cachedWriters;
 
     @Internal
     public JacksonDatabindMapper(ObjectMapper objectMapper) {
@@ -153,6 +155,7 @@ public final class JacksonDatabindMapper implements JsonMapper {
         this.specializedReader = null;
         this.specializedReaders = null;
         this.specializedWriter = null;
+        this.specializedWriters = null;
         this.batchElementsFactory = batchElementsFactory(objectMapper);
         this.cachedReaders = newCache();
         this.cachedWriters = newCache();
@@ -178,7 +181,15 @@ public final class JacksonDatabindMapper implements JsonMapper {
             this.specializedReader = readers.reader;
             this.specializedReaders = readers;
         }
-        this.specializedWriter = from.createWriter(type);
+        if (from.specializedWriter != null) {
+            this.specializedWriter = from.specializedWriter;
+            this.specializedWriters = from.specializedWriters;
+            this.specializedStreamWriter = from.specializedStreamWriter;
+        } else {
+            Writers writers = from.writers(type);
+            this.specializedWriter = writers.writer;
+            this.specializedWriters = writers;
+        }
         this.allowViews = allowViews;
         this.cachedReaders = null;
         this.cachedWriters = null;
@@ -192,6 +203,7 @@ public final class JacksonDatabindMapper implements JsonMapper {
         this.specializedReader = reader;
         this.specializedReaders = null;
         this.specializedWriter = writer;
+        this.specializedWriters = null;
         this.allowViews = from.allowViews;
         this.cachedReaders = null;
         this.cachedWriters = null;
@@ -297,10 +309,31 @@ public final class JacksonDatabindMapper implements JsonMapper {
         if (specializedWriter != null) {
             return specializedWriter;
         }
-        TypeCache<ObjectWriter>[] writers = Objects.requireNonNull(this.cachedWriters);
+        return writers(type).writer;
+    }
+
+    private ObjectWriter createStreamObjectWriter(Argument<?> type) {
+        ObjectWriter specialized = specializedWriter;
+        if (specialized != null) {
+            Writers writers = specializedWriters;
+            if (writers != null) {
+                return writers.streamWriter();
+            }
+            ObjectWriter stream = specializedStreamWriter;
+            if (stream == null) {
+                stream = specialized.withRootValueSeparator("");
+                specializedStreamWriter = stream;
+            }
+            return stream;
+        }
+        return writers(type).streamWriter();
+    }
+
+    private Writers writers(Argument<?> type) {
+        TypeCache<Writers>[] writers = Objects.requireNonNull(this.cachedWriters);
         int typeHash = type.typeHashCode();
         int slot = slot(typeHash, null);
-        TypeCache<ObjectWriter> cached = writers[slot];
+        TypeCache<Writers> cached = writers[slot];
         if (cached != null && cached.type == type) {
             return cached.cachedValue;
         }
@@ -316,8 +349,9 @@ public final class JacksonDatabindMapper implements JsonMapper {
         if (view != null) {
             writer = writer.withView(view);
         }
-        writers[slot] = new TypeCache<>(type, view, writer);
-        return writer;
+        Writers created = new Writers(writer);
+        writers[slot] = new TypeCache<>(type, view, created);
+        return created;
     }
 
     @Nullable
@@ -533,7 +567,7 @@ public final class JacksonDatabindMapper implements JsonMapper {
         // the generator, with its output buffer, is created once for all values. A generator
         // puts a space between root values by default; the caller frames the values, so nothing
         // goes between them
-        return new GeneratorStreamWriter<>(createWriter(type).withRootValueSeparator(""), outputStream);
+        return new GeneratorStreamWriter<>(createStreamObjectWriter(type), outputStream);
     }
 
     @Override
@@ -624,6 +658,29 @@ public final class JacksonDatabindMapper implements JsonMapper {
                 batchReader = batch;
             }
             return batch;
+        }
+    }
+
+    /**
+     * The writer of a type, and the root-separator-free writer for streaming pieces, created on
+     * first use. Written without synchronization: the writers are immutable.
+     */
+    private static final class Writers {
+        final ObjectWriter writer;
+        @Nullable
+        private ObjectWriter streamWriter;
+
+        Writers(ObjectWriter writer) {
+            this.writer = writer;
+        }
+
+        ObjectWriter streamWriter() {
+            ObjectWriter stream = streamWriter;
+            if (stream == null) {
+                stream = writer.withRootValueSeparator("");
+                streamWriter = stream;
+            }
+            return stream;
         }
     }
 

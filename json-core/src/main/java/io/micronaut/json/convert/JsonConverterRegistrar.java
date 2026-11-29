@@ -193,21 +193,55 @@ public final class JsonConverterRegistrar implements TypeConverterRegistrar {
     }
 
     private Map<?, ?> correctKeys(Map<?, ?> map) {
-        var mapWithExtraProps = CollectionUtils.newLinkedHashMap(map.size());
+        Map<Object, Object> mapWithExtraProps = null;
+        int index = 0;
         for (Map.Entry<?, ?> entry : map.entrySet()) {
             Object key = entry.getKey();
-            Object value = correctKeys(entry.getValue());
-            mapWithExtraProps.put(NameUtils.decapitalize(NameUtils.dehyphenate(key.toString())), value);
+            String keyStr = key.toString();
+            String correctedKey = correctKey(keyStr);
+            Object origValue = entry.getValue();
+            Object correctedValue = correctKeys(origValue);
+            if (mapWithExtraProps == null && (!correctedKey.equals(key) || correctedValue != origValue)) {
+                mapWithExtraProps = CollectionUtils.newLinkedHashMap(map.size());
+                int i = 0;
+                for (Map.Entry<?, ?> prev : map.entrySet()) {
+                    if (i++ == index) {
+                        break;
+                    }
+                    mapWithExtraProps.put(prev.getKey(), prev.getValue());
+                }
+            }
+            if (mapWithExtraProps != null) {
+                mapWithExtraProps.put(correctedKey, correctedValue);
+            }
+            index++;
         }
-        return mapWithExtraProps;
+        return mapWithExtraProps != null ? mapWithExtraProps : map;
+    }
+
+    private static String correctKey(String key) {
+        if (key.isEmpty() || (!Character.isUpperCase(key.charAt(0)) && key.indexOf('-') == -1)) {
+            return key;
+        }
+        return NameUtils.decapitalize(NameUtils.dehyphenate(key));
     }
 
     private List<?> correctKeys(List<?> list) {
-        var newList = new ArrayList<>(list.size());
-        for (Object o : list) {
-            newList.add(correctKeys(o));
+        List<Object> newList = null;
+        for (int i = 0, n = list.size(); i < n; i++) {
+            Object orig = list.get(i);
+            Object corrected = correctKeys(orig);
+            if (newList == null && corrected != orig) {
+                newList = new ArrayList<>(n);
+                for (int j = 0; j < i; j++) {
+                    newList.add(list.get(j));
+                }
+            }
+            if (newList != null) {
+                newList.add(corrected);
+            }
         }
-        return newList;
+        return newList != null ? newList : list;
     }
 
     private Object correctKeys(Object o) {

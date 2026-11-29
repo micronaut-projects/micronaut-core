@@ -644,7 +644,7 @@ public abstract class ResponseLifecycle {
                                                                               @Nullable RouteInfo<Object> routeInfo) {
         MediaType mediaType = response.getContentType().orElse(null);
         Publisher<Object> bodyPublisher = Publishers.convertToPublisher(conversionService, body);
-        Function<Object, ExecutionFlow<CloseableByteBody>> writePiece;
+        ResponsePieces.PieceEncoder<Object> writePiece;
         BooleanSupplier isJson;
         PieceStream pieces;
         if (routeInfo != null) {
@@ -673,7 +673,7 @@ public abstract class ResponseLifecycle {
                     responseBodyType = fallbackBodyType(declaredType, message);
                     messageBodyWriter = wrap(messageBodyHandlerRegistry.getWriter(responseBodyType, mediaTypeList));
                 }
-                return pieces.write(messageBodyWriter, responseBodyType, finalMediaType, message);
+                return pieces.writeDirect(messageBodyWriter, responseBodyType, finalMediaType, message);
             };
         } else {
             MediaType finalMediaType = mediaType;
@@ -697,13 +697,13 @@ public abstract class ResponseLifecycle {
                     jsonFormattable.set(false);
                 }
                 MessageBodyWriter<Object> messageBodyWriter = messageBodyHandlerRegistry.getWriter(type, finalMediaType == null ? List.of() : List.of(finalMediaType));
-                return pieces.write(messageBodyWriter, type, finalMediaType == null ? MediaType.ALL_TYPE : finalMediaType, message);
+                return pieces.writeDirect(messageBodyWriter, type, finalMediaType == null ? MediaType.ALL_TYPE : finalMediaType, message);
             };
         }
 
         // items dropped after a cancel are released: the items of the body publisher that were not
         // written yet; the pieces that were written already are closed by the pieces
-        ExecutionFlow<Publisher<ByteBody>> piecesFlow = ResponsePieces.write(bodyPublisher, writePiece, pieces::close, this::discardItem);
+        ExecutionFlow<Publisher<ByteBody>> piecesFlow = ResponsePieces.writeDirect(bodyPublisher, writePiece, pieces::close, this::discardItem);
         ImperativeExecutionFlow<Publisher<ByteBody>> immediate = piecesFlow.tryComplete();
         ExecutionFlow<ByteBodyHttpResponse<?>> concatenated;
         if (immediate != null) {
@@ -989,6 +989,13 @@ public abstract class ResponseLifecycle {
             } else {
                 return ExecutionFlow.just(writeSync(writer, type, mediaType, object));
             }
+        }
+
+        Object writeDirect(MessageBodyWriter<Object> writer, Argument<Object> type, MediaType mediaType, Object object) {
+            if (writer.isBlocking()) {
+                return ExecutionFlow.async(ioExecutor(), () -> ExecutionFlow.just(writeSync(writer, type, mediaType, object)));
+            }
+            return writeSync(writer, type, mediaType, object);
         }
 
         /**
