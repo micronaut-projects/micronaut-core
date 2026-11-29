@@ -50,6 +50,7 @@ import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
 import tools.jackson.core.StreamReadConstraints;
 import tools.jackson.core.TokenStreamFactory;
+import tools.jackson.core.TokenStreamLocation;
 import tools.jackson.core.exc.StreamReadException;
 import tools.jackson.core.json.JsonFactory;
 import tools.jackson.core.json.JsonReadFeature;
@@ -753,11 +754,17 @@ public final class JacksonDatabindMapper implements JsonMapper {
                 // the location is only needed around a keyword, and is allocated
                 return;
             }
-            long start = parser.currentTokenLocation().getByteOffset();
-            if (start == keywordEnd) {
+            TokenStreamLocation location = parser.currentTokenLocation();
+            long start = location.getByteOffset();
+            if (start < 0) {
+                // a parser that decodes the bytes to characters, e.g. without canonicalized
+                // property names, counts characters only, which are bytes in a keyword
+                start = location.getCharOffset();
+            }
+            if (keywordEnd >= 0 && start == keywordEnd) {
                 throw new JsonSyntaxException("After top-level scalars, there must be whitespace before the next node");
             }
-            keywordEnd = keywordLength == 0 ? -1 : start + keywordLength;
+            keywordEnd = keywordLength == 0 || start < 0 ? -1 : start + keywordLength;
         }
 
         @Override

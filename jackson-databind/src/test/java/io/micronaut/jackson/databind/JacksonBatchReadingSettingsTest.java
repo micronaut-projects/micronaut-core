@@ -12,6 +12,7 @@ import io.micronaut.json.body.JsonMessageHandler;
 import io.micronaut.json.body.JsonStreamMessageHandler;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.StreamReadConstraints;
+import tools.jackson.core.TokenStreamFactory;
 import tools.jackson.core.io.IOContext;
 import tools.jackson.core.io.InputDecorator;
 import tools.jackson.core.json.JsonFactory;
@@ -111,7 +112,21 @@ class JacksonBatchReadingSettingsTest {
 
     @Test
     void aTopLevelKeywordNeedsWhitespaceBeforeTheNextValueOfAStream() {
-        JacksonDatabindMapper mapper = new JacksonDatabindMapper();
+        keywordsNeedWhitespace(new JacksonDatabindMapper());
+    }
+
+    @Test
+    void aTopLevelKeywordNeedsWhitespaceAlsoWhenTheParserDecodesTheBytesToCharacters() throws IOException {
+        // without canonicalized property names, Jackson reads bytes through a parser of
+        // characters, which has no byte offsets
+        JacksonDatabindMapper mapper = new JacksonDatabindMapper(tools.jackson.databind.json.JsonMapper.builder(JsonFactory.builder()
+            .disable(TokenStreamFactory.Feature.CANONICALIZE_PROPERTY_NAMES)
+            .build()).build());
+        assertEquals(List.of(true, false, true), readStreamWhole(mapper, "true false\ntrue", Boolean.class));
+        keywordsNeedWhitespace(mapper);
+    }
+
+    private static void keywordsNeedWhitespace(JacksonDatabindMapper mapper) {
         assertTrue(mapper.supportsBatchReading());
         // scalars are coerced to strings
         assertEquals(List.of("true", "x", "false", "y"), wholeStreamOutcome(mapper, "true \"x\"\nfalse \"y\""));
