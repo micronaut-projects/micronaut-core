@@ -193,7 +193,8 @@ final class JsonPieceReader<T> implements PieceReader<T> {
      * after it. Only called once reading on after the value failed, to tell whether the value
      * failed or what follows it: the processor separates the values of a batch by whitespace
      * and at most one comma (JsonChunkedProcessor#detectBatchFraming), so the value is found
-     * again as the processor found it.
+     * again as the processor found it. The value was bound already: it is skipped, which reads
+     * its JSON without calling the deserializer of its type a second time.
      *
      * @throws IOException If the value fails on its own
      */
@@ -218,7 +219,7 @@ final class JsonPieceReader<T> implements PieceReader<T> {
                     int start = batch.offset + Math.toIntExact(region.start() - base);
                     int length = Math.toIntExact(Math.min(region.end() - base, batch.length) - (region.start() - base));
                     try (JsonValueBatchReader<T> alone = mapper.createBatchReader(batch.bytes, start, length, batch.arrayElements, false, type)) {
-                        alone.next();
+                        alone.skip();
                         alone.hasNext();
                     }
                     return;
