@@ -710,20 +710,40 @@ public abstract class ResponseLifecycle {
             if (error != null) {
                 return handleStreamingError(request, error);
             }
-            Publisher<ByteBody> items = Objects.requireNonNull(immediate.getValue());
-            CloseableByteBody byteBody;
-            try {
-                byteBody = isJson.getAsBoolean() ? concatenateJson(items) : concatenate(items);
-            } catch (RuntimeException e) {
-                // as a failure of the mapping below reaches the handler
-                return handleStreamingError(request, e);
-            }
-            return ExecutionFlow.just(ByteBodyHttpResponseWrapper.wrap(response, byteBody));
+            return concatenatePieces(request, response, isJson, Objects.requireNonNull(immediate.getValue()));
         }
-        return piecesFlow.map(items -> {
-            CloseableByteBody byteBody = isJson.getAsBoolean() ? concatenateJson(items) : concatenate(items);
-            return ByteBodyHttpResponseWrapper.wrap(response, byteBody);
-        }).onErrorResume(t -> (ExecutionFlow) handleStreamingError(request, t));
+        return piecesFlow.<ByteBodyHttpResponse<?>>flatMap(items -> concatenatePieces(request, response, isJson, items))
+            .onErrorResume(t -> (ExecutionFlow) handleStreamingError(request, t));
+    }
+
+    /**
+     * Concatenate the pieces of a streamed body into the body of the response. The same on both
+     * timing paths of {@link #mapToHttpContent}: a failure of the concatenation, whatever its type,
+     * is a streaming error, and the pieces that the concatenation did not take are abandoned.
+     *
+     * @param request  The request
+     * @param response The response
+     * @param isJson   Whether the pieces are the elements of a JSON array
+     * @param items    The pieces
+     * @return The response
+     */
+    @SuppressWarnings("java:S1181") // as the mapping of a flow, an Error of a concatenator is answered whenever the first piece arrives
+    private ExecutionFlow<? extends ByteBodyHttpResponse<?>> concatenatePieces(HttpRequest<?> request,
+                                                                               MutableHttpResponse<?> response,
+                                                                               BooleanSupplier isJson,
+                                                                               Publisher<ByteBody> items) {
+        CloseableByteBody byteBody;
+        try {
+            byteBody = isJson.getAsBoolean() ? concatenateJson(items) : concatenate(items);
+        } catch (Throwable t) {
+            if (items instanceof ResponsePieces<?> pieces) {
+                // a concatenation that failed before it subscribed leaves the piece written
+                // already, and the body, to the pieces: they close it and cancel the body
+                pieces.abandon();
+            }
+            return handleStreamingError(request, t);
+        }
+        return ExecutionFlow.just(ByteBodyHttpResponseWrapper.wrap(response, byteBody));
     }
 
     /**

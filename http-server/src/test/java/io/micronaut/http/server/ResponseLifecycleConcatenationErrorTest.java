@@ -15,58 +15,199 @@
  */
 package io.micronaut.http.server;
 
+import io.micronaut.context.ApplicationContext;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.execution.ExecutionFlow;
 import io.micronaut.core.io.buffer.ByteArrayBufferFactory;
+import io.micronaut.core.io.buffer.ReadBuffer;
+import io.micronaut.core.type.Argument;
+import io.micronaut.core.type.MutableHeaders;
 import io.micronaut.http.ByteBodyHttpResponse;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.HttpStatus;
 import io.micronaut.http.MediaType;
+import io.micronaut.http.MutableHttpResponse;
+import io.micronaut.http.bind.RequestBinderRegistry;
 import io.micronaut.http.body.ByteBody;
 import io.micronaut.http.body.ByteBodyFactory;
+import io.micronaut.http.body.CloseableAvailableByteBody;
 import io.micronaut.http.body.CloseableByteBody;
+import io.micronaut.http.body.MessageBodyWriter;
+import io.micronaut.http.body.PieceWriter;
+import io.micronaut.http.body.ResponseBodyWriter;
+import io.micronaut.http.codec.CodecException;
 import io.micronaut.http.exceptions.HttpStatusException;
-import org.junit.jupiter.api.Test;
+import io.micronaut.http.server.binding.RequestArgumentSatisfier;
+import io.micronaut.http.server.exceptions.response.ErrorResponseProcessor;
+import io.micronaut.inject.MethodReference;
+import io.micronaut.scheduling.executor.ExecutorSelector;
+import io.micronaut.scheduling.executor.ThreadSelection;
+import io.micronaut.web.router.DefaultRouter;
+import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Flux;
 
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
+import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A failure to concatenate the pieces of a streamed body is answered by the streaming error
- * handling, whether the first piece is written at once or later.
+ * handling, whether the first piece is written at once or later, and whatever the type of the
+ * failure. The pieces the concatenation did not take are closed, and the body is cancelled.
  */
 class ResponseLifecycleConcatenationErrorTest {
 
-    private static ByteBodyHttpResponse<?> encode(Publisher<String> body) throws Exception {
+    /**
+     * The body of the default error response, which the error response processor writes: the
+     * write error handler answers with another one.
+     */
+    private static final String DEFAULT_ERROR = "default error";
+    private static final String WRITE_ERROR_HANDLER = "write error handler";
+
+    private static ApplicationContext beanContext;
+    private static RouteExecutor routeExecutor;
+
+    enum Failure {
+        /**
+         * The concatenation subscribes, closes the pieces and fails.
+         */
+        AFTER_SUBSCRIBING,
+        /**
+         * The concatenation fails with an exception before it subscribes.
+         */
+        BEFORE_SUBSCRIBING,
+        /**
+         * The concatenation fails with an error before it subscribes.
+         */
+        ERROR_BEFORE_SUBSCRIBING
+    }
+
+    @BeforeAll
+    static void start() {
+        beanContext = ApplicationContext.run();
+        ErrorResponseProcessor<?> errorResponseProcessor = (errorContext, baseResponse) -> {
+            @SuppressWarnings("unchecked")
+            MutableHttpResponse<Object> response = (MutableHttpResponse<Object>) baseResponse;
+            response.body(DEFAULT_ERROR);
+            return response.contentType(MediaType.TEXT_PLAIN_TYPE);
+        };
+        routeExecutor = new RouteExecutor(
+            new DefaultRouter(),
+            beanContext,
+            new RequestArgumentSatisfier((RequestBinderRegistry) null),
+            new HttpServerConfiguration(),
+            errorResponseProcessor,
+            new ExecutorSelector() {
+                @Override
+                public Optional<ExecutorService> select(@Nullable MethodReference<?, ?> method, ThreadSelection threadSelection) {
+                    return Optional.empty();
+                }
+
+                @Override
+                public Optional<ExecutorService> select(String name) {
+                    return Optional.empty();
+                }
+            });
+    }
+
+    @AfterAll
+    static void stop() {
+        beanContext.close();
+    }
+
+    static Stream<Arguments> cases() {
+        return Stream.of(Failure.values()).flatMap(failure -> Stream.of(Arguments.of(failure, false), Arguments.of(failure, true)));
+    }
+
+    @ParameterizedTest(name = "{0}, written later: {1}")
+    @MethodSource("cases")
+    void theFailureIsAStreamingErrorAndThePiecesAreReleased(Failure failure, boolean later) throws Exception {
+        List<TrackedPiece> pieces = new CopyOnWriteArrayList<>();
+        AtomicBoolean bodyCancelled = new AtomicBoolean();
+        // the first item is written, the second waits for demand: the body is cancelled unless it
+        // is consumed
+        Flux<String> body = Flux.just("a", "b");
+        if (later) {
+            body = body.delayElements(Duration.ofMillis(5));
+        }
+        body = body.doOnCancel(() -> bodyCancelled.set(true));
+
+        try (ByteBodyHttpResponse<?> response = encode(body, failure, pieces)) {
+            String text = new String(response.byteBody().buffer().get().toByteArray(), StandardCharsets.UTF_8);
+            if (failure == Failure.ERROR_BEFORE_SUBSCRIBING) {
+                // the default error response of the streaming error handling, not the write error
+                // handler, which a failure before the flow would reach
+                assertEquals(HttpStatus.INTERNAL_SERVER_ERROR.getCode(), response.code());
+                assertEquals(DEFAULT_ERROR, text);
+            } else {
+                assertEquals(HttpStatus.I_AM_A_TEAPOT.getCode(), response.code());
+                assertEquals("concatenation failed", text);
+            }
+        }
+        assertFalse(pieces.isEmpty(), "no piece was written");
+        for (TrackedPiece piece : pieces) {
+            assertTrue(piece.closed, "a piece was not closed");
+        }
+        if (failure != Failure.AFTER_SUBSCRIBING) {
+            // a concatenation that subscribed owns the pieces, and consumed them here
+            assertTrue(bodyCancelled.get(), "the body was not cancelled");
+        }
+    }
+
+    private static ByteBodyHttpResponse<?> encode(Publisher<String> body, Failure failure, List<TrackedPiece> pieces) throws Exception {
         // anonymous: JUnit discovery would reflect over a nested class, and ResponseLifecycle
         // references optional JSON types
-        ResponseLifecycle lifecycle = new ResponseLifecycle(null, ResponseLifecycleWriteErrorTest.REGISTRY, ConversionService.SHARED, ByteBodyFactory.createDefault(ByteArrayBufferFactory.INSTANCE)) {
+        ResponseLifecycle lifecycle = new ResponseLifecycle(routeExecutor, ResponseLifecycleWriteErrorTest.REGISTRY, ConversionService.SHARED, ByteBodyFactory.createDefault(ByteArrayBufferFactory.INSTANCE)) {
             @Override
             protected Executor ioExecutor() {
                 return Runnable::run;
             }
 
             @Override
+            protected <T> ResponseBodyWriter<T> wrap(MessageBodyWriter<T> messageBodyWriter) {
+                return new TrackingWriter<>(super.wrap(messageBodyWriter), pieces);
+            }
+
+            @Override
             protected CloseableByteBody concatenate(Publisher<ByteBody> items) {
-                Flux.from(items).subscribe(piece -> {
-                    if (piece instanceof CloseableByteBody closeable) {
-                        closeable.close();
+                switch (failure) {
+                    case AFTER_SUBSCRIBING -> {
+                        Flux.from(items).subscribe(piece -> {
+                            if (piece instanceof CloseableByteBody closeable) {
+                                closeable.close();
+                            }
+                        });
+                        throw new HttpStatusException(HttpStatus.I_AM_A_TEAPOT, "concatenation failed");
                     }
-                });
-                throw new HttpStatusException(HttpStatus.I_AM_A_TEAPOT, "concatenation failed");
+                    case BEFORE_SUBSCRIBING -> throw new HttpStatusException(HttpStatus.I_AM_A_TEAPOT, "concatenation failed");
+                    default -> throw new AssertionError("concatenation failed");
+                }
             }
         };
         CompletableFuture<ByteBodyHttpResponse<?>> future = new CompletableFuture<>();
         HttpResponse<?> response = HttpResponse.ok(body).contentType(MediaType.TEXT_PLAIN_TYPE);
-        lifecycle.encodeHttpResponseSafe(HttpRequest.GET("/"), response, e -> ExecutionFlow.just(HttpResponse.serverError("write error handler")))
+        lifecycle.encodeHttpResponseSafe(HttpRequest.GET("/"), response, e -> ExecutionFlow.just(HttpResponse.serverError(WRITE_ERROR_HANDLER)))
             .onComplete((v, e) -> {
                 if (e == null) {
                     future.complete(v);
@@ -77,20 +218,84 @@ class ResponseLifecycleConcatenationErrorTest {
         return future.get(10, TimeUnit.SECONDS);
     }
 
-    private static void assertHandledAsStreamingError(Publisher<String> body) throws Exception {
-        try (ByteBodyHttpResponse<?> response = encode(body)) {
-            assertEquals(HttpStatus.I_AM_A_TEAPOT.getCode(), response.code());
-            assertEquals("concatenation failed", new String(response.byteBody().buffer().get().toByteArray(), StandardCharsets.UTF_8));
+    /**
+     * Records the pieces written in a stream.
+     */
+    private record TrackingWriter<T>(ResponseBodyWriter<T> delegate, List<TrackedPiece> pieces) implements ResponseBodyWriter<T> {
+        @Override
+        public void writeTo(Argument<T> type, MediaType mediaType, T object, MutableHeaders outgoingHeaders, java.io.OutputStream outputStream) throws CodecException {
+            delegate.writeTo(type, mediaType, object, outgoingHeaders, outputStream);
+        }
+
+        @Override
+        public CloseableByteBody writePiece(ByteBodyFactory bodyFactory, HttpRequest<?> request, HttpResponse<?> response, Argument<T> type, MediaType mediaType, T object) throws CodecException {
+            return delegate.writePiece(bodyFactory, request, response, type, mediaType, object);
+        }
+
+        @Override
+        public PieceWriter<T> openPieceWriter(ByteBodyFactory bodyFactory, HttpRequest<?> request, HttpResponse<?> response, Argument<T> type, MediaType mediaType) throws CodecException {
+            PieceWriter<T> writer = delegate.openPieceWriter(bodyFactory, request, response, type, mediaType);
+            return new PieceWriter<>() {
+                @Override
+                public CloseableByteBody writePiece(@Nullable ReadBuffer separator, T object) throws CodecException {
+                    TrackedPiece piece = new TrackedPiece(writer.writePiece(separator, object));
+                    pieces.add(piece);
+                    return piece;
+                }
+
+                @Override
+                public void close() {
+                    writer.close();
+                }
+            };
         }
     }
 
-    @Test
-    void aFailureAfterPiecesWrittenAtOnce() throws Exception {
-        assertHandledAsStreamingError(Flux.just("a", "b"));
-    }
+    /**
+     * A piece that records whether it was closed.
+     */
+    private static final class TrackedPiece implements CloseableByteBody {
+        private final CloseableByteBody delegate;
+        private volatile boolean closed;
 
-    @Test
-    void aFailureAfterPiecesWrittenLater() throws Exception {
-        assertHandledAsStreamingError(Flux.just("a", "b").delayElements(Duration.ofMillis(5)));
+        TrackedPiece(CloseableByteBody delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public CloseableByteBody split(SplitBackpressureMode backpressureMode) {
+            return delegate.split(backpressureMode);
+        }
+
+        @Override
+        public OptionalLong expectedLength() {
+            return delegate.expectedLength();
+        }
+
+        @Override
+        public InputStream toInputStream() {
+            return delegate.toInputStream();
+        }
+
+        @Override
+        public Publisher<byte[]> toByteArrayPublisher() {
+            return delegate.toByteArrayPublisher();
+        }
+
+        @Override
+        public CompletableFuture<? extends CloseableAvailableByteBody> buffer() {
+            return delegate.buffer();
+        }
+
+        @Override
+        public CloseableByteBody move() {
+            return this;
+        }
+
+        @Override
+        public void close() {
+            closed = true;
+            delegate.close();
+        }
     }
 }

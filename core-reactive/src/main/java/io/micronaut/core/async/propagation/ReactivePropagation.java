@@ -135,6 +135,7 @@ public final class ReactivePropagation {
          * attached). The pair is one immutable holder, so a racing read sees a consistent one.
          */
         private @Nullable AugmentedContext augmentedContext;
+        @SuppressWarnings("java:S3077") // set once, under the lock; a Subscription may be called from any thread (rule 2.7 is the caller's)
         private volatile @Nullable Subscription upstream;
         private int pendingSignal;
         private @Nullable Object pendingValue;
