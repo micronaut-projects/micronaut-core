@@ -242,6 +242,22 @@ class JsonPieceReaderTest {
         }
     }
 
+    @Test
+    void aMalformedElementDoesNotHideTheElementBeforeIt() throws IOException {
+        // in one batch, and with each element framed on its own: the parser reads on into the
+        // malformed element before the one before it is returned
+        for (List<String> pieces : List.of(List.of("[1,?]"), List.of("[1,", "?]"), List.of("[1, {\"a\":?}]"), List.of("[1,", "{\"a\":?}]"))) {
+            PieceReader<Integer> reader = arrayReader(Argument.of(Integer.class), 1024);
+            for (String text : pieces) {
+                reader.read(piece(text));
+            }
+            reader.complete();
+            assertEquals(1, reader.poll(), () -> "the first element of " + pieces);
+            assertThrows(Exception.class, reader::poll, () -> "returned the malformed element of " + pieces);
+            reader.close();
+        }
+    }
+
     private static <T> PieceReader<T> arrayReader(Argument<T> type, long maxElementSize) {
         return new JsonMessageHandler<T>(MAPPER).openPieceReader(type, MediaType.APPLICATION_JSON_TYPE, new SimpleHttpHeaders(), maxElementSize);
     }

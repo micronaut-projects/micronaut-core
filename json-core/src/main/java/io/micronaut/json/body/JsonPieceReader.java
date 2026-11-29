@@ -148,7 +148,9 @@ final class JsonPieceReader<T> implements PieceReader<T> {
             element = reader.next();
             // a parser checks what follows a value only when it reads on: it reads on before the
             // value is returned, so that e.g. a number followed by "x" fails as it does on its
-            // own, and the batch has to end after its last value. The next value reuses the token
+            // own, and the batch has to end after its last value. A malformed next value fails
+            // when it is read, not here (JsonValueBatchReader#hasNext), and the next value reuses
+            // the token
             more = reader.hasNext();
         } catch (IOException e) {
             values.poll();

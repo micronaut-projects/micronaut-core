@@ -50,6 +50,7 @@ import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
 import tools.jackson.core.StreamReadConstraints;
 import tools.jackson.core.TokenStreamFactory;
+import tools.jackson.core.base.ParserBase;
 import tools.jackson.core.exc.StreamReadException;
 import tools.jackson.core.json.JsonFactory;
 import tools.jackson.core.json.JsonReadFeature;
@@ -684,17 +685,24 @@ public final class JacksonDatabindMapper implements JsonMapper {
         private final BatchObjectReader.ElementContext context;
         private final JsonParser parser;
         private final boolean arrayElements;
+        private final @Nullable ParserBase parserBase;
         /**
          * Whether the parser points at the first token of the next value.
          */
         private boolean atValue;
         private boolean done;
+        /**
+         * The failure to read the next value, which the parser had read past the separator to:
+         * it is thrown by {@link #next()}, so that the value before is returned.
+         */
+        private @Nullable StreamReadException nextFailure;
 
         ParserBatchReader(BatchObjectReader reader, BatchObjectReader.ElementContext context, JsonParser parser, boolean arrayElements) {
             this.reader = reader;
             this.context = context;
             this.parser = parser;
             this.arrayElements = arrayElements;
+            this.parserBase = parser instanceof ParserBase base ? base : null;
         }
 
         /**
@@ -709,13 +717,35 @@ public final class JacksonDatabindMapper implements JsonMapper {
             if (done) {
                 return false;
             }
-            JsonToken token = parser.nextToken();
+            long previous = tokenOffset();
+            JsonToken token;
+            try {
+                token = parser.nextToken();
+            } catch (StreamReadException pe) {
+                if (previous < 0 || tokenOffset() == previous) {
+                    // what follows the last value is not a separator: that value is malformed
+                    throw pe;
+                }
+                // the parser read the separator and failed on the next value, which fails when
+                // it is read, as it would on its own
+                nextFailure = pe;
+                atValue = true;
+                return true;
+            }
             if (token == null || arrayElements && token == JsonToken.END_ARRAY) {
                 done = true;
                 return false;
             }
             atValue = true;
             return true;
+        }
+
+        /**
+         * @return The offset of the start of the current token, which the parser moves once it
+         * read past a separator, or {@code -1} if the parser does not tell it
+         */
+        private long tokenOffset() {
+            return parserBase == null ? -1 : parserBase.getTokenCharacterOffset();
         }
 
         @Override
@@ -734,6 +764,12 @@ public final class JacksonDatabindMapper implements JsonMapper {
                     return null;
                 }
                 atValue = false;
+                StreamReadException failure = nextFailure;
+                if (failure != null) {
+                    nextFailure = null;
+                    done = true;
+                    throw failure;
+                }
                 return reader.readElement(parser, context);
             } catch (StreamReadException pe) {
                 throw new JsonSyntaxException(pe);

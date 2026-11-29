@@ -59,6 +59,29 @@ class JacksonBatchReadingSettingsTest {
     }
 
     @Test
+    void aMalformedValueFailsWhenItIsReadAndNotBeforeTheValueBeforeItIsReturned() throws IOException {
+        JacksonDatabindMapper mapper = new JacksonDatabindMapper(tools.jackson.databind.json.JsonMapper.builder().build());
+        // the elements of an array, and a JSON stream
+        for (boolean arrayElements : new boolean[] {true, false}) {
+            byte[] bytes = (arrayElements ? "1,?" : "1 ?").getBytes(StandardCharsets.UTF_8);
+            try (JsonValueBatchReader<Integer> reader = mapper.createBatchReader(bytes, 0, bytes.length, arrayElements, Argument.of(Integer.class))) {
+                assertEquals(1, reader.next());
+                assertTrue(reader.hasNext());
+                assertThrows(JsonSyntaxException.class, reader::next);
+                assertFalse(reader.hasNext());
+            }
+            // what follows the value is part of it: it fails before the value is returned
+            byte[] trailing = (arrayElements ? "1x,2" : "1x 2").getBytes(StandardCharsets.UTF_8);
+            try (JsonValueBatchReader<Object> reader = mapper.createBatchReader(trailing, 0, trailing.length, arrayElements, Argument.OBJECT_ARGUMENT)) {
+                assertThrows(JsonSyntaxException.class, () -> {
+                    reader.next();
+                    reader.hasNext();
+                });
+            }
+        }
+    }
+
+    @Test
     void aDocumentLengthLimitAppliesToEachElement() throws IOException {
         JacksonDatabindMapper mapper = mapper(StreamReadConstraints.builder().maxDocumentLength(4).build());
         assertFalse(mapper.supportsBatchReading());
