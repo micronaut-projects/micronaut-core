@@ -713,7 +713,7 @@ public abstract class ResponseLifecycle {
             return concatenatePieces(request, response, isJson, Objects.requireNonNull(immediate.getValue()));
         }
         return piecesFlow.<ByteBodyHttpResponse<?>>flatMap(items -> concatenatePieces(request, response, isJson, items))
-            .onErrorResume(t -> (ExecutionFlow) handleStreamingError(request, t));
+            .onErrorResume(t -> handleStreamingError(request, t));
     }
 
     /**
