@@ -54,6 +54,18 @@ class PulledBodyElementsTest {
     }
 
     @Test
+    void theEndAndTheCloseOfOneBodyAreNotChangedByTheCallerOfAnother() {
+        Source<String> first = new Source<>();
+        Source<String> second = new Source<>();
+        first.finish();
+        second.finish();
+        first.next().toCompletableFuture().obtrudeValue(Optional.of("changed"));
+        assertEquals(Optional.empty(), second.next().toCompletableFuture().join());
+        first.closeAsync().toCompletableFuture().obtrudeException(new IllegalStateException("changed"));
+        assertNull(second.closeAsync().toCompletableFuture().join());
+    }
+
+    @Test
     void pollTakesWhatIsAvailableWithoutAskingTheSource() {
         Source<String> elements = new Source<>();
         assertNull(elements.poll());

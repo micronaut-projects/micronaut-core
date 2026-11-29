@@ -37,6 +37,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.reactivestreams.Publisher;
+import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
 
 import java.io.IOException;
@@ -44,8 +45,10 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A route that returns a pending execution flow as a publisher, which another thread completes:
@@ -53,11 +56,16 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  */
 class PendingFlowPublisherContextTest {
 
+    private static final String TIMER_THREAD_PREFIX = "pending-flow-timer";
+    private static final AtomicReference<String> WRITER_THREAD = new AtomicReference<>("");
+
     private static EmbeddedServer server;
+    private static Scheduler timer;
     private static HttpClient client;
 
     @BeforeAll
     static void start() {
+        timer = Schedulers.newSingle(TIMER_THREAD_PREFIX);
         server = ApplicationContext.run(EmbeddedServer.class, Map.of(
             "spec.name", "PendingFlowPublisherContextTest"
         ));
@@ -68,12 +76,21 @@ class PendingFlowPublisherContextTest {
     static void stop() {
         client.close();
         server.close();
+        timer.dispose();
     }
 
     @Test
     void theResponseIsWrittenWithTheRequestWhenAnotherThreadCompletesTheFlow() {
-        String body = client.toBlocking().retrieve(HttpRequest.GET("/pending-flow/value"), String.class);
-        assertEquals("current request: /pending-flow/value", body);
+        // a flow the timer completes before the server attaches to it is written on the request
+        // thread, which does not exercise the propagation: the test repeats until a response was
+        // written on the thread of the timer, and every response must name the request
+        boolean writtenByTheTimer = false;
+        for (int i = 0; i < 10 && !writtenByTheTimer; i++) {
+            String body = client.toBlocking().retrieve(HttpRequest.GET("/pending-flow/value"), String.class);
+            assertEquals("current request: /pending-flow/value", body);
+            writtenByTheTimer = WRITER_THREAD.get().startsWith(TIMER_THREAD_PREFIX);
+        }
+        assertTrue(writtenByTheTimer, "no response was written on the thread that completed the flow");
     }
 
     record Value() {
@@ -89,7 +106,7 @@ class PendingFlowPublisherContextTest {
             // completes on another thread, after the route returned, that does not carry the
             // context of the request
             PropagatedContext.empty().propagate(() -> {
-                Schedulers.parallel().schedule(() -> flow.complete(new Value()), 20, TimeUnit.MILLISECONDS);
+                timer.schedule(() -> flow.complete(new Value()), 50, TimeUnit.MILLISECONDS);
             });
             return ReactiveExecutionFlow.toPublisher(flow);
         }
@@ -102,6 +119,7 @@ class PendingFlowPublisherContextTest {
 
         @Override
         public void writeTo(Argument<Value> type, MediaType mediaType, Value object, MutableHeaders outgoingHeaders, OutputStream outputStream) throws CodecException {
+            WRITER_THREAD.set(Thread.currentThread().getName());
             String path = ServerRequestContext.currentRequest().map(HttpRequest::getPath).orElse("none");
             try {
                 outputStream.write(("current request: " + path).getBytes(StandardCharsets.UTF_8));
