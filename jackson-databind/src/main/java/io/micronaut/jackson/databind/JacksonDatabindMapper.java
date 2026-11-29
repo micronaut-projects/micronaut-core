@@ -48,8 +48,11 @@ import org.reactivestreams.Subscriber;
 import tools.jackson.core.JsonGenerator;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
+import tools.jackson.core.StreamReadConstraints;
+import tools.jackson.core.TokenStreamFactory;
 import tools.jackson.core.exc.StreamReadException;
 import tools.jackson.core.json.JsonFactory;
+import tools.jackson.core.json.JsonReadFeature;
 import tools.jackson.databind.DeserializationContext;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JacksonModule;
@@ -101,6 +104,15 @@ public final class JacksonDatabindMapper implements JsonMapper {
     @Nullable
     private final ObjectWriter specializedWriter;
     private final boolean allowViews;
+    /**
+     * The factory of the parsers of a batch of array elements, which allows the outer array one
+     * level of nesting more than the factory of the mapper, so that each element has the nesting
+     * depth it has on its own; or {@code null} when the values of a batch are not read as they are
+     * read one by one.
+     *
+     * @see #batchElementsFactory(ObjectMapper)
+     */
+    private final @Nullable JsonFactory batchElementsFactory;
 
     /**
      * Per-type caches, only allocated for a general mapper. A specialized mapper (one with a
@@ -130,6 +142,7 @@ public final class JacksonDatabindMapper implements JsonMapper {
         this.treeCodec = JsonNodeTreeCodec.getInstance().withConfig(config);
         this.specializedReader = null;
         this.specializedWriter = null;
+        this.batchElementsFactory = batchElementsFactory(objectMapper);
         this.cachedReaders = newCache();
         this.cachedWriters = newCache();
     }
@@ -143,9 +156,16 @@ public final class JacksonDatabindMapper implements JsonMapper {
         this.objectMapper = from.objectMapper;
         this.config = from.config;
         this.treeCodec = from.treeCodec;
-        Readers readers = from.readers(type);
-        this.specializedReader = readers.reader;
-        this.specializedBatchReader = readers.batchReader;
+        this.batchElementsFactory = from.batchElementsFactory;
+        if (from.specializedReader != null) {
+            // a mapper specialized again keeps its reader, as createReader answers with it
+            this.specializedReader = from.specializedReader;
+            this.specializedBatchReader = from.specializedBatchReader;
+        } else {
+            Readers readers = from.readers(type);
+            this.specializedReader = readers.reader;
+            this.specializedBatchReader = readers.batchReader;
+        }
         this.specializedWriter = from.createWriter(type);
         this.allowViews = allowViews;
         this.cachedReaders = null;
@@ -156,6 +176,7 @@ public final class JacksonDatabindMapper implements JsonMapper {
         this.objectMapper = from.objectMapper;
         this.config = from.config;
         this.treeCodec = from.treeCodec;
+        this.batchElementsFactory = from.batchElementsFactory;
         this.specializedReader = reader;
         this.specializedWriter = writer;
         this.allowViews = from.allowViews;
@@ -391,7 +412,38 @@ public final class JacksonDatabindMapper implements JsonMapper {
 
     @Override
     public boolean supportsBatchReading() {
-        return true;
+        return batchElementsFactory != null;
+    }
+
+    /**
+     * The factory of the parsers of a batch of array elements, if one parser over the values of a
+     * batch reads them as a parser per value does. A limit of the tokens or of the length of a
+     * document would count all the values of a batch together. The readers check the first bytes
+     * of each value separately for a 0x00 byte (JsonCounter), which a parser of a whole batch
+     * only refuses at the start of a later value as long as a string may not hold it unescaped.
+     * And the array around the elements of a batch is one more level of nesting.
+     *
+     * @param objectMapper The object mapper
+     * @return The factory, or {@code null} if batch reading would read the values otherwise
+     */
+    private static @Nullable JsonFactory batchElementsFactory(ObjectMapper objectMapper) {
+        TokenStreamFactory factory = objectMapper.tokenStreamFactory();
+        if (factory.getClass() != JsonFactory.class) {
+            // a subclass may create other parsers than the factory rebuilt below
+            return null;
+        }
+        JsonFactory jsonFactory = (JsonFactory) factory;
+        StreamReadConstraints constraints = jsonFactory.streamReadConstraints();
+        if (constraints.hasMaxTokenCount()
+            || constraints.hasMaxDocumentLength()
+            || constraints.getMaxNestingDepth() == Integer.MAX_VALUE
+            || jsonFactory.isEnabled(JsonReadFeature.ALLOW_UNESCAPED_CONTROL_CHARS)
+            || objectMapper.deserializationConfig().hasFormatFeature(JsonReadFeature.ALLOW_UNESCAPED_CONTROL_CHARS)) {
+            return null;
+        }
+        return jsonFactory.rebuild()
+            .streamReadConstraints(constraints.rebuild().maxNestingDepth(constraints.getMaxNestingDepth() + 1).build())
+            .build();
     }
 
     @Override
@@ -403,7 +455,7 @@ public final class JacksonDatabindMapper implements JsonMapper {
         JsonParser parser;
         try {
             parser = arrayElements
-                ? arrayParser(reader, bytes, offset, length, enclosed)
+                ? arrayParser(bytes, offset, length, enclosed)
                 : reader.createParser(bytes, offset, length);
         } catch (StreamReadException pe) {
             throw new JsonSyntaxException(pe);
@@ -426,13 +478,15 @@ public final class JacksonDatabindMapper implements JsonMapper {
      * The parser of the elements of a batch of array elements. When the brackets of the array
      * enclose the batch, the parser reads the bytes in place, else it reads them with brackets
      * added around. The bytes around a batch that is not enclosed are not read: they may be bytes
-     * of other buffers.
+     * of other buffers. The parser is created by {@link #batchElementsFactory}: the array is one
+     * level of nesting more than an element has on its own.
      */
-    private static JsonParser arrayParser(ObjectReader reader, byte[] bytes, int offset, int length, boolean enclosed) {
+    private JsonParser arrayParser(byte[] bytes, int offset, int length, boolean enclosed) {
+        JsonFactory factory = Objects.requireNonNull(batchElementsFactory);
         if (enclosed) {
-            return reader.createParser(bytes, offset - 1, length + 2);
+            return factory.createParser(objectMapper._deserializationContext(), bytes, offset - 1, length + 2);
         }
-        return reader.createParser(new ArrayWrappedInputStream(bytes, offset, length));
+        return factory.createParser(objectMapper._deserializationContext(), new ArrayWrappedInputStream(bytes, offset, length));
     }
 
     @Override
