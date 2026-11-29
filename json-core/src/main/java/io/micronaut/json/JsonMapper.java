@@ -168,7 +168,8 @@ public interface JsonMapper {
      * values. When {@code arrayElements} is {@code true}, the values are separated by commas (as
      * inside a JSON array); otherwise they are separated by whitespace (as in a JSON stream).
      * The reader reads no byte outside of the given range, except the brackets of an enclosed
-     * batch of array elements.
+     * batch of array elements. Only called when the mapper
+     * {@link #supportsBatchReading() supports batch reading}.
      *
      * @param bytes         The UTF-8 bytes
      * @param offset        The start offset of the first value
@@ -179,13 +180,14 @@ public interface JsonMapper {
      *                      caller holds like the range, so that the reader may read them
      * @param type          The target element type
      * @param <T>           The target type
-     * @return A batch reader, or {@code null} if this mapper does not support batch reading
+     * @return A batch reader
      * @throws IOException If parser creation fails
+     * @throws UnsupportedOperationException If this mapper does not support batch reading
      * @since 5.3.0
      */
     @Experimental
-    default <T> @Nullable JsonValueBatchReader<T> createBatchReader(byte[] bytes, int offset, int length, boolean arrayElements, boolean enclosed, Argument<T> type) throws IOException {
-        return null;
+    default <T> JsonValueBatchReader<T> createBatchReader(byte[] bytes, int offset, int length, boolean arrayElements, boolean enclosed, Argument<T> type) throws IOException {
+        throw new UnsupportedOperationException("This JSON mapper does not support batch reading");
     }
 
     /**

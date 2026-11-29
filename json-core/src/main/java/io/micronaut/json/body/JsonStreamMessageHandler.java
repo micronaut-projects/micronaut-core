@@ -183,14 +183,12 @@ public final class JsonStreamMessageHandler<T> implements MessageBodyHandler<T>,
         List<Object> elements = new ArrayList<>();
         if (length > 0) {
             try (JsonValueBatchReader<T> reader = mapper.createBatchReader(bytes, offset, length, false, false, elementType)) {
-                if (reader != null) {
-                    while (reader.hasNext()) {
-                        T element = reader.next();
-                        if (element == null) {
-                            throw new CodecException("A JSON null is not an element of a JSON array or stream");
-                        }
-                        elements.add(element);
+                while (reader.hasNext()) {
+                    T element = reader.next();
+                    if (element == null) {
+                        throw new CodecException("A JSON null is not an element of a JSON array or stream");
                     }
+                    elements.add(element);
                 }
             } catch (IOException e) {
                 throw new CodecException("Error decoding JSON stream for type [" + elementType.getName() + "]: " + e.getMessage(), e);

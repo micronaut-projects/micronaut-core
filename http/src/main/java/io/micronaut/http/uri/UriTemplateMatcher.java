@@ -1054,11 +1054,11 @@ public final class UriTemplateMatcher implements UriMatcher, Comparable<UriTempl
      */
     private static final class ArrayVariableMap extends AbstractMap<String, Object> {
         private final String[] keys;
-        private final Object[] values;
+        private final Object[] variableValues;
 
-        ArrayVariableMap(String[] keys, Object[] values) {
+        ArrayVariableMap(String[] keys, Object[] variableValues) {
             this.keys = keys;
-            this.values = values;
+            this.variableValues = variableValues;
         }
 
         @Override
@@ -1083,7 +1083,7 @@ public final class UriTemplateMatcher implements UriMatcher, Comparable<UriTempl
 
         @Override
         public boolean containsValue(Object value) {
-            for (Object v : values) {
+            for (Object v : variableValues) {
                 if (v.equals(value)) {
                     return true;
                 }
@@ -1095,7 +1095,7 @@ public final class UriTemplateMatcher implements UriMatcher, Comparable<UriTempl
         public @Nullable Object get(Object key) {
             for (int i = 0; i < keys.length; i++) {
                 if (keys[i].equals(key)) {
-                    return values[i];
+                    return variableValues[i];
                 }
             }
             return null;
@@ -1104,13 +1104,13 @@ public final class UriTemplateMatcher implements UriMatcher, Comparable<UriTempl
         @Override
         public void forEach(BiConsumer<? super String, ? super Object> action) {
             for (int i = 0; i < keys.length; i++) {
-                action.accept(keys[i], values[i]);
+                action.accept(keys[i], variableValues[i]);
             }
         }
 
         @Override
         public Collection<Object> values() {
-            return Collections.unmodifiableList(Arrays.asList(values));
+            return Collections.unmodifiableList(Arrays.asList(variableValues));
         }
 
         @Override
@@ -1133,7 +1133,7 @@ public final class UriTemplateMatcher implements UriMatcher, Comparable<UriTempl
                                 throw new NoSuchElementException();
                             }
                             index = i + 1;
-                            return Map.entry(keys[i], values[i]);
+                            return Map.entry(keys[i], variableValues[i]);
                         }
                     };
                 }
