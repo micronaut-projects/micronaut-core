@@ -74,6 +74,30 @@ class JacksonBatchReadingSettingsTest {
     }
 
     @Test
+    void aValueBeforeAMalformedOneIsBoundOnce() throws IOException {
+        JacksonDatabindMapper mapper = new JacksonDatabindMapper(tools.jackson.databind.json.JsonMapper.builder().build());
+        // in one batch, and with each element framed on its own, of an array and of a JSON stream
+        for (List<String> pieces : List.of(List.of("[{\"v\":1},?]"), List.of("[{\"v\":1},", "?]"), List.of("{\"v\":1} ?"), List.of("{\"v\":1} ", "?"))) {
+            Counted.CALLS.set(0);
+            Argument<Counted> type = Argument.of(Counted.class);
+            boolean array = pieces.get(0).startsWith("[");
+            try (PieceReader<Counted> reader = array
+                ? new JsonMessageHandler<Counted>(mapper).openPieceReader(type, null, null, Long.MAX_VALUE)
+                : new JsonStreamMessageHandler<Counted>(mapper).openPieceReader(type, null, null, Long.MAX_VALUE)) {
+                for (String piece : pieces) {
+                    reader.read(ReadBufferFactory.getJdkFactory().adapt(piece.getBytes(StandardCharsets.UTF_8)));
+                }
+                reader.complete();
+                Counted first = reader.poll();
+                assertEquals(1, first == null ? null : first.v(), () -> "the first element of " + pieces);
+                assertEquals(1, Counted.CALLS.get(), () -> "bound the first element of " + pieces + " again");
+                assertThrows(Exception.class, reader::poll, () -> "returned the malformed element of " + pieces);
+                assertEquals(1, Counted.CALLS.get(), () -> "bound the first element of " + pieces + " again");
+            }
+        }
+    }
+
+    @Test
     void aMapperThatDoesNotReadInBatchesRefusesToCreateABatchReader() {
         JacksonDatabindMapper mapper = mapper(StreamReadConstraints.builder().maxTokenCount(2).build());
         assertFalse(mapper.supportsBatchReading());
@@ -218,6 +242,30 @@ class JacksonBatchReadingSettingsTest {
     }
 
     @Test
+    void aStreamPaddedBeforeInputThatIsNotUtf8IsRefusedAlsoWhenItIsReadWhole() {
+        JacksonDatabindMapper mapper = new JacksonDatabindMapper(tools.jackson.databind.json.JsonMapper.builder().build());
+        assertTrue(mapper.supportsBatchReading());
+        // the whitespace passes the check of the first bytes, and a parser given the range from the
+        // first value would take the input as UTF-16
+        byte[] utf16 = "1 2".getBytes(StandardCharsets.UTF_16LE);
+        byte[] json = new byte[4 + utf16.length];
+        java.util.Arrays.fill(json, 0, 4, (byte) ' ');
+        System.arraycopy(utf16, 0, json, 4, utf16.length);
+        JsonStreamMessageHandler<Object> handler = new JsonStreamMessageHandler<>(mapper);
+        CodecException whole = assertThrows(CodecException.class, () -> handler.read((Argument<Object>) (Argument<?>) Argument.listOf(Integer.class), null, null, ByteArrayBufferFactory.INSTANCE.wrap(json)));
+        assertTrue(whole.getMessage().contains("Input must be legal UTF-8 JSON"), whole.getMessage());
+        assertThrows(Exception.class, () -> {
+            try (PieceReader<Integer> reader = new JsonStreamMessageHandler<Integer>(mapper).openPieceReader(Argument.of(Integer.class), null, null, Long.MAX_VALUE)) {
+                reader.read(ReadBufferFactory.getJdkFactory().adapt(json));
+                reader.complete();
+                while (reader.poll() != null) {
+                    // drain
+                }
+            }
+        });
+    }
+
+    @Test
     void aNulAtTheStartOfALaterElementIsRefusedWhenStringsMayHoldControlCharacters() {
         JacksonDatabindMapper mapper = new JacksonDatabindMapper(tools.jackson.databind.json.JsonMapper.builder()
             .enable(JsonReadFeature.ALLOW_UNESCAPED_CONTROL_CHARS)
@@ -241,6 +289,17 @@ class JacksonBatchReadingSettingsTest {
     /**
      * @return The strings of a JSON array read piecewise from the given pieces, or the failure
      */
+    /**
+     * Counts its bindings.
+     */
+    record Counted(int v) {
+        static final java.util.concurrent.atomic.AtomicInteger CALLS = new java.util.concurrent.atomic.AtomicInteger();
+
+        Counted {
+            CALLS.incrementAndGet();
+        }
+    }
+
     private static Object outcome(JsonMapper mapper, String... pieces) {
         try {
             return readPiecewise(mapper, String.class, pieces);

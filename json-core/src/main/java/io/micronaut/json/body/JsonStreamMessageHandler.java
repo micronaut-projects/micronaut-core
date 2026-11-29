@@ -183,12 +183,6 @@ public final class JsonStreamMessageHandler<T> implements MessageBodyHandler<T>,
         }
         List<Object> elements = new ArrayList<>();
         if (length > 0) {
-            try {
-                // the input checks of the piecewise path, which scans the input with a JsonCounter
-                JsonCounter.checkInputStart(bytes, offset, offset + length);
-            } catch (JsonSyntaxException e) {
-                throw new CodecException("Error decoding JSON stream for type [" + elementType.getName() + "]: " + e.getMessage(), e);
-            }
             // the range of a batch starts at its first value and ends with its last
             int start = offset;
             int end = offset + length;
@@ -197,6 +191,15 @@ public final class JsonStreamMessageHandler<T> implements MessageBodyHandler<T>,
             }
             while (end > start && JsonCounter.ws(bytes[end - 1])) {
                 end--;
+            }
+            try {
+                // the input checks of the piecewise path, which scans the input with a JsonCounter:
+                // of the start of the input, and of the first value, where the parser given the
+                // range detects the charset
+                JsonCounter.checkInputStart(bytes, offset, offset + length);
+                JsonCounter.checkInputStart(bytes, start, end);
+            } catch (JsonSyntaxException e) {
+                throw new CodecException("Error decoding JSON stream for type [" + elementType.getName() + "]: " + e.getMessage(), e);
             }
             if (start < end) {
                 readValues(elementType, mapper, bytes, start, end - start, elements);

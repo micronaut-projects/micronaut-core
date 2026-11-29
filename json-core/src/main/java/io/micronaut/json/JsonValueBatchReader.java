@@ -49,6 +49,18 @@ public interface JsonValueBatchReader<T> extends Closeable {
     @Nullable
     T next() throws IOException;
 
+    /**
+     * Skip the next value in the batch without binding it: its JSON is read, and fails as it does
+     * when the value is read, e.g. on a limit of the parser. A reader that cannot skip a value
+     * reads it.
+     *
+     * @throws IOException If the JSON of the value is malformed
+     * @since 5.3.0
+     */
+    default void skip() throws IOException {
+        next();
+    }
+
     @Override
     void close();
 }
