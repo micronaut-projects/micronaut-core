@@ -18,6 +18,8 @@ package io.micronaut.http.server.netty;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.execution.DelayedExecutionFlow;
+import io.micronaut.core.execution.ExecutionFlow;
+import io.micronaut.core.execution.ImperativeExecutionFlow;
 import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.type.MutableHeaders;
@@ -32,7 +34,10 @@ import io.micronaut.http.codec.CodecException;
 import io.micronaut.http.context.ServerRequestContext;
 import io.micronaut.http.reactive.execution.ReactiveExecutionFlow;
 import io.micronaut.runtime.server.EmbeddedServer;
+import io.netty.util.concurrent.EventExecutor;
+import io.netty.util.internal.ThreadExecutorMap;
 import jakarta.inject.Singleton;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -44,8 +49,12 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -81,16 +90,11 @@ class PendingFlowPublisherContextTest {
 
     @Test
     void theResponseIsWrittenWithTheRequestWhenAnotherThreadCompletesTheFlow() {
-        // a flow the timer completes before the server attaches to it is written on the request
-        // thread, which does not exercise the propagation: the test repeats until a response was
-        // written on the thread of the timer, and every response must name the request
-        boolean writtenByTheTimer = false;
-        for (int i = 0; i < 10 && !writtenByTheTimer; i++) {
-            String body = client.toBlocking().retrieve(HttpRequest.GET("/pending-flow/value"), String.class);
-            assertEquals("current request: /pending-flow/value", body);
-            writtenByTheTimer = WRITER_THREAD.get().startsWith(TIMER_THREAD_PREFIX);
-        }
-        assertTrue(writtenByTheTimer, "no response was written on the thread that completed the flow");
+        // the timer completes the flow only once the server attached its callback, so the response
+        // is written on the thread of the timer, which does not carry the context of the request
+        String body = client.toBlocking().retrieve(HttpRequest.GET("/pending-flow/value"), String.class);
+        assertEquals("current request: /pending-flow/value", body);
+        assertTrue(WRITER_THREAD.get().startsWith(TIMER_THREAD_PREFIX), "the response was not written on the thread that completed the flow: " + WRITER_THREAD.get());
     }
 
     record Value() {
@@ -103,13 +107,91 @@ class PendingFlowPublisherContextTest {
         @Get(value = "/value", produces = MediaType.TEXT_PLAIN)
         Publisher<Value> value() {
             DelayedExecutionFlow<Value> flow = DelayedExecutionFlow.create();
-            // completes on another thread, after the route returned, that does not carry the
-            // context of the request
-            PropagatedContext.empty().propagate(() -> {
-                // long enough for the server to attach to the flow first, even on a slow machine
-                timer.schedule(() -> flow.complete(new Value()), 200, TimeUnit.MILLISECONDS);
-            });
-            return ReactiveExecutionFlow.toPublisher(flow);
+            // completes on another thread that does not carry the context of the request, once
+            // the server attached its callback to the flow. The callback is attached while the
+            // event loop subscribes to the flow, and a value that arrives before the subscription
+            // is done is delivered on the event loop: the timer starts after the task of the event
+            // loop that subscribes
+            Runnable complete = () -> {
+                Runnable schedule = () -> PropagatedContext.empty().propagate(() -> timer.schedule(() -> flow.complete(new Value())));
+                EventExecutor loop = ThreadExecutorMap.currentExecutor();
+                if (loop != null) {
+                    loop.execute(schedule);
+                } else {
+                    schedule.run();
+                }
+            };
+            return ReactiveExecutionFlow.toPublisher(new AttachSignallingFlow<>(flow, new Once(complete)));
+        }
+    }
+
+    /**
+     * Runs an action once.
+     */
+    private static final class Once implements Runnable {
+        private final AtomicBoolean done = new AtomicBoolean();
+        private final Runnable action;
+
+        Once(Runnable action) {
+            this.action = action;
+        }
+
+        @Override
+        public void run() {
+            if (done.compareAndSet(false, true)) {
+                action.run();
+            }
+        }
+    }
+
+    /**
+     * A pending flow that signals once a callback is attached to it, or to a flow derived from it.
+     *
+     * @param delegate The flow
+     * @param attached Run after a callback is attached
+     * @param <T>      The value type
+     */
+    private record AttachSignallingFlow<T>(ExecutionFlow<T> delegate, Runnable attached) implements ExecutionFlow<T> {
+        @Override
+        public <R> ExecutionFlow<R> map(Function<? super T, ? extends R> transformer) {
+            return new AttachSignallingFlow<>(delegate.map(transformer), attached);
+        }
+
+        @Override
+        public <R> ExecutionFlow<R> flatMap(Function<? super T, ? extends ExecutionFlow<? extends R>> transformer) {
+            return new AttachSignallingFlow<>(delegate.flatMap(transformer), attached);
+        }
+
+        @Override
+        public <R> ExecutionFlow<R> then(Supplier<? extends ExecutionFlow<? extends R>> supplier) {
+            return new AttachSignallingFlow<>(delegate.then(supplier), attached);
+        }
+
+        @Override
+        public ExecutionFlow<T> onErrorResume(Function<? super Throwable, ? extends ExecutionFlow<? extends T>> fallback) {
+            return new AttachSignallingFlow<>(delegate.onErrorResume(fallback), attached);
+        }
+
+        @Override
+        public ExecutionFlow<T> putInContext(String key, Object value) {
+            return new AttachSignallingFlow<>(delegate.putInContext(key, value), attached);
+        }
+
+        @Override
+        public void onComplete(BiConsumer<? super T, @Nullable Throwable> fn) {
+            delegate.onComplete(fn);
+            attached.run();
+        }
+
+        @Override
+        public void completeTo(CompletableFuture<T> completableFuture) {
+            delegate.completeTo(completableFuture);
+            attached.run();
+        }
+
+        @Override
+        public @Nullable ImperativeExecutionFlow<T> tryComplete() {
+            return delegate.tryComplete();
         }
     }
 
