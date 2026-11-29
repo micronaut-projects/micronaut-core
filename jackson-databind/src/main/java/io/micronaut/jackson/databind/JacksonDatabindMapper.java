@@ -54,6 +54,7 @@ import tools.jackson.core.exc.StreamReadException;
 import tools.jackson.core.json.JsonFactory;
 import tools.jackson.core.json.JsonReadFeature;
 import tools.jackson.databind.DeserializationContext;
+import tools.jackson.databind.DeserializationConfig;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JacksonModule;
 import tools.jackson.databind.ObjectMapper;
@@ -421,7 +422,11 @@ public final class JacksonDatabindMapper implements JsonMapper {
      * document would count all the values of a batch together. The readers check the first bytes
      * of each value separately for a 0x00 byte (JsonCounter), which a parser of a whole batch
      * only refuses at the start of a later value as long as a string may not hold it unescaped.
-     * And the array around the elements of a batch is one more level of nesting.
+     * The readers split the input into values by standard JSON: a read feature that extends the
+     * syntax, e.g. single quoted strings or comments, could have a parser of a whole batch join
+     * or split the values otherwise. An input decorator would see one stream of the whole batch
+     * instead of each value. And the array around the elements of a batch is one more level of
+     * nesting.
      *
      * @param objectMapper The object mapper
      * @return The factory, or {@code null} if batch reading would read the values otherwise
@@ -437,9 +442,15 @@ public final class JacksonDatabindMapper implements JsonMapper {
         if (constraints.hasMaxTokenCount()
             || constraints.hasMaxDocumentLength()
             || constraints.getMaxNestingDepth() == Integer.MAX_VALUE
-            || jsonFactory.isEnabled(JsonReadFeature.ALLOW_UNESCAPED_CONTROL_CHARS)
-            || objectMapper.deserializationConfig().hasFormatFeature(JsonReadFeature.ALLOW_UNESCAPED_CONTROL_CHARS)) {
+            || jsonFactory.getInputDecorator() != null) {
             return null;
+        }
+        // every read feature is off by default
+        DeserializationConfig deserializationConfig = objectMapper.deserializationConfig();
+        for (JsonReadFeature feature : JsonReadFeature.values()) {
+            if (jsonFactory.isEnabled(feature) || deserializationConfig.hasFormatFeature(feature)) {
+                return null;
+            }
         }
         return jsonFactory.rebuild()
             .streamReadConstraints(constraints.rebuild().maxNestingDepth(constraints.getMaxNestingDepth() + 1).build())

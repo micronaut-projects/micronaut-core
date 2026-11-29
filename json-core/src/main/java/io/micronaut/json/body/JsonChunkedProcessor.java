@@ -81,6 +81,12 @@ final class JsonChunkedProcessor {
      * of it.
      */
     private byte @Nullable [] scratch;
+    /**
+     * The backing array of the piece being fed, which a batch reads in place. The view that
+     * useFastHeapBuffer gives is of a duplicate of the piece, which it consumes, but the array is
+     * the one of the piece itself: a batch is handed the array together with a split of the
+     * piece, which keeps the buffer, and so the array, alive until the batch is read.
+     */
     private byte @Nullable [] scannedBytes;
     private int scannedOffset;
     /**
