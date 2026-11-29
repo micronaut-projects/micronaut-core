@@ -23,10 +23,12 @@ import reactor.core.publisher.Flux;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -200,6 +202,15 @@ class JsonPieceReaderTest {
         assertFalse(complete.get());
     }
 
+    @Test
+    void aBatchIsReadWhenTheArrayLentToTheScanIsGone() throws IOException {
+        PieceReader<Book> reader = arrayReader(BOOK, 1024);
+        reader.read(new LentArrayReadBuffer(piece("[{\"title\":\"a\"},{\"title\":\"b\"},{\"title\":\"c\"}]")));
+        reader.complete();
+        assertEquals(List.of(new Book("a"), new Book("b"), new Book("c")), drain(reader));
+        reader.close();
+    }
+
     private static <T> PieceReader<T> arrayReader(Argument<T> type, long maxElementSize) {
         return new JsonMessageHandler<T>(MAPPER).openPieceReader(type, MediaType.APPLICATION_JSON_TYPE, new SimpleHttpHeaders(), maxElementSize);
     }
@@ -222,5 +233,68 @@ class JsonPieceReaderTest {
     }
 
     record Book(String title) {
+    }
+
+    /**
+     * A buffer that lends useFastHeapBuffer a copy of its bytes, which it overwrites once the
+     * callback returns: useFastHeapBuffer only allows the array to be read in the callback.
+     */
+    private static final class LentArrayReadBuffer extends ReadBuffer {
+        private final ReadBuffer delegate;
+
+        LentArrayReadBuffer(ReadBuffer delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public int readable() {
+            return delegate.readable();
+        }
+
+        @Override
+        public ReadBuffer duplicate() {
+            return new LentArrayReadBuffer(delegate.duplicate());
+        }
+
+        @Override
+        public ReadBuffer split(int splitPosition) {
+            return delegate.split(splitPosition);
+        }
+
+        @Override
+        public ReadBuffer move() {
+            return new LentArrayReadBuffer(delegate.move());
+        }
+
+        @Override
+        public void toArray(byte[] destination, int offset) {
+            delegate.toArray(destination, offset);
+        }
+
+        @Override
+        public <R> R useFastHeapBuffer(Function<java.nio.ByteBuffer, R> function) {
+            byte[] lent = delegate.toArray();
+            try {
+                return function.apply(java.nio.ByteBuffer.wrap(lent));
+            } finally {
+                // whitespace, which a batch read from the array afterwards would take as no values
+                Arrays.fill(lent, (byte) ' ');
+            }
+        }
+
+        @Override
+        public void close() {
+            delegate.close();
+        }
+
+        @Override
+        protected boolean isConsumed() {
+            return false;
+        }
+
+        @Override
+        protected byte[] peekArray(int n) {
+            return delegate.duplicate().toArray();
+        }
     }
 }

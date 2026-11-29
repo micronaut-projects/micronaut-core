@@ -89,8 +89,8 @@ final class JsonPieceReader<T> implements PieceReader<T> {
         }
     }
 
-    private void addBatch(byte[] bytes, int offset, int length, int count, boolean arrayElements, @Nullable ReadBuffer owner) {
-        values.add(new BatchEntry<>(bytes, offset, length, count, arrayElements, owner));
+    private void addBatch(byte[] bytes, int offset, int length, int count, boolean arrayElements) {
+        values.add(new BatchEntry<>(bytes, offset, length, count, arrayElements));
     }
 
     @Override
@@ -188,29 +188,21 @@ final class JsonPieceReader<T> implements PieceReader<T> {
         final int offset;
         final int length;
         final boolean arrayElements;
-        final @Nullable ReadBuffer owner;
         int remaining;
         @Nullable JsonValueBatchReader<T> reader;
 
-        BatchEntry(byte[] bytes, int offset, int length, int remaining, boolean arrayElements, @Nullable ReadBuffer owner) {
+        BatchEntry(byte[] bytes, int offset, int length, int remaining, boolean arrayElements) {
             this.bytes = bytes;
             this.offset = offset;
             this.length = length;
             this.remaining = remaining;
             this.arrayElements = arrayElements;
-            this.owner = owner;
         }
 
         void close() {
-            try {
-                if (reader != null) {
-                    reader.close();
-                    reader = null;
-                }
-            } finally {
-                if (owner != null) {
-                    owner.close();
-                }
+            if (reader != null) {
+                reader.close();
+                reader = null;
             }
         }
     }
