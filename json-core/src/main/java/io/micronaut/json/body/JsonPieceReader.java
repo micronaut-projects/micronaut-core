@@ -156,7 +156,18 @@ final class JsonPieceReader<T> implements PieceReader<T> {
         }
         if (--batch.remaining <= 0) {
             values.poll();
-            batch.close();
+            try {
+                // a parser checks what follows a value only when it reads on: the batch has to
+                // end after its last value, e.g. a number at the end of an array must not be
+                // followed by "x", as it must not when it is read on its own
+                if (reader.hasNext()) {
+                    throw new CodecException("Error decoding JSON stream for type [" + type.getName() + "]: more values than the batch has");
+                }
+            } catch (IOException e) {
+                throw new CodecException("Error decoding JSON stream for type [" + type.getName() + "]: " + e.getMessage(), e);
+            } finally {
+                batch.close();
+            }
         }
         return element;
     }

@@ -468,6 +468,10 @@ public final class JacksonDatabindMapper implements JsonMapper {
 
     @Override
     public <T> JsonValueBatchReader<T> createBatchReader(byte[] bytes, int offset, int length, boolean arrayElements, Argument<T> type) throws IOException {
+        JsonFactory elementsFactory = batchElementsFactory;
+        if (elementsFactory == null) {
+            throw new UnsupportedOperationException("Batch reading is not supported by the settings of this mapper");
+        }
         BatchObjectReader reader = createBatchObjectReader(type);
         // the parser is created here rather than by ObjectReader.readValues: a parser that
         // Jackson manages has a leading array taken as a wrapper of the values, so a JSON stream
@@ -476,7 +480,7 @@ public final class JacksonDatabindMapper implements JsonMapper {
         JsonParser parser;
         try {
             parser = arrayElements
-                ? Objects.requireNonNull(batchElementsFactory).createParser(context, new ArrayWrappedInputStream(bytes, offset, length))
+                ? elementsFactory.createParser(context, new ArrayWrappedInputStream(bytes, offset, length))
                 : reader.createParser(context, bytes, offset, length);
         } catch (StreamReadException pe) {
             throw new JsonSyntaxException(pe);

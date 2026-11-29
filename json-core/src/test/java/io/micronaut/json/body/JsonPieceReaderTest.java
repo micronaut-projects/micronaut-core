@@ -211,6 +211,22 @@ class JsonPieceReaderTest {
         reader.close();
     }
 
+    @Test
+    void aMalformedNumberThatEndsAnArrayFailsInABatchAsOnItsOwn() {
+        // the number is the last element of the batch in the first two, and alone in the last
+        for (List<String> pieces : List.of(List.of("[1,2x]"), List.of("[1,2,3x]"), List.of("[1,", "2x]"))) {
+            PieceReader<Integer> reader = arrayReader(Argument.of(Integer.class), 1024);
+            assertThrows(Exception.class, () -> {
+                for (String text : pieces) {
+                    reader.read(piece(text));
+                }
+                reader.complete();
+                drain(reader);
+            }, () -> "accepted " + pieces);
+            reader.close();
+        }
+    }
+
     private static <T> PieceReader<T> arrayReader(Argument<T> type, long maxElementSize) {
         return new JsonMessageHandler<T>(MAPPER).openPieceReader(type, MediaType.APPLICATION_JSON_TYPE, new SimpleHttpHeaders(), maxElementSize);
     }
