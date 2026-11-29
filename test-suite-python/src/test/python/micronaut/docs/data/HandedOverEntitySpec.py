@@ -76,7 +76,8 @@ class HandedOverEntitySpec:
     def _check_python_then_java(self, path):
         self._seed()
         read = self.client.toBlocking().retrieve(f"{path}/python-then-java")
-        assert read == "2", read
+        # a pooled context hands over a new copy after Python wrote on one; otherwise the object is the same
+        assert read == f"2|{path.endswith('-pooled')}", read
 
     def _check_mutable(self, path):
         mutable = self.client.toBlocking().retrieve(f"{path}/mutable")

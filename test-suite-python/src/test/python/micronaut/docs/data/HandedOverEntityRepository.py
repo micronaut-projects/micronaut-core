@@ -144,10 +144,12 @@ def _python_then_java(repository) -> str:
     books = repository.findAll()
     book = books[0]
     original = book.pages
-    # Python writes a property on the copy, then Java sets the same property on the wrapper
+    # Python writes a property on the copy, which a pooled context no longer reuses, then Java sets the same
+    # property on the wrapper
     book.pages = original + 1
+    fresh = books[0] is not book
     books.get(0).setPages(original + 2)
-    return str(books[0].pages - original)
+    return f"{books[0].pages - original}|{fresh}"
 
 
 def _mutable(mapper) -> str:
