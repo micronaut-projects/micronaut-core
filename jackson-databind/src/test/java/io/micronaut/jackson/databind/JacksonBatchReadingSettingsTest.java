@@ -98,6 +98,77 @@ class JacksonBatchReadingSettingsTest {
     }
 
     @Test
+    void skippingAStringDecodesIt() throws IOException {
+        JacksonDatabindMapper mapper = new JacksonDatabindMapper(tools.jackson.databind.json.JsonMapper.builder().build());
+        byte[] bytes = "\"a\\x\"".getBytes(StandardCharsets.UTF_8);
+        // the elements of an array, and a JSON stream
+        for (boolean arrayElements : new boolean[] {true, false}) {
+            try (JsonValueBatchReader<String> reader = mapper.createBatchReader(bytes, 0, bytes.length, arrayElements, Argument.STRING)) {
+                assertThrows(JsonSyntaxException.class, reader::skip, () -> "skipped a malformed escape, array elements: " + arrayElements);
+            }
+        }
+    }
+
+    @Test
+    void theValueBeforeAMalformedOneIsReadOnceByTheBatchReader() throws IOException {
+        java.util.concurrent.atomic.AtomicInteger reads = new java.util.concurrent.atomic.AtomicInteger();
+        JsonMapper mapper = countingReads(new JacksonDatabindMapper(tools.jackson.databind.json.JsonMapper.builder().build()), reads);
+        assertTrue(mapper.supportsBatchReading());
+        // in one batch: the value is checked again on its own, by skipping it
+        try (PieceReader<Integer> reader = new JsonMessageHandler<Integer>(mapper).openPieceReader(Argument.of(Integer.class), null, null, Long.MAX_VALUE)) {
+            reader.read(ReadBufferFactory.getJdkFactory().adapt("[1,?]".getBytes(StandardCharsets.UTF_8)));
+            reader.complete();
+            assertEquals(1, reader.poll());
+            assertEquals(1, reads.get(), "the first element was read again");
+            assertThrows(Exception.class, reader::poll);
+            assertEquals(1, reads.get(), "the first element was read again");
+        }
+    }
+
+    /**
+     * @return A mapper that counts the values its batch readers read, also once specialized
+     */
+    private static JsonMapper countingReads(JsonMapper delegate, java.util.concurrent.atomic.AtomicInteger reads) {
+        return (JsonMapper) java.lang.reflect.Proxy.newProxyInstance(JsonMapper.class.getClassLoader(), new Class<?>[] {JsonMapper.class}, (proxy, method, args) -> {
+            Object result;
+            try {
+                result = method.invoke(delegate, args);
+            } catch (java.lang.reflect.InvocationTargetException e) {
+                throw e.getCause();
+            }
+            if (method.getName().equals("createSpecific")) {
+                return countingReads((JsonMapper) result, reads);
+            }
+            if (method.getName().equals("createBatchReader")) {
+                JsonValueBatchReader<?> batch = (JsonValueBatchReader<?>) result;
+                return new JsonValueBatchReader<Object>() {
+                    @Override
+                    public boolean hasNext() throws IOException {
+                        return batch.hasNext();
+                    }
+
+                    @Override
+                    public Object next() throws IOException {
+                        reads.incrementAndGet();
+                        return batch.next();
+                    }
+
+                    @Override
+                    public void skip() throws IOException {
+                        batch.skip();
+                    }
+
+                    @Override
+                    public void close() {
+                        batch.close();
+                    }
+                };
+            }
+            return result;
+        });
+    }
+
+    @Test
     void aMapperThatDoesNotReadInBatchesRefusesToCreateABatchReader() {
         JacksonDatabindMapper mapper = mapper(StreamReadConstraints.builder().maxTokenCount(2).build());
         assertFalse(mapper.supportsBatchReading());
