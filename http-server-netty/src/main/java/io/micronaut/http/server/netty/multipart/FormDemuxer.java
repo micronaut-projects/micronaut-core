@@ -456,11 +456,9 @@ public final class FormDemuxer implements BufferConsumer {
             // slice large parts directly without copying.
             return new SlicingByteBuf(input);
         }
-        if (heldInput > 0) {
-            // The decoder already holds a non-empty SlicingCompositeByteBuf; pass the next chunk
-            // directly so AbstractDecoder appends it as a component without nesting composites.
-            return input;
-        }
+        // a composite of its own for every input: the decoder replaces its buffer by the next input
+        // once it has read all of it, which it can do without an event, e.g. in the epilogue, so
+        // an input given as it is could become the buffer that the decoder writes into
         return new SlicingCompositeByteBuf(input.alloc(), input.isDirect(), 16).addComponent(true, input);
     }
 
@@ -941,7 +939,7 @@ public final class FormDemuxer implements BufferConsumer {
      * range fits within a single component, avoiding buffer allocation and copying without pinning
      * the composite or other components.
      */
-    private static final class SlicingCompositeByteBuf extends CompositeByteBuf {
+    static final class SlicingCompositeByteBuf extends CompositeByteBuf {
         private static final int SLICE_THRESHOLD = 1024;
 
         SlicingCompositeByteBuf(ByteBufAllocator alloc, boolean direct, int maxNumComponents) {
@@ -957,7 +955,9 @@ public final class FormDemuxer implements BufferConsumer {
                 int endComp = toComponentIndex(rIdx + length - 1);
                 if (startComp == endComp) {
                     int compOffset = toByteIndex(startComp);
-                    ByteBuf slice = component(startComp).retainedSlice(rIdx - compOffset, length);
+                    // a view of the bytes of the component, which may start anywhere in the
+                    // buffer that was added: component(int) is a duplicate of that whole buffer
+                    ByteBuf slice = componentSlice(startComp).retainedSlice(rIdx - compOffset, length);
                     readerIndex(rIdx + length);
                     return slice;
                 }
