@@ -42,6 +42,7 @@ import io.micronaut.http.body.stream.ForeignBufferReleaser;
 import io.micronaut.http.codec.CodecException;
 import io.micronaut.json.JsonFeatures;
 import io.micronaut.json.JsonMapper;
+import io.micronaut.json.JsonSyntaxException;
 import io.micronaut.json.JsonValueBatchReader;
 import io.micronaut.json.tree.JsonNode;
 import jakarta.inject.Inject;
@@ -182,6 +183,12 @@ public final class JsonStreamMessageHandler<T> implements MessageBodyHandler<T>,
         }
         List<Object> elements = new ArrayList<>();
         if (length > 0) {
+            try {
+                // the input checks of the piecewise path, which scans the input with a JsonCounter
+                JsonCounter.checkInputStart(bytes, offset, offset + length);
+            } catch (JsonSyntaxException e) {
+                throw new CodecException("Error decoding JSON stream for type [" + elementType.getName() + "]: " + e.getMessage(), e);
+            }
             try (JsonValueBatchReader<T> reader = mapper.createBatchReader(bytes, offset, length, false, false, elementType)) {
                 while (reader.hasNext()) {
                     T element = reader.next();

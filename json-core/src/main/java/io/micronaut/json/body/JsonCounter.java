@@ -113,6 +113,29 @@ public final class JsonCounter {
      * valid UTF-8 JSON, and if the input is UTF-16 or UTF-32, one of them is 0. Checking only
      * these bytes allows us to avoid the work in the hot loops below.
      */
+    /**
+     * Check the start of an input that one parser reads whole, as {@link #feed} checks it: a
+     * parser detects the charset of its input once, from the first bytes, so only those are
+     * checked, and a UTF-8 BOM is not allowed.
+     *
+     * @param buf   The input bytes
+     * @param start The index of the first byte of the input
+     * @param end   The index after the last byte of the input
+     * @throws JsonSyntaxException If the input starts with a UTF-8 BOM, or has a 0x00 byte among
+     *                             its first four bytes
+     */
+    static void checkInputStart(byte[] buf, int start, int end) throws JsonSyntaxException {
+        if (start < end && buf[start] == (byte) 0xef) {
+            throw new JsonSyntaxException("UTF-8 BOM not allowed");
+        }
+        int checkEnd = Math.min(end, start + 4);
+        for (int i = start; i < checkEnd; i++) {
+            if (buf[i] == NUL) {
+                throw new JsonSyntaxException("Input must be legal UTF-8 JSON");
+            }
+        }
+    }
+
     private void checkCharset(byte[] buf, int start, int end) throws JsonSyntaxException {
         if (position < charsetCheckEnd) {
             // only look at the bytes of this range that are among the checked bytes
