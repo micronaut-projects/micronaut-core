@@ -131,6 +131,27 @@ class NpmLockTest {
     }
 
     @Test
+    void aPackageNamedWithABackslashOrAnEmptySegmentIsRefused() {
+        for (String path : List.of("node_modules/x\\\\..\\\\escape", "node_modules//x", "node_modules/./x")) {
+            IllegalArgumentException failure = assertThrows(IllegalArgumentException.class, () -> lock("""
+                "%s": {%s}
+                """.formatted(path, PINNED)));
+            assertTrue(failure.getMessage().contains("outside node_modules"), failure.getMessage());
+        }
+    }
+
+    @Test
+    void aVersionThatIsNoneIsRefused() {
+        // the version is part of the name of the file a tarball is kept in
+        for (String version : List.of("1.0.0/../../escape", "1.0.0\\\\..", "..", "")) {
+            IllegalArgumentException failure = assertThrows(IllegalArgumentException.class, () -> lock("""
+                "node_modules/x": {"version": "%s", "resolved": "https://registry.npmjs.org/x/-/x-1.0.0.tgz", "integrity": "sha512-AAAA"}
+                """.formatted(version)));
+            assertTrue(failure.getMessage().contains("at a version that is none"), failure.getMessage());
+        }
+    }
+
+    @Test
     void aLockOfTheFirstVersionIsRefused() throws IOException {
         Path file = directory.resolve("package-lock.json");
         Files.writeString(file, "{\"lockfileVersion\": 1, \"dependencies\": {}}");

@@ -63,7 +63,23 @@ public record VitestReport(List<Test> tests, Map<String, String> snapshots, Map<
      * @param diff The difference Vitest prints between what was expected and what was found
      * @param expected What was expected, as text
      * @param actual What was found, as text
+     * @param thrown The Java exception thrown in the test, with its frames and causes, where it was one
      */
-    public record Failure(String name, String message, @Nullable String stack, @Nullable String diff, @Nullable String expected, @Nullable String actual) {
+    public record Failure(String name, String message, @Nullable String stack, @Nullable String diff, @Nullable String expected, @Nullable String actual,
+                          @Nullable Throwable thrown) {
+
+        /**
+         * A reason that is no Java exception.
+         *
+         * @param name The name of the error, such as {@code AssertionError}
+         * @param message Its message
+         * @param stack The stack of the error as JavaScript wrote it
+         * @param diff The difference Vitest prints between what was expected and what was found
+         * @param expected What was expected, as text
+         * @param actual What was found, as text
+         */
+        public Failure(String name, String message, @Nullable String stack, @Nullable String diff, @Nullable String expected, @Nullable String actual) {
+            this(name, message, stack, diff, expected, actual, null);
+        }
     }
 }

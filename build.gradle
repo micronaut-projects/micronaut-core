@@ -59,6 +59,10 @@ def checkTypeScriptSnippets = tasks.register("checkTypeScriptSnippets", CheckTyp
     group = "documentation"
     guide = layout.projectDirectory.dir("src/main/docs/guide")
     root = layout.projectDirectory
+    // what a reference finds in a project of its own, as one with project="..." or project-base="..."
+    projectSources.from(fileTree(layout.projectDirectory) {
+        include "*/src/*/typescript/**/*.ts"
+    })
     sources = layout.projectDirectory.dir("test-suite-typescript/src")
     reasons = layout.projectDirectory.file("test-suite-typescript/WITHOUT-TYPESCRIPT.txt")
     report = layout.buildDirectory.file("reports/typescript-snippets.txt")
@@ -131,9 +135,14 @@ if (System.getenv("SONAR_TOKEN") != null) {
     def pythonCoverageExcludes = pythonProjects.collect {
         "${project(it).projectDir.name}/**/*"
     }
+    // So do the TypeScript module tests that need the TypeScript compiler, which a CI run without the TypeScript
+    // tools skips: they run in the TypeScript CI workflow. The client for the browser is tested without them.
+    def typescriptCoverageExcludes = typescriptTools.tsc.isPresent() ? [] : (typescriptTestProjects - [":micronaut-http-browser-client"]).collect {
+        "${project(it).projectDir.name}/**/*"
+    }
     // GraalVM Feature code only ever executes during native image generation, so it can never be
     // covered by the JVM test suite. It is still analysed for issues, just not for coverage.
-    def coverageExcludes = pythonCoverageExcludes + [
+    def coverageExcludes = pythonCoverageExcludes + typescriptCoverageExcludes + [
         "**/ServiceLoaderFeature.java"
     ]
     sonarqube {
@@ -225,6 +234,8 @@ tasks.register("typescriptCheck") {
     description = "Runs the checks of the projects that compile or run TypeScript."
     dependsOn(requireTypeScriptTools, checkTypeScriptSnippets)
     dependsOn(typescriptTestProjects.collect { "${it}:check" })
+    // the application the benchmarks serve has no tests, and is compiled so that it keeps compiling
+    dependsOn(":test-suite-typescript-benchmark:compileTypeScript")
 }
 // The benchmarks have no tests: the Java CI already compiles them
 if (providers.gradleProperty("python-ci").isPresent()) {

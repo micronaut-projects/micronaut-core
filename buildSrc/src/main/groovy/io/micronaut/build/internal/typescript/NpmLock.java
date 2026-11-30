@@ -21,6 +21,7 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * What a {@code package-lock.json} of npm pins: the packages of a {@code node_modules} directory, each with the
@@ -40,6 +41,8 @@ public final class NpmLock {
     public static final String COMPILER_PREFIX = "@typescript/typescript-";
 
     private static final String NODE_MODULES = "node_modules/";
+    // a version as semver writes it: numbers, and the names of a pre-release and of a build
+    private static final Pattern VERSION = Pattern.compile("[0-9A-Za-z][0-9A-Za-z.+-]*");
 
     private final List<Package> packages;
 
@@ -65,16 +68,22 @@ public final class NpmLock {
             if (!path.startsWith(NODE_MODULES) || Boolean.TRUE.equals(entry.get("link")) || Boolean.TRUE.equals(entry.get("inBundle"))) {
                 return;
             }
-            if (List.of(path.split("/")).contains("..")) {
+            // a path names a directory below node_modules, by segments that are names
+            if (path.contains("\\") || List.of(path.split("/", -1)).stream().anyMatch(segment -> segment.isEmpty() || segment.equals("..") || segment.equals("."))) {
                 throw new IllegalArgumentException(file + " names a package outside node_modules: " + path);
             }
             if (!(entry.get("resolved") instanceof String resolved) || !(entry.get("integrity") instanceof String integrity)) {
                 throw new IllegalArgumentException(file + " pins no tarball and hash for " + path);
             }
+            // the version is part of the name of the file the tarball is kept in
+            String version = String.valueOf(entry.get("version"));
+            if (!VERSION.matcher(version).matches() || version.contains("..")) {
+                throw new IllegalArgumentException(file + " pins " + path + " at a version that is none: " + version);
+            }
             packages.add(new Package(
                 path,
                 path.substring(path.lastIndexOf(NODE_MODULES) + NODE_MODULES.length()),
-                String.valueOf(entry.get("version")),
+                version,
                 resolved,
                 integrity,
                 strings(entry.get("os")),

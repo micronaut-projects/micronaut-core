@@ -66,8 +66,7 @@ public final class TypeScriptTools {
         boolean provision = providers.gradleProperty(PROVISION_PROPERTY).map(value -> !value.equals("false")).getOrElse(false);
         this.provisioned = provision && !(namedTsc.isPresent() && namedNodeModules.isPresent());
         if (provision) {
-            String executable = NpmPlatform.host().compilerExecutable();
-            this.tsc = namedTsc.orElse(provisionedNodeModules.map(dir -> dir.file(executable).getAsFile().getPath()));
+            this.tsc = namedTsc.orElse(provisionedNodeModules.map(dir -> dir.file(NpmPlatform.host().compilerExecutable()).getAsFile().getPath()));
             this.nodeModules = namedNodeModules.orElse(provisionedNodeModules.map(dir -> dir.getAsFile().getPath()));
         } else {
             this.tsc = namedTsc;
@@ -76,10 +75,11 @@ public final class TypeScriptTools {
         root.getTasks().register(PROVISION_TASK, ProvisionTypeScriptTools.class, task -> {
             task.setGroup("build setup");
             task.setDescription("Installs the TypeScript compiler and the npm packages that " + LOCK_FILE + " pins.");
-            NpmPlatform host = NpmPlatform.host();
-            task.getOs().convention(host.os());
-            task.getCpu().convention(host.cpu());
-            task.getLibc().convention(host.libc());
+            // the platform is looked for as the task asks for it, and not as the build is configured
+            Provider<NpmPlatform> host = providers.provider(NpmPlatform::host);
+            task.getOs().convention(host.map(NpmPlatform::os));
+            task.getCpu().convention(host.map(NpmPlatform::cpu));
+            task.getLibc().convention(host.map(NpmPlatform::libc));
             task.getLockFile().convention(lockFile);
             task.getRegistry().convention(providers.gradleProperty(REGISTRY_PROPERTY).orElse(NpmLock.REGISTRY));
             task.getOffline().convention(root.getGradle().getStartParameter().isOffline());

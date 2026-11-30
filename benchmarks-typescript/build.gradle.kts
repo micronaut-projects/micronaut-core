@@ -19,7 +19,7 @@ dependencies {
     jmh(projects.micronautRuntime)
     jmh(projects.micronautContextTypescript)
     jmh(projects.micronautHttpServerNetty)
-    jmh("io.micronaut.serde:micronaut-serde-jackson:${libs.versions.micronaut.serde.get()}") {
+    jmh(libs.micronaut.serde.jackson) {
         exclude(group = "io.micronaut", module = "micronaut-inject")
     }
     jmhRuntimeOnly(libs.logback.classic)

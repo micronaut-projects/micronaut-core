@@ -19,7 +19,7 @@ dependencies {
     compileOnly(projects.micronautCoreProcessor)
     implementation(projects.micronautHttpServerNetty)
     implementation(projects.micronautWebsocket)
-    implementation("io.micronaut.serde:micronaut-serde-jackson:${libs.versions.micronaut.serde.get()}")
+    implementation(libs.micronaut.serde.jackson)
 
     testImplementation(projects.micronautHttpClient)
     // the endpoints of the management chapter
@@ -38,7 +38,7 @@ dependencies {
     // the Java beans of the application, as the context of an evaluated expression
     annotationProcessor(projects.micronautInjectJava)
     // server-side rendering of React, whose rendering contexts a test replaces with those of the event loops
-    testImplementation("io.micronaut.views:micronaut-views-react:6.3.1") {
+    testImplementation(libs.micronaut.views.react) {
         exclude(group = "io.micronaut")
     }
     testImplementation(libs.junit.jupiter.api)
@@ -64,12 +64,14 @@ typescript {
 
 // The tests that render a React page need a bundle of React and its components for the server, as a bundler writes
 // it. -Pmicronaut.typescript.react-bundle names the file; without it those tests are skipped.
-val reactBundle = providers.gradleProperty("micronaut.typescript.react-bundle")
 val reactResources = layout.buildDirectory.dir("react-bundle")
 val copyReactBundle = tasks.register<Copy>("copyReactBundle") {
     description = "Puts the React server bundle where the React module of Micronaut Views looks for it."
+    // values of the configuration of the task, which the configuration cache keeps, and not of the script
+    val reactBundle = providers.gradleProperty("micronaut.typescript.react-bundle")
+    val projectDirectory = layout.projectDirectory.asFile
     onlyIf { reactBundle.isPresent }
-    from(reactBundle.map { listOf(file(it)) }.orElse(listOf()))
+    from(reactBundle.map { listOf(projectDirectory.resolve(it)) }.orElse(listOf()))
     into(reactResources.map { it.dir("views") })
     rename { "ssr-components.mjs" }
 }

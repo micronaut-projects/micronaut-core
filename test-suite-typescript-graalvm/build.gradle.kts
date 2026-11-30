@@ -30,7 +30,7 @@ dependencies {
     implementation(projects.micronautHttpServerNetty)
     // what fetch sends with
     implementation(projects.micronautHttpClient)
-    implementation("io.micronaut.serde:micronaut-serde-jackson:${libs.versions.micronaut.serde.get()}")
+    implementation(libs.micronaut.serde.jackson)
     implementation(platform(libs.test.boms.micronaut.validation))
     implementation(libs.micronaut.validation) {
         exclude(group = "io.micronaut")
@@ -46,10 +46,10 @@ dependencies {
 typescript {
     compileSourceSets()
 }
-val tsc = typescript.tsc
-
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
+    // a value of the configuration of the task, which the configuration cache keeps, and not of the script
+    val tsc = typescript.tsc
     onlyIf { tsc.isPresent }
     testLogging {
         showStandardStreams = true
@@ -90,6 +90,7 @@ if (nativeTests) {
     }
 
     tasks.matching { it.name == "nativeTestCompile" || it.name == "nativeCompile" }.configureEach {
+        val tsc = typescript.tsc
         onlyIf { tsc.isPresent }
     }
 }

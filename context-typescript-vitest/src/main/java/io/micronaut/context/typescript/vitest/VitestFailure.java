@@ -16,6 +16,7 @@
 package io.micronaut.context.typescript.vitest;
 
 import io.micronaut.core.annotation.Experimental;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A test failed with an error that is no failed assertion: something it called threw, or it did not end in time.
@@ -30,7 +31,16 @@ public final class VitestFailure extends RuntimeException {
      * @param message Its message
      */
     public VitestFailure(String name, String message) {
-        super(message.isEmpty() ? name : name + ": " + message);
+        this(name, message, null);
+    }
+
+    /**
+     * @param name The name of the error of JavaScript, such as {@code TypeError}
+     * @param message Its message
+     * @param cause The Java exception thrown in the test, with its own frames and causes, or {@code null}
+     */
+    public VitestFailure(String name, String message, @Nullable Throwable cause) {
+        super(message.isEmpty() ? name : name + ": " + message, cause);
         this.name = name;
     }
 

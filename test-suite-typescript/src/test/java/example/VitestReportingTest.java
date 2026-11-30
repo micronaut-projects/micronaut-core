@@ -68,20 +68,39 @@ class VitestReportingTest {
     void theFailuresOfAFileReachJUnit() {
         Events tests = run("example.failing.failing_test");
 
-        tests.assertStatistics(statistics -> statistics.succeeded(1).failed(3));
+        tests.assertStatistics(statistics -> statistics.succeeded(1).failed(4));
         // a failed assertion says what was expected and what was found, with the difference Vitest prints
         AssertionFailedError compared = assertInstanceOf(AssertionFailedError.class, failure(tests, "compares objects"));
         assertTrue(compared.getMessage().contains("-   \"pages\": 421,") && compared.getMessage().contains("+   \"pages\": 412,"), compared.getMessage());
         assertTrue(compared.isExpectedDefined() && compared.isActualDefined());
-        assertTrue(hasFrame(compared, 6), Arrays.toString(compared.getStackTrace()));
+        assertTrue(hasFrame(compared, 7), Arrays.toString(compared.getStackTrace()));
         // an error that is no assertion keeps its name, and names the line of the TypeScript source
         VitestFailure thrown = assertInstanceOf(VitestFailure.class, failure(tests, "throws after an await"));
         assertEquals("TypeError", thrown.getName());
         assertEquals("TypeError: thrown by the test", thrown.getMessage());
-        assertTrue(hasFrame(thrown, 11), Arrays.toString(thrown.getStackTrace()));
+        assertTrue(hasFrame(thrown, 12), Arrays.toString(thrown.getStackTrace()));
+        // an assertion of JUnit is one to JUnit, and is itself the cause, with the frames of Java
+        AssertionFailedError junit = assertInstanceOf(AssertionFailedError.class, failure(tests, "fails an assertion of JUnit"));
+        assertEquals("one", junit.getExpected().getValue());
+        assertEquals("two", junit.getActual().getValue());
+        AssertionFailedError cause = assertInstanceOf(AssertionFailedError.class, junit.getCause());
+        assertEquals("one", cause.getExpected().getValue());
+        // JUnit may prune its own frames: the frames are those of the Java exception, which JavaScript does not have
+        assertTrue(Arrays.stream(cause.getStackTrace()).anyMatch(frame -> !frame.getClassName().startsWith("<js>")), Arrays.toString(cause.getStackTrace()));
         // every soft failure of a test is reported
         MultipleFailuresError soft = assertInstanceOf(MultipleFailuresError.class, failure(tests, "fails softly, twice"));
         assertEquals(2, soft.getFailures().size());
+    }
+
+    @Test
+    void theFailuresOfTheHooksOfASuiteReachJUnit() {
+        Events tests = run("example.failing.hooks_test");
+
+        // the test of the suite whose beforeAll failed is skipped, the one of the suite whose afterAll failed passed,
+        // and each hook that failed fails a test of its own, named after its suite
+        tests.assertStatistics(statistics -> statistics.succeeded(1).aborted(1).failed(2));
+        assertEquals("Error: thrown before all", failure(tests, "a suite whose beforeAll throws").getMessage());
+        assertEquals("Error: thrown after all", failure(tests, "a suite whose afterAll throws").getMessage());
     }
 
     @Test

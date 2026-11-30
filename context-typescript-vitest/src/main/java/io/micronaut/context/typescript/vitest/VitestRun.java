@@ -33,6 +33,7 @@ import org.junit.jupiter.api.DynamicTest;
 import org.opentest4j.AssertionFailedError;
 import org.opentest4j.MultipleFailuresError;
 import org.opentest4j.TestAbortedException;
+import org.opentest4j.ValueWrapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -40,6 +41,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -49,6 +51,9 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
@@ -83,7 +88,15 @@ public final class VitestRun {
      */
     public static final String NAME_PROPERTY = "micronaut.typescript.vitest.name";
 
+    /**
+     * The system property that says how long JUnit waits for a run of Vitest, and for each of its tests, before it
+     * fails them: a number of seconds, or an ISO-8601 duration such as {@code PT30M}. Without it, ten minutes. Vitest
+     * itself times out a test or a hook that does not end; this is for a run whose event loop does not answer.
+     */
+    public static final String TIMEOUT_PROPERTY = "micronaut.typescript.vitest.timeout";
+
     private static final Logger LOG = LoggerFactory.getLogger(VitestRun.class);
+    private static final Duration DEFAULT_TIMEOUT = Duration.ofMinutes(10);
     private static final String DRIVER_MODULE = "/micronaut-vitest/driver.js";
     private static final String DRIVER = "Driver";
     private static final String UPDATE_NEW = "new";
@@ -151,14 +164,40 @@ public final class VitestRun {
         return Stream.concat(root.children().stream(), file);
     }
 
+    // Waits for what the loop gives, for as long as the build lets a run take: Vitest times out a test and a hook that
+    // do not end, and this a run whose promise does not settle, as one whose loop is kept busy
     private static <T> T join(CompletableFuture<T> future) {
+        Duration timeout = timeout();
         try {
-            return future.join();
-        } catch (CompletionException e) {
+            return future.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (ExecutionException | CompletionException e) {
             if (e.getCause() instanceof RuntimeException failure) {
                 throw failure;
             }
-            throw e;
+            if (e.getCause() instanceof Error error) {
+                throw error;
+            }
+            throw new CompletionException(e.getCause());
+        } catch (TimeoutException e) {
+            throw new VitestFailure("TimeoutError", "Vitest did not end the run within " + timeout + ". Set the system property " + TIMEOUT_PROPERTY
+                + " to wait longer");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new CompletionException(e);
+        }
+    }
+
+    // How long a run may take, as the system property says: an ISO-8601 duration such as PT30M, or a number of seconds
+    private static Duration timeout() {
+        String timeout = System.getProperty(TIMEOUT_PROPERTY);
+        if (timeout == null || timeout.isBlank()) {
+            return DEFAULT_TIMEOUT;
+        }
+        String value = timeout.trim();
+        try {
+            return value.chars().allMatch(Character::isDigit) ? Duration.ofSeconds(Long.parseLong(value)) : Duration.parse(value);
+        } catch (RuntimeException e) {
+            throw new IllegalArgumentException("The system property " + TIMEOUT_PROPERTY + " is [" + timeout + "]: a number of seconds or an ISO-8601 duration, such as PT30M", e);
         }
     }
 
@@ -360,8 +399,10 @@ public final class VitestRun {
             Value error = errors.getArrayElement(j);
             String name = text(error, "name");
             String message = text(error, "message");
+            Value java = error.getMember("java");
+            Throwable thrown = java != null && java.isHostObject() && java.asHostObject() instanceof Throwable exception ? exception : null;
             failures.add(new VitestReport.Failure(name == null ? "Error" : name, message == null ? "" : message,
-                text(error, "stack"), text(error, "diff"), text(error, "expected"), text(error, "actual")));
+                text(error, "stack"), text(error, "diff"), text(error, "expected"), text(error, "actual"), thrown));
         }
         Value duration = test.getMember("duration");
         String state = text(test, "state");
@@ -433,15 +474,27 @@ public final class VitestRun {
     private static Throwable failure(JsRuntime runtime, VitestReport.Failure failure) {
         String message = failure.diff() == null ? failure.message() : failure.message() + "\n\n" + failure.diff();
         Throwable thrown;
-        if (failure.name().equals("AssertionError")) {
+        if (failure.thrown() instanceof AssertionFailedError assertion) {
+            // an assertion of JUnit, as a test written in Java fails with it: the assertion itself is the cause, with
+            // the frames of Java
+            thrown = assertion.isExpectedDefined() || assertion.isActualDefined()
+                ? new AssertionFailedError(assertion.getMessage(), valueOf(assertion.getExpected()), valueOf(assertion.getActual()), assertion)
+                : new AssertionFailedError(assertion.getMessage(), assertion);
+        } else if (failure.name().equals("AssertionError")) {
             thrown = failure.expected() != null || failure.actual() != null
                 ? new AssertionFailedError(message, failure.expected(), failure.actual())
                 : new AssertionFailedError(message);
         } else {
-            thrown = new VitestFailure(failure.name(), message);
+            // a Java exception is the cause, with its own frames and causes, of the failure that names the frames of
+            // the TypeScript source
+            thrown = new VitestFailure(failure.name(), message, failure.thrown());
         }
         thrown.setStackTrace(failure.stack() == null ? new StackTraceElement[0] : runtime.stackTrace(failure.stack()));
         return thrown;
+    }
+
+    private static @Nullable Object valueOf(@Nullable ValueWrapper value) {
+        return value == null ? null : value.getValue();
     }
 
 

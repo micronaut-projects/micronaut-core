@@ -123,6 +123,8 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
     private final ClientTypes types = new ClientTypes(reserved);
     private @Nullable Controller current;
     private boolean included;
+    // whether a route, or the type of a page, was met since the client was last written
+    private boolean pending;
 
     @Override
     public VisitorKind getVisitorKind() {
@@ -142,17 +144,19 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
     @Override
     public void visitClass(ClassElement element, VisitorContext context) {
         current = null;
+        // what a socket sends is a type too, whose subclasses are found through the context
+        types.use(context, context.getOptions().get(NAMING_OPTION));
         if (element.hasAnnotation(SERVER_WEB_SOCKET) && !element.isAbstract()) {
-            Controller socket = new Controller(element.getSimpleName(), element.stringValue(SERVER_WEB_SOCKET).orElse("/ws"), new ArrayList<>());
+            Controller socket = new Controller(element.getSimpleName(), element.stringValue(SERVER_WEB_SOCKET).orElse("/ws"), new ArrayList<>(), new HashSet<>());
             if (controllers.putIfAbsent(element.getName(), socket) == null) {
                 socket.routes().add(socket(element, socket.uri()));
+                pending = true;
             }
             return;
         }
-        types.use(context, context.getOptions().get(NAMING_OPTION));
         if (element.hasStereotype(CONTROLLER) && !element.isAbstract()) {
             current = controllers.computeIfAbsent(element.getName(), name ->
-                new Controller(element.getSimpleName(), element.stringValue(CONTROLLER).orElse("/"), new ArrayList<>()));
+                new Controller(element.getSimpleName(), element.stringValue(CONTROLLER).orElse("/"), new ArrayList<>(), new HashSet<>()));
         }
     }
 
@@ -186,10 +190,12 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
             ClassElement model = ClientTypes.delivered(element.getGenericReturnType());
             if (!ClientTypes.isNothing(model)) {
                 types.type(model);
+                pending = true;
             }
             return;
         }
         controller.routes().add(route(controller, element, method, uri));
+        pending = true;
     }
 
     @Override
@@ -199,9 +205,12 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
             included = true;
             include(context);
         }
-        if (controllers.values().stream().allMatch(controller -> controller.routes().isEmpty())) {
+        // written where a route was met since it was last, or a page of Micronaut Views: an application whose routes
+        // are pages alone has the types the pages are rendered from
+        if (!pending) {
             return;
         }
+        pending = false;
         String module = module();
         try {
             Optional<GeneratedFile> resource = context.visitMetaInfFile(RESOURCE.substring("META-INF/".length()), io.micronaut.inject.ast.Element.EMPTY_ELEMENT_ARRAY);
@@ -212,7 +221,11 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
             if (directory != null && !directory.isBlank()) {
                 Path target = Path.of(directory);
                 Files.createDirectories(target);
-                Files.writeString(target.resolve(FILE_NAME), module);
+                Path file = target.resolve(FILE_NAME);
+                // a file that is written again is a change to the tools that watch the sources of a front end
+                if (!Files.isRegularFile(file) || !Files.readString(file, StandardCharsets.UTF_8).equals(module)) {
+                    Files.writeString(file, module, StandardCharsets.UTF_8);
+                }
             }
         } catch (IOException e) {
             context.fail("Failed to write the client for the browser: " + e.getMessage(), null);
@@ -231,9 +244,19 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
             if (trimmed.isEmpty()) {
                 continue;
             }
-            List<ClassElement> found = trimmed.endsWith(".*")
-                ? List.of(context.getClassElements(trimmed.substring(0, trimmed.length() - 2), CONTROLLER))
-                : context.getClassElement(trimmed).map(List::of).orElse(List.of());
+            List<ClassElement> found = new ArrayList<>();
+            if (trimmed.endsWith(".*")) {
+                // the controllers of the package, and its WebSockets
+                for (String stereotype : List.of(CONTROLLER, SERVER_WEB_SOCKET)) {
+                    for (ClassElement element : context.getClassElements(trimmed.substring(0, trimmed.length() - 2), stereotype)) {
+                        if (found.stream().noneMatch(known -> known.getName().equals(element.getName()))) {
+                            found.add(element);
+                        }
+                    }
+                }
+            } else {
+                context.getClassElement(trimmed).ifPresent(found::add);
+            }
             if (found.isEmpty()) {
                 context.warn("The client for the browser is to include the controllers of [" + trimmed + "], and there are none on the class path", null);
             }
@@ -250,6 +273,8 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
     // The function that opens a WebSocket: what it is given are the variables of its path, as they are named there
     private String socket(ClassElement element, String uri) {
         List<String> parameters = new ArrayList<>();
+        Set<String> variables = new HashSet<>();
+        Set<String> names = new HashSet<>();
         StringBuilder path = new StringBuilder();
         Matcher variable = VARIABLE.matcher(uri);
         int end = 0;
@@ -258,8 +283,10 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
             end = variable.end();
             for (String declared : variable.group(2).split(",")) {
                 String name = declared.replaceAll("[:*].*$", "").trim();
-                parameters.add(name + ": string");
-                path.append(variable.group(1).equals("/") ? "/" : "").append("${encodeURIComponent(").append(name).append(")}");
+                variables.add(name);
+                String identifier = identifier(name, names);
+                parameters.add(identifier + ": string");
+                path.append(variable.group(1).equals("/") ? "/" : "").append("${encodeURIComponent(").append(identifier).append(")}");
             }
         }
         path.append(literal(uri.substring(end)));
@@ -267,14 +294,14 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
         String message = "string | Blob";
         for (MethodElement method : element.getEnclosedElements(ElementQuery.ALL_METHODS.annotated(metadata -> metadata.hasAnnotation(ON_MESSAGE)))) {
             for (ParameterElement parameter : method.getParameters()) {
-                String name = parameter.getName();
+                String name = parameter.stringValue(PATH_VARIABLE).filter(value -> !value.isEmpty()).orElse(parameter.getName());
                 if (!parameter.getType().getName().startsWith("io.micronaut.") && !parameter.hasStereotype(BINDABLE)
-                    && parameters.stream().noneMatch(declared -> declared.startsWith(name + ":"))) {
+                    && !variables.contains(name)) {
                     message = ClientTypes.isBytes(parameter.getGenericType()) ? "Blob" : types.type(parameter.getGenericType());
                 }
             }
         }
-        return "    /** WebSocket " + uri + " */\n"
+        return "    /** WebSocket " + uri.replace("*/", "*\\/") + " */\n"
             + "    connect(" + String.join(", ", parameters) + "): Socket<" + message + "> {\n"
             + "        return connect(`" + path + "`);\n    }";
     }
@@ -284,47 +311,32 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
         String template = join(controller.uri(), uri);
         Set<String> pathVariables = new LinkedHashSet<>();
         Set<String> queryVariables = new LinkedHashSet<>();
-        StringBuilder path = new StringBuilder();
         Matcher variable = VARIABLE.matcher(template);
-        int end = 0;
         while (variable.find()) {
-            path.append(literal(template.substring(end, variable.start())));
-            end = variable.end();
-            String operator = variable.group(1);
             for (String declared : variable.group(2).split(",")) {
                 // a variable may limit its length, repeat, or say what it matches: none of that is part of its name
                 String name = declared.replaceAll("[:*].*$", "").trim();
-                switch (operator) {
-                    case "?", "&" -> queryVariables.add(name);
-                    case "+" -> {
-                        pathVariables.add(name);
-                        path.append("${").append(name).append("}");
-                    }
-                    case "/" -> {
-                        pathVariables.add(name);
-                        path.append("/${encodeURIComponent(String(").append(name).append("))}");
-                    }
-                    default -> {
-                        pathVariables.add(name);
-                        path.append("${encodeURIComponent(String(").append(name).append("))}");
-                    }
-                }
+                (variable.group(1).equals("?") || variable.group(1).equals("&") ? queryVariables : pathVariables).add(name);
             }
         }
-        path.append(literal(template.substring(end)));
 
         List<String> consumed = mediaTypes(element, CONSUMES);
         boolean multipart = consumed.contains(MULTIPART);
         List<String> parameters = new ArrayList<>();
-        Set<String> names = new HashSet<>(pathVariables);
+        // the names the function declares, and what each variable of the path is in it
+        Set<String> names = new HashSet<>();
+        Map<String, String> bound = new LinkedHashMap<>();
         List<String> query = new ArrayList<>();
         List<String> bodyProperties = new ArrayList<>();
         String body = null;
         for (ParameterElement parameter : element.getParameters()) {
             String name = parameter.getName();
-            boolean inPath = pathVariables.contains(name) || parameter.hasAnnotation(PATH_VARIABLE);
+            // what the server binds the parameter from, which may be no name of TypeScript, as user-id
+            String pathName = parameter.stringValue(PATH_VARIABLE).filter(value -> !value.isEmpty()).orElse(name);
+            String queryName = parameter.stringValue(QUERY_VALUE).filter(value -> !value.isEmpty()).orElse(name);
+            boolean inPath = pathVariables.contains(pathName) || parameter.hasAnnotation(PATH_VARIABLE);
             boolean isBody = parameter.hasAnnotation(BODY);
-            boolean isQuery = parameter.hasAnnotation(QUERY_VALUE) || queryVariables.contains(name);
+            boolean isQuery = parameter.hasAnnotation(QUERY_VALUE) || queryVariables.contains(queryName);
             if (!inPath && !isBody && !isQuery) {
                 // what the server binds from elsewhere, such as a header or the request itself, is not the page's to give
                 boolean file = multipart && ClientTypes.isFile(parameter.getGenericType());
@@ -332,28 +344,58 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
                     || parameter.getType().isAssignable("java.security.Principal")) {
                     continue;
                 }
+            }
+            // the name of the parameter in TypeScript: one that is a word JavaScript keeps, or a name the client
+            // declares, is followed by an underscore
+            String identifier = identifier(name, names);
+            if (!inPath && !isBody && !isQuery) {
                 // an unannotated parameter is a query value where the request has no body, and a property of the body where it has
                 if (WITHOUT_BODY.contains(method)) {
                     isQuery = true;
                 } else {
-                    bodyProperties.add(name);
+                    bodyProperties.add(property(name, identifier));
                 }
             }
             boolean bytes = isBody && consumed.stream().noneMatch(ClientTypes::isJson) && ClientTypes.isBytes(parameter.getGenericType());
             String type = bytes ? "Blob" : multipart && !inPath && !isQuery && ClientTypes.isFile(parameter.getGenericType())
                 ? ClientTypes.isSeveral(parameter.getGenericType()) ? "Blob[]" : "Blob" : types.type(parameter.getGenericType());
-            names.add(name);
-            parameters.add(name + ": " + type + (parameter.isNullable() && !type.endsWith(" | null") ? " | null" : ""));
+            parameters.add(identifier + ": " + type + (parameter.isNullable() && !type.endsWith(" | null") ? " | null" : ""));
+            if (inPath) {
+                bound.putIfAbsent(pathName, identifier);
+            }
             if (isBody) {
-                body = type.equals("string") && !consumed.isEmpty() && consumed.get(0).startsWith("text/") ? "plain(" + name + ", \"" + consumed.get(0) + "\")" : name;
+                body = type.equals("string") && !consumed.isEmpty() && consumed.get(0).startsWith("text/")
+                    ? "plain(" + identifier + ", " + ClientTypes.quoted(consumed.get(0)) + ")" : identifier;
             } else if (isQuery) {
-                String queryName = parameter.stringValue(QUERY_VALUE).filter(value -> !value.isEmpty()).orElse(name);
-                query.add(queryName.equals(name) ? name : "\"" + queryName + "\": " + name);
+                query.add(property(queryName, identifier));
             }
         }
         if (body == null && !bodyProperties.isEmpty()) {
             body = "{ " + String.join(", ", bodyProperties) + " }";
         }
+        // the path, with what the function is given for each variable of it: a variable that no parameter is bound
+        // from is a name of its own
+        StringBuilder path = new StringBuilder();
+        variable = VARIABLE.matcher(template);
+        int end = 0;
+        while (variable.find()) {
+            path.append(literal(template.substring(end, variable.start())));
+            end = variable.end();
+            String operator = variable.group(1);
+            if (operator.equals("?") || operator.equals("&")) {
+                continue;
+            }
+            for (String declared : variable.group(2).split(",")) {
+                String name = declared.replaceAll("[:*].*$", "").trim();
+                String value = bound.computeIfAbsent(name, unbound -> identifier(unbound, names));
+                path.append(switch (operator) {
+                    case "+" -> "${" + value + "}";
+                    case "/" -> "/${encodeURIComponent(String(" + value + "))}";
+                    default -> "${encodeURIComponent(String(" + value + "))}";
+                });
+            }
+        }
+        path.append(literal(template.substring(end)));
         if (body != null && (multipart || consumed.contains(FORM))) {
             body = (multipart ? "multipart(" : "form(") + body + ")";
         }
@@ -363,26 +405,34 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
             options = "_" + options;
         }
         String call = ", " + options + ");\n";
-        String asked = "\"" + method + "\", `" + path + "`, " + (query.isEmpty() ? "undefined" : "{ " + String.join(", ", query) + " }") + ", " + (body == null ? "undefined" : body);
+        String asked = ClientTypes.quoted(method) + ", `" + path + "`, " + (query.isEmpty() ? "undefined" : "{ " + String.join(", ", query) + " }") + ", " + (body == null ? "undefined" : body);
 
+        // a method of the object of the controller: the overloads of a Java method are functions of their own, the
+        // second named with a 2
+        String function = element.getName();
+        for (int suffix = 2; !controller.functions().add(function); suffix++) {
+            function = element.getName() + suffix;
+        }
         String secured = secured(element);
         String note = secured == null ? "" : ". Secured: " + secured;
+        // the path as the comment of the function says it, which it does not end
+        String documented = template.replace("*/", "*\\/");
         List<String> produced = mediaTypes(element, PRODUCES);
         if (produced.contains(EVENT_STREAM)) {
             // A route that publishes events is not one result but many, over a response that stays open: the page
             // is given what it can iterate, and ends the request by leaving the loop
             String item = types.type(ClientTypes.event(element.getGenericReturnType()));
             parameters.add(options + "?: EventOptions");
-            return "    /** " + method + " " + template + ", as server-sent events" + note + " */\n"
-                + "    " + element.getName() + "(" + String.join(", ", parameters) + "): AsyncGenerator<ServerEvent<" + item + ">, void, undefined> {\n"
+            return "    /** " + method + " " + documented + ", as server-sent events" + note + " */\n"
+                + "    " + function + "(" + String.join(", ", parameters) + "): AsyncGenerator<ServerEvent<" + item + ">, void, undefined> {\n"
                 + "        return events(" + asked + ", \"" + (item.equals("string") ? "text" : "json") + "\"" + call
                 + "    }";
         }
         parameters.add(options + "?: CallOptions");
         if (produced.contains(JSON_STREAM)) {
             String item = types.type(ClientTypes.event(element.getGenericReturnType()));
-            return "    /** " + method + " " + template + ", as a stream of JSON" + note + " */\n"
-                + "    " + element.getName() + "(" + String.join(", ", parameters) + "): AsyncGenerator<" + item + ", void, undefined> {\n"
+            return "    /** " + method + " " + documented + ", as a stream of JSON" + note + " */\n"
+                + "    " + function + "(" + String.join(", ", parameters) + "): AsyncGenerator<" + item + ", void, undefined> {\n"
                 + "        return values(" + asked + call
                 + "    }";
         }
@@ -397,8 +447,8 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
         if (nullable && !returned.endsWith(" | null")) {
             returned += " | null";
         }
-        return "    /** " + method + " " + template + note + " */\n"
-            + "    " + element.getName() + "(" + String.join(", ", parameters) + "): Promise<" + returned + "> {\n"
+        return "    /** " + method + " " + documented + note + " */\n"
+            + "    " + function + "(" + String.join(", ", parameters) + "): Promise<" + returned + "> {\n"
             + "        return request(" + asked + ", \"" + (nothing ? "none" : blob ? "blob" : text ? "text" : "json") + "\", " + nullable + call
             + "    }";
     }
@@ -488,11 +538,35 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
         return joined.isEmpty() ? "/" : joined;
     }
 
+    // A name of the parameters of a function, which none of them has and which is a name in TypeScript: a name the
+    // server knows that is none, as user-id, has an underscore for what it cannot have, and one that is a word
+    // JavaScript keeps, as delete, or a name the client declares, as request, is followed by one
+    private String identifier(String name, Set<String> taken) {
+        StringBuilder identifier = new StringBuilder();
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            identifier.append(i == 0 ? (Character.isJavaIdentifierStart(c) ? c : '_') : (Character.isJavaIdentifierPart(c) ? c : '_'));
+        }
+        String candidate = identifier.isEmpty() ? "_" : identifier.toString();
+        if (SourceVersion.isKeyword(candidate) || JAVASCRIPT_NAMES.contains(candidate) || reserved.contains(candidate)) {
+            candidate += "_";
+        }
+        while (!taken.add(candidate)) {
+            candidate += "_";
+        }
+        return candidate;
+    }
+
+    // A property of an object the function sends, by the name the server knows, with the value of a parameter
+    private static String property(String name, String identifier) {
+        return name.equals(identifier) ? identifier : ClientTypes.key(name) + ": " + identifier;
+    }
+
     // Text between the variables of a path, as part of a template literal
     private static String literal(String text) {
         return text.replace("\\", "\\\\").replace("`", "\\`").replace("${", "\\${");
     }
 
-    private record Controller(String name, String uri, List<String> routes) {
+    private record Controller(String name, String uri, List<String> routes, Set<String> functions) {
     }
 }

@@ -11,9 +11,18 @@ for name in string.gmatch(names, "[^,]+") do
     raw[#raw + 1] = text
 end
 local next = 1
+local threads = 0
+
+-- in the main state of wrk: each thread is given a number of its own, as the global id of its state
+function setup(thread)
+    threads = threads + 1
+    thread:set("id", threads)
+end
 
 function init(args)
-    -- start each thread at another file, so the mix holds from the first request
+    -- start each thread at another file, so the mix holds from the first request. Every thread has a state of its
+    -- own, whose generator starts from the same seed unless it is given one
+    math.randomseed(os.time() + (id or 0) * 7919)
     next = (math.random(1, #raw))
 end
 

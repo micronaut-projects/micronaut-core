@@ -211,6 +211,26 @@ class ProvisionTypeScriptToolsTest {
         assertTrue(result.getOutput().contains("Could not download missing 1.0.0 from " + registry.address() + "missing/-/missing-1.0.0.tgz"), result.getOutput());
         assertTrue(result.getOutput().contains("HTTP status 404"), result.getOutput());
         assertEquals(List.of(), filesBelow(nodeModules));
+        // a status that says the tarball is not there is not asked for again
+        assertEquals(1, registry.requests().stream().filter(request -> request.endsWith("/missing-1.0.0.tgz")).count(), registry.requests().toString());
+    }
+
+    @Test
+    void aTarballIsDownloadedOverHttpsOrFromThisMachineAlone() throws IOException {
+        Path secret = project.resolve("secret.tgz");
+        Files.write(secret, new byte[] {5});
+        registry.pinAt("node_modules/local", "1.0.0", secret.toUri().toString(), LocalRegistry.integrity(new byte[] {5}));
+        writeLock();
+
+        BuildResult refused = runner().buildAndFail();
+
+        assertTrue(refused.getOutput().contains("Refusing to download local 1.0.0 from " + secret.toUri()), refused.getOutput());
+        assertEquals(List.of(), filesBelow(nodeModules));
+
+        registry.pinAt("node_modules/local", "1.0.0", "http://registry.example/local/-/local-1.0.0.tgz", LocalRegistry.integrity(new byte[] {5}));
+        writeLock();
+        refused = runner().buildAndFail();
+        assertTrue(refused.getOutput().contains("Refusing to download local 1.0.0 from http://registry.example/"), refused.getOutput());
     }
 
     @Test
