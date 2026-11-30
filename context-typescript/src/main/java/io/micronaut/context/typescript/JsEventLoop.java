@@ -301,7 +301,7 @@ public final class JsEventLoop implements AutoCloseable {
         });
         // A handler of a rejected promise is no catch block, which the build writes the call into: so that it is given the
         // error of a class as a block is, a function handed to then for the rejection goes through the same call. A
-        // handler given to catch is one, since catch calls then; an await is not, since a block catches what it throws (BL81)
+        // handler given to catch is one, since catch calls then; an await is not, since a block catches what it throws
         target.eval(JsScript.REJECTION_HANDLERS.source()).executeVoid(global.getMember(CAUGHT_FUNCTION));
         // What an await of a publisher of one result awaits: the build writes the call where the declarations say
         // the value is one, as what HttpClient.retrieve returns. A Java publisher is a promise of its first item;
@@ -330,7 +330,7 @@ public final class JsEventLoop implements AutoCloseable {
             throw JsConversions.refused(arguments[0], arguments[1], arguments[2]);
         });
         // What the build writes into a module whose class marks methods @EveryLoop: a call of one from JavaScript goes
-        // to the Java object of the bean, which calls the method on every loop, as a call from Java does (BL21)
+        // to the Java object of the bean, which calls the method on every loop, as a call from Java does
         global.putMember(EVERY_LOOP_FUNCTION, target.eval(JsScript.EVERY_LOOP.source()).execute((ProxyExecutable) arguments -> {
             Object java = target.equals(context) && isObject(arguments[0]) ? javaObjectOf(arguments[0]) : null;
             return java instanceof JsBeanHolder ? java : null;
@@ -481,7 +481,7 @@ public final class JsEventLoop implements AutoCloseable {
         //   holds copied the same way. A view of the JavaScript object would be good on this thread only, and only
         //   until the loop goes on.
         // - anything else arrives as the engine hands it over.
-        // One mapping decides, in that order (BL132): the engine checks every mapping that targets Object for each
+        // One mapping decides, in that order: the engine checks every mapping that targets Object for each
         // value of JavaScript handed to such a parameter, converting it for each, and a string or a Java object is
         // turned away by its first question.
         builder.targetTypeMapping(Value.class, Object.class, value -> objectPlan(classes, value) != ObjectPlan.NONE, value -> switch (objectPlan(classes, value)) {
@@ -502,7 +502,7 @@ public final class JsEventLoop implements AutoCloseable {
         // A collection of JavaScript is copied where a Java method takes a collection, with what it holds converted as
         // where it takes an Object: an array, or what can be iterated, as a list or a set, and a Map or a plain object
         // as a map. The
-        // engine would hand over a view, good on this thread only, which a Set and a Map are not even that (BL101).
+        // engine would hand over a view, good on this thread only, which a Set and a Map are not even that.
         for (Class<?> listed : List.of(List.class, Collection.class, Iterable.class)) {
             builder.targetTypeMapping(Value.class, (Class<Object>) listed, JsEventLoop::isIterated, value -> JsConversions.listOf(JsConversions.ANY).convert(value));
         }

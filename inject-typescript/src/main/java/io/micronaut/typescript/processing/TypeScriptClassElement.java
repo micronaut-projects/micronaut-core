@@ -428,7 +428,7 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
                 }
             }
             for (Method method : current.methods()) {
-                // an accessor that says how JSON names it is a property that is read and not written (BL94)
+                // an accessor that says how JSON names it is a property that is read and not written
                 if (method.property() != null && !method.isStatic() && method.parameters().isEmpty()
                     && method.annotations().stream().anyMatch(annotation -> annotation.name().equals(JSON_PROPERTY))) {
                     declared.putIfAbsent(method.property(), new TypeScriptAccessorPropertyElement(environment,
@@ -900,7 +900,7 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
             if (elementType == MethodElement.class || elementType == MemberElement.class) {
                 boolean isInterface = classNode.kind() == TypeKind.INTERFACE;
                 for (Method method : classNode.methods()) {
-                    // a method of Object is Object's: an interface needs none, and none may declare a final one (BL131)
+                    // a method of Object is Object's: an interface needs none, and none may declare a final one
                     if (isInterface ? TypeScriptProcessingEnvironment.isObjectMethod(method.name(), method.parameters().size())
                         : TypeScriptProcessingEnvironment.clashesWithObject(method)) {
                         continue;

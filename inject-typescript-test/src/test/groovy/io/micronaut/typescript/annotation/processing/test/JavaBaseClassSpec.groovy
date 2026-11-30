@@ -85,7 +85,7 @@ export class Quarterly extends Sales {
         sales.describe() == "described: Report by nobody, for sales: - north, - south"
         sales.kindOfReport() == "report"
 
-        and: "the class returns itself as the Java class it extends, which is the Java object of the bean (BL121)"
+        and: "the class returns itself as the Java class it extends, which is the Java object of the bean"
         sales.self().is(sales)
 
         and: "Micronaut injected the method of the Java class"

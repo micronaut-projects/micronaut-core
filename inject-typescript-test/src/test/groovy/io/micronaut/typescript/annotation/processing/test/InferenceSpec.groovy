@@ -582,7 +582,7 @@ export class Counter {
         counter.contains("public CompletionStage<Double> halved()")
     }
 
-    void "the length of an array or a string and the size of a map are an int (BL94)"() {
+    void "the length of an array or a string and the size of a map are an int"() {
         when:
         Map<String, String> sources = buildStubSources("app", '''\
 import { Singleton } from "java:jakarta.inject";

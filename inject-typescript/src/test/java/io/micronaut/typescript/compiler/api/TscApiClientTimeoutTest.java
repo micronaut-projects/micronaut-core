@@ -31,7 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * A compiler that does not answer is ended when a request takes longer than the timeout (BL25).
+ * A compiler that does not answer is ended when a request takes longer than the timeout.
  */
 @DisabledOnOs(OS.WINDOWS)
 class TscApiClientTimeoutTest {

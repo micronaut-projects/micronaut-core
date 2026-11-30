@@ -166,7 +166,7 @@ export class Book {
         documented == ["The title, as a shelf shows it.", "The title, as a shelf shows it."]
     }
 
-    void "a member of an enum has the documentation of its comment (BL66)"() {
+    void "a member of an enum has the documentation of its comment"() {
         given:
         def read = buildClassElement("app", '''\
 /** What a book is about. */
@@ -191,7 +191,7 @@ export enum Genre {
         read.described == "True, or meant to be."
     }
 
-    void "the tags of TSDoc are those of Javadoc (BL66)"() {
+    void "the tags of TSDoc are those of Javadoc"() {
         expect:
         buildClassElement("app", '''\
 import { Introspected } from "java:io.micronaut.core.annotation";

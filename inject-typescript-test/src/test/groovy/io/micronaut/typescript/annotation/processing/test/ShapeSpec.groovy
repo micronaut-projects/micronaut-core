@@ -445,7 +445,7 @@ export class CustomerController {
         context?.close()
     }
 
-    void "an interface that declares methods of Object, getClass among them, is a Java interface without them (BL131)"() {
+    void "an interface that declares methods of Object, getClass among them, is a Java interface without them"() {
         given:
         ApplicationContext context = buildContext('''\
 import { Singleton } from "java:jakarta.inject";
@@ -494,7 +494,7 @@ export class Namer {
         context?.close()
     }
 
-    void "annotated() for a class is refused (BL77)"() {
+    void "annotated() for a class is refused"() {
         when:
         buildContext('''\
 import { NotBlank } from "java:jakarta.validation.constraints";

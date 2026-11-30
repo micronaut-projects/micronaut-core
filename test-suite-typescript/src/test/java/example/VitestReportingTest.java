@@ -111,7 +111,7 @@ class VitestReportingTest {
         Event waitsStarted = event(tests.started(), "waits");
         Event waitsFinished = event(tests.finished(), "waits");
         Event followsStarted = event(tests.started(), "follows");
-        // JUnit is told of the test as it runs, and not once the file has, so it times the test (BL29)
+        // JUnit is told of the test as it runs, and not once the file has, so it times the test
         Duration waited = Duration.between(waitsStarted.getTimestamp(), waitsFinished.getTimestamp());
         assertTrue(waited.toMillis() >= 250, waited.toString());
         assertTrue(!followsStarted.getTimestamp().isBefore(waitsFinished.getTimestamp()));

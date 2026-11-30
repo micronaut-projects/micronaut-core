@@ -630,7 +630,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
 
     // A method marked @EveryLoop runs on every loop when Java calls it. So that a call from TypeScript does too, the
     // module hands the run time the prototype of the class and the names of such methods, which it sends to the Java
-    // object of the bean (BL21). A static method goes through what calls the static methods of the class, which the
+    // object of the bean. A static method goes through what calls the static methods of the class, which the
     // module and the export name of the class tell the run time of; a class its module does not export has none.
     private static String everyLoopMethods(String path, String source, List<Type> types) {
         StringBuilder marked = new StringBuilder();
@@ -787,7 +787,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
                 importedJavaTypes.add(imported.packageName() + "." + imported.name());
                 if (!emittedImports.contains(imported.packageName() + " " + imported.name()) && !emittedImports.contains(imported.packageName() + " *")) {
                     // a name the source uses as a type only, which the compiler left out of the JavaScript: its
-                    // module need not look the class up when it loads (BL14)
+                    // module need not look the class up when it loads
                     continue;
                 }
                 ClassElement type = javaVisitorContext.getClassElement(imported.packageName() + "." + imported.name()).orElse(null);

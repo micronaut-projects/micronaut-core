@@ -20,7 +20,7 @@ import java.util.TreeMap;
 import java.util.function.Function;
 
 /**
- * A Java class whose overloads take a map or a function, which the run time tells apart (BL100).
+ * A Java class whose overloads take a map or a function, which the run time tells apart.
  */
 public final class Options {
 

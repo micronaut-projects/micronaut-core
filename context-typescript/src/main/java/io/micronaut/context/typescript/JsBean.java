@@ -1252,7 +1252,7 @@ public final class JsBean {
     }
 
     // The member a method marked @EveryLoop is kept as, where the class has it: the method itself sends a call from
-    // JavaScript to every loop through the Java object, and the loops call what it is kept as (BL21)
+    // JavaScript to every loop through the Java object, and the loops call what it is kept as
     private String everyLoopMember(JsEventLoop loop, String method) {
         // a static method is kept on the class, a method of the object on the prototype
         Value type = loop.exported(module, exportName);
@@ -1555,7 +1555,7 @@ public final class JsBean {
                 return current;
             }
             if (initializing) {
-                // a listener for beans that are initialized, told of the bean before Micronaut has created it (BL120)
+                // a listener for beans that are initialized, told of the bean before Micronaut has created it
                 throw new IllegalStateException("The TypeScript class [" + exportName + "] of [" + module + "] is still being created and has no objects yet: "
                     + "a listener for beans that are initialized may call a method that returns nothing, which every event loop makes on its object "
                     + "once the bean is created, but not one that returns a value");

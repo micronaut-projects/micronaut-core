@@ -136,7 +136,7 @@ public class JavaApiTypingsSpikeTest {
         assertTrue(http.contains("getContentType(): JavaOptional<MediaType>;"));
         // documentation
         assertTrue(Pattern.compile("/\\*\\* [^\\n]*Common interface for HTTP response[^\\n]* \\*/\\n\\s+export abstract class HttpResponse").matcher(http).find(), "the type's Javadoc is carried over");
-        // each overload has its own (BL27)
+        // each overload has its own
         assertTrue(Pattern.compile("/\\*\\*(?: |\\n\\s+\\* )Return an io.micronaut.http.HttpStatus#OK response with an empty body.(?: \\*/|\\n(?:\\s+\\* .*\\n)*\\s+\\*/)\\n\\s+static ok<T = any>\\(\\): ").matcher(http).find(), "ok() has its Javadoc");
         assertTrue(Pattern.compile("/\\*\\*(?: |\\n\\s+\\* )Return an io.micronaut.http.HttpStatus#OK response with a body.(?: \\*/|\\n(?:\\s+\\* .*\\n)*\\s+\\*/)\\n\\s+static ok<T = any>\\(body: T\\): ").matcher(http).find(), "ok(body) has its Javadoc");
 
@@ -144,7 +144,7 @@ public class JavaApiTypingsSpikeTest {
         System.out.println("function types, for example: " + http.lines().filter(line -> line.contains("=>")).map(String::strip).limit(4).toList());
         assertTrue(http.contains("=>"), "functional interfaces are declared as functions");
         // beside an overload that takes a map too, which the run time gives an object or a Map: headers(Consumer) comes
-        // before headers(Map), so that the compiler gives an arrow function its parameter types (BL100)
+        // before headers(Map), so that the compiler gives an arrow function its parameter types
         System.out.printf("overloads left out: %d %s%n", result.overloadsLeftOut().size(), result.overloadsLeftOut().stream().limit(6).toList());
         System.out.printf("overloads declared without their function: %d %s%n", result.overloadsNarrowed().size(), result.overloadsNarrowed().stream().limit(6).toList());
         assertTrue(result.overloadsLeftOut().stream().noneMatch(overload -> overload.startsWith("io.micronaut.http.MutableHttpResponse.headers(Consumer")), result.overloadsLeftOut().toString());

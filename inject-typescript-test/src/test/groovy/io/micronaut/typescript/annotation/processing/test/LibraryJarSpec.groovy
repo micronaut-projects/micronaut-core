@@ -213,7 +213,7 @@ export class Orders {
         loader?.close()
     }
 
-    void "an application imports from a library by the name of a package (BL95)"() {
+    void "an application imports from a library by the name of a package"() {
         given:
         Path library = compile("library", ["shop/items.ts": SHOP, "shop/prices.ts": PRICES, "index.ts": 'export { Price } from "./shop/prices";\n'], [],
             TypeScriptCompile.DEFAULT_PACKAGES, "@example/shop")
@@ -381,7 +381,7 @@ export class Drawing {
         told
     }
 
-    void "an editor is given a configuration that checks the sources as the build does, against the Java API and the library (BL38)"() {
+    void "an editor is given a configuration that checks the sources as the build does, against the Java API and the library"() {
         given:
         Path library = compile("library", ["shop/items.ts": SHOP, "shop/prices.ts": PRICES], [])
         Path jar = jar(library, "shop-1.0.jar")
@@ -403,7 +403,7 @@ export class Drawing {
         when: "the declarations are checked too, which the configuration skips as the build does"
         checked = check(source, "--skipLibCheck", "false")
 
-        then: "the declarations of the Java API and of the library check on their own (BL133)"
+        then: "the declarations of the Java API and of the library check on their own"
         checked == ""
 
         when: "a source has an error"
@@ -416,7 +416,7 @@ export class Drawing {
         checked.contains("TS2322")
     }
 
-    void "a package that a source imports is declared without being named (BL28)"() {
+    void "a package that a source imports is declared without being named"() {
         when: "only the packages of Micronaut are named, and a source imports from SLF4J and the JDK"
         compile("logging", ["app/names.ts": '''\
 import { LoggerFactory } from "java:org.slf4j";
@@ -443,7 +443,7 @@ export function seconds(duration: Duration): number {
         !Files.exists(types.resolve("jakarta.annotation.sql.d.ts"))
     }
 
-    void "Object of Java is imported beside a class that implements a Java interface (BL114)"() {
+    void "Object of Java is imported beside a class that implements a Java interface"() {
         when:
         compile("objects", ["app/names.ts": '''\
 import { Object as JavaObject, Comparable, Runnable } from "java:java.lang";
@@ -505,7 +505,7 @@ export class Named implements Supplier<string> {
         noExceptionThrown()
     }
 
-    void "the values a property of the configuration may have are in its schema (BL130)"() {
+    void "the values a property of the configuration may have are in its schema"() {
         when:
         Path output = compile("configured", ["app/engine.ts": '''\
 import { ConfigurationProperties } from "java:io.micronaut.context.annotation";

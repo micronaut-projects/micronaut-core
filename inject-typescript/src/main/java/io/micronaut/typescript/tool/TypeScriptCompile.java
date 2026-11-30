@@ -127,7 +127,7 @@ public final class TypeScriptCompile {
     private static final String PROCESSOR_WARNING = "compiler.warn.proc.messager";
     private static final String TRIGGER_PACKAGE = "micronaut_typescript_build";
     private static final String TRIGGER = "Sources";
-    // the version of Vitest whose internals the run time uses (BL33), and where a package says its own
+    // the version of Vitest whose internals the run time uses, and where a package says its own
     private static final String VITEST_MAJOR = "5";
     // what cmd.exe reads as its own in an argument Java does not quote, one without a space, or in quotes as well
     private static final String CMD_CHARACTERS = "\"%!^&|<>";
@@ -988,7 +988,7 @@ public final class TypeScriptCompile {
         Map<String, byte[]> jdkTypes = JavaApiTypings.jdkTypes(sources, JDK_CLASSES);
         List<byte[]> jdk = List.copyOf(jdkTypes.values());
         // a prefix selects the package it names and the ones below it, and a package a source imports is selected
-        // whether it is named or not (BL28)
+        // whether it is named or not
         Set<String> imported = JavaApiTypings.importedPackages(sources);
         Predicate<String> selected = name -> imported.contains(name)
             || packages.stream().anyMatch(prefix -> (name + ".").startsWith(prefix.endsWith(".") ? prefix : prefix + "."));
@@ -1171,7 +1171,7 @@ public final class TypeScriptCompile {
     /**
      * A message of the compiler names a source by its path in the project of the work directory, where the sources
      * are copied: relative to the project, or absolute. A reader and an editor want the file of the source directory
-     * it was copied from, so that is what the message names where one of the directories has it (BL38).
+     * it was copied from, so that is what the message names where one of the directories has it.
      *
      * @param message The message
      * @param project The project in the work directory

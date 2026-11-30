@@ -63,7 +63,7 @@ import java.util.stream.Stream;
  *
  * <p>The files are run by Vitest's own runner, which collects the tests of a file as it imports it. So the tests
  * are known once the file is collected, and JUnit is handed them as dynamic tests: a container for each suite, and for
- * each test one that ends when and as the test of Vitest ends, so that JUnit times each test (BL29).</p>
+ * each test one that ends when and as the test of Vitest ends, so that JUnit times each test.</p>
  */
 @Experimental
 public final class VitestRun {

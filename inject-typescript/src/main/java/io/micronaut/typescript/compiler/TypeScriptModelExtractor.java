@@ -1840,7 +1840,7 @@ final class TypeScriptModelExtractor {
                 java = javaName(qualified);
                 // Beside a Java interface with default methods the declarations have a type with only the methods
                 // a class has to write. A class that implements it implements the interface. It is Required$ where the
-                // interface has a nested Java type named Required, which the declarations declare as a class (BL8)
+                // interface has a nested Java type named Required, which the declarations declare as a class
                 if (java.endsWith(REQUIRED_RENAMED_SUFFIX)) {
                     java = java.substring(0, java.length() - REQUIRED_RENAMED_SUFFIX.length());
                 } else if (java.endsWith(REQUIRED_SUFFIX) && (name.flags() & (SYMBOL_JAVA_TYPE | SYMBOL_ENUM)) == 0) {

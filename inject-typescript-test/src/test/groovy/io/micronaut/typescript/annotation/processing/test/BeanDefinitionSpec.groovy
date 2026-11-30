@@ -270,7 +270,7 @@ export class Gate {
         !given("always").isNullable()
     }
 
-    void "test what a promise may give is nullable where it is a class or an enum of TypeScript (BL110)"() {
+    void "test what a promise may give is nullable where it is a class or an enum of TypeScript"() {
         given:
         def definition = buildBeanDefinition("app", "Shelf", '''
 import { Controller, Get } from "java:io.micronaut.http.annotation";

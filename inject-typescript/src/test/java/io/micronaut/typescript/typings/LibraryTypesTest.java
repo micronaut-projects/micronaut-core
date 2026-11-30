@@ -33,7 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The types of packages that are not selected, which the types of those selected name (BL28).
+ * The types of packages that are not selected, which the types of those selected name.
  */
 class LibraryTypesTest {
 

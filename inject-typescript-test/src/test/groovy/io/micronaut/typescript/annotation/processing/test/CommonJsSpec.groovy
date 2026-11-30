@@ -32,7 +32,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 
 /**
- * Packages in the CommonJS format, as the run time runs what the build writes for them (BL39).
+ * Packages in the CommonJS format, as the run time runs what the build writes for them.
  */
 class CommonJsSpec extends Specification {
 

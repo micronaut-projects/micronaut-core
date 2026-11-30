@@ -18,7 +18,7 @@ package io.micronaut.typescript.annotation.processing.test
 import io.micronaut.context.ApplicationContext
 
 /**
- * What a TypeScript class can ask to be injected with, beside a bean by its class (BL130).
+ * What a TypeScript class can ask to be injected with, beside a bean by its class.
  */
 class InjectionKindsSpec extends AbstractTypeScriptTypeElementSpec {
 

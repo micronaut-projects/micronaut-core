@@ -31,7 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * A compiler that serves many compilations starts its process again where it dies (BL25).
+ * A compiler that serves many compilations starts its process again where it dies.
  */
 @EnabledIfSystemProperty(named = "micronaut.typescript.tsc", matches = ".+")
 class TypeScriptCompilerRestartTest {

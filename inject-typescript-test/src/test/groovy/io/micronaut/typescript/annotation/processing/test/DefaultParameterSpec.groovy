@@ -23,7 +23,7 @@ import io.micronaut.inject.BeanDefinition
 import io.micronaut.runtime.server.EmbeddedServer
 
 /**
- * Parameters with default values: Java may leave them out, and the default of TypeScript is used (BL134).
+ * Parameters with default values: Java may leave them out, and the default of TypeScript is used.
  */
 class DefaultParameterSpec extends AbstractTypeScriptTypeElementSpec {
 

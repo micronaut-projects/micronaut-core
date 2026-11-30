@@ -18,7 +18,7 @@ package io.micronaut.typescript.annotation.processing.test.fixture;
 import java.util.function.Function;
 
 /**
- * A Java interface whose methods return functional interfaces, as a request binder returns a binding result (BL127).
+ * A Java interface whose methods return functional interfaces, as a request binder returns a binding result.
  */
 public interface Parsing {
 

@@ -81,7 +81,7 @@ public final class JavadocReader {
      * @return For each documented type, by its name with nested types separated by dots, the description of the
      *     type under the empty key. A documented method is kept under three keys: its parameter types, see
      *     {@link #signatureKey}, its number of parameters, see {@link #arityKey}, and its name. Of overloads, the first
-     *     keeps a key they share. The declarations look an overload up by those keys in that order (BL27)
+     *     keeps a key they share. The declarations look an overload up by those keys in that order
      * @throws IOException If a source cannot be read
      */
     public static Map<String, Map<String, String>> read(List<Path> sourceRoots, Predicate<String> packages) throws IOException {

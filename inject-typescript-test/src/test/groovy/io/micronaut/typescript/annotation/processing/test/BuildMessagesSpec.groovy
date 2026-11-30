@@ -306,7 +306,7 @@ export class Draft {
 }
 ''')
 
-        then: "the fields a method assigns or changes the collection of, and not the ones only the constructor does, nor an object that is no collection (BL7)"
+        then: "the fields a method assigns or changes the collection of, and not the ones only the constructor does, nor an object that is no collection"
         fieldsOf(warnings, "app.Visits") == ["#secret", "count", "last", "limit", "names", "seen", "total"]
 
         and: "an object that lives as long as its owner is the owner's business"
@@ -395,7 +395,7 @@ export class Counter {
 }
 ''')
 
-        then: "what a module assigns as it loads, and what a function declares again, are left alone; a collection a function changes is pointed out (BL7)"
+        then: "what a module assigns as it loads, and what a function declares again, are left alone; a collection a function changes is pointed out"
         warnings.findAll { it.contains("of the module") }.collect { it.substring(it.indexOf('[') + 1, it.indexOf(']')) } == ["hits", "limits"]
         warnings.find { it.contains("[hits]") }.contains("Tag its documentation comment @LoopLocal")
         !warnings.any { it.contains("[served]") }

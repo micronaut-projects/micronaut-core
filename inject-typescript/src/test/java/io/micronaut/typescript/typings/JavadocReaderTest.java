@@ -30,7 +30,7 @@ import java.util.zip.ZipOutputStream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * The documentation of each overload of a method is kept apart, so that the declarations give each its own (BL27).
+ * The documentation of each overload of a method is kept apart, so that the declarations give each its own.
  */
 class JavadocReaderTest {
 

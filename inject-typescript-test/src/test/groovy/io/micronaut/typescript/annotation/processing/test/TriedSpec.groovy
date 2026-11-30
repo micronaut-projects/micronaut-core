@@ -590,7 +590,7 @@ export class Host {
         context.close()
     }
 
-    void "an async function as the supplier of a stage is called again after it fails (BL125)"() {
+    void "an async function as the supplier of a stage is called again after it fails"() {
         given:
         ApplicationContext context = buildContext('''\
 import { Singleton } from "java:jakarta.inject";
@@ -624,7 +624,7 @@ export class Flaky {
         context?.close()
     }
 
-    void "an annotation mapper of the build, and a visitor that registers a bean (BL130)"() {
+    void "an annotation mapper of the build, and a visitor that registers a bean"() {
         given:
         ApplicationContext context = buildContext('''\
 import { Shelf, Shelved } from "java:io.micronaut.typescript.annotation.processing.test.fixture";

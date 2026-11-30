@@ -339,7 +339,7 @@ export class Garage {
         e.message.contains("TS2693")
     }
 
-    void "a listener for a bean that is initialized configures it, and is told why it cannot call a method that returns a value yet (BL120)"() {
+    void "a listener for a bean that is initialized configures it, and is told why it cannot call a method that returns a value yet"() {
         given:
         ApplicationContext context = buildContext('''\
 import { BeanInitializedEventListener, BeanInitializingEvent } from "java:io.micronaut.context.event";

@@ -184,7 +184,7 @@ export class Desk {
         expect: "an error that Java was handed and throws is the error it was handed"
         desk.handedBack() == "true widget 3 no widget left"
 
-        and: "a handler of a rejected promise is given the error too, as a catch block is (BL81)"
+        and: "a handler of a rejected promise is given the error too, as a catch block is"
         desk.caughtByHandler().get(5, TimeUnit.SECONDS) == "true nut 4 no nut left"
         desk.rejectedByThen().get(5, TimeUnit.SECONDS) == "true pin 5 no pin left"
 
@@ -255,7 +255,7 @@ export class Reader implements Loader {
         elsewhere.class == IOException
         elsewhere.message == "no book"
 
-        and: "with the frames of the TypeScript it passed through, by the line of the source, among its own (BL18)"
+        and: "with the frames of the TypeScript it passed through, by the line of the source, among its own"
         elsewhere.stackTrace[0].className == Failing.name
         elsewhere.stackTrace.findAll { it.className == "<js>" }.collect { "${it.methodName} ${it.fileName}:${it.lineNumber}".toString() } ==
             ["load app/source.ts:10"]
@@ -281,7 +281,7 @@ export class Reader implements Loader {
         later.cause.class == IOException
         later.cause.message == "no book later"
 
-        and: "after an await too, it is given the frames of the TypeScript it passed through (BL18)"
+        and: "after an await too, it is given the frames of the TypeScript it passed through"
         later.cause.stackTrace.findAll { it.className == "<js>" }.collect { "${it.methodName} ${it.fileName}:${it.lineNumber}".toString() } ==
             ["later app/source.ts:15"]
 
@@ -295,7 +295,7 @@ export class Reader implements Loader {
         context?.close()
     }
 
-    void "a method declares the checked exceptions its documentation comment says it throws (BL82)"() {
+    void "a method declares the checked exceptions its documentation comment says it throws"() {
         given:
         String source = '''\
 import { Singleton } from "java:jakarta.inject";
@@ -445,7 +445,7 @@ export class Store {
         context?.close()
     }
 
-    void "a Java exception that TypeScript catches is an Error to the compiler too (BL126)"() {
+    void "a Java exception that TypeScript catches is an Error to the compiler too"() {
         given:
         ApplicationContext context = buildContext('''\
 import { Singleton } from "java:jakarta.inject";

@@ -16,7 +16,7 @@
 package io.micronaut.typescript.annotation.processing.test.fixture;
 
 /**
- * A Java interface whose method returns an interface with a default method (BL114).
+ * A Java interface whose method returns an interface with a default method.
  */
 public interface Shapes {
 

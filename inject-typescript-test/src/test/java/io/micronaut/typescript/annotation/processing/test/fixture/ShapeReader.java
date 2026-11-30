@@ -16,7 +16,7 @@
 package io.micronaut.typescript.annotation.processing.test.fixture;
 
 /**
- * A Java class whose methods take an interface with a default method (BL114).
+ * A Java class whose methods take an interface with a default method.
  */
 public final class ShapeReader {
 

@@ -36,7 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * An application written in TypeScript is started by the main class of the run time, in a process of its own (BL117),
+ * An application written in TypeScript is started by the main class of the run time, in a process of its own,
  * which runs the main.ts of the application where it has one.
  */
 class EntryPointTest {

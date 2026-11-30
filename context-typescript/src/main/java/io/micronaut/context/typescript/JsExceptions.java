@@ -106,7 +106,7 @@ final class JsExceptions implements Consumer<PolyglotException> {
     }
 
     // A Java exception that passed through JavaScript is given the frames of the TypeScript it passed through, among
-    // its own, so that a failed assertion or a log names the line of the source (BL18). An exception that has them
+    // its own, so that a failed assertion or a log names the line of the source. An exception that has them
     // already, from a call into JavaScript further down, keeps what it has.
     private void withSourceFrames(Throwable host, PolyglotException exception) {
         if (modules == null) {
@@ -204,7 +204,7 @@ final class JsExceptions implements Consumer<PolyglotException> {
         }
         if (reason.isException()) {
             // thrown again, the handler of the engine is handed it with the frames it was thrown through: a Java
-            // exception is given those of the TypeScript source (BL18)
+            // exception is given those of the TypeScript source
             try {
                 throw reason.throwException();
             } catch (PolyglotException thrown) {

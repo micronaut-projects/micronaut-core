@@ -35,7 +35,7 @@ import java.util.Set;
  * that JavaScript cannot tell is of one result gives the publisher; the declarations promise the result. The operand
  * goes through a function of the run time, which makes a promise of the first item of a Java publisher, and hands
  * anything else back as it is: {@code await client.retrieve(url)} is emitted as
- * {@code await __micronautSingle(client.retrieve(url))} (BL116).
+ * {@code await __micronautSingle(client.retrieve(url))}.
  *
  * <p>The checker says the type of each operand. The change is made to the copy of the sources the JavaScript is
  * emitted from, on the line of the {@code await}, so every line stays the line it was. It is the innermost of

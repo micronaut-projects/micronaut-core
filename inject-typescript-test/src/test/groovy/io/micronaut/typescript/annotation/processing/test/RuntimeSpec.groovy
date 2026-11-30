@@ -697,7 +697,7 @@ export class Desk {
         context?.close()
     }
 
-    void "an error thrown on the loop of a bean with one object is caught on another loop as an error of its class (BL19)"() {
+    void "an error thrown on the loop of a bean with one object is caught on another loop as an error of its class"() {
         given:
         ApplicationContext context = buildContext('''\
 import { Singleton } from "java:jakarta.inject";
@@ -755,7 +755,7 @@ export class Visitor {
         context?.close()
     }
 
-    void "a method marked to run on every loop does so when TypeScript calls it too (BL21)"() {
+    void "a method marked to run on every loop does so when TypeScript calls it too"() {
         given:
         ApplicationContext context = buildContext('''\
 import { Singleton } from "java:jakarta.inject";

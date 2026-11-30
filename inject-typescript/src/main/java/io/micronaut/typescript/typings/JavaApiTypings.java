@@ -160,7 +160,7 @@ public final class JavaApiTypings {
 
     /** The collections of the JDK whose helper type a class that implements one extends. */
     private static final Set<String> COLLECTIONS = Set.of("java.lang.Iterable", "java.util.Collection", "java.util.List", "java.util.Set", "java.util.Map");
-    // what a method returns that what implements it may return as the collection of TypeScript (BL127)
+    // what a method returns that what implements it may return as the collection of TypeScript
     private static final Set<String> COLLECTION_RETURNS = Set.of("java.util.List", "java.util.Collection", "java.util.Set", "java.util.Map");
 
     private static final String FUNCTIONAL_INTERFACE = "Ljava/lang/FunctionalInterface;";
@@ -233,7 +233,7 @@ public final class JavaApiTypings {
     /**
      * Reads the Java packages that sources import, in any form: {@code import { LoggerFactory } from "java:org.slf4j"},
      * {@code import type}, {@code import * as}, {@code export ... from} and {@code import("java:...")}. A build declares
-     * them whether or not it names them (BL28).
+     * them whether or not it names them.
      *
      * @param sources The text of the TypeScript sources
      * @return The names of the packages
@@ -338,7 +338,7 @@ public final class JavaApiTypings {
     }
 
     // A type of the JDK that a member of the declared API names, Stream where BeanProvider.stream() returns one, is
-    // declared too, so that what TypeScript calls on it is checked and not any (BL27). Only the types the API of the
+    // declared too, so that what TypeScript calls on it is checked and not any. Only the types the API of the
     // class path names directly: what those name in turn stays any, since the JDK is too large to follow.
     private void declareJdkReferences() throws IOException {
         Set<String> referenced = referencedTypes(name -> name.startsWith("java.") && !name.contains("$"));
@@ -356,7 +356,7 @@ public final class JavaApiTypings {
     }
 
     // A type of a package that is not selected, which a member of the declared API names, is declared with the types
-    // nested in it, so that HttpRequest.getBody() of a Netty request is checked where no source imports Netty (BL28).
+    // nested in it, so that HttpRequest.getBody() of a Netty request is checked where no source imports Netty.
     // As with the JDK only the types the selected packages name: what those name in turn stays any.
     private void declareLibraryReferences() throws IOException {
         Map<Path, Set<String>> byEntry = new HashMap<>();
@@ -394,7 +394,7 @@ public final class JavaApiTypings {
     }
 
     // A class that extends or implements a class that is not on the class path, as one of a library that supports
-    // another where that is there, cannot be loaded, so TypeScript is not offered it (BL27). Nor is one that extends
+    // another where that is there, cannot be loaded, so TypeScript is not offered it. Nor is one that extends
     // such a class in turn.
     private void leaveOutUnloadable() {
         Map<String, Boolean> loadable = new HashMap<>();
@@ -472,7 +472,7 @@ public final class JavaApiTypings {
 
     // The supertypes of the JDK types that are a helper type or a value to TypeScript: Class is a GenericDeclaration,
     // String a Comparable. The helper types and the values do not extend their declarations, so a bound that names
-    // one of them would refuse the type that stands for the Java type, as TypeVariable<Class<T>> would (BL133).
+    // one of them would refuse the type that stands for the Java type, as TypeVariable<Class<T>> would.
     private Set<String> helperSupertypes() {
         if (helperSupertypes == null) {
             Set<String> found = new TreeSet<>();
@@ -848,9 +848,9 @@ public final class JavaApiTypings {
         }
 
         // What a class that implements the method may return: an array where Java returns a list or a collection, a Set
-        // or a Map of JavaScript where it returns one, which the generated type copies (BL127), and what implements the
-        // Required type of an interface where Java returns the interface, whose default methods Java calls (BL114), and a
-        // function where Java returns a functional interface, which the run time makes the interface of (BL127)
+        // or a Map of JavaScript where it returns one, which the generated type copies, and what implements the
+        // Required type of an interface where Java returns the interface, whose default methods Java calls, and a
+        // function where Java returns a functional interface, which the run time makes the interface of
         Member implementable() {
             String own = alsoReturned != null ? alsoReturned : returnClass == null || !returns.endsWith(">") ? null : switch (returnClass) {
                 case "java.util.List", "java.util.Collection" -> returns.startsWith("JavaList<") || returns.startsWith("JavaCollection<")
@@ -867,7 +867,7 @@ public final class JavaApiTypings {
             return (element.contains(" | ") || element.contains("=>") ? "(" + element + ")" : element) + "[]";
         }
 
-        // What a method returns without the null it may return, where it overrides one that does not (BL133)
+        // What a method returns without the null it may return, where it overrides one that does not
         Member notNull() {
             return new Member(declaringType, name, isStatic, typeParameters, parameters, returns.substring(0, returns.length() - OR_NULL.length()),
                 returnClass, documentation, blocking, isAbstract, overrideKey, isProtected, alsoReturned);
@@ -1098,7 +1098,7 @@ public final class JavaApiTypings {
         }
 
         // A type of the JDK that has a helper type, java.util.Set, is the helper type where a source imports it by
-        // its name, since that is what the Java API returns: Set.of() is a JavaSet, and so is a Set (BL114). The
+        // its name, since that is what the Java API returns: Set.of() is a JavaSet, and so is a Set. The
         // class has the static members of the Java type and no members of its own, and its objects are the helper
         // type, so value instanceof Set narrows to it, and a namespace of the name holds what the type nests: Map.Entry.
         private void writeHelperClass(ClassModel model, String name, String simpleName, HelperType helperType, String indent) {
@@ -1351,10 +1351,10 @@ public final class JavaApiTypings {
         private void collectInherited(Signature.ClassTypeSig supertype, Scope scope, List<Member> into, Set<String> visited) {
             String name = binaryName(supertype);
             // A collection of the JDK is its helper type, which is not declared, but a method a subtype declares
-            // replaces the methods of its name: Queue.remove() would hide remove(Object) of Collection (BL133)
+            // replaces the methods of its name: Queue.remove() would hide remove(Object) of Collection
             ClassModel model = classes.containsKey(name) ? classes.get(name) : HELPER_TYPES.containsKey(name) ? jdkModel(name) : null;
             // the methods of Object are not those of an interface, which names it as its superclass in its class file: a
-            // class that implements it would have to write them where a source imports Object (BL114)
+            // class that implements it would have to write them where a source imports Object
             if (model == null || isAnnotation(model) || name.equals(OBJECT) || !visited.add(name)) {
                 return;
             }
@@ -1404,7 +1404,7 @@ public final class JavaApiTypings {
          * Writes the type a TypeScript class implements in place of a Java interface that has default methods: the
          * methods the class has to write, and none of those the interface or one it extends gives a body. It is
          * declared beside the interface as {@code Interface.Required}, or {@code Interface.Required$} where the
-         * interface has a nested type named {@code Required} (BL8). An interface without default methods has
+         * interface has a nested type named {@code Required}. An interface without default methods has
          * none, since a class implements it as it is, unless a method returns a collection or an interface that has
          * the type: what implements it may return the collection of TypeScript, or what implements the type of the
          * interface it returns, which only the type it implements in place of the interface says.
@@ -1599,7 +1599,7 @@ public final class JavaApiTypings {
                     // java.util.function.Function wins a function from another functional interface, and two other
                     // functional interfaces are an ambiguity GraalJS reports as an error. A map takes no function: the
                     // run time copies an object or a Map of JavaScript where Java takes one, and the function goes to
-                    // the overload that takes a function (BL100)
+                    // the overload that takes a function
                     if (firstKind == ParameterKind.MAP && secondTakesFunction || secondKind == ParameterKind.MAP && firstTakesFunction) {
                         // the compiler gives a function its parameter types from the first overload that fits, which
                         // a map would be: the overload that takes a function comes first
@@ -1784,7 +1784,7 @@ public final class JavaApiTypings {
                     }
                 }
                 if (!rest && arguments.get(i) instanceof Signature.ClassTypeSig collection) {
-                    // where Java takes a collection, TypeScript hands over its own, which the run time copies (BL101)
+                    // where Java takes a collection, TypeScript hands over its own, which the run time copies
                     String own = ownCollection(collection, scope);
                     if (own != null) {
                         parameterType = parameterType + " | " + own;
@@ -1793,7 +1793,7 @@ public final class JavaApiTypings {
                 String required = rest || functionDepth > 0 || parameterType.equals(ANY) ? null : requiredReturn(arguments.get(i), scope);
                 if (required != null) {
                     // what implements the Required type of an interface is one, with the default methods, to Java, where
-                    // TypeScript calls the method; a method Java calls, of a function or one TypeScript writes, is given one (BL114)
+                    // TypeScript calls the method; a method Java calls, of a function or one TypeScript writes, is given one
                     parameterType = parameterType + " | " + required;
                 }
                 if (THROWN.contains(parameterType) && functionDepth == 0) {
@@ -1961,7 +1961,7 @@ public final class JavaApiTypings {
             return ofType == null ? null : ofType.get(member);
         }
 
-        // The documentation of an overload: by its parameter types, then by their number, then by the name (BL27)
+        // The documentation of an overload: by its parameter types, then by their number, then by the name
         private @Nullable String documentation(String type, MethodModel method) {
             Map<String, String> ofType = documentation.get(type.replace('$', '.'));
             if (ofType == null) {

@@ -301,7 +301,7 @@ final class JsFunctions {
         }
 
         // A promise the function returned where Java takes nothing, as an async handler of events returns one: what
-        // it fails with reaches the handler of uncaught errors of the loop, as what a timer throws does (BL118)
+        // it fails with reaches the handler of uncaught errors of the loop, as what a timer throws does
         private @Nullable Object watched(Value result) {
             if (!result.isHostObject() && isLater(result)) {
                 loop.toCompletableFuture(result, JsFunctions::staying).whenComplete((ignored, error) -> {

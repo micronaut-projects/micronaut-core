@@ -221,8 +221,8 @@ describe("the vitest module", () => {
         context?.close()
     }
 
-    void "a snapshot is kept as a file beside the TypeScript source of its test file, and checked against it (BL31)"() {
-        given: "four test files that match one snapshot, each run as snapshots are updated in one way, and nothing else: the run time starts for test files alone (BL44)"
+    void "a snapshot is kept as a file beside the TypeScript source of its test file, and checked against it"() {
+        given: "four test files that match one snapshot, each run as snapshots are updated in one way, and nothing else: the run time starts for test files alone"
         String test = '''\
 import { expect, it } from "vitest";
 
@@ -337,7 +337,7 @@ test("asks for what is not there", ({ context }) => {
         refused.errors.any { it.contains("wrong.test.ts(10,") && it.contains("'context' does not exist on type 'TestContext & {") }
     }
 
-    void "a bean directly under the source directory is refused with the file and what to do (BL201)"() {
+    void "a bean directly under the source directory is refused with the file and what to do"() {
         when: "a bean is in no directory, and so in no package"
         List<String> errors = buildErrors("", '''\
 import { Singleton } from "java:jakarta.inject";
@@ -383,7 +383,7 @@ export class Top {
         and: "a test that does not end is stopped by Vitest's timeout, on the timers of the event loop"
         byName["never ends"].failures[0].message.contains("timed out in 50ms")
 
-        and: "a Java exception fails the test with its message, which Vitest reads through what it gives as JSON (BL20)"
+        and: "a Java exception fails the test with its message, which Vitest reads through what it gives as JSON"
         byName["is thrown a Java exception"].failures[0].message.contains("The application has no bean of the class Unknown")
         !byName["is thrown a Java exception"].failures[0].message.contains("Failed to fully serialize error")
 

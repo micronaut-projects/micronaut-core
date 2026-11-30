@@ -1393,7 +1393,7 @@ final class TypeScriptStubGenerator {
             collectInterfaces(current, assignable);
             if (current != element && !(current instanceof TypeScriptClassElement) && !current.getName().equals(Object.class.getName())) {
                 // a Java class it extends: the object is handed over as its Java object where Java takes that class,
-                // as when a method returns this as the Java class (BL121)
+                // as when a method returns this as the Java class
                 assignable.putIfAbsent(current.getName(), current);
             }
         }
@@ -1803,7 +1803,7 @@ final class TypeScriptStubGenerator {
             addThrown(definition, implemented.method());
         } else {
             JavaSignatures.addMethodTypeVariables(method, definition);
-            // what its documentation comment says it throws (BL82); one that implements a Java method may declare
+            // what its documentation comment says it throws; one that implements a Java method may declare
             // no more than that method, which it declares already
             addThrown(definition, method);
         }

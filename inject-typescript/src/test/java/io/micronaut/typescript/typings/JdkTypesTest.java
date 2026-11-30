@@ -122,7 +122,7 @@ class JdkTypesTest {
         assertTrue(util.contains("export interface List<E = any> extends JavaList<E> {}"), util);
         // and the class has no members of its own, which an object of the helper type would lack
         assertTrue(!util.contains("        add(arg0: E): boolean;"), util);
-        // a type the Java type nests is in a namespace of its name, which a type alias could not merge with (BL133)
+        // a type the Java type nests is in a namespace of its name, which a type alias could not merge with
         assertTrue(util.contains("export namespace Map {\n        export abstract class Entry<K = any, V = any> {"), util);
         assertTrue(util.contains("static entry<K = any, V = any>(arg0: K, arg1: V): Map.Entry<K, V>;"), util);
     }

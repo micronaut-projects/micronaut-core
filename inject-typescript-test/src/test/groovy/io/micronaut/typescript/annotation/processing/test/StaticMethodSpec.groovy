@@ -93,7 +93,7 @@ export class Tickets {
         then:
         loops.collect { loop -> loop.submit { tickets.issue() }.get(5, TimeUnit.SECONDS) } == [1, 1]
 
-        when: "TypeScript calls it on one loop (BL21)"
+        when: "TypeScript calls it on one loop"
         loops.collect { loop -> loop.submit { tickets.issue() }.get(5, TimeUnit.SECONDS) }
         loops.get(0).submit { bean.resetAll() }.get(5, TimeUnit.SECONDS)
 
@@ -157,7 +157,7 @@ export class Tickets {
         none.message.contains("no application that has beans written in TypeScript is running")
     }
 
-    void "a static method returns the object of a bean, and a data class has static methods (BL62)"() {
+    void "a static method returns the object of a bean, and a data class has static methods"() {
         given:
         ApplicationContext context = buildContext('''\
 import { Singleton } from "java:jakarta.inject";

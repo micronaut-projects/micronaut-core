@@ -478,7 +478,7 @@ export class Garage {
         context.close()
     }
 
-    void "a type of the JDK that the Java API names and no source imports is declared, the Stream of a provider (BL27)"() {
+    void "a type of the JDK that the Java API names and no source imports is declared, the Stream of a provider"() {
         given:
         ApplicationContext context = buildContext('''\
 import { BeanProvider } from "java:io.micronaut.context";
@@ -513,7 +513,7 @@ export class Garage {
         context.close()
     }
 
-    void "a call that the Stream of a provider does not have is a type error, where it was any before (BL27)"() {
+    void "a call that the Stream of a provider does not have is a type error, where it was any before"() {
         when:
         buildBeanDefinition("app", "Garage", '''
 import { BeanProvider } from "java:io.micronaut.context";
@@ -535,7 +535,7 @@ export class Garage {
         e.message.contains("TS2339: Property 'size' does not exist on type 'Stream<string>'.")
     }
 
-    void "a collection of the JDK that a source imports by its name is the type the Java API returns (BL114)"() {
+    void "a collection of the JDK that a source imports by its name is the type the Java API returns"() {
         given:
         ApplicationContext context = buildContext('''\
 import { List, Map, Set } from "java:java.util";
@@ -562,7 +562,7 @@ export class Tags {
         context.close()
     }
 
-    void "what an async function fails with after its first await is reported where Java takes nothing from it (BL118)"() {
+    void "what an async function fails with after its first await is reported where Java takes nothing from it"() {
         given:
         ApplicationContext context = buildContext('''\
 import { Singleton } from "java:jakarta.inject";
@@ -604,7 +604,7 @@ export class Handlers {
         context?.close()
     }
 
-    void "an array, a Set and a Map of JavaScript are what a Java method takes as a collection (BL101)"() {
+    void "an array, a Set and a Map of JavaScript are what a Java method takes as a collection"() {
         given:
         ApplicationContext context = buildContext('''\
 import { Singleton } from "java:jakarta.inject";
@@ -632,7 +632,7 @@ export class Collections {
         context?.close()
     }
 
-    void "an await of a publisher of one result, of a Java object no class is injected with, gives the result (BL116)"() {
+    void "an await of a publisher of one result, of a Java object no class is injected with, gives the result"() {
         given:
         ApplicationContext context = buildContext('''\
 import { Singleton } from "java:jakarta.inject";
@@ -676,7 +676,7 @@ export class Finder {
         context?.close()
     }
 
-    void "an object or a Map of JavaScript goes to the method of a name that takes a map, where another takes an Object (BL103)"() {
+    void "an object or a Map of JavaScript goes to the method of a name that takes a map, where another takes an Object"() {
         given:
         ApplicationContext context = buildContext('''\
 import { Singleton } from "java:jakarta.inject";
@@ -721,7 +721,7 @@ export class Either {
         context?.close()
     }
 
-    void "a method that implements a Java method returning a collection returns an array, a Set or a Map of TypeScript (BL127)"() {
+    void "a method that implements a Java method returning a collection returns an array, a Set or a Map of TypeScript"() {
         given:
         ApplicationContext context = buildContext('''\
 import { Singleton } from "java:jakarta.inject";
@@ -754,7 +754,7 @@ export class Mine implements Listing.Required {
         context?.close()
     }
 
-    void "a method that implements a Java method returning an interface returns what implements its Required type (BL114)"() {
+    void "a method that implements a Java method returning an interface returns what implements its Required type"() {
         given:
         ApplicationContext context = buildContext('''\
 import { Singleton } from "java:jakarta.inject";
@@ -790,7 +790,7 @@ export class Workshop implements Shapes.Required {
         context?.close()
     }
 
-    void "a Java method that takes an interface takes what implements its Required type (BL114)"() {
+    void "a Java method that takes an interface takes what implements its Required type"() {
         given:
         ApplicationContext context = buildContext('''\
 import { Singleton } from "java:jakarta.inject";
@@ -818,7 +818,7 @@ export class Reader {
         context?.close()
     }
 
-    void "a method that returns a promise or an async generator of a type variable of its class (BL72)"() {
+    void "a method that returns a promise or an async generator of a type variable of its class"() {
         given:
         ApplicationContext context = buildContext('''\
 import { Singleton } from "java:jakarta.inject";
@@ -854,7 +854,7 @@ export class Names extends Box<string> {
         context?.close()
     }
 
-    void "of two overloads, a map and a function go each to its own (BL100)"() {
+    void "of two overloads, a map and a function go each to its own"() {
         given:
         ApplicationContext context = buildContext('''\
 import { Singleton } from "java:jakarta.inject";
@@ -882,7 +882,7 @@ export class Reader {
         context?.close()
     }
 
-    void "a method that implements a Java method returning a functional interface returns a function (BL127)"() {
+    void "a method that implements a Java method returning a functional interface returns a function"() {
         given:
         ApplicationContext context = buildContext('''\
 import { Singleton } from "java:jakarta.inject";

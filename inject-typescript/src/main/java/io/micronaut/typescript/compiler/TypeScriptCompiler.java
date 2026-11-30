@@ -137,7 +137,7 @@ public final class TypeScriptCompiler implements AutoCloseable {
     // gives the address of a source to a debugger, where the modules carry their source maps
     private volatile @Nullable Function<String, @Nullable String> sourceAddresses;
     private final TscSyntax syntax = TscSyntax.forVersion(TscApiClient.COMPILER_VERSION);
-    // the process of the compiler, started again where it dies (BL25)
+    // the process of the compiler, started again where it dies
     private TscApiClient client;
 
     private TypeScriptCompiler(Path tsc, Path project) {
@@ -162,7 +162,7 @@ public final class TypeScriptCompiler implements AutoCloseable {
     }
 
     /**
-     * Writes the configuration an editor is given, so that it checks the sources as the build does (BL38): with the
+     * Writes the configuration an editor is given, so that it checks the sources as the build does: with the
      * declarations of the Java API, and with those of the sources compiled before, which a source imports by its
      * path as if they were beside it. It checks and writes nothing of its own, and as the build it reports the
      * errors of the sources and not those of the declarations.

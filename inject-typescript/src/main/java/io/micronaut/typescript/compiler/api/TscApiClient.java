@@ -122,7 +122,7 @@ public final class TscApiClient implements AutoCloseable {
 
     /**
      * Starts the compiler's API server, whose process is ended where a request takes longer than the timeout. The
-     * request then fails, and so does every later one, as for a process that died (BL25).
+     * request then fails, and so does every later one, as for a process that died.
      *
      * @param executable The {@code tsc} executable
      * @param workingDirectory The directory relative paths resolve against

@@ -214,7 +214,7 @@ export class Caller {
         context?.close()
     }
 
-    void "an interface with a nested type named Required has its type to implement named Required\$ (BL8)"() {
+    void "an interface with a nested type named Required has its type to implement named Required\$"() {
         given:
         String source = '''\
 import { Singleton } from "java:jakarta.inject";
