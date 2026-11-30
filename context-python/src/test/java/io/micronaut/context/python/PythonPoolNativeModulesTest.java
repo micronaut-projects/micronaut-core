@@ -15,11 +15,19 @@
  */
 package io.micronaut.context.python;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.micronaut.context.ApplicationContext;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
+import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -31,49 +39,104 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 final class PythonPoolNativeModulesTest {
 
     private static final String NATIVE_ACCESS = GraalPyContextConfiguration.PREFIX + ".allow-native-access";
-    private static final String ISOLATE = GraalPyContextConfiguration.PREFIX + ".options." + PythonPool.ISOLATE_NATIVE_MODULES_OPTION;
+    private static final String ALL_ACCESS = GraalPyContextConfiguration.PREFIX + ".allow-all-access";
+    private static final String CONTEXT_ISOLATE = GraalPyContextConfiguration.PREFIX + ".options." + PythonPool.ISOLATE_NATIVE_MODULES_OPTION;
+    private static final String ENGINE_OPTIONS = GraalPyEngineFactory.GraalPyEngineConfiguration.PREFIX + ".options";
+    private static final String SYSTEM_ISOLATE = "polyglot." + PythonPool.ISOLATE_NATIVE_MODULES_OPTION;
+    private static final String ENGINE_EXPERIMENTAL = GraalPyEngineFactory.GraalPyEngineConfiguration.PREFIX + ".allow-experimental-options";
     private static final String POOL_SIZE = PythonPoolConfiguration.PREFIX + ".size";
     private static final String POOL_ENABLED = PythonPoolConfiguration.PREFIX + ".enabled";
 
     @Test
     void warnsOnlyWhenPooledContextsMayLoadCExtensionsWithoutIsolation() {
-        assertNull(PythonPool.nativeModulesWarning(false, Map.of(), "Linux"));
-        assertNull(PythonPool.nativeModulesWarning(true, Map.of(PythonPool.ISOLATE_NATIVE_MODULES_OPTION, "true"), "Linux"));
-        // set to false, it is a deliberate choice
-        assertNull(PythonPool.nativeModulesWarning(true, Map.of(PythonPool.ISOLATE_NATIVE_MODULES_OPTION, "false"), "Linux"));
+        assertNull(PythonPool.nativeModulesWarning(false, false, "Linux"));
+        assertNull(PythonPool.nativeModulesWarning(true, true, "Linux"));
 
-        String linux = PythonPool.nativeModulesWarning(true, Map.of(), "Linux");
+        String linux = PythonPool.nativeModulesWarning(true, false, "Linux");
         assertNotNull(linux);
         assertTrue(linux.contains("only one context"), linux);
         assertTrue(linux.contains("graalpy.context.options.\"python.IsolateNativeModules\" = \"true\""), linux);
         assertTrue(linux.contains("patchelf"), linux);
+        assertTrue(linux.contains("delvewheel 1.13.0 or later"), linux);
         assertTrue(linux.contains("micronaut.python.pool.enabled = false"), linux);
 
         // GraalPy cannot relocate Mach-O libraries: the option would break the first context too
-        String mac = PythonPool.nativeModulesWarning(true, Map.of(), "Mac OS X");
+        String mac = PythonPool.nativeModulesWarning(true, false, "Mac OS X");
         assertNotNull(mac);
         assertTrue(mac.contains("cannot isolate native modules on macOS"), mac);
         assertTrue(mac.contains("micronaut.python.pool.enabled = false"), mac);
-        assertTrue(!mac.contains("graalpy.context.options"), mac);
+        assertFalse(mac.contains("graalpy.context.options"), mac);
     }
 
     @Test
     void poolWithNativeAccessWarnsAtStartup() {
-        try (ApplicationContext context = ApplicationContext.run(Map.of(NATIVE_ACCESS, true, POOL_SIZE, 2))) {
-            assertNotNull(context.getBean(PythonPool.class).nativeModulesWarning());
+        assertWarns(Map.of(NATIVE_ACCESS, true, POOL_SIZE, 2));
+        assertWarns(Map.of(ALL_ACCESS, true, POOL_SIZE, 2));
+    }
+
+    @Test
+    void poolWithNativeAccessFromACustomizerWarnsAtStartup() {
+        NativeAccessGraalPyContextCustomizer.enabled = true;
+        try {
+            // no Micronaut access property is set: the customizer alone allows native access
+            assertWarns(Map.of(POOL_SIZE, 2));
+        } finally {
+            NativeAccessGraalPyContextCustomizer.enabled = false;
         }
     }
 
     @Test
-    void noWarningWithIsolationWithoutNativeAccessOrWithoutPool() {
-        try (ApplicationContext context = ApplicationContext.run(Map.of(NATIVE_ACCESS, true, POOL_SIZE, 2, ISOLATE, "false"))) {
-            assertNull(context.getBean(PythonPool.class).nativeModulesWarning());
+    void noWarningWhenIsolationIsConfiguredOutsideTheBuilder() {
+        // set to false, it is a deliberate choice
+        assertNoWarning(Map.of(NATIVE_ACCESS, true, POOL_SIZE, 2, CONTEXT_ISOLATE, "false"));
+        // the engine applies an experimental language option, from its options or a system property, only
+        // when it allows experimental options itself
+        assertNoWarning(Map.of(NATIVE_ACCESS, true, POOL_SIZE, 2, ENGINE_EXPERIMENTAL, true,
+            ENGINE_OPTIONS, Map.of(PythonPool.ISOLATE_NATIVE_MODULES_OPTION, "false")));
+        System.setProperty(SYSTEM_ISOLATE, "false");
+        try {
+            assertNoWarning(Map.of(NATIVE_ACCESS, true, POOL_SIZE, 2, ENGINE_EXPERIMENTAL, true));
+        } finally {
+            System.clearProperty(SYSTEM_ISOLATE);
         }
-        try (ApplicationContext context = ApplicationContext.run(Map.of(POOL_SIZE, 2))) {
-            assertNull(context.getBean(PythonPool.class).nativeModulesWarning());
+    }
+
+    @Test
+    void noWarningWithoutNativeAccessOrWithoutPool() {
+        assertNoWarning(Map.of(POOL_SIZE, 2));
+        assertNoWarning(Map.of(NATIVE_ACCESS, true, POOL_ENABLED, false));
+        // an explicit false wins over allow-all-access
+        assertNoWarning(Map.of(ALL_ACCESS, true, NATIVE_ACCESS, false, POOL_SIZE, 2));
+    }
+
+    private static void assertWarns(Map<String, Object> properties) {
+        List<ILoggingEvent> warnings = startupWarnings(properties);
+        assertEquals(1, warnings.size(), () -> "Expected one native modules warning for " + properties + ": " + warnings);
+        assertTrue(warnings.getFirst().getFormattedMessage().contains("only one context"), warnings.getFirst()::getFormattedMessage);
+    }
+
+    private static void assertNoWarning(Map<String, Object> properties) {
+        List<ILoggingEvent> warnings = startupWarnings(properties);
+        assertTrue(warnings.isEmpty(), () -> "Expected no native modules warning for " + properties + ": " + warnings);
+    }
+
+    /**
+     * The native modules warnings the pool logs while the application starts.
+     */
+    private static List<ILoggingEvent> startupWarnings(Map<String, Object> properties) {
+        Logger logger = (Logger) LoggerFactory.getLogger(PythonPool.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try (ApplicationContext context = ApplicationContext.run(properties)) {
+            assertNotNull(context.getBean(PythonPool.class));
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
         }
-        try (ApplicationContext context = ApplicationContext.run(Map.of(NATIVE_ACCESS, true, POOL_ENABLED, false))) {
-            assertNull(context.getBean(PythonPool.class).nativeModulesWarning());
-        }
+        return appender.list.stream()
+            .filter(event -> event.getLevel() == Level.WARN)
+            .filter(event -> event.getFormattedMessage().contains("C extension modules"))
+            .toList();
     }
 }
