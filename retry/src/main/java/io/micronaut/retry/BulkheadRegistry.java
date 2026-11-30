@@ -22,7 +22,8 @@ import java.util.Set;
 
 /**
  * The named bulkheads of the application, which the methods annotated
- * {@code @Bulkhead(name = "...")} share.
+ * {@code @Bulkhead(name = "...")} share. The registry has every bulkhead a method of a bean declares
+ * once the application has started, whether a call has reached it or not.
  *
  * @author Graeme Rocher
  * @since 5.3.0
@@ -31,13 +32,13 @@ import java.util.Set;
 public interface BulkheadRegistry {
 
     /**
-     * @return The names of the bulkheads that a call has reached so far
+     * @return The names of the bulkheads that the methods of the application declare
      */
     Set<String> getNames();
 
     /**
      * @param name The name of a bulkhead
-     * @return How full it is, or an empty optional when no call has reached it yet
+     * @return How full it is, or an empty optional when no method declares it
      */
     Optional<BulkheadSnapshot> findSnapshot(String name);
 }

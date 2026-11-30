@@ -25,7 +25,7 @@ import io.micronaut.core.annotation.Experimental;
  * @since 5.3.0
  */
 @Experimental
-public class TimeLimitExceededException extends RuntimeException {
+public class TimeLimitExceededException extends RetryException {
 
     /**
      * @param message The message

@@ -9,3 +9,4 @@ io.micronaut.context.visitor.ConfigurationMetadataWriterVisitor
 io.micronaut.validation.visitor.async.AsyncTypeElementVisitor
 io.micronaut.inject.annotation.RegisterAnnotationsVisitor
 io.micronaut.inject.visitor.TypeHierarchyImportVisitor
+io.micronaut.validation.visitor.retry.TimeLimitTypeElementVisitor

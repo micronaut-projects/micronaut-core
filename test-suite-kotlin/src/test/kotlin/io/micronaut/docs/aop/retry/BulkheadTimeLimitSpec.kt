@@ -71,6 +71,11 @@ class BulkheadTimeLimitSpec {
 
             service.finish("stored")
             assertEquals("stored done", stored.get(5, TimeUnit.SECONDS))
+            // the second goes on with a thread of the blocking executor
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (!service.isStarted("loaded") && System.nanoTime() < deadline) {
+                Thread.sleep(10)
+            }
             assertTrue(service.isStarted("loaded"))
             service.finish("loaded")
             assertEquals("loaded done", loaded.get(5, TimeUnit.SECONDS))

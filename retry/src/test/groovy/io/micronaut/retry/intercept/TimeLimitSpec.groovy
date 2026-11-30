@@ -29,6 +29,7 @@ import reactor.core.publisher.Mono
 import spock.lang.AutoCleanup
 import spock.lang.Shared
 import spock.lang.Specification
+import spock.util.concurrent.PollingConditions
 
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
@@ -156,29 +157,52 @@ class TimeLimitSpec extends Specification {
         given:
         Calls calls = context.getBean(Calls)
 
-        when: "a call holds the one place and a second waits for it"
-        CompletableFuture<String> first = calls.limitedPlace()
+        when: "a call without a limit holds the one place and a second waits for it"
+        CompletableFuture<String> first = calls.holdsPlace()
         CompletableFuture<String> second = calls.limitedPlace()
 
-        then: "both run out of time"
-        failure(first) instanceof TimeLimitExceededException
+        then: "the second runs out of time"
         failure(second) instanceof TimeLimitExceededException
 
         when: "the work of the first ends"
-        calls.limitedPlace[0].complete("late")
+        calls.holdsPlace[0].complete("late")
 
         then: "the second, which nobody waits for, is not called"
+        first.get(5, TimeUnit.SECONDS) == "late"
         Thread.sleep(100)
-        calls.limitedPlace.size() == 1
+        calls.limitedPlace.empty
 
         and: "the place is free"
-        calls.limitedPlace().with { calls.limitedPlace.size() == 2 }
+        calls.limitedPlace().with { calls.limitedPlace.size() == 1 }
+    }
+
+    void "the limit cancels the future of the method through a bulkhead, which has its place back"() {
+        given:
+        Calls calls = context.getBean(Calls)
+
+        when:
+        CompletableFuture<String> first = calls.limitedInBulkhead()
+
+        then:
+        failure(first) instanceof TimeLimitExceededException
+        new PollingConditions(timeout: 5).eventually {
+            calls.limitedInBulkhead[0].cancelled
+        }
+
+        when: "the next call asks for the one place, for which it does not wait"
+        CompletableFuture<String> second = calls.limitedInBulkhead()
+
+        then: "it is called"
+        calls.limitedInBulkhead.size() == 2
+        failure(second) instanceof TimeLimitExceededException
     }
 
     @Singleton
     static class Calls {
         final List<CompletableFuture<String>> never = new CopyOnWriteArrayList<>()
         final List<CompletableFuture<String>> limitedPlace = new CopyOnWriteArrayList<>()
+        final List<CompletableFuture<String>> holdsPlace = new CopyOnWriteArrayList<>()
+        final List<CompletableFuture<String>> limitedInBulkhead = new CopyOnWriteArrayList<>()
         final AtomicBoolean cancelled = new AtomicBoolean()
         final AtomicInteger attempts = new AtomicInteger()
 
@@ -238,13 +262,27 @@ class TimeLimitSpec extends Specification {
             attempt < 3 ? new CompletableFuture<String>() : CompletableFuture.completedFuture("attempt " + attempt)
         }
 
+        @TimeLimit("100ms")
+        @Bulkhead(maxConcurrent = "1")
+        CompletableFuture<String> limitedInBulkhead() {
+            CompletableFuture<String> work = new CompletableFuture<>()
+            limitedInBulkhead.add(work)
+            work
+        }
+
+        @Bulkhead(name = "limited-place", maxConcurrent = "1", maxWait = "10s")
+        CompletableFuture<String> holdsPlace() {
+            CompletableFuture<String> work = new CompletableFuture<>()
+            holdsPlace.add(work)
+            work
+        }
+
         @TimeLimit("150ms")
-        @Bulkhead(maxConcurrent = "1", maxWait = "10s")
+        @Bulkhead(name = "limited-place", maxConcurrent = "1", maxWait = "10s")
         CompletableFuture<String> limitedPlace() {
-            // not the future that is returned, so that the limit does not cancel the work
             CompletableFuture<String> work = new CompletableFuture<>()
             limitedPlace.add(work)
-            work.thenApply { it }
+            work
         }
     }
 

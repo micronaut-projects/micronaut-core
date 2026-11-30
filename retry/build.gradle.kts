@@ -16,6 +16,7 @@ dependencies {
 
     implementation(libs.managed.reactor)
 
+    testImplementation(projects.micronautInjectJavaTest)
     testImplementation(projects.micronautJacksonDatabind)
     testImplementation(projects.micronautDiscoveryCore)
     testImplementation(libs.logback.classic)

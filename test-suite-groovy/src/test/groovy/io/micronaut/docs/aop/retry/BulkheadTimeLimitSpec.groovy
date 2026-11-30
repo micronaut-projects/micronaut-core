@@ -21,6 +21,7 @@ import io.micronaut.retry.exception.BulkheadFullException
 import io.micronaut.retry.exception.TimeLimitExceededException
 import spock.lang.AutoCleanup
 import spock.lang.Specification
+import spock.util.concurrent.PollingConditions
 
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
@@ -68,9 +69,11 @@ class BulkheadTimeLimitSpec extends Specification {
         when:
         service.finish('stored')
 
-        then:
+        then: 'the second goes on with a thread of the blocking executor'
         stored.get(5, TimeUnit.SECONDS) == 'stored done'
-        service.isStarted('loaded')
+        new PollingConditions(timeout: 5).eventually {
+            service.isStarted('loaded')
+        }
 
         when:
         service.finish('loaded')

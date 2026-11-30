@@ -15,10 +15,21 @@
  */
 package io.micronaut.retry.intercept;
 
+import io.micronaut.context.BeanContext;
+import io.micronaut.context.WatchableBeanContext;
+import io.micronaut.context.watch.BeanExecutableMethod;
+import io.micronaut.context.watch.BeanWatch;
+import io.micronaut.context.watch.ExecutableMethodChange;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.convert.ConversionService;
 import io.micronaut.retry.BulkheadRegistry;
 import io.micronaut.retry.BulkheadSnapshot;
+import io.micronaut.retry.annotation.Bulkhead;
+import jakarta.annotation.PreDestroy;
 import jakarta.inject.Singleton;
+import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.Collections;
 import java.util.Map;
@@ -32,13 +43,99 @@ import java.util.concurrent.ConcurrentHashMap;
  * Every method of a name declares the same number of concurrent calls: one that disagrees with the
  * method that created the bulkhead fails, with both named.
  *
+ * <p>The bulkheads are there from the start of the application, each created by the first method that
+ * declares it, so that the registry names them before a call reaches them and a disagreement is reported
+ * once, when the application starts, as an error in the log.</p>
+ *
  * @author Graeme Rocher
  * @since 5.3.0
  */
 @Internal
 @Singleton
 public final class NamedBulkheads implements BulkheadRegistry {
+    private static final Logger LOG = LoggerFactory.getLogger(NamedBulkheads.class);
+
     private final Map<String, BulkheadPermits> bulkheads = new ConcurrentHashMap<>();
+    /**
+     * The methods of the application that declare a named bulkhead, with what they declare: a bulkhead goes with the
+     * last method that declares its number, which is how one whose declaration was edited is made anew in development.
+     */
+    private final Map<BeanExecutableMethod<Bulkhead>, BulkheadPlan> declared = new ConcurrentHashMap<>();
+    private final ConversionService conversionService;
+    private final @Nullable BeanWatch watch;
+
+    /**
+     * @param conversionService The conversion service
+     * @param beanContext The bean context
+     */
+    public NamedBulkheads(ConversionService conversionService, @Nullable BeanContext beanContext) {
+        this.conversionService = conversionService;
+        this.watch = beanContext instanceof WatchableBeanContext watchable ? watchable.methods(Bulkhead.class).watch(this::declare) : null;
+    }
+
+    /**
+     * Stops watching the methods of the application, when the registry goes with its context.
+     */
+    @PreDestroy
+    void close() {
+        if (watch != null) {
+            watch.close();
+        }
+    }
+
+    /**
+     * Follows the methods of the application: the first batch has them all, and a later one those that a
+     * reload in development removed and added.
+     *
+     * @param change The methods that are new and those that are gone
+     */
+    void declare(ExecutableMethodChange<Bulkhead> change) {
+        Set<String> left = new TreeSet<>();
+        for (BeanExecutableMethod<Bulkhead> gone : change.removed()) {
+            BulkheadPlan plan = declared.remove(gone);
+            if (plan != null) {
+                left.add(plan.name());
+            }
+        }
+        for (String name : left) {
+            BulkheadPermits permits = bulkheads.get(name);
+            if (permits != null && declared.values().stream().noneMatch(plan -> plan.name().equals(name) && plan.maxConcurrent() == permits.maxConcurrent())) {
+                // no method declares the number of the bulkhead any more: those that are left declare it anew
+                bulkheads.remove(name, permits);
+                declared.forEach((method, plan) -> {
+                    if (plan.name().equals(name)) {
+                        declare(method, plan);
+                    }
+                });
+            }
+        }
+        for (BeanExecutableMethod<Bulkhead> method : change.added()) {
+            try {
+                BulkheadPlan plan = BulkheadPlan.of(method.method(), conversionService);
+                if (plan.maxConcurrent() != BulkheadPlan.NONE && !plan.name().isEmpty()) {
+                    declared.put(method, plan);
+                    declare(method, plan);
+                }
+            } catch (IllegalStateException e) {
+                // a value that cannot be read: every call of the method fails with the same message, which is said once
+                // here and names the method
+                LOG.error("{}", e.getMessage());
+            } catch (RuntimeException e) {
+                // e.g. a placeholder without a value
+                LOG.error("{}: {}", BulkheadPlan.user(method.method()), e.getMessage());
+            }
+        }
+    }
+
+    private void declare(BeanExecutableMethod<Bulkhead> method, BulkheadPlan plan) {
+        try {
+            join(plan.name(), plan.maxConcurrent(), BulkheadPlan.user(method.method()));
+        } catch (IllegalStateException e) {
+            // a number that another method of the name does not declare: every call of the method fails with the same
+            // message, which is said once here and names both methods
+            LOG.error("{}", e.getMessage());
+        }
+    }
 
     BulkheadPermits join(String name, int maxConcurrent, String user) {
         BulkheadPermits permits = bulkheads.computeIfAbsent(name, n -> new BulkheadPermits(n, maxConcurrent, user));

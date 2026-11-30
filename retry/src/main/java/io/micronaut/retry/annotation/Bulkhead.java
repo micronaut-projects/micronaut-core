@@ -38,8 +38,19 @@ import static java.lang.annotation.RetentionPolicy.RUNTIME;
  * one of the two waits for a place without holding a thread; any other method blocks its thread while
  * it waits, and so should not wait on an event loop.</p>
  *
+ * <p>A call that waited without a thread is called when another call leaves, on a thread of the
+ * {@link io.micronaut.scheduling.TaskExecutors#BLOCKING blocking} executor and not on the thread of the
+ * call that left. A call that found a place at once is called on its own thread. A thread that is
+ * interrupted while it waits for a place fails with a {@link java.util.concurrent.CancellationException},
+ * and the method is not called.</p>
+ *
+ * <p>A caller that cancels the {@link java.util.concurrent.CompletableFuture} it was given cancels the
+ * one the method returned, or gives up the place the call waits for.</p>
+ *
  * <p>The advice runs inside {@link Retryable} and {@link TimeLimit}: each attempt of a retry takes a
- * place of its own, and a time limit counts the wait for a place.</p>
+ * place of its own, and a time limit counts the wait for a place. A {@link Retryable} without
+ * {@link Retryable#excludes()} retries a call that found the bulkhead full, which adds to the load that
+ * filled it: {@code @Retryable(excludes = BulkheadFullException.class)} leaves such a call failed.</p>
  *
  * @author Graeme Rocher
  * @since 5.3.0
