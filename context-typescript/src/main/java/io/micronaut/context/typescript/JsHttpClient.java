@@ -32,7 +32,9 @@ interface JsHttpClient {
     boolean isAvailable();
 
     /**
-     * Sends a request. To be called on the thread of the loop, on which it calls back.
+     * Sends a request. To be called on the thread of the loop, on which it calls back, in the order the response is
+     * read, and with the propagated context of the call that sends, see {@link JsPropagation#current()}: not with
+     * that of the thread that read the response.
      *
      * @param loop The loop that fetches
      * @param method The method

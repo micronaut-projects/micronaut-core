@@ -438,7 +438,8 @@ class JsPropagatedContextTest {
         }
     }
 
-    // A client whose thread tells the loop of the response, as that of the application does
+    // A client whose thread tells the loop of the response, as that of the application does: with the context of the
+    // call that fetched
     private static final class AnsweringClient implements JsHttpClient {
         private final Executor later = CompletableFuture.delayedExecutor(2, TimeUnit.MILLISECONDS);
 
@@ -450,11 +451,12 @@ class JsPropagatedContextTest {
         @Override
         public ProxyObject send(JsEventLoop loop, String method, String url, String[] headers, byte @Nullable [] body, Value listener) {
             AtomicInteger pulls = new AtomicInteger();
-            later.execute(() -> loop.execute(() -> listener.invokeMember("head", 200, "OK", ProxyArray.fromArray(), true)));
+            PropagatedContext context = JsPropagation.current();
+            later.execute(() -> loop.resume(context, () -> listener.invokeMember("head", 200, "OK", ProxyArray.fromArray(), true)));
             return ProxyObject.fromMap(Map.of(
                 "pull", (ProxyExecutable) arguments -> {
                     boolean first = pulls.getAndIncrement() == 0;
-                    later.execute(() -> loop.execute(() -> {
+                    later.execute(() -> loop.resume(context, () -> {
                         if (first) {
                             listener.invokeMember("chunk", (Object) "data".getBytes(StandardCharsets.UTF_8));
                         } else {

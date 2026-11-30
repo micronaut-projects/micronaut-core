@@ -19,12 +19,9 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.propagation.ThreadBoundPropagation;
 import org.graalvm.polyglot.Value;
-import org.graalvm.polyglot.proxy.ProxyArray;
 import org.graalvm.polyglot.proxy.ProxyExecutable;
-import org.graalvm.polyglot.proxy.ProxyObject;
 import org.jspecify.annotations.Nullable;
 
-import java.util.List;
 import java.util.concurrent.Callable;
 
 /**
@@ -112,42 +109,6 @@ final class JsPropagation {
             task.run();
         } else {
             context.propagate(task);
-        }
-    }
-
-    /**
-     * Gives an object of JavaScript whose functions Java calls later the context of the calling thread, so that what
-     * they settle continues with it.
-     *
-     * @param listener The object
-     * @return An object whose functions call those of the given one with the context, or the given one where the
-     *     thread has none
-     */
-    static Value listener(Value listener) {
-        PropagatedContext context = current();
-        return context == null ? listener : listener.getContext().asValue(new Listener(context, listener));
-    }
-
-    private record Listener(PropagatedContext context, Value listener) implements ProxyObject {
-
-        @Override
-        public Object getMember(String key) {
-            return (ProxyExecutable) arguments -> context.propagate(() -> listener.invokeMember(key, (Object[]) arguments));
-        }
-
-        @Override
-        public Object getMemberKeys() {
-            return ProxyArray.fromList(List.copyOf(listener.getMemberKeys()));
-        }
-
-        @Override
-        public boolean hasMember(String key) {
-            return listener.canInvokeMember(key);
-        }
-
-        @Override
-        public void putMember(String key, Value value) {
-            throw new UnsupportedOperationException("The listener of a response is not written to");
         }
     }
 }

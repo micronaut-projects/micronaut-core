@@ -20,6 +20,7 @@ import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.io.buffer.ByteArrayBufferFactory;
 import io.micronaut.core.io.buffer.ReadBuffer;
+import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.http.ByteBodyHttpResponse;
 import io.micronaut.http.HttpMethod;
 import io.micronaut.http.HttpRequest;
@@ -100,11 +101,16 @@ final class RawJsHttpClient implements JsHttpClient {
 
     /**
      * One request. Its state is read and written on the thread of the loop, but for the subscription of the response,
-     * which arrives on a thread of the client.
+     * which arrives on a thread of the client. What the client tells of the response runs on the loop in the order
+     * the client told it, and with the propagated context of the call that fetched, not that of the thread of the
+     * client. What JavaScript awaits of the request, its head and each part of its body it pulled, the loop has
+     * begun and not finished.
      */
     private static final class Exchange implements Subscriber<HttpResponse<?>> {
         private final JsEventLoop loop;
         private final Value listener;
+        private final @Nullable PropagatedContext context;
+        private final JsOrderedTasks told;
         // the response while no part of its body was asked for, which JavaScript is handed
         private final Unread unread = new Unread();
         // the subscription of the response, which the client hands over on a thread of its own, and whether the
@@ -116,10 +122,16 @@ final class RawJsHttpClient implements JsHttpClient {
         private int asked;
         private boolean subscribed;
         private boolean over;
+        // what JavaScript awaits of the request: the head, and each part it pulled
+        private int awaited;
 
+        // To be created on the loop's thread, by the call that fetches
         Exchange(JsEventLoop loop, Value listener) {
             this.loop = loop;
             this.listener = listener;
+            this.context = JsPropagation.current();
+            this.told = new JsOrderedTasks(loop);
+            awaits();
         }
 
         @Override
@@ -142,21 +154,34 @@ final class RawJsHttpClient implements JsHttpClient {
 
         @Override
         public void onError(Throwable failure) {
-            onLoop(ignored -> {
+            onLoop(ignored -> failed(failure));
+        }
+
+        private void failed(Throwable failure) {
+            try {
                 if (!over) {
                     over = true;
                     String message = failure.getMessage();
                     listener.invokeMember("error", message == null ? failure.toString() : message, failure);
                 }
-            });
+            } finally {
+                answeredAll();
+            }
         }
 
         @Override
         public void onComplete() {
             onLoop(ignored -> {
-                if (received == null && !over) {
-                    over = true;
-                    listener.invokeMember("error", "there was no response", null);
+                if (received != null) {
+                    return;
+                }
+                try {
+                    if (!over) {
+                        over = true;
+                        listener.invokeMember("error", "there was no response", null);
+                    }
+                } finally {
+                    answeredAll();
                 }
             });
         }
@@ -165,6 +190,7 @@ final class RawJsHttpClient implements JsHttpClient {
             received = answered;
             if (over) {
                 close(answered);
+                answeredAll();
                 return;
             }
             List<Object> headers = new ArrayList<>();
@@ -177,8 +203,15 @@ final class RawJsHttpClient implements JsHttpClient {
                 // The body is not taken for reading before a part of it is asked for. Once it is, closing the
                 // response discards nothing, and a body cancelled before its first part would wait for a reader.
                 unread.response = (ByteBodyHttpResponse<?>) answered;
+            } else {
+                // a response without a body is done with once its head is read
+                close(answered);
             }
-            listener.invokeMember("head", answered.code(), answered.reason(), ProxyArray.fromList(headers), hasBody);
+            try {
+                listener.invokeMember("head", answered.code(), answered.reason(), ProxyArray.fromList(headers), hasBody);
+            } finally {
+                answered();
+            }
         }
 
         @Nullable Object pull() {
@@ -190,14 +223,43 @@ final class RawJsHttpClient implements JsHttpClient {
                 if (answered != null) {
                     subscribed = true;
                     asked++;
-                    answered.byteBody().toReadBufferPublisher().subscribe(new Parts());
+                    awaits();
+                    try {
+                        answered.byteBody().toReadBufferPublisher().subscribe(new Parts());
+                    } catch (RuntimeException e) {
+                        // the body cannot be read, and is given up
+                        close(answered);
+                        failed(e);
+                    }
                 }
             } else if (parts != null) {
+                awaits();
                 parts.request(1);
             } else {
+                awaits();
                 asked++;
             }
             return null;
+        }
+
+        // JavaScript awaits something of the request
+        private void awaits() {
+            awaited++;
+            loop.began();
+        }
+
+        // What it awaited has come: once what was told of it ran, so that what JavaScript does next is begun first
+        private void answered() {
+            if (awaited > 0) {
+                awaited--;
+                loop.finished();
+            }
+        }
+
+        private void answeredAll() {
+            while (awaited > 0) {
+                answered();
+            }
         }
 
         @Nullable Object cancel() {
@@ -215,12 +277,14 @@ final class RawJsHttpClient implements JsHttpClient {
                 // by what reads it, once that is told where the parts come from.
                 unread.discard();
             }
+            // nothing more is awaited of a request that is given up
+            answeredAll();
             return null;
         }
 
         private boolean onLoop(Consumer<Void> task) {
             try {
-                loop.execute(() -> task.accept(null));
+                told.execute(context, () -> task.accept(null));
                 return true;
             } catch (RejectedExecutionException e) {
                 // the loop has ended, and whoever fetched with it
@@ -268,9 +332,25 @@ final class RawJsHttpClient implements JsHttpClient {
         }
 
         private final class Parts implements Subscriber<ReadBuffer> {
+
+            // What a part of the body brings, its bytes, its end or a failure, answers a pull of JavaScript
+            private boolean onLoop(Consumer<Void> task) {
+                return Exchange.this.onLoop(ignored -> {
+                    try {
+                        task.accept(null);
+                    } finally {
+                        if (over) {
+                            answeredAll();
+                        } else {
+                            answered();
+                        }
+                    }
+                });
+            }
+
             @Override
             public void onSubscribe(Subscription subscription) {
-                onLoop(ignored -> {
+                boolean handed = Exchange.this.onLoop(ignored -> {
                     parts = subscription;
                     if (over) {
                         subscription.cancel();
@@ -282,6 +362,10 @@ final class RawJsHttpClient implements JsHttpClient {
                         }
                     }
                 });
+                if (!handed) {
+                    // the loop has ended, and nobody reads the body
+                    subscription.cancel();
+                }
             }
 
             @Override

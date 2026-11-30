@@ -390,8 +390,9 @@ public final class JsEventLoop implements AutoCloseable {
         for (int i = 0; i < headers.length; i++) {
             headers[i] = arguments[2].getArrayElement(i).asString();
         }
-        // what the response settles continues with the propagated context of the call that fetches
-        return client.send(this, arguments[0].asString(), arguments[1].asString(), headers, arguments[3].isNull() ? null : toBytes(arguments[3]), JsPropagation.listener(arguments[4]));
+        // what the response settles continues with the propagated context of the call that fetches, which the client
+        // carries to what it tells the listener
+        return client.send(this, arguments[0].asString(), arguments[1].asString(), headers, arguments[3].isNull() ? null : toBytes(arguments[3]), arguments[4]);
     }
 
     /**

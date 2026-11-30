@@ -17,9 +17,12 @@ package io.micronaut.context.typescript;
 
 import io.micronaut.core.io.buffer.ByteArrayBufferFactory;
 import io.micronaut.core.io.buffer.ReadBuffer;
+import io.micronaut.core.propagation.PropagatedContext;
+import io.micronaut.core.propagation.PropagatedContextElement;
 import io.micronaut.http.ByteBodyHttpResponseWrapper;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
+import io.micronaut.http.HttpResponseWrapper;
 import io.micronaut.http.body.ByteBodyFactory;
 import io.micronaut.http.body.CloseableByteBody;
 import io.micronaut.http.body.stream.BodySizeLimits;
@@ -34,6 +37,7 @@ import org.reactivestreams.Subscriber;
 import org.reactivestreams.Subscription;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -131,6 +135,102 @@ class RawJsHttpClientTest extends AbstractJsApiTest {
         call(control, "cancel");
 
         assertTrue(body.cancelled.get());
+    }
+
+    // A graceful shutdown waits for what JavaScript awaits of a request: its head, and each part of the body it pulled
+    @Test
+    void whatJavaScriptAwaitsOfARequestIsUnfinishedUntilItArrives() throws Exception {
+        ProxyObject control = send();
+        assertEquals(1, unfinished());
+        answer();
+        assertEquals("head 200 true", events());
+        assertEquals(0, unfinished());
+
+        call(control, "pull");
+        assertEquals(1, unfinished());
+        Subscriber<? super ReadBuffer> reader = body.reader.get(10, TimeUnit.SECONDS);
+        reader.onNext(bodies.readBufferFactory().adapt("part".getBytes(StandardCharsets.UTF_8)));
+        assertEquals("head 200 true, chunk 4", events());
+        assertEquals(0, unfinished());
+
+        call(control, "pull");
+        assertEquals(1, unfinished());
+        reader.onComplete();
+        assertEquals("head 200 true, chunk 4, end", events());
+        assertEquals(0, unfinished());
+    }
+
+    @Test
+    void aRequestThatFailsOrIsCancelledIsNotAwaitedAnyMore() throws Exception {
+        send();
+        held.subscriber.get(10, TimeUnit.SECONDS).onError(new IllegalStateException("refused"));
+        assertEquals("error refused", events());
+        assertEquals(0, unfinished());
+
+        ProxyObject control = send();
+        call(control, "cancel");
+        assertEquals(0, unfinished());
+    }
+
+    @Test
+    void aResponseWithoutABodyIsClosedOnceItsHeadIsRead() throws Exception {
+        send();
+        Subscriber<? super HttpResponse<?>> subscriber = held.subscriber.get(10, TimeUnit.SECONDS);
+        subscriber.onSubscribe(new Requested());
+        AtomicBoolean closed = new AtomicBoolean();
+        subscriber.onNext(new Closing(HttpResponse.noContent(), closed));
+        subscriber.onComplete();
+
+        assertEquals("head 204 false", events());
+        assertTrue(closed.get(), "A response without a body is never read, and nothing else closes it");
+        assertEquals(0, unfinished());
+    }
+
+    // The client tells of the response on a thread of its own, whose propagated context is not that of the call
+    @Test
+    void whatTheClientTellsRunsWithTheContextOfTheCallThatFetched() throws Exception {
+        JsEventLoop loop = group.loops().get(0);
+        CompletableFuture<String> told = new CompletableFuture<>();
+        PropagatedContext.empty().plus(new Named("the call that fetched")).propagate(() -> loop.submit(() -> {
+            Value heard = loop.context().asValue(ProxyObject.fromMap(Map.of("head", (ProxyExecutable) arguments -> {
+                told.complete(PropagatedContext.getOrEmpty().find(Named.class).map(Named::name).orElse("none"));
+                return null;
+            })));
+            return client.send(loop, "GET", "http://localhost/", new String[0], null, heard);
+        })).get(10, TimeUnit.SECONDS);
+
+        PropagatedContext.empty().plus(new Named("the thread of the client")).propagate(() -> {
+            try {
+                answer();
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        });
+
+        assertEquals("the call that fetched", told.get(10, TimeUnit.SECONDS));
+    }
+
+    private record Named(String name) implements PropagatedContextElement {
+    }
+
+    private int unfinished() throws Exception {
+        JsEventLoop loop = group.loops().get(0);
+        return loop.submit(loop::unfinished).get(10, TimeUnit.SECONDS);
+    }
+
+    // A response that is closed, and has no bytes of its own
+    private static final class Closing extends HttpResponseWrapper<Object> implements AutoCloseable {
+        private final AtomicBoolean closed;
+
+        Closing(HttpResponse<Object> response, AtomicBoolean closed) {
+            super(response);
+            this.closed = closed;
+        }
+
+        @Override
+        public void close() {
+            closed.set(true);
+        }
     }
 
     // Sends a request on the loop, with a listener that notes what it is told
