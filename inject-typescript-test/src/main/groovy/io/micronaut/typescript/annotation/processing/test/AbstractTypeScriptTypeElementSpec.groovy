@@ -108,9 +108,11 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
     // what the compilation that ran last wrote
     private List<JavaFileObject> written = []
 
-    // the Java sources the TypeScript of a feature is compiled beside, their classes, and what was declared for them
-    private Path javaClasses
-    private List<Path> javaDeclarations = []
+    // the Java sources the TypeScript of a feature is compiled beside, the classes of each call of java(...), and
+    // what was declared for them: a declaration that one of them replaced has what it said before kept, to be
+    // written back where the feature ends
+    private List<Path> javaClasses = []
+    private Map<Path, String> javaDeclarations = [:]
     private List<JavaFileObject> javaWritten = []
 
     // a directory of classes the next compilation is compiled against, beside the class path of the tests
@@ -165,18 +167,38 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
             // what the run time has of Node.js
             NodeTypings.writeTo(project.resolve(".micronaut/types"), nodeModules ? Path.of(nodeModules) : null)
             compiler = TypeScriptCompiler.start(Path.of(System.getProperty("micronaut.typescript.tsc")), project)
-            Runtime.runtime.addShutdownHook(new Thread({ compiler.close() }))
+            // the project goes with the compiler: the node_modules link in it is deleted, not what it links to
+            Runtime.runtime.addShutdownHook(new Thread({
+                compiler.close()
+                Files.deleteIfExists(project.resolve("node_modules"))
+                project.toFile().deleteDir()
+            }))
         }
         return compiler
     }
 
     def cleanup() {
-        javaDeclarations.each { Files.deleteIfExists(it) }
-        javaDeclarations = []
+        // a declaration a feature wrote is deleted, and one it replaced has what it said before again
+        javaDeclarations.each { Path file, String before ->
+            if (before == null) {
+                Files.deleteIfExists(file)
+            } else {
+                Files.writeString(file, before)
+            }
+        }
+        javaDeclarations = [:]
         javaWritten = []
-        javaClasses?.toFile()?.deleteDir()
-        javaClasses = null
+        javaClasses.each { it.toFile().deleteDir() }
+        javaClasses = []
+        declaredFunctions = [:]
         processorOptions = [:]
+        // nothing of the compilation that ran last is seen by the next feature
+        compiled = new TypeScriptCompiler.Result([], [:])
+        classElements = null
+        processor = null
+        warnings = []
+        diagnostics = []
+        written = []
     }
 
     /**
@@ -194,14 +216,16 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
             def publicName = source =~ /(?m)^\s*public\s+(?:(?:abstract|final|sealed|non-sealed)\s+)*(?:class|@?interface|enum|record)\s+(\w+)/
             return JavaFileObjects.forSourceString(packageName.group(1) + "." + (publicName.find() ? publicName.group(1) : typeName.group(1)), source)
         }
-        javaClasses = Files.createTempDirectory("micronaut-typescript-java")
+        // the classes of each call have a directory of their own, and each is on the class path after it
+        Path classes = Files.createTempDirectory("micronaut-typescript-java")
+        javaClasses << classes
         AbstractAnnotationMetadataBuilder.clearMutated()
         Set<String> packages = []
         try (def parser = super.newJavaParser()) {
             parser.generate(files as JavaFileObject[]).each { JavaFileObject file ->
                 if (file.name.startsWith("/CLASS_OUTPUT/")) {
                     String name = file.name.substring("/CLASS_OUTPUT/".length())
-                    Path target = javaClasses.resolve(name)
+                    Path target = classes.resolve(name)
                     Files.createDirectories(target.parent)
                     file.openInputStream().withCloseable { Files.copy(it, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING) }
                     javaWritten << file
@@ -212,15 +236,18 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
             }
         }
         compiler()
-        JavaApiTypings.Result declared = JavaApiTypings.generate([javaClasses] + apiClasspath(), [], { String name -> name in packages }, [:])
+        JavaApiTypings.Result declared = JavaApiTypings.generate(javaClasses + apiClasspath(), [], { String name -> name in packages }, [:])
         declared.files().each { String path, String text ->
             if (packages.any { path == "java/" + it + ".d.ts" }) {
                 Path file = typesDirectory.resolve(path)
+                if (!javaDeclarations.containsKey(file)) {
+                    // what the declarations of the class path said of the package, which the next feature has again
+                    javaDeclarations[file] = Files.exists(file) ? Files.readString(file) : null
+                }
                 Files.writeString(file, text)
-                javaDeclarations << file
             }
         }
-        declaredFunctions = declared.functions()
+        declaredFunctions = declaredFunctions + declared.functions()
     }
 
     /**
@@ -239,7 +266,7 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
     protected BeanDefinition buildBeanDefinition(String packageName, String className, String typeScript) {
         ClassLoader classLoader = buildTypeScriptClassLoader(packageName, typeScript)
         try {
-            return (BeanDefinition) classLoader.loadClass(definitionName(packageName, className)).newInstance()
+            return (BeanDefinition) classLoader.loadClass(definitionName(packageName, className)).getDeclaredConstructor().newInstance()
         } catch (ClassNotFoundException e) {
             return null
         }
@@ -288,7 +315,7 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
             .findAll { it.kind == JavaFileObject.Kind.CLASS && it.name.endsWith(BeanDefinitionWriter.CLASS_SUFFIX + ".class") }
             .collectEntries {
                 Class<?> type = classLoader.loadClass(it.name.substring("/CLASS_OUTPUT/".length()).replace('/', '.') - '.class')
-                [type.simpleName, type.newInstance()]
+                [type.simpleName, type.getDeclaredConstructor().newInstance()]
             }
     }
 
@@ -330,7 +357,7 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
      */
     protected BeanIntrospection getIntrospection(ApplicationContext context, String className) {
         int dot = className.lastIndexOf('.')
-        return (BeanIntrospection) context.classLoader.loadClass(className.substring(0, dot) + '.$' + className.substring(dot + 1) + '$Introspection').newInstance()
+        return (BeanIntrospection) context.classLoader.loadClass(className.substring(0, dot) + '.$' + className.substring(dot + 1) + '$Introspection').getDeclaredConstructor().newInstance()
     }
 
     /**
@@ -344,7 +371,7 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
 
     private static BeanDefinition loadDefinition(ClassLoader classLoader, String name) {
         try {
-            return (BeanDefinition) classLoader.loadClass(name).newInstance()
+            return (BeanDefinition) classLoader.loadClass(name).getDeclaredConstructor().newInstance()
         } catch (ClassNotFoundException e) {
             return null
         }
@@ -363,7 +390,7 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
      */
     protected BeanDefinitionReference buildBeanDefinitionReference(String packageName, String className, String typeScript) {
         ClassLoader classLoader = buildTypeScriptClassLoader(packageName, typeScript)
-        return (BeanDefinitionReference) classLoader.loadClass(definitionName(packageName, className)).newInstance()
+        return (BeanDefinitionReference) classLoader.loadClass(definitionName(packageName, className)).getDeclaredConstructor().newInstance()
     }
 
     /**
@@ -374,7 +401,7 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
      */
     protected BeanIntrospection buildBeanIntrospection(String packageName, String className, String typeScript) {
         ClassLoader classLoader = buildTypeScriptClassLoader(packageName, typeScript)
-        return (BeanIntrospection) classLoader.loadClass(packageName + '.$' + className + '$Introspection').newInstance()
+        return (BeanIntrospection) classLoader.loadClass(packageName + '.$' + className + '$Introspection').getDeclaredConstructor().newInstance()
     }
 
     /**
@@ -548,7 +575,7 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
         builder.beanDefinitionsProvider {
             List<BeanDefinitionReference> references = written
                 .findAll { it.kind == JavaFileObject.Kind.CLASS && it.name.endsWith(BeanDefinitionWriter.CLASS_SUFFIX + ".class") }
-                .collect { (BeanDefinitionReference) classLoader.loadClass(it.name.substring("/CLASS_OUTPUT/".length()).replace('/', '.') - '.class').newInstance() }
+                .collect { (BeanDefinitionReference) classLoader.loadClass(it.name.substring("/CLASS_OUTPUT/".length()).replace('/', '.') - '.class').getDeclaredConstructor().newInstance() }
             return references + (includeAllBeans ? new io.micronaut.context.DefaultBeanDefinitionsProvider().provide(it) : getBuiltInBeanReferences())
         }
         return builder.build().start()
@@ -562,7 +589,7 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
     List<BeanDefinitionReference<?>> getBuiltInBeanReferences() {
         List<BeanDefinitionReference<?>> references = new ArrayList<>(super.getBuiltInBeanReferences())
         RUNTIME_BEANS.each { String name ->
-            references.add((BeanDefinitionReference) Class.forName(definitionName(JsRuntime.packageName, name)).newInstance())
+            references.add((BeanDefinitionReference) Class.forName(definitionName(JsRuntime.packageName, name)).getDeclaredConstructor().newInstance())
         }
         return references
     }
@@ -591,7 +618,7 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
         TypeScriptCompiler.Result current = compiled
         Consumer<ClassElement> callback = classElements
         Map<String, String> options = processorOptions
-        List<Path> library = [libraryClasses, javaClasses].findAll { it != null }
+        List<Path> library = ([libraryClasses] + javaClasses).findAll { it != null }
         Map<String, JavaApiTypings.FunctionType> functions = functionTypes + declaredFunctions
         TypeScriptProcessingExtensions extensions = localExtensions()
         return new JavaParser() {

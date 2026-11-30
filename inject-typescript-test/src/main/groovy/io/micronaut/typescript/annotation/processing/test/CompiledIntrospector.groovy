@@ -42,7 +42,7 @@ class CompiledIntrospector implements BeanIntrospector {
         if (references == null) {
             List<String> names = classLoader.respondsTo("getClassNames") ? classLoader.classNames : []
             references = names.findAll { it.endsWith('$Introspection') }
-                .collect { (BeanIntrospectionReference) classLoader.loadClass(it).newInstance() }
+                .collect { (BeanIntrospectionReference) classLoader.loadClass(it).getDeclaredConstructor().newInstance() }
         }
         return references
     }
