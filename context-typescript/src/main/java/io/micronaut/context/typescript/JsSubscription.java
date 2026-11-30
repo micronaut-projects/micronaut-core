@@ -16,6 +16,7 @@
 package io.micronaut.context.typescript;
 
 import io.micronaut.context.polyglot.PolyglotValueConverter;
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.propagation.PropagatedContext;
 import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.proxy.ProxyExecutable;
@@ -35,6 +36,7 @@ import java.util.concurrent.RejectedExecutionException;
  *
  * @param <T> The Java type of an item
  */
+@Internal
 final class JsSubscription<T> implements Subscription {
 
     private final JsEventLoop loop;

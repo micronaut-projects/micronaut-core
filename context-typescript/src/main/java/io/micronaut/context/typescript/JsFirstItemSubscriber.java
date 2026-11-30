@@ -15,6 +15,7 @@
  */
 package io.micronaut.context.typescript;
 
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.propagation.PropagatedContext;
 import org.graalvm.polyglot.Value;
 import org.jspecify.annotations.Nullable;
@@ -30,6 +31,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * it arrives. The publisher signals on any thread; the promise is settled on the loop's thread, once, by the first
  * signal that settles it.
  */
+@Internal
 final class JsFirstItemSubscriber implements Subscriber<Object> {
 
     private final JsEventLoop loop;

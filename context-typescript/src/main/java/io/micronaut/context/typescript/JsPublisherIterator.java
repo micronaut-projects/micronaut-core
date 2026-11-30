@@ -15,6 +15,7 @@
  */
 package io.micronaut.context.typescript;
 
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.propagation.PropagatedContext;
 import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.proxy.ProxyExecutable;
@@ -36,6 +37,7 @@ import java.util.function.Consumer;
  * the state here, which no other thread reads, and in the order the publisher gave them, see {@link JsOrderedTasks}.
  * A call of {@code next()} that nothing has answered yet is something the loop has begun and not finished.
  */
+@Internal
 final class JsPublisherIterator implements Subscriber<Object> {
 
     private final JsEventLoop loop;
