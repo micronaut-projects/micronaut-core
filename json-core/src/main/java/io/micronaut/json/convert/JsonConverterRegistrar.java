@@ -39,6 +39,7 @@ import org.jspecify.annotations.Nullable;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -233,19 +234,22 @@ public final class JsonConverterRegistrar implements TypeConverterRegistrar {
     }
 
     private List<?> correctKeys(List<?> list) {
+        // iterated, as any list may be given, e.g. a linked one
         List<Object> newList = null;
-        for (int i = 0, n = list.size(); i < n; i++) {
-            Object orig = list.get(i);
+        int index = 0;
+        for (Object orig : list) {
             Object corrected = correctKeys(orig);
             if (newList == null && corrected != orig) {
-                newList = new ArrayList<>(n);
-                for (int j = 0; j < i; j++) {
-                    newList.add(list.get(j));
+                newList = new ArrayList<>(list.size());
+                Iterator<?> prefix = list.iterator();
+                for (int j = 0; j < index; j++) {
+                    newList.add(prefix.next());
                 }
             }
             if (newList != null) {
                 newList.add(corrected);
             }
+            index++;
         }
         return newList != null ? newList : list;
     }
