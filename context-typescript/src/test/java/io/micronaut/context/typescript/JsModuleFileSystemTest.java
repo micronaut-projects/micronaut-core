@@ -87,6 +87,27 @@ class JsModuleFileSystemTest {
         assertEquals("/app/shelf.js", modules.toAbsolutePath(modules.parsePath("app/shelf.js")).toString());
     }
 
+    // A scheme of the run time names one file of the modules it writes, and only where the specifier begins with it
+    // or the module loader resolved it against a directory
+    @Test
+    void aSchemeOfTheRunTimeNamesOneFileOfItsOwn() {
+        assertEquals("/micronaut-java/jakarta.inject.mjs", modules.parsePath("/app/java:jakarta.inject").toString());
+        assertEquals("/micronaut-console/shop.orders.mjs", modules.parsePath("micronaut-console:shop.orders").toString());
+        // a name that is part of another, and a name that is a path, are paths as any other, which name no module
+        assertEquals("/app/notjava:jakarta.inject", modules.parsePath("/app/notjava:jakarta.inject").toString());
+        assertEquals("java:../app/shelf", modules.parsePath("java:../app/shelf").toString());
+        assertEquals("micronaut-console:..", modules.parsePath("micronaut-console:..").toString());
+        assertThrows(UnsupportedOperationException.class, () -> modules.parsePath(URI.create("micronaut-console:a/b")));
+        // a NUL is in no path
+        assertThrows(java.nio.file.InvalidPathException.class, () -> modules.parsePath("/app/shelf\0.js"));
+    }
+
+    // What the run time writes into a module as a string of JavaScript ends neither the string nor its line
+    @Test
+    void whatIsQuotedStaysAString() {
+        assertEquals("\"a\\\"b\\\\c\\nd\\re\\u2028f\\u2029g\\u0000\"", JsModuleFileSystem.quote("a\"b\\c\nd\re f g\0"));
+    }
+
     @Test
     void aModuleIsKeptByItsPathWithSlashesWhateverMadeThePath() throws IOException {
         assertEquals("/app/shelf.js", JsModuleFileSystem.key(JsModulePath.of("/app/shelf.js")));

@@ -90,8 +90,6 @@ public final class JsModuleFileSystem implements FileSystem {
     // the line a module ends with for an annotation or an interface it declares, which names the Java type of it
     private static final Pattern NAMED_JAVA_TYPE = Pattern.compile(
         "^typeof " + JAVA_TYPE_MEMBER + " === \"function\" && " + JAVA_TYPE_MEMBER + "\\([\\w$]+, \"([\\w.$]+)\"\\);$", Pattern.MULTILINE);
-    // where the modules of the packages of npm are
-    private static final String PACKAGES = "/node_modules/";
     private static final Path JAVA_ROOT = JsModulePath.of("/micronaut-java");
     private static final String JAVA_MODULE_SUFFIX = ".mjs";
     private static final String MODULE_MIME_TYPE = "application/javascript+module";
@@ -240,7 +238,7 @@ public final class JsModuleFileSystem implements FileSystem {
     // up when the annotation is handed to Java as a class. A package of npm is not asked: it would name any class.
     private boolean names(String className) {
         modules.forEach((path, content) -> {
-            if (!path.contains(PACKAGES) && namesRead.put(path, content) != content) {
+            if (!path.contains(NPM_ROOT) && namesRead.put(path, content) != content) {
                 Matcher line = NAMED_JAVA_TYPE.matcher(new String(content, StandardCharsets.UTF_8));
                 while (line.find()) {
                     named.add(line.group(1));
@@ -482,10 +480,10 @@ public final class JsModuleFileSystem implements FileSystem {
 
     @Override
     public Path parsePath(URI uri) {
-        if ("java".equals(uri.getScheme())) {
+        if ("java".equals(uri.getScheme()) && isModuleName(uri.getSchemeSpecificPart())) {
             return javaModulePath(uri.getSchemeSpecificPart());
         }
-        if (CONSOLE_SCHEME.equals(uri.getScheme() + ":")) {
+        if (CONSOLE_SCHEME.equals(uri.getScheme() + ":") && isModuleName(uri.getSchemeSpecificPart())) {
             return CONSOLE_ROOT.resolve(uri.getSchemeSpecificPart() + JAVA_MODULE_SUFFIX);
         }
         if ("node".equals(uri.getScheme())) {
@@ -500,13 +498,13 @@ public final class JsModuleFileSystem implements FileSystem {
     @Override
     public Path parsePath(String path) {
         // The module loader resolves a specifier it does not take for a URI against the importing module
-        int scheme = path.lastIndexOf(JAVA_SCHEME);
-        if (scheme >= 0) {
-            return javaModulePath(path.substring(scheme + JAVA_SCHEME.length()));
+        String java = schemeName(path, JAVA_SCHEME);
+        if (java != null) {
+            return javaModulePath(java);
         }
-        int console = path.lastIndexOf(CONSOLE_SCHEME);
-        if (console >= 0) {
-            return CONSOLE_ROOT.resolve(path.substring(console + CONSOLE_SCHEME.length()) + JAVA_MODULE_SUFFIX);
+        String logger = schemeName(path, CONSOLE_SCHEME);
+        if (logger != null) {
+            return CONSOLE_ROOT.resolve(logger + JAVA_MODULE_SUFFIX);
         }
         String node = JsNodeModules.schemeName(path);
         if (node != null) {
@@ -779,6 +777,24 @@ public final class JsModuleFileSystem implements FileSystem {
         return JAVA_ROOT.resolve(name + JAVA_MODULE_SUFFIX);
     }
 
+    // The name after a scheme of the run time, java: or micronaut-console:, in a specifier as the module loader hands
+    // it over: as it was written, or resolved against the path of the module that imports, after the last slash.
+    // Null where the specifier has no such scheme there, or a name that is no file of its own: what is no name of a
+    // Java package or of a logger is then a path as any other, which names no module.
+    private static @Nullable String schemeName(String path, String scheme) {
+        int at = path.lastIndexOf(scheme);
+        if (at < 0 || at > 0 && path.charAt(at - 1) != '/') {
+            return null;
+        }
+        String name = path.substring(at + scheme.length());
+        return isModuleName(name) ? name : null;
+    }
+
+    // A name of a Java package or of a logger, which is the name of one file of the modules the run time writes
+    private static boolean isModuleName(@Nullable String name) {
+        return name != null && !name.isEmpty() && !name.equals(".") && !name.equals("..") && name.indexOf('/') < 0 && name.indexOf('\\') < 0 && name.indexOf('\0') < 0;
+    }
+
     // What a module is kept by: its absolute path, with slashes, whatever file system the path was made by
     static String key(Path path) {
         return JsModulePath.of(path).toAbsolutePath().normalize().toString();
@@ -788,8 +804,28 @@ public final class JsModuleFileSystem implements FileSystem {
         return key(JsModulePath.of(path));
     }
 
-    private static String quote(String value) {
-        return '"' + value.replace("\\", "\\\\").replace("\"", "\\\"") + '"';
+    // A string of JavaScript that holds the value. What would end the literal, or the line it is on, is escaped.
+    static String quote(String value) {
+        StringBuilder quoted = new StringBuilder(value.length() + 2).append('"');
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            switch (c) {
+                case '"' -> quoted.append("\\\"");
+                case '\\' -> quoted.append("\\\\");
+                case '\n' -> quoted.append("\\n");
+                case '\r' -> quoted.append("\\r");
+                case '\u2028' -> quoted.append("\\u2028");
+                case '\u2029' -> quoted.append("\\u2029");
+                default -> {
+                    if (c < ' ') {
+                        quoted.append(c < 0x10 ? "\\u000" : "\\u00").append(Integer.toHexString(c));
+                    } else {
+                        quoted.append(c);
+                    }
+                }
+            }
+        }
+        return quoted.append('"').toString();
     }
 
     /**
