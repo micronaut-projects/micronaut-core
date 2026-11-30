@@ -70,12 +70,14 @@ class DefaultRetryRunnerPublisherSpec extends Specification {
         try {
             outcome = Flux.from(runner.executePublisher(supplier, state, "small-stack", emitter))
                 .doOnEach { if (it.onComplete || it.onError) terminalThread = Thread.currentThread().name }
-                .blockLast(TIMEOUT)
+                // 2000 retries without delay take milliseconds: a timeout means the stack overflowed
+                // on the small-stack thread, where Reactor throws the StackOverflowError
+                .blockLast(Duration.ofSeconds(5))
         } catch (Throwable e) {
             outcome = Exceptions.unwrap(e)
         }
 
-        then: "the outcome is the supplier's own, not a StackOverflowError nor a timeout"
+        then: "the outcome is the supplier's own, not a timeout"
         expectedOutcome(outcome)
         calls.get() == retries + 1
         state.currentAttempt() == attempts
@@ -247,6 +249,28 @@ class DefaultRetryRunnerPublisherSpec extends Specification {
         state.uncaptured.size() == 1
         state.uncaptured[0].is(checked)
         state.closed.isEmpty()
+    }
+
+    void "an exception thrown by a retry listener reaches the caller with the attempt's exception suppressed"() {
+        given:
+        DefaultRetryRunner runner = new DefaultRetryRunner(executor, SLEEPER)
+        RecordingRetry state = new RecordingRetry(3, Duration.ZERO)
+        IllegalStateException attemptFailure = new IllegalStateException("attempt 1")
+        IllegalArgumentException listenerFailure = new IllegalArgumentException("listener")
+        RetryEventEmitter throwing = { MutableRetryState s, Throwable e -> throw listenerFailure } as RetryEventEmitter
+        AtomicInteger calls = new AtomicInteger()
+        Supplier<Publisher<String>> supplier = {
+            calls.incrementAndGet()
+            Mono.<String>error(attemptFailure)
+        } as Supplier<Publisher<String>>
+
+        when:
+        Throwable failure = failure(runner.executePublisher(supplier, state, "throwing-listener", throwing))
+
+        then:
+        failure.is(listenerFailure)
+        failure.suppressed.any { it.is(attemptFailure) }
+        calls.get() == 1
     }
 
     void "a supplier that throws instead of returning a publisher is retried"() {

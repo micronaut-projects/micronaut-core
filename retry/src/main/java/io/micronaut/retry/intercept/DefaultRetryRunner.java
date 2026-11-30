@@ -68,12 +68,13 @@ public final class DefaultRetryRunner {
     }
 
     /**
-     * Creates a shared retry runner.
+     * Visible for tests: lets a test run the delays between the attempts of a publisher on its
+     * own scheduler.
      *
      * @param executorService The scheduler used for delayed retries
      * @param retrySleeper The strategy used to sleep between retries
-     * @param delayScheduler The scheduler of the delays between the attempts of a publisher; by
-     * default Reactor's parallel scheduler
+     * @param delayScheduler The scheduler of the delays between the attempts of a publisher, or
+     * {@code null} for Reactor's parallel scheduler
      */
     DefaultRetryRunner(ScheduledExecutorService executorService, RetrySleeper retrySleeper, @Nullable Scheduler delayScheduler) {
         this.executorService = executorService;
@@ -177,9 +178,10 @@ public final class DefaultRetryRunner {
             // Retry.from, not RetrySpec: the last attempt's own exception reaches the caller,
             // not wrapped in a RetryExhaustedException
             return attemptPublisher(supplier)
-                .retryWhen(Retry.from(signals -> signals.concatMap(signal ->
-                    // the signal is transient: read its failure now
-                    onAttemptFailure(signal.failure(), retryState, logContext, retryEventEmitter))))
+                .retryWhen(Retry.from(signals -> signals
+                    // the signal is transient: read its failure as it arrives
+                    .map(Retry.RetrySignal::failure)
+                    .concatMap(exception -> onAttemptFailure(exception, retryState, logContext, retryEventEmitter))))
                 .doOnNext(value -> emitted.set(true))
                 .doFinally(signalType -> {
                     // once, whatever the retries: ON_ERROR is reported by onAttemptFailure, and a
@@ -211,12 +213,27 @@ public final class DefaultRetryRunner {
      * @param logContext The log context
      * @param retryEventEmitter The retry event emitter
      * @return A publisher that emits once the next attempt may start, or that fails with the
-     * exception when there is no next attempt
+     * exception when there is no next attempt, or with what the retry state or the event emitter
+     * threw, the exception of the attempt then being suppressed by it
      */
     private Mono<?> onAttemptFailure(Throwable exception,
                                      MutableRetryState retryState,
                                      Object logContext,
                                      RetryEventEmitter retryEventEmitter) {
+        try {
+            return decideAfterFailure(exception, retryState, logContext, retryEventEmitter);
+        } catch (Throwable thrown) {
+            if (thrown != exception) {
+                thrown.addSuppressed(exception);
+            }
+            return Mono.error(thrown);
+        }
+    }
+
+    private Mono<?> decideAfterFailure(Throwable exception,
+                                       MutableRetryState retryState,
+                                       Object logContext,
+                                       RetryEventEmitter retryEventEmitter) {
         if (!isCaptured(retryState, exception)) {
             retryState.onUncaptured(exception);
             return Mono.error(exception);
