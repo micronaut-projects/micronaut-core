@@ -293,6 +293,9 @@ final class PieceAccumulator implements Runnable {
         ByteBuf lone = held;
         if (lone != null) {
             held = null;
+            // nothing is staged next to a lone piece, but empty pieces before it may have checked
+            // out the staging array
+            recycleStaging();
             return lone;
         }
         return takeStagedBuffer();

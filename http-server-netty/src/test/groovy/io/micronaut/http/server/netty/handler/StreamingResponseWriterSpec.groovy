@@ -585,7 +585,7 @@ class StreamingResponseWriterSpec extends Specification {
         writer.accumulator.unacknowledged() == 0
     }
 
-    def 'empty pieces combined in a turn leave no staging array once drained'() {
+    def 'empty pieces combined in a turn leave no staging array once drained, also before a piece #next'() {
         given:
         def sink = new RecordingSink()
         def writer = new StreamingResponseWriter(loop, sink)
@@ -596,14 +596,21 @@ class StreamingResponseWriterSpec extends Specification {
             writer.open()
             writer.add(piece(Unpooled.buffer(0)))
             writer.add(piece(Unpooled.buffer(0)))
+            if (next != null) {
+                writer.add(piece(next))
+            }
         }
         // the drain scheduled at the end of the turn
         onLoop { }
 
         then:
+        sink.events.findAll { it.startsWith("write(") && it != "write()" } == (next == null ? [] : ["write(" + next + ")"])
         writer.accumulator.held == null
         writer.accumulator.staging == null
         writer.accumulator.unacknowledged() == 0
+
+        where:
+        next << [null, "abc"]
     }
 
     def 'cancellation from a sink write releases the following piece instead of retaining it'() {
