@@ -1,8 +1,12 @@
+import { OneObject } from "java:io.micronaut.context.typescript";
 import { Bulkhead, TimeLimit } from "java:io.micronaut.retry.annotation";
 import { Singleton } from "java:jakarta.inject";
 
 // The work on a report ends when the test says so: Java's example keeps a future for each, and this a promise.
+// The service keeps that work, so it is one object: a call that waited for a place goes on with a thread of the
+// blocking executor, which a bean with an object on every loop would answer on whichever loop is next.
 @Singleton
+@OneObject
 export class ReportService {
 
     private readonly work = new Map<string, (done: string) => void>();

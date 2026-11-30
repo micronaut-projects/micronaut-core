@@ -60,6 +60,10 @@ export class BulkheadTimeLimitTest {
 
         service.finish("stored");
         Assertions.assertEquals("stored done", await stored);
+        // the second goes on with a thread of the blocking executor, which calls it on its event loop
+        for (let waited = 0; !service.isStarted("loaded") && waited < 5000; waited += 10) {
+            await new Promise(resolve => setTimeout(resolve, 10));
+        }
         Assertions.assertTrue(service.isStarted("loaded"));
         service.finish("loaded");
         Assertions.assertEquals("loaded done", await loaded);
