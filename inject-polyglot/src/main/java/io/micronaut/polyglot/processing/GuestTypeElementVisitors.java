@@ -111,7 +111,11 @@ public final class GuestTypeElementVisitors {
                 try {
                     ServiceLoader.Provider<TypeElementVisitor> provider = providers.next();
                     type = provider.type();
-                    found.putIfAbsent(type, provider.get());
+                    // the same as one listed through Micronaut's service files: an enabled visitor for this version
+                    TypeElementVisitor visitor = provider.get();
+                    if (isUsable(visitor, warnings)) {
+                        found.putIfAbsent(type, visitor);
+                    }
                 } catch (VirtualMachineError e) {
                     throw e;
                 } catch (Throwable e) {
@@ -179,14 +183,15 @@ public final class GuestTypeElementVisitors {
     }
 
     /**
-     * Whether one of the visitors aggregates.
+     * Whether one of the visitors aggregates: an aggregating visitor, or an isolating one that aggregates the
+     * compilation when it finishes it.
      *
      * @return Whether one does: what it writes follows from every class of the sources, so a
      *     compilation of some of the sources has it see the classes of the others too
      */
     public boolean hasAggregating() {
         for (Loaded loaded : visitors) {
-            if (loaded.visitor.getVisitorKind() == TypeElementVisitor.VisitorKind.AGGREGATING) {
+            if (loaded.visitor.getVisitorKind() == TypeElementVisitor.VisitorKind.AGGREGATING || loaded.visitor.aggregatesCompilation()) {
                 return true;
             }
         }
@@ -230,7 +235,7 @@ public final class GuestTypeElementVisitors {
             for (ClassElement element : classes) {
                 if (!element.hasAnnotation(Generated.class) && loaded.matchesClass(element)) {
                     beforeVisit.accept(element);
-                    run(loaded, "visitClass", context, () -> visitClass(loaded, element, context));
+                    run(loaded, "visitClass", context, element, () -> visitClass(loaded, element, context));
                 }
             }
         }
@@ -273,23 +278,28 @@ public final class GuestTypeElementVisitors {
     }
 
     private static void run(Loaded loaded, String phase, VisitorContext context, Runnable step) {
+        run(loaded, phase, context, null, step);
+    }
+
+    // A failure is reported at the class that was visited, where there is one: the language says where its source is
+    private static void run(Loaded loaded, String phase, VisitorContext context, @Nullable ClassElement visited, Runnable step) {
         try {
             step.run();
         } catch (ProcessingException | VirtualMachineError e) {
             if (e instanceof StackOverflowError) {
-                fail(loaded, phase, context, e);
+                fail(loaded, phase, context, visited, e);
             } else {
                 throw e;
             }
         } catch (Throwable e) {
-            fail(loaded, phase, context, e);
+            fail(loaded, phase, context, visited, e);
         }
     }
 
-    private static void fail(Loaded loaded, String phase, VisitorContext context, Throwable e) {
+    private static void fail(Loaded loaded, String phase, VisitorContext context, @Nullable ClassElement visited, Throwable e) {
         String message = e.getMessage();
         context.fail("TypeElementVisitor [" + loaded.visitor.getClass().getName() + "] failed during " + phase + ": "
-            + (message == null ? e.toString() : message), null);
+            + (message == null ? e.toString() : message), visited);
     }
 
     private static void visitClass(Loaded loaded, ClassElement element, VisitorContext context) {
@@ -349,8 +359,9 @@ public final class GuestTypeElementVisitors {
                 classAnnotation = arguments[0] == Object.class ? visitor.getClassType() : arguments[0].getName();
                 elementAnnotation = arguments[1] == Object.class ? visitor.getElementType() : arguments[1].getName();
             } else {
-                classAnnotation = OBJECT;
-                elementAnnotation = OBJECT;
+                // a visitor that implements the raw interface names what it visits by its methods alone
+                classAnnotation = visitor.getClassType();
+                elementAnnotation = visitor.getElementType();
             }
         }
 
