@@ -853,7 +853,19 @@ final class IncrementalCompilation {
         return Set.copyOf(types);
     }
 
-    private static Set<String> pythonTypes(String content, String relativePath) {
+    /**
+     * The types a Python source declares: its classes, and the Java class of the module itself.
+     * The module's Java name depends on the module's top-level classes ({@link ScriptDef#toJavaClassName(String, Collection)}),
+     * which are taken as the processor takes them: the {@code class} statements of the module body, the
+     * statements at column 0 once string literals and comments are blanked by {@link #logicalStatements}. A
+     * {@code class Widget:} line inside a docstring is not a class, and a class under {@code if TYPE_CHECKING:}
+     * or {@code try:} is not one the processor generates either, so neither renames the module.
+     *
+     * @param content The source
+     * @param relativePath The path of the source relative to its source root
+     * @return The qualified names of the types
+     */
+    static Set<String> pythonTypes(String content, String relativePath) {
         String packageName = pythonPackage(relativePath);
         Set<String> types = new LinkedHashSet<>();
         Matcher matcher = PYTHON_TYPE.matcher(content);
@@ -863,7 +875,7 @@ final class IncrementalCompilation {
         String fileName = Path.of(relativePath).getFileName().toString();
         String scriptName = fileName.substring(0, fileName.length() - ".py".length());
         Set<String> topLevelTypes = new LinkedHashSet<>();
-        Matcher topLevelMatcher = PYTHON_TOP_LEVEL_TYPE.matcher(content);
+        Matcher topLevelMatcher = PYTHON_TOP_LEVEL_TYPE.matcher(logicalStatements(content));
         while (topLevelMatcher.find()) {
             topLevelTypes.add(topLevelMatcher.group(1));
         }

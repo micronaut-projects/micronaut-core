@@ -23,6 +23,7 @@ import io.micronaut.runtime.server.EmbeddedServer
 import io.micronaut.context.python.PythonContextRuntime
 import io.micronaut.python.processing.PythonAnnotationProcessor
 import spock.lang.Specification
+import spock.lang.Unroll
 
 /**
  * Failures of the Python compiler that used to be silent or opaque: a Python package coinciding
@@ -615,6 +616,128 @@ class WidgetService:
         classLoader?.close()
         cacheDir?.deleteDir()
     }
+
+    @Unroll
+    def "incremental compilation names the module #expected like the processor when #description"() {
+        given:
+        writeSource("bookshelf/widget.py", source)
+
+        when:
+        compile()
+        def types = IncrementalCompilation.pythonTypes(source, "bookshelf/widget.py")
+
+        then: "the processor generates the module as #expected"
+        new File(targetDir, "bookshelf/${expected}.class").isFile()
+        expected == "WidgetModule" || !new File(targetDir, "bookshelf/WidgetModule.class").exists()
+
+        and: "the incremental scan records the same Java class for the module"
+        types.contains("bookshelf.${expected}".toString())
+        expected == "WidgetModule" || !types.contains("bookshelf.WidgetModule")
+
+        where:
+        description                                          | source                    | expected
+        "the module defines a top-level class Widget"        | WIDGET_ROUTES             | "WidgetModule"
+        "a docstring contains a class Widget line"           | WIDGET_IN_DOCSTRING       | "Widget"
+        "a string assigned in the module spans a class line" | WIDGET_IN_STRING          | "Widget"
+        "class Widget is guarded by if TYPE_CHECKING"        | WIDGET_UNDER_TYPE_CHECKING | "Widget"
+        "class Widget is the fallback of a try import"       | WIDGET_UNDER_TRY          | "Widget"
+    }
+
+    def "an incremental re-compile keeps the module class of a module whose docstring contains a class line"() {
+        given: "widget_module.py is generated as WidgetModule, the name widget.py would take if its docstring class were real"
+        def cacheDir = File.createTempDir("python-silent-failure-cache", "")
+        writeSource("bookshelf/widget.py", WIDGET_IN_DOCSTRING)
+        writeSource("bookshelf/widget_module.py", '''
+from micronaut.http.annotation import Get
+
+
+@Get(value="/widget-module", produces="text/plain")
+def module_route() -> str:
+    return "module"
+''')
+
+        when: "the sources are compiled, then compiled again after an edit of widget.py"
+        compileIncrementally(cacheDir)
+        writeSource("bookshelf/widget.py", WIDGET_IN_DOCSTRING.replace('f"w{id}"', 'f"edited{id}"'))
+        compileIncrementally(cacheDir)
+        def classLoader = new URLClassLoader(targetDir.toURI().toURL())
+        def context = ApplicationContext.builder()
+            .classLoader(classLoader)
+            .properties("micronaut.server.port": -1)
+            .build()
+            .start()
+        def server = context.getBean(EmbeddedServer).start()
+        def client = context.createBean(HttpClient, server.URL)
+
+        then: "the edit of widget.py neither drops the class of widget_module.py nor renames widget.py"
+        new File(targetDir, "bookshelf/Widget.class").isFile()
+        new File(targetDir, "bookshelf/WidgetModule.class").isFile()
+        client.toBlocking().retrieve("/widgets/4") == "edited4"
+        client.toBlocking().retrieve("/widget-module") == "module"
+
+        cleanup:
+        client?.close()
+        context?.close()
+        classLoader?.close()
+        cacheDir?.deleteDir()
+    }
+
+    private static final String WIDGET_IN_DOCSTRING = '''"""
+Widgets, which used to be declared as
+
+class Widget:
+    pass
+"""
+from micronaut.http.annotation import Get
+
+
+@Get(value="/widgets/{id}", produces="text/plain")
+def show(id: int) -> str:
+    return f"w{id}"
+'''
+
+    private static final String WIDGET_IN_STRING = '''
+from micronaut.http.annotation import Get
+
+TEMPLATE = """
+class Widget:
+    pass
+"""
+
+
+@Get(value="/widgets/{id}", produces="text/plain")
+def show(id: int) -> str:
+    return f"w{id}"
+'''
+
+    private static final String WIDGET_UNDER_TYPE_CHECKING = '''
+from typing import TYPE_CHECKING
+from micronaut.http.annotation import Get
+
+if TYPE_CHECKING:
+    class Widget:
+        pass
+
+
+@Get(value="/widgets/{id}", produces="text/plain")
+def show(id: int) -> str:
+    return f"w{id}"
+'''
+
+    private static final String WIDGET_UNDER_TRY = '''
+from micronaut.http.annotation import Get
+
+try:
+    from fancy_widgets import Widget
+except ImportError:
+    class Widget:
+        pass
+
+
+@Get(value="/widgets/{id}", produces="text/plain")
+def show(id: int) -> str:
+    return f"w{id}"
+'''
 
     private static final String OTHER_ROUTES = '''
 from micronaut.http.annotation import Get
