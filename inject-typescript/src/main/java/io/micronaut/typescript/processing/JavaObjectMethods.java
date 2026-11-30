@@ -37,6 +37,7 @@ import java.util.function.Predicate;
 final class JavaObjectMethods {
 
     private static final String BLOCKING = "io.micronaut.core.annotation.Blocking";
+    private static final String NON_BLOCKING = "io.micronaut.core.annotation.NonBlocking";
     private static final String SINGLE_RESULT = "io.micronaut.core.async.annotation.SingleResult";
     private static final String PUBLISHER = "org.reactivestreams.Publisher";
     private static final String ARGUMENT = "io.micronaut.core.type.Argument";
@@ -46,8 +47,8 @@ final class JavaObjectMethods {
 
     /**
      * @param type A Java type
-     * @return Its methods that block: annotated so, or declared by a type that is. A TypeScript class awaits them,
-     *     and the run time calls them off the event loop.
+     * @return Its methods that block: annotated so, or declared by a type that is, where the method does not say it
+     *     does not block. A TypeScript class awaits them, and the run time calls them off the event loop.
      */
     static List<MethodElement> blocking(ClassElement type) {
         if (isNoJavaObject(type)) {
@@ -57,7 +58,7 @@ final class JavaObjectMethods {
         List<MethodElement> methods = new ArrayList<>();
         for (MethodElement method : type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance())) {
             if (method.isPublic() && (blockingType || method.hasStereotype(BLOCKING) || method.getDeclaringType().hasStereotype(BLOCKING))
-                && !overridesPlainMethod(method)) {
+                && !method.hasDeclaredStereotype(NON_BLOCKING) && !overridesPlainMethod(method)) {
                 methods.add(method);
             }
         }
@@ -97,7 +98,9 @@ final class JavaObjectMethods {
             return false;
         }
         if (isContainer.test(returned)) {
-            returned = returned.getFirstTypeArgument().orElse(null);
+            // what a container holds: the value of a map, and not its key
+            List<ClassElement> held = new ArrayList<>(returned.getTypeArguments().values());
+            returned = held.isEmpty() ? null : held.get(returned.isAssignable(java.util.Map.class) ? held.size() - 1 : 0);
         }
         if (returned instanceof TypeScriptClassElement) {
             return true;

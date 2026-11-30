@@ -93,7 +93,9 @@ final class TypeScriptResultViews {
         Set<String> seen = new HashSet<>();
         for (ClassElement declared : javaSupertypes(element)) {
             for (MethodElement method : JavaObjectMethods.blocking(declared)) {
-                String signature = method.getName() + Arrays.stream(method.getParameters()).map(parameter -> parameter.getType().getName()).toList();
+                // an array is told from what it holds
+                String signature = method.getName() + Arrays.stream(method.getParameters())
+                    .map(parameter -> parameter.getType().getName() + "[]".repeat(parameter.getType().getArrayDimensions())).toList();
                 if (!method.isStatic() && provided.contains(method.getName()) && seen.add(signature)) {
                     calls.add(new BlockingCall(blockingCalls.size() + calls.size(), "", type, method, false, -1, false));
                 }
@@ -104,17 +106,25 @@ final class TypeScriptResultViews {
         return calls;
     }
 
-    // The Java interfaces a class of TypeScript implements, and those of the classes of TypeScript it extends
+    // The Java interfaces a class of TypeScript implements, those of the classes of TypeScript it extends, and those
+    // an interface of TypeScript it implements extends
     private static List<ClassElement> javaSupertypes(ClassElement element) {
         List<ClassElement> found = new ArrayList<>();
-        for (ClassElement current = element; current instanceof TypeScriptClassElement; current = current.getSuperType().orElse(null)) {
-            for (ClassElement implemented : current.getInterfaces()) {
-                if (!(implemented instanceof TypeScriptClassElement)) {
-                    found.add(implemented);
-                }
-            }
+        Set<String> visited = new HashSet<>();
+        for (ClassElement current = element; current instanceof TypeScriptClassElement && visited.add(current.getName()); current = current.getSuperType().orElse(null)) {
+            javaInterfaces(current, found, visited);
         }
         return found;
+    }
+
+    private static void javaInterfaces(ClassElement type, List<ClassElement> found, Set<String> visited) {
+        for (ClassElement implemented : type.getInterfaces()) {
+            if (!(implemented instanceof TypeScriptClassElement)) {
+                found.add(implemented);
+            } else if (visited.add(implemented.getName())) {
+                javaInterfaces(implemented, found, visited);
+            }
+        }
     }
 
     // A method may return a Java object that hands out data in turn, as a repository returns a page. The type
