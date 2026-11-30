@@ -114,7 +114,9 @@ class LateBodyStatusRouteTest {
             OutputStream out = socket.getOutputStream();
             InputStream in = socket.getInputStream();
             socket.setTcpNoDelay(true);
-            out.write("PUT /late-body/executor HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\nContent-Length: 5\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+            String head = "PUT /late-body/executor HTTP/1.1\r\nHost: localhost\r\n"
+                + "Content-Type: text/plain\r\nContent-Length: 5\r\n\r\n";
+            out.write(head.getBytes(StandardCharsets.US_ASCII));
             out.flush();
             // the head is routed before the body arrives
             Thread.sleep(300);
