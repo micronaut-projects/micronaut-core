@@ -2031,9 +2031,9 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             final boolean requiresPythonInstance = extendsPythonClass && superConstructorParameterIndexes == null;
             // A dataclass with a default the generated code cannot reproduce (an enum member, a call, a name) is
             // created through its __init__, which applies the defaults it declares to the arguments left out and
-            // runs its __post_init__: a deserializer passes null for a field the document omits.
-            final boolean appliesPythonDefaults = hasDefaultedConstructorParameters
-                && !isAbstractIntroCtor
+            // runs its __post_init__: a deserializer passes null for a field the document omits. Every argument is
+            // passed by name, so a keyword-only field without a default may follow a defaulted one.
+            final boolean appliesPythonDefaults = !isAbstractIntroCtor
                 && isPythonDataclass(element)
                 && hasDefaultOnlyPythonCanApply(parameters);
                 builder.addMethod(
@@ -2048,15 +2048,17 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                     if (isIntrospectedBean && (constructorParametersBackedByFields || hasDynamicBeanProperties)) {
                         if (hasConfigurationBuilderProperty || hasDynamicBeanProperties || requiresPythonInstance || appliesPythonDefaults) {
                             List<ExpressionDef> arguments = new ArrayList<>(List.of(pythonClassReference(element, pythonClassReference)));
-                            if (hasDefaultedConstructorParameters) {
-                                arguments.add(ExpressionDef.constant(requiredConstructorParameterCount));
-                            }
                             if (appliesPythonDefaults) {
                                 List<ExpressionDef> parameterNames = new ArrayList<>(parameters.length);
+                                List<ExpressionDef> defaulted = new ArrayList<>(parameters.length);
                                 for (ParameterElement parameter : parameters) {
                                     parameterNames.add(ExpressionDef.constant(parameter.getName()));
+                                    defaulted.add(ExpressionDef.constant(hasDefaultValue(parameter)));
                                 }
                                 arguments.add(TypeDef.STRING.array().instantiate(parameterNames));
+                                arguments.add(TypeDef.Primitive.BOOLEAN.array().instantiate(defaulted));
+                            } else if (hasDefaultedConstructorParameters) {
+                                arguments.add(ExpressionDef.constant(requiredConstructorParameterCount));
                             }
                             for (int i = 0; i < parameters.length; i++) {
                                 @NonNull ParameterElement parameter = parameters[i];

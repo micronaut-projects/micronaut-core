@@ -213,6 +213,193 @@ class Book:
         context?.close()
     }
 
+    void "test a null argument for a nullable field with a default that is not None gets the default"() {
+        given:
+        def pythonCode = '''
+import enum
+from dataclasses import dataclass
+from micronaut.core.annotation import Introspected
+
+
+class Status(enum.Enum):
+    A = "A"
+    B = "B"
+
+
+@Introspected
+@dataclass
+class Task:
+    status: Status | None = Status.A
+'''
+
+        when: "a deserializer passes null, whether the document omits the property or sets it to null"
+        def context = buildContext(pythonCode)
+        def task = getBeanIntrospection(context, "python.Task").instantiate([null] as Object[])
+
+        then: "the introspection cannot tell the two apart, so the default of the class applies, as for a Kotlin default"
+        task.status.name() == "A"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "test a parameter typed Optional or Union with None is not required"() {
+        given:
+        def pythonCode = '''
+import typing
+from dataclasses import dataclass
+from typing import Optional, Union
+from micronaut.core.annotation import Introspected
+
+
+@Introspected
+@dataclass
+class Contact:
+    name: str
+    optional: Optional[str]
+    union: Union[str, None]
+    qualified: typing.Optional[str]
+    qualified_union: typing.Union[None, str]
+    pipe: str | None
+
+
+@Introspected
+class Plain:
+    def __init__(self, name: str, note: Optional[str], other: Union[str, None]):
+        self.name = name
+        self.note = note
+        self.other = other
+'''
+
+        when:
+        def context = buildContext(pythonCode)
+        def required = { String className ->
+            getBeanIntrospection(context, className).constructorArguments.collectEntries {
+                [it.name, it.annotationMetadata.booleanValue("io.micronaut.serde.config.annotation.SerdeConfig", "required").orElse(false)]
+            }
+        }
+
+        then:
+        required("python.Contact") == [name: true, optional: false, union: false, qualified: false, qualified_union: false, pipe: false]
+        required("python.Plain") == [name: true, note: false, other: false]
+
+        and: "Optional[str] is a java.util.Optional, which a deserializer leaves empty, and Union[str, None] is str | None"
+        getBeanIntrospection(context, "python.Contact").constructorArguments*.type*.name ==
+            ["java.lang.String", "java.util.Optional", "java.lang.String", "java.util.Optional", "java.lang.String", "java.lang.String"]
+
+        when: "the nullable arguments are null"
+        def contact = getBeanIntrospection(context, "python.Contact").instantiate("x", Optional.empty(), null, Optional.empty(), null, null)
+        def plain = getBeanIntrospection(context, "python.Plain").instantiate("y", Optional.empty(), null)
+
+        then:
+        contact.asPolyglotValue().getMember("union").isNull()
+        contact.asPolyglotValue().getMember("qualified_union").isNull()
+        contact.asPolyglotValue().getMember("pipe").isNull()
+        plain.asPolyglotValue().getMember("other").isNull()
+
+        cleanup:
+        context?.close()
+    }
+
+    void "test a dataclass field(...) without a default is required and an init=False field is not a constructor argument"() {
+        given:
+        def pythonCode = '''
+import enum
+from dataclasses import dataclass, field
+from micronaut.core.annotation import Introspected
+
+
+class Status(enum.Enum):
+    A = "A"
+    B = "B"
+
+
+@Introspected
+@dataclass
+class Item:
+    code: int = field(metadata={"doc": "the code"})
+    status: Status = Status.A
+    size: str = field(default="m", metadata={"doc": "the size"})
+    tags: list[str] = field(default_factory=list, metadata={"doc": "the tags"})
+    summary: str = field(init=False, default="")
+
+    def __post_init__(self):
+        self.summary = f"{self.code}:{self.status.name}:{self.size}:{list(self.tags)}"
+'''
+
+        when:
+        def context = buildContext(pythonCode)
+        def introspection = getBeanIntrospection(context, "python.Item")
+        def required = introspection.constructorArguments.collectEntries {
+            [it.name, it.annotationMetadata.booleanValue("io.micronaut.serde.config.annotation.SerdeConfig", "required").orElse(false)]
+        }
+
+        then: "a field(...) is defaulted only with default= or default_factory=, and an init=False field is left out of the constructor"
+        required == [code: true, status: false, size: false, tags: false]
+
+        when:
+        def item = introspection.instantiate(7, null, null, null)
+
+        then: "the defaults apply and __post_init__ sets the init=False field"
+        item.status.name() == "A"
+        item.size == "m"
+        item.tags == []
+        item.summary == "7:A:m:[]"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "test a keyword-only dataclass with a required field after a defaulted one is constructed by name"() {
+        given:
+        def pythonCode = '''
+import enum
+from dataclasses import dataclass, KW_ONLY
+from micronaut.core.annotation import Introspected
+
+
+class Status(enum.Enum):
+    A = "A"
+    B = "B"
+
+
+@Introspected
+@dataclass(kw_only=True)
+class Order:
+    status: Status = Status.A
+    number: int
+
+
+@Introspected
+@dataclass
+class Shipment:
+    status: Status = Status.A
+    _: KW_ONLY
+    number: int
+    label: str = "none"
+'''
+
+        when:
+        def context = buildContext(pythonCode)
+        def statusB = context.classLoader.loadClass("python.Status").getField("B").get(null)
+        def order = getBeanIntrospection(context, "python.Order").instantiate(null, 5)
+        def shipment = getBeanIntrospection(context, "python.Shipment").instantiate(null, 6, null)
+        def explicit = getBeanIntrospection(context, "python.Shipment").instantiate(statusB, 7, "mine")
+
+        then:
+        order.status.name() == "A"
+        order.number == 5
+        shipment.status.name() == "A"
+        shipment.number == 6
+        shipment.label == "none"
+        explicit.status.name() == "B"
+        explicit.number == 7
+        explicit.label == "mine"
+
+        cleanup:
+        context?.close()
+    }
+
     void "test an introspected class with class-level defaults applies them in the no-arg constructor"() {
         given:
         def pythonCode = '''

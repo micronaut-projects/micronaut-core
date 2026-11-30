@@ -101,9 +101,13 @@ public final class PythonConstructorElement extends PythonMethodElement implemen
                     if (!parameters[i].hasDeclaredAnnotation(AnnotationUtil.NULLABLE)) {
                         parameters[i].annotate(AnnotationUtil.NULLABLE);
                     }
-                } else if (!argument.variadic() && !parameters[i].isNullable() && !parameters[i].hasAnnotation(SERDE_CONFIG)) {
+                } else if (!argument.variadic()
+                    && !parameters[i].isNullable()
+                    && !parameters[i].getType().isOptional()
+                    && !parameters[i].hasAnnotation(SERDE_CONFIG)) {
                     // Python cannot call the constructor without this argument: a deserializer has to
-                    // reject a document that omits it, rather than construct the object with None
+                    // reject a document that omits it, rather than construct the object with None. An
+                    // Optional[str] (a java.util.Optional) is empty instead, as str | None is None.
                     parameters[i].annotate(SERDE_CONFIG, builder -> builder.member(SERDE_REQUIRED, true));
                 }
             }
