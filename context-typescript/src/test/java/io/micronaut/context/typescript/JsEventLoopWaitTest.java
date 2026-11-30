@@ -22,9 +22,14 @@ import io.netty.channel.EventLoopGroup;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.nio.NioIoHandler;
 import org.graalvm.polyglot.Engine;
+import org.graalvm.polyglot.Value;
+import org.graalvm.polyglot.proxy.ProxyExecutable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.reactivestreams.Publisher;
+import org.reactivestreams.Subscriber;
+import org.reactivestreams.Subscription;
 
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -199,6 +204,64 @@ class JsEventLoopWaitTest {
         assertEquals("done", ended.get(20, TimeUnit.SECONDS));
         assertEquals("flushed", waits.submit(() -> "flushed").get(20, TimeUnit.SECONDS));
         assertEquals(List.of("handed over", "the wait ended", "queued"), order);
+    }
+
+    // A publisher signals in order, and so its items reach JavaScript in order: one signalled before the loop began
+    // to wait is not overtaken by one signalled while it waits, which it may run as it waits
+    @Test
+    void theSignalsOfAPublisherKeepTheirOrderWhileTheLoopWaits() throws Exception {
+        AtomicReference<Subscriber<? super Object>> subscriber = new AtomicReference<>();
+        Publisher<Object> publisher = given -> {
+            subscriber.set(given);
+            given.onSubscribe(new Subscription() {
+                @Override
+                public void request(long n) {
+                }
+
+                @Override
+                public void cancel() {
+                }
+            });
+        };
+        List<String> items = new CopyOnWriteArrayList<>();
+        // what for await asks of the publisher: two calls of next()
+        waits.submit(() -> {
+            Value iterator = waits.context().asValue(JsPublisherIterator.subscribe(waits, publisher));
+            Value record = waits.context().eval("js", "(record) => [(item) => record('item ' + item), () => record('done'), (e) => record('failed ' + e)]")
+                .execute((ProxyExecutable) arguments -> items.add(arguments[0].asString()));
+            for (int i = 0; i < 2; i++) {
+                iterator.invokeMember("request", record.getArrayElement(0), record.getArrayElement(1), record.getArrayElement(2));
+            }
+            return null;
+        }).get(10, TimeUnit.SECONDS);
+        CompletableFuture<String> held = new CompletableFuture<>();
+        CountDownLatch busy = new CountDownLatch(1);
+        CountDownLatch proceed = new CountDownLatch(1);
+        CompletableFuture<String> ended = waits.submit(() -> {
+            busy.countDown();
+            try {
+                assertTrue(proceed.await(10, TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+            return JsEventLoop.waitFor(held);
+        });
+        try {
+            assertTrue(busy.await(10, TimeUnit.SECONDS));
+            // the first item is signalled while the loop is busy, before it waits: it is queued behind the task
+            subscriber.get().onNext("1");
+            proceed.countDown();
+            awaitTheWait();
+            // the second while it waits
+            subscriber.get().onNext("2");
+            // what is handed over after it has run, or is kept, by now
+            assertEquals("ran", waits.submit(() -> "ran").get(10, TimeUnit.SECONDS));
+        } finally {
+            held.complete("done");
+        }
+        assertEquals("done", ended.get(10, TimeUnit.SECONDS));
+        assertEquals("flushed", waits.submit(() -> "flushed").get(10, TimeUnit.SECONDS));
+        assertEquals(List.of("item 1", "item 2"), items);
     }
 
     // Returns once the loop is in its wait: there it runs what it is handed, and until then it leaves that queued

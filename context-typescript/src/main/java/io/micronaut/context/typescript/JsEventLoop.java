@@ -801,9 +801,15 @@ public final class JsEventLoop implements AutoCloseable {
         executor.execute(task);
     }
 
+    // Whether the loop takes tasks: one whose executor has shut down refuses them
+    boolean accepts() {
+        return !executor.isShutdown();
+    }
+
     // Hands a task to the loop's thread. A loop that waits for a call it carried to another loop runs the task as
     // it waits, whichever thread hands it over: the other loop may need it to answer, or a thread which that loop
-    // waits for in turn, as it does in a blocking call of Java.
+    // waits for in turn, as it does in a blocking call of Java. The task so runs before those queued before the wait
+    // began: the tasks of one source that are to run in order go through JsOrderedTasks.
     private void dispatch(Runnable task) {
         if (waits > 0 && CURRENT.get() != this) {
             synchronized (waiting) {
