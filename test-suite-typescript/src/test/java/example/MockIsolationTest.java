@@ -35,6 +35,7 @@ class MockIsolationTest {
 
     private static final String MOCKED = "/example/mocking/reserved.test.js";
     private static final String UNMOCKED = "/example/mocking/unmocked.test.js";
+    private static final String PARTLY = "/example/mocking/partly.test.js";
 
     @Test
     void whatAFileMocksIsTakenAwayOnceItHasRun() {
@@ -45,6 +46,17 @@ class MockIsolationTest {
             // and the module that stood in, which the loop keeps, is given what another file mocks it with
             assertPassed(VitestRun.report(context, List.of(MOCKED)));
             assertPassed(VitestRun.report(context, List.of(UNMOCKED)));
+        }
+    }
+
+    @Test
+    void theNamesAFactoryLeftOutAreThereForTheFilesThatRunNext() {
+        assumeCompiled();
+        try (ApplicationContext context = ApplicationContext.run(Map.of("micronaut.typescript.event-loops", 1))) {
+            // the module that stands in, which the loop keeps, has every name of the module itself
+            assertPassed(VitestRun.report(context, List.of(PARTLY)));
+            assertPassed(VitestRun.report(context, List.of(UNMOCKED)));
+            assertPassed(VitestRun.report(context, List.of(MOCKED)));
         }
     }
 

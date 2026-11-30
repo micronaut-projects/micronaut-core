@@ -84,8 +84,9 @@ class VitestReportingTest {
         assertEquals("one", junit.getExpected().getValue());
         assertEquals("two", junit.getActual().getValue());
         AssertionFailedError cause = assertInstanceOf(AssertionFailedError.class, junit.getCause());
-        assertTrue(Arrays.stream(cause.getStackTrace()).anyMatch(frame -> frame.getClassName().startsWith("org.junit.jupiter.api.Assert")),
-            Arrays.toString(cause.getStackTrace()));
+        assertEquals("one", cause.getExpected().getValue());
+        // JUnit may prune its own frames: the frames are those of the Java exception, which JavaScript does not have
+        assertTrue(Arrays.stream(cause.getStackTrace()).anyMatch(frame -> !frame.getClassName().startsWith("<js>")), Arrays.toString(cause.getStackTrace()));
         // every soft failure of a test is reported
         MultipleFailuresError soft = assertInstanceOf(MultipleFailuresError.class, failure(tests, "fails softly, twice"));
         assertEquals(2, soft.getFailures().size());

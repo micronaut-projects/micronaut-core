@@ -77,16 +77,23 @@ export function installMocker(modules) {
         return automock(await actual(path), mock && mock.spy ? "autospy" : "automock");
     };
     // Sets what a module that stands in exports: the engine has it already where an earlier file mocked the module
-    // on the loop, and it keeps the names it was evaluated with
-    const place = (path, exports) => {
+    // on the loop, and it keeps the names it was evaluated with. So it exports the names of the module itself too,
+    // those a factory left out: what a later file imports of the module, or what it is set back to, has a name there.
+    const place = async (path, exports) => {
         placed.add(path);
         const standIn = bound.get(path);
         if (standIn?.set) {
             standIn.exports = exports;
             standIn.set(exports);
         } else {
+            let names = Object.keys(exports);
+            try {
+                names = [...new Set([...names, ...Object.keys(await actual(path))])];
+            } catch {
+                // a module that cannot be imported has the names of the mock alone
+            }
             bound.set(path, { exports });
-            modules.standIn(path, standInSource(path, Object.keys(exports)));
+            modules.standIn(path, standInSource(path, names));
         }
     };
     // The module itself, in the place of what stood in for it: the module file system gives the module itself again,
@@ -143,7 +150,7 @@ export function installMocker(modules) {
                 queued.delete(path);
                 const exports = await resolve(path, raw, mock);
                 standIns.set(path, exports);
-                place(path, exports);
+                await place(path, exports);
             }
         }
     };
