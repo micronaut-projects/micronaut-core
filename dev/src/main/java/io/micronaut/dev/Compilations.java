@@ -84,13 +84,24 @@ final class Compilations {
      * What a compilation of a language compiles against: the compile classpath, and for TypeScript the class outputs of
      * the other languages too. The TypeScript sources are compiled after those, against their classes, as a build
      * compiles them, and into an output of their own: one they share with another language is among the entries,
-     * which the TypeScript compiler refuses.
+     * which the TypeScript compiler refuses. Where the siblings' sources compile into an output of their own, that
+     * output comes first: it holds the classes of the siblings as they were edited, ahead of the siblings' own build
+     * output, as every generation reads it.
      */
     static List<Path> compileClasspath(DevManifest manifest, SourceKind kind) {
         if (kind != SourceKind.TYPESCRIPT) {
             return manifest.compileClasspath();
         }
-        List<Path> classpath = new ArrayList<>(manifest.compileClasspath());
+        List<Path> classpath = new ArrayList<>();
+        SiblingOutput siblings = manifest.siblingOutput();
+        if (siblings != null) {
+            classpath.add(siblings.classes());
+        }
+        for (Path entry : manifest.compileClasspath()) {
+            if (!classpath.contains(entry)) {
+                classpath.add(entry);
+            }
+        }
         for (SourceKind other : SourceKind.values()) {
             if (other != kind && !manifest.sourceRoots(other).isEmpty()) {
                 Path output = manifest.classOutput(other);

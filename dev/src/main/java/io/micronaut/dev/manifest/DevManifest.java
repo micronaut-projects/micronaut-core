@@ -317,7 +317,15 @@ public final class DevManifest {
             }
             this.siblingOutput = null;
         } else {
-            this.siblingOutput = siblingOutput(directory, properties);
+            SiblingOutput siblings = siblingOutput(directory, properties);
+            // so does the TypeScript compiler, which has no output of its own for a sibling's sources: where a
+            // sibling has TypeScript sources, every root compiles into the application's outputs
+            if (siblings != null && sourceRoots.stream().anyMatch(root -> root.kind() == SourceKind.TYPESCRIPT && siblings.owns(root.path()))) {
+                LOG.debug("A sibling has TypeScript sources: {} and {} are ignored, and the siblings' sources compile into the application's outputs", SIBLING_SOURCES, SIBLING_OUTPUT);
+                this.siblingOutput = null;
+            } else {
+                this.siblingOutput = siblings;
+            }
         }
         if (siblingOutput != null) {
             refuseOverlap(siblingOutput);
@@ -503,7 +511,7 @@ public final class DevManifest {
      * root compiles into its language's class output. So do all of them with Python sources among the roots, since the Python
      * compiler writes to its class output alone.
      *
-     * @return What the manifest names, null when it does not name both or has Python sources
+     * @return What the manifest names, null when it does not name both, has Python sources, or a sibling has TypeScript sources
      */
     public @Nullable SiblingOutput siblingOutput() {
         return siblingOutput;
