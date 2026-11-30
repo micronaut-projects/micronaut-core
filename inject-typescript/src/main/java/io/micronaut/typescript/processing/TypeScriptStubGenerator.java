@@ -106,6 +106,7 @@ final class TypeScriptStubGenerator {
     private static final String AS_POLYGLOT_VALUE = "asPolyglotValue";
     private static final String READ_POLYGLOT_VALUE = "readPolyglotValue";
     private static final String RESULT_FIELD = "micronautResult";
+    private static final String COPYING_FIELD = "micronautCopying";
 
     private static final String CONVERTER_FIELD = "micronautConverter";
     private static final String BEAN = "micronautJsBean";
@@ -276,11 +277,11 @@ final class TypeScriptStubGenerator {
             builder.addAnnotation(AnnotationDef.builder(ClassTypeDef.of("io.micronaut.core.annotation.Vetoed")).build());
             for (Annotation annotation : declared.annotations()) {
                 if (annotation.name().equals(TEST_INSTANCE) && annotation.members().get("value") instanceof EnumValue lifecycle && lifecycle.constant().equals("PER_CLASS")) {
-                    environment.java().fail("The test [" + element.getName() + "] cannot have one object for all its tests: JUnit creates that object before"
+                    environment.visitorContext().fail("The test [" + element.getName() + "] cannot have one object for all its tests: JUnit creates that object before"
                         + " Micronaut starts the application, whose event loop the object lives on. Keep what the tests share in a static field", element);
                 }
                 if (annotation.name().equals(TypeScriptTestFiles.MICRONAUT_TEST) && Boolean.TRUE.equals(annotation.members().get("rebuildContext"))) {
-                    environment.java().fail("The test [" + element.getName() + "] cannot have its context built again before each test: the object of a test lives on"
+                    environment.visitorContext().fail("The test [" + element.getName() + "] cannot have its context built again before each test: the object of a test lives on"
                         + " an event loop of the context it was created with. Start a context of its own in the test", element);
                 }
                 if (TypeScriptProcessingEnvironment.isReadFromTestClass(annotation.name())) {
@@ -502,18 +503,7 @@ final class TypeScriptStubGenerator {
                     bean = bean.invoke("oneObject", JS_BEAN);
                 }
                 if (javaBase != null) {
-                    List<ExpressionDef> named = new ArrayList<>();
-                    named.add(aThis);
-                    javaMethods.forEach(name -> named.add(ExpressionDef.constant(name)));
-                    // A bridge has an array where the Java method has varargs, which no model of a Java method can
-                    // declare: where a name has such an overload, JavaScript is told the numbers of parameters of
-                    // each, and packs what a call gives beyond them into the array
-                    arities.forEach((name, counts) -> {
-                        if (counts.stream().anyMatch(count -> count.startsWith(VARARGS_ARITY))) {
-                            counts.forEach(count -> named.add(ExpressionDef.constant(name + count)));
-                        }
-                    });
-                    bean = bean.invoke("extending", JS_BEAN, named);
+                    bean = bean.invoke("extending", JS_BEAN, extended(aThis, javaMethods, arities));
                 }
                 statements.add(aThis.field(BEAN, JS_BEAN).assign(bean));
                 return StatementDef.multi(statements);
@@ -630,15 +620,12 @@ final class TypeScriptStubGenerator {
                         values.add(JS_CONVERSIONS.invokeStatic("argument", TypeDef.OBJECT, parameters.get(1), ExpressionDef.constant(i), TypeScriptStubConversions.classLiteral(javaParameterTypes.get(i)))
                             .cast(javaParameterDefs.get(i)));
                     }
-                    List<ExpressionDef> named = new ArrayList<>();
-                    return thisType.instantiate(values).newLocal("adopted", adopted -> {
-                        named.add(adopted);
-                        javaMethods.forEach(name -> named.add(ExpressionDef.constant(name)));
-                        return StatementDef.multi(
-                            adopted.field(BEAN, JS_BEAN).assign(JS_BEAN.invokeStatic("ofObject", JS_BEAN, parameters.get(0),
-                                ExpressionDef.constant(modulePath), ExpressionDef.constant(exportName), adopted).invoke("extending", JS_BEAN, named)),
-                            adopted.returning());
-                    });
+                    // the object is told the methods of the Java class as one Java creates is, with the numbers of
+                    // parameters of a name that has an overload with varargs
+                    return thisType.instantiate(values).newLocal("adopted", adopted -> StatementDef.multi(
+                        adopted.field(BEAN, JS_BEAN).assign(JS_BEAN.invokeStatic("ofObject", JS_BEAN, parameters.get(0),
+                            ExpressionDef.constant(modulePath), ExpressionDef.constant(exportName), adopted).invoke("extending", JS_BEAN, extended(adopted, javaMethods, arities))),
+                        adopted.returning()));
                 }));
         }
         int converterFields = 0;
@@ -941,52 +928,67 @@ final class TypeScriptStubGenerator {
                     return StatementDef.multi(statements);
                 }));
         }
+        // The loop that copies the object for JavaScript, while it does: an object that holds itself, through the
+        // objects it holds, would be copied without end, and the copy says so instead. A loop copies on its own
+        // thread, so a loop finds only its own mark.
+        builder.addField(FieldDef.builder(COPYING_FIELD, JS_EVENT_LOOP).addModifiers(Modifier.PRIVATE, Modifier.TRANSIENT).build());
         builder.addMethod(MethodDef.builder(AS_POLYGLOT_VALUE).addModifiers(Modifier.PUBLIC).addParameter("loop", JS_EVENT_LOOP).returns(VALUE)
-            .build((aThis, parameters) -> {
-                ExpressionDef loop = parameters.get(0);
-                List<ExpressionDef> arguments = new ArrayList<>();
-                for (ParameterElement parameter : constructorParameters) {
-                    DataProperty property = byName.get(parameter.getName());
-                    if (property != null) {
-                        ExpressionDef argument = TypeScriptStubConversions.written(loop, aThis.field(property.javaName(), JavaSignatures.sourceSignatureType(property.type())), property.type(),
-                            property.field().type().propertyPlan());
-                        // what Java could not start the property as is what the default of the parameter computes
-                        arguments.add(keepsDefault(parameter, property) && !(property.type().isPrimitive() && !property.type().isArray())
-                            ? JS_CONVERSIONS.invokeStatic("orDefault", TypeDef.OBJECT, loop, argument) : argument);
-                    } else {
-                        arguments.add(exception && isMessage(parameter) ? aThis.invoke("getMessage", TypeDef.STRING) : ExpressionDef.nullValue());
-                    }
-                }
-                // A shape has no class in JavaScript: an object of it is a plain object with the properties
-                boolean shape = !type.isClass();
-                ExpressionDef creation = shape ? loop.invoke("newObject", VALUE)
-                    : loop.invoke("exported", VALUE, ExpressionDef.constant(modulePath), ExpressionDef.constant(exportName))
-                        .invoke("newInstance", VALUE, OBJECT_ARRAY.instantiate(arguments));
-                StatementDef newObject = creation
-                    .newLocal("object", object -> {
-                        List<StatementDef> statements = new ArrayList<>();
-                        for (DataProperty property : properties) {
-                            // the constructor has what it was given, and sets what the class declares readonly itself
-                            if (!shape && (given.contains(property.field().name()) || property.field().readonly())) {
-                                continue;
-                            }
-                            ExpressionDef field = aThis.field(property.javaName(), JavaSignatures.sourceSignatureType(property.type()));
-                            StatementDef assign = object.invoke("putMember", TypeDef.VOID, ExpressionDef.constant(property.field().name()), TypeScriptStubConversions.written(loop, field, property.type(), property.field().type().propertyPlan()));
-                            // what Java does not have is left as the class starts it
-                            statements.add(property.type().isPrimitive() && !property.type().isArray() ? assign : field.isNonNull().doIf(assign));
-                        }
-                        statements.add(object.returning());
-                        return StatementDef.multi(statements);
-                    });
-                if (!exception) {
-                    return newObject;
-                }
-                // an error that was thrown on this loop is handed back as the error it is
-                return StatementDef.multi(
-                    aThis.invoke("micronautThrown", VALUE, loop).newLocal("thrown", thrown -> thrown.isNonNull().doIf(thrown.returning())),
-                    newObject);
-            }));
+            .build((aThis, parameters) -> StatementDef.multi(
+                aThis.field(COPYING_FIELD, JS_EVENT_LOOP).compare(ExpressionDef.ComparisonOperation.OpType.EQUAL_TO, parameters.get(0)).doIf(
+                    ClassTypeDef.of(IllegalStateException.class).instantiate(ExpressionDef.constant("An object of [" + element.getName() + "] holds itself, through the "
+                        + "objects it holds, and is copied for JavaScript without end. Data is copied as it passes between Java and TypeScript: "
+                        + "keep the reference back out of the data")).doThrow()),
+                aThis.field(COPYING_FIELD, JS_EVENT_LOOP).assign(parameters.get(0)),
+                StatementDef.doTry(copyForJs(aThis, parameters.get(0), constructorParameters, byName, properties, given, type, modulePath, exportName, exception))
+                    .doFinally(aThis.field(COPYING_FIELD, JS_EVENT_LOOP).assign(ExpressionDef.nullValue())))));
         return builder.build();
+    }
+
+    // The JavaScript object of the class, with what the Java object holds
+    private static StatementDef copyForJs(io.micronaut.sourcegen.model.VariableDef.This aThis, ExpressionDef loop, ParameterElement[] constructorParameters,
+                                          Map<String, DataProperty> byName, List<DataProperty> properties, Set<String> given, Type type, String modulePath,
+                                          String exportName, boolean exception) {
+        List<ExpressionDef> arguments = new ArrayList<>();
+        for (ParameterElement parameter : constructorParameters) {
+            DataProperty property = byName.get(parameter.getName());
+            if (property != null) {
+                ExpressionDef argument = TypeScriptStubConversions.written(loop, aThis.field(property.javaName(), JavaSignatures.sourceSignatureType(property.type())), property.type(),
+                    property.field().type().propertyPlan());
+                // what Java could not start the property as is what the default of the parameter computes
+                arguments.add(keepsDefault(parameter, property) && !(property.type().isPrimitive() && !property.type().isArray())
+                    ? JS_CONVERSIONS.invokeStatic("orDefault", TypeDef.OBJECT, loop, argument) : argument);
+            } else {
+                arguments.add(exception && isMessage(parameter) ? aThis.invoke("getMessage", TypeDef.STRING) : ExpressionDef.nullValue());
+            }
+        }
+        // A shape has no class in JavaScript: an object of it is a plain object with the properties
+        boolean shape = !type.isClass();
+        ExpressionDef creation = shape ? loop.invoke("newObject", VALUE)
+            : loop.invoke("exported", VALUE, ExpressionDef.constant(modulePath), ExpressionDef.constant(exportName))
+                .invoke("newInstance", VALUE, OBJECT_ARRAY.instantiate(arguments));
+        StatementDef newObject = creation
+            .newLocal("object", object -> {
+                List<StatementDef> statements = new ArrayList<>();
+                for (DataProperty property : properties) {
+                    // the constructor has what it was given, and sets what the class declares readonly itself
+                    if (!shape && (given.contains(property.field().name()) || property.field().readonly())) {
+                        continue;
+                    }
+                    ExpressionDef field = aThis.field(property.javaName(), JavaSignatures.sourceSignatureType(property.type()));
+                    StatementDef assign = object.invoke("putMember", TypeDef.VOID, ExpressionDef.constant(property.field().name()), TypeScriptStubConversions.written(loop, field, property.type(), property.field().type().propertyPlan()));
+                    // what Java does not have is left as the class starts it
+                    statements.add(property.type().isPrimitive() && !property.type().isArray() ? assign : field.isNonNull().doIf(assign));
+                }
+                statements.add(object.returning());
+                return StatementDef.multi(statements);
+            });
+        if (!exception) {
+            return newObject;
+        }
+        // an error that was thrown on this loop is handed back as the error it is
+        return StatementDef.multi(
+            aThis.invoke("micronautThrown", VALUE, loop).newLocal("thrown", thrown -> thrown.isNonNull().doIf(thrown.returning())),
+            newObject);
     }
 
     /**
@@ -1010,8 +1012,8 @@ final class TypeScriptStubGenerator {
             }
             MethodElement method = new TypeScriptMethodElement(environment, new Member(type, declared, false), element, element);
             if (!environment.isDataMethod(type, declared)) {
-                environment.java().warn("The method [" + declared.name() + "] of the TypeScript class [" + element.getName()
-                    + "] is not one Java can call: the Java type of the class has a method of that name already", (io.micronaut.inject.ast.Element) null);
+                environment.visitorContext().warn("The method [" + declared.name() + "] of the TypeScript class [" + element.getName()
+                    + "] is not one Java can call: the Java type of the class has a method of that name already", method);
                 continue;
             }
             if (declared.isAbstract()) {
@@ -1493,6 +1495,22 @@ final class TypeScriptStubGenerator {
         return arguments;
     }
 
+    // What JsBean.extending is given: the Java object, the names of the methods of the Java class, and where a name
+    // has an overload that takes varargs, the numbers of parameters of each. A bridge has an array where the Java
+    // method has varargs, which no model of a Java method can declare: JavaScript packs what a call gives beyond
+    // them into the array.
+    private static List<ExpressionDef> extended(ExpressionDef object, Set<String> javaMethods, Map<String, Set<String>> arities) {
+        List<ExpressionDef> named = new ArrayList<>();
+        named.add(object);
+        javaMethods.forEach(name -> named.add(ExpressionDef.constant(name)));
+        arities.forEach((name, counts) -> {
+            if (counts.stream().anyMatch(count -> count.startsWith(VARARGS_ARITY))) {
+                counts.forEach(count -> named.add(ExpressionDef.constant(name + count)));
+            }
+        });
+        return named;
+    }
+
     private static double numberOf(String literal) {
         String digits = literal.replace("_", "");
         try {
@@ -1613,8 +1631,8 @@ final class TypeScriptStubGenerator {
         if (returnType.isVoid() || stage && itemType(returnType).getName().equals(Void.class.getName())) {
             return true;
         }
-        environment.java().fail("The method [" + method.getName() + "] of [" + method.getDeclaringType().getName()
-            + "] runs on every event loop, so it has no one value to return: declare it to return void or Promise<void>", null);
+        environment.visitorContext().fail("The method [" + method.getName() + "] of [" + method.getDeclaringType().getName()
+            + "] runs on every event loop, so it has no one value to return: declare it to return void or Promise<void>", method);
         return false;
     }
 

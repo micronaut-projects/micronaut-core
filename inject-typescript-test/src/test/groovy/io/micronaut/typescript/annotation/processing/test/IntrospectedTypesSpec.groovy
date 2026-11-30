@@ -438,8 +438,7 @@ export class Address {
         introspection.constructorArguments[0].annotationMetadata.stringValue("using.Using").get() == "app.Serializer"
     }
 
-    @PendingFeature(reason = "The copy of data follows the references between its objects without end: StackOverflowError")
-    void "data that holds itself is copied"() {
+    void "data that holds itself is refused as it is copied, with what to do about it"() {
         given:
         ApplicationContext context = buildContext('''
 import { Introspected } from "java:io.micronaut.core.annotation";
@@ -474,7 +473,22 @@ export class Book {
         contact.phones = [phone]
         phone.contact = contact
 
-        expect:
+        when: "the copy for JavaScript reaches the contact again through its phone"
+        book.number(contact)
+
+        then: "it stops there, where it would otherwise copy without end"
+        Exception e = thrown()
+        List<Throwable> causes = []
+        for (Throwable cause = e; cause != null && !causes.contains(cause); cause = cause.cause) {
+            causes << cause
+        }
+        causes.any { it.message?.contains("An object of [app.Contact] holds itself") }
+        !causes.any { it instanceof StackOverflowError }
+
+        when: "the reference back is left out"
+        phone.contact = null
+
+        then:
         book.number(contact) == "555-0100"
 
         cleanup:

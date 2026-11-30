@@ -135,6 +135,43 @@ export class Joined extends Report<string> {
         context.close()
     }
 
+    void "an object TypeScript creates with new gives a method of the Java class that takes varargs what a call passes beyond its fixed parameters"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Report } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import type { JavaList } from "micronaut";
+
+export class Joined extends Report<string> {
+    constructor() {
+        super();
+    }
+
+    lines(): JavaList<string> {
+        return [] as unknown as JavaList<string>;
+    }
+
+    calls(): string[] {
+        return [this.joined("-", "a", "b", "c"), this.joined("x")];
+    }
+}
+
+@Singleton
+export class Joiner {
+    calls(): string[] {
+        return new Joined().calls();
+    }
+}
+''')
+        def joiner = getBean(context, "app.Joiner")
+
+        expect: "as for the object of a bean"
+        joiner.calls() as List == ["3: a-b-c", "one: x"]
+
+        cleanup:
+        context.close()
+    }
+
     void "a bean that extends a Java class has one object, so that what its injection method does to the Java object is done once"() {
         given:
         ApplicationContext context = buildContext('''\
