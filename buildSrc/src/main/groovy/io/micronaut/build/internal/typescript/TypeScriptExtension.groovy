@@ -32,6 +32,7 @@ import org.gradle.api.tasks.SourceSetContainer
 import org.gradle.api.tasks.TaskProvider
 import org.gradle.api.tasks.testing.Test
 import org.gradle.api.tasks.util.PatternFilterable
+import org.gradle.jvm.tasks.Jar
 import org.gradle.process.CommandLineArgumentProvider
 
 /**
@@ -86,6 +87,18 @@ abstract class TypeScriptExtension {
         tools.usedBy(task)
     }
 
+    /**
+     * @return The executable of the TypeScript compiler as a file the tasks that run it read, none where no compiler
+     * is named: another compiler at the same path, as one installed again, is another input of those tasks
+     */
+    FileCollection getCompiler() {
+        Project project = this.project
+        Provider<String> tsc = tools.tsc
+        project.files(project.provider {
+            tsc.isPresent() ? [tsc.get()] : []
+        })
+    }
+
     // What tells one installation of npm packages from another, where the directory is the same: the description
     // of each package, and the file a package manager keeps in the directory. An upgrade of a package is another
     // input of the tasks that read the directory.
@@ -118,6 +131,7 @@ abstract class TypeScriptExtension {
         Provider<String> tsc = tools.tsc
         Provider<String> nodeModules = tools.nodeModules
         Property<String> packages = this.packages
+        FileCollection executable = getCompiler()
         sourceSets.all { SourceSet sourceSet ->
             Directory sources = project.layout.projectDirectory.dir("src/${sourceSet.name}/typescript")
             if (!sources.asFile.directory) {
@@ -133,7 +147,7 @@ abstract class TypeScriptExtension {
             FileCollection against = sourceSet.name == SourceSet.MAIN_SOURCE_SET_NAME
                 ? sourceSet.compileClasspath + own
                 : (sourceSet.compileClasspath - sourceSets.getByName(SourceSet.MAIN_SOURCE_SET_NAME).output) +
-                    project.files(project.provider { project.tasks.named("jar") }) + own
+                    project.files(project.tasks.named("jar", Jar).flatMap { Jar jar -> jar.archiveFile }) + own
             TaskProvider<JavaExec> compile = project.tasks.register(sourceSet.getCompileTaskName("typeScript"), JavaExec) { JavaExec task ->
                 task.description = "Compiles the TypeScript sources of the ${sourceSet.name} source set."
                 task.onlyIf("a TypeScript compiler is named") { tsc.isPresent() }
@@ -147,6 +161,7 @@ abstract class TypeScriptExtension {
                 task.inputs.files(against).withPropertyName("typeScriptClasspath").withNormalizer(ClasspathNormalizer)
                 task.inputs.property("typeScriptNodeModules", nodeModules.orElse(""))
                 task.inputs.files(installed(nodeModules)).withPropertyName("typeScriptInstalledPackages").withPathSensitivity(PathSensitivity.RELATIVE)
+                task.inputs.files(executable).withPropertyName("typeScriptCompiler").withPathSensitivity(PathSensitivity.NONE)
                 task.inputs.property("typeScriptPackages", packages.orElse(""))
                 task.outputs.dir(classes).withPropertyName("typeScriptClasses")
                 task.outputs.dir(work).withPropertyName("typeScriptWork")

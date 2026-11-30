@@ -18,11 +18,13 @@ package io.micronaut.build.internal.docs
 import groovy.transform.CompileStatic
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
+import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.tasks.CacheableTask
 import org.gradle.api.tasks.InputDirectory
 import org.gradle.api.tasks.InputFile
+import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.Internal
 import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.PathSensitive
@@ -61,10 +63,19 @@ abstract class CheckTypeScriptSnippets extends DefaultTask {
     abstract DirectoryProperty getGuide()
 
     /**
-     * @return The root of the build, where the projects of the test suites are
+     * @return The root of the build, where the projects of the test suites are. What the task reads below it is
+     * {@link #getProjectSources()}.
      */
     @Internal
     abstract DirectoryProperty getRoot()
+
+    /**
+     * @return The sources of TypeScript of every project a reference may name with {@code project} or
+     * {@code project-base}, tracked so that the check runs again when one is added or removed
+     */
+    @InputFiles
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract ConfigurableFileCollection getProjectSources()
 
     /**
      * @return The sources of TypeScript of the test suite, tracked so that the check runs again when one is added
@@ -104,7 +115,7 @@ abstract class CheckTypeScriptSnippets extends DefaultTask {
         pages.sort { it.path }
         for (File file : pages) {
             String page = guideDir.toPath().relativize(file.toPath()).toString().replace(File.separatorChar, '/' as char)
-            file.readLines().eachWithIndex { String line, int index ->
+            file.readLines("UTF-8").eachWithIndex { String line, int index ->
                 Matcher snippet = SNIPPET.matcher(line)
                 if (!snippet.find()) {
                     return
@@ -140,7 +151,7 @@ abstract class CheckTypeScriptSnippets extends DefaultTask {
             }
         }
         String summary = "TypeScript sources for ${found} of ${references} references of the guide, ${references - found} with a reason in ${reasons.size()} reasons"
-        report.get().asFile.text = summary + "\n" + (unexplained + stale).join("\n") + "\n"
+        report.get().asFile.setText(summary + "\n" + (unexplained + stale).join("\n") + "\n", "UTF-8")
         if (!unexplained.isEmpty() || !stale.isEmpty()) {
             File file = this.reasons.get().asFile
             throw new GradleException(
@@ -154,7 +165,7 @@ abstract class CheckTypeScriptSnippets extends DefaultTask {
     private void readReasons(Map<String, String> reasons, Map<String, String> entries) {
         File file = this.reasons.get().asFile
         Map<String, String> pending = [:]
-        file.readLines().eachWithIndex { String raw, int index ->
+        file.readLines("UTF-8").eachWithIndex { String raw, int index ->
             String line = raw.trim()
             if (line.isEmpty() || line.startsWith("#")) {
                 return

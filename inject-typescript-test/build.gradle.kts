@@ -105,6 +105,8 @@ val checkTypeScriptParity = tasks.register("checkTypeScriptParity") {
     val marker = layout.buildDirectory.file("parity/checked.txt")
     inputs.file(inventory).withPathSensitivity(PathSensitivity.NONE)
     inputs.files(specifications).withPathSensitivity(PathSensitivity.RELATIVE)
+    // an answer is named by the file it is in
+    inputs.files(answers).withPropertyName("answers").withPathSensitivity(PathSensitivity.NAME_ONLY)
     outputs.file(marker)
     doLast {
         val base = Regex("""\bextends\s+(AbstractTypeElementSpec|AbstractBeanDefinitionSpec|AbstractKotlinCompilerSpec|""" +

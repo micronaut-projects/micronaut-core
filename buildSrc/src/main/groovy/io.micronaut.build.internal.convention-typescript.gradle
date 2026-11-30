@@ -14,20 +14,23 @@ configurations.create(TypeScriptExtension.COMPILER_CONFIGURATION) {
 }
 dependencies {
     typescriptCompiler(project(":micronaut-inject-typescript"))
-    typescriptCompiler("io.micronaut.serde:micronaut-serde-jackson:${libs.versions.micronaut.serde.get()}")
+    typescriptCompiler(libs.micronaut.serde.jackson)
     // the visitors of Micronaut Serialization, which write a serializer and a deserializer for a type that is data
-    typescriptCompiler("io.micronaut.serde:micronaut-serde-processor:${libs.versions.micronaut.serde.get()}") {
+    typescriptCompiler(libs.micronaut.serde.processor) {
         exclude(group: "io.micronaut")
     }
 }
 
-extensions.create("typescript", TypeScriptExtension, project, tools)
+def typescript = extensions.create("typescript", TypeScriptExtension, project, tools)
 
 tasks.withType(Test).configureEach {
-    // The tests that compile TypeScript skip themselves where these are not set
+    // The tests that compile TypeScript skip themselves where these are not set. The paths are read as the build
+    // is configured, as Gradle properties, which the configuration cache keeps as its inputs; the compiler itself is
+    // an input of the tests, so that another one at the same path runs them again.
     if (tools.tsc.isPresent()) {
         systemProperty("micronaut.typescript.tsc", tools.tsc.get())
     }
+    inputs.files(typescript.compiler).withPropertyName("typeScriptCompiler").withPathSensitivity(PathSensitivity.NONE)
     if (tools.nodeModules.isPresent()) {
         systemProperty("micronaut.typescript.node-modules", tools.nodeModules.get())
     }

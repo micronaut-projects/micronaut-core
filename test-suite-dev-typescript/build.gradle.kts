@@ -24,10 +24,10 @@ dependencies {
     testRuntimeOnly(libs.junit.jupiter.engine)
 }
 
-// The tests compile TypeScript, so they run only where the executable of the TypeScript compiler is named
-val tsc = typescript.tsc
-
+// The tests compile TypeScript, so they run only where the executable of the TypeScript compiler is named. The
+// provider is a value of the configuration of the task, which the configuration cache keeps, and not of the script.
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
+    val tsc = typescript.tsc
     onlyIf { tsc.isPresent }
 }

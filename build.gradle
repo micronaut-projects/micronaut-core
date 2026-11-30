@@ -59,6 +59,10 @@ def checkTypeScriptSnippets = tasks.register("checkTypeScriptSnippets", CheckTyp
     group = "documentation"
     guide = layout.projectDirectory.dir("src/main/docs/guide")
     root = layout.projectDirectory
+    // what a reference finds in a project of its own, as one with project="..." or project-base="..."
+    projectSources.from(fileTree(layout.projectDirectory) {
+        include "*/src/*/typescript/**/*.ts"
+    })
     sources = layout.projectDirectory.dir("test-suite-typescript/src")
     reasons = layout.projectDirectory.file("test-suite-typescript/WITHOUT-TYPESCRIPT.txt")
     report = layout.buildDirectory.file("reports/typescript-snippets.txt")

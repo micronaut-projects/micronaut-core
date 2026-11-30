@@ -64,12 +64,14 @@ typescript {
 
 // The tests that render a React page need a bundle of React and its components for the server, as a bundler writes
 // it. -Pmicronaut.typescript.react-bundle names the file; without it those tests are skipped.
-val reactBundle = providers.gradleProperty("micronaut.typescript.react-bundle")
 val reactResources = layout.buildDirectory.dir("react-bundle")
 val copyReactBundle = tasks.register<Copy>("copyReactBundle") {
     description = "Puts the React server bundle where the React module of Micronaut Views looks for it."
+    // values of the configuration of the task, which the configuration cache keeps, and not of the script
+    val reactBundle = providers.gradleProperty("micronaut.typescript.react-bundle")
+    val projectDirectory = layout.projectDirectory.asFile
     onlyIf { reactBundle.isPresent }
-    from(reactBundle.map { listOf(file(it)) }.orElse(listOf()))
+    from(reactBundle.map { listOf(projectDirectory.resolve(it)) }.orElse(listOf()))
     into(reactResources.map { it.dir("views") })
     rename { "ssr-components.mjs" }
 }
