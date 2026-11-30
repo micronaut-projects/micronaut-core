@@ -397,11 +397,15 @@ final class PythonPooledStubGenerator {
                 .build(((aThis, methodParameters) -> thisType.instantiate().returning())));
         }
 
+        // The methods inherited from a Python superclass are bridged here too: the bridge of the
+        // superclass stub reaches the object through asPolyglotValue(), which releases the context it
+        // leased before returning, so the arguments would be converted and the method run in a context
+        // no longer leased to the call. The pooled bridge converts and runs both under one lease.
         List<MethodElement> methodsToBridge = element.getEnclosedElements(
             ElementQuery.ALL_METHODS
                 .onlyAccessible()
                 .onlyInstance()
-                .onlyDeclared()
+                .filter(method -> method.getDeclaringType() instanceof AbstractPythonClassElement)
                 .annotated(ann -> ann.hasStereotype(Around.class)
                     || ann.hasStereotype(AnnotationUtil.SCOPE)
                     || isDeclaredBeanMethod(ann)

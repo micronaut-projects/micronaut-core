@@ -406,8 +406,8 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
      * Whether the stub of a Python class has the public constructor wrapping an existing Python value
      * ({@code Value}) and every Python superclass stub it delegates that value to has one too: no stub
      * in the chain is a test, a pooled class or extends a host class, each of which is constructed
-     * otherwise, nor an introspected class with bean properties, whose stub reads them from the value.
-     * Such a stub only stores the value, so the stub of a subclass that overrides
+     * otherwise. Such a stub only stores the value (an introspected one reads its bean properties from
+     * it unless it is {@code null}), so the stub of a subclass that overrides
      * {@code asPolyglotValue()} can construct it with {@code null}.
      *
      * @param element The class element
@@ -417,7 +417,6 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         ClassElement current = element;
         while (current instanceof AbstractPythonClassElement) {
             if (current.hasStereotype(CONTEXT_POOLED_ANNOTATION)
-                || current.hasStereotype(Introspected.class) && !current.getBeanProperties().isEmpty()
                 || current.getEnclosedElement(ElementQuery.ALL_METHODS.onlyInstance().annotated(PythonStubGenerator::isJunit5TestMethod)).isPresent()) {
                 return false;
             }
@@ -1258,9 +1257,14 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                                     assigns.add(aThis.field(pythonValueFinal).assign(val));
                                 }
                                 if (!beanProperties.isEmpty()) {
-                                    assigns.add(registerConverting(aThis, val));
+                                    // A null value is the stub of a pooled subclass constructing this one
+                                    // (see hasValueConstructorChain): it serves an object per context, so
+                                    // there are no properties to read here.
+                                    List<StatementDef> propertyAssigns = new ArrayList<>();
+                                    propertyAssigns.add(registerConverting(aThis, val));
+                                    propertyAssigns.addAll(polyglotValuePropertyAssignments(aThis, val, beanProperties, propertyFields, syncSnapshotFields));
+                                    assigns.add(val.isNonNull().doIf(StatementDef.multi(propertyAssigns)));
                                 }
-                                assigns.addAll(polyglotValuePropertyAssignments(aThis, val, beanProperties, propertyFields, syncSnapshotFields));
                                 return StatementDef.multi(assigns);
                             })
                         ));
