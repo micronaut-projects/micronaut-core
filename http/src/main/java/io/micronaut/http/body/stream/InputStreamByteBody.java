@@ -166,6 +166,8 @@ public final class InputStreamByteBody extends InternalByteBody implements Close
     /**
      * Reads the stream on the IO executor as the bytes are requested, one read per requested
      * array, and closes the stream when it ends, fails or is cancelled.
+     *
+     * @param <T> The type of the published chunks
      */
     private static final class StreamPublisher<T> implements Publisher<T>, Subscription, Runnable {
         private final ExtendedInputStream stream;
