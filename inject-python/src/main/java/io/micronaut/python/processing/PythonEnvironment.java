@@ -16,7 +16,6 @@
 package io.micronaut.python.processing;
 
 import io.micronaut.core.annotation.Experimental;
-import io.micronaut.core.annotation.Internal;
 import io.micronaut.python.processing.model.ClassDef;
 import io.micronaut.python.processing.model.DecoratorDef;
 import io.micronaut.python.processing.model.ScriptDef;
@@ -36,9 +35,6 @@ import java.util.stream.Collectors;
  * @param decorators A map of Python decorator names to their definitions.
  * @param shadowedTypes The simple names of the top-level classes per source path that another definition of the same
  *                      generated Java type name replaces, so the package initializers must not import them.
- * @param typeSources The path of the source each generated Java type is built from, keyed by the qualified Java type
- *                    name: the classes, and the modules that generate a Java class of their own. Internal to the
- *                    Python processing, which reports it to incremental compilation as the owner of each type.
  * @param context The GraalVM Polyglot context used for executing Python code.
  * @since 5.2.0
  * @author Micronaut
@@ -49,8 +45,6 @@ public record PythonEnvironment(
     Map<String, ScriptDef> scripts,
     Map<String, DecoratorDef> decorators,
     Map<String, List<String>> shadowedTypes,
-    @Internal
-    Map<String, String> typeSources,
     Context context
 ) implements AutoCloseable {
 
@@ -60,42 +54,21 @@ public record PythonEnvironment(
         Map<String, DecoratorDef> decorators,
         Context context
     ) {
-        this(classes, scripts, decorators, Map.of(), Map.of(), context);
-    }
-
-    public PythonEnvironment(
-        Map<String, ClassDef> classes,
-        Map<String, ScriptDef> scripts,
-        Map<String, DecoratorDef> decorators,
-        Map<String, List<String>> shadowedTypes,
-        Context context
-    ) {
-        this(classes, scripts, decorators, shadowedTypes, Map.of(), context);
+        this(classes, scripts, decorators, Map.of(), context);
     }
 
     public PythonEnvironment {
         classes = Collections.unmodifiableMap(classes);
         scripts = Collections.unmodifiableMap(scripts.entrySet()
         .stream()
-            .filter(entry -> generatesClass(entry.getValue()))
+            .filter(entry ->
+                !entry.getValue().functions().isEmpty()
+                    || !entry.getValue().attributes().isEmpty()
+                    || !entry.getValue().decorators().isEmpty()
+            )
             .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue)));
         decorators = Collections.unmodifiableMap(decorators);
         shadowedTypes = Collections.unmodifiableMap(shadowedTypes);
-        typeSources = Collections.unmodifiableMap(typeSources);
-    }
-
-    /**
-     * Whether a module generates a Java class of its own: it has script functions, typed script attributes or
-     * module annotations.
-     *
-     * @param script The module
-     * @return {@code true} when the module has a Java class
-     */
-    @Internal
-    public static boolean generatesClass(ScriptDef script) {
-        return !script.functions().isEmpty()
-            || !script.attributes().isEmpty()
-            || !script.decorators().isEmpty();
     }
 
     @Override

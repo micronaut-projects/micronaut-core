@@ -820,6 +820,7 @@ class \uFF37idget:
 
     def "incremental compilation names a module and its class with non-ASCII letters like the processor"() {
         given: "éclair.py defines the class Éclair and a route"
+        def cacheDir = File.createTempDir("python-silent-failure-cache", "")
         def source = '''
 from micronaut.http.annotation import Get
 
@@ -835,8 +836,9 @@ def show() -> str:
         writeSource("bookshelf/éclair.py", source)
 
         when:
-        compile()
+        compileIncrementally(cacheDir)
         def types = IncrementalCompilation.pythonTypes(source, "bookshelf/éclair.py")
+        def outputs = recordedOutputs(cacheDir, "bookshelf/éclair.py")
 
         then: "the processor generates the module as ÉclairModule"
         new File(targetDir, "bookshelf/ÉclairModule.class").isFile()
@@ -844,6 +846,13 @@ def show() -> str:
         and: "the incremental scan records the class and the module under the same names"
         types.contains("bookshelf.Éclair")
         types.contains("bookshelf.ÉclairModule")
+
+        and: "the class files are outputs of éclair.py, whose transformed source reports a percent-encoded path"
+        outputs.contains("bookshelf/Éclair.class")
+        outputs.contains("bookshelf/ÉclairModule.class")
+
+        cleanup:
+        cacheDir?.deleteDir()
     }
 
     /**

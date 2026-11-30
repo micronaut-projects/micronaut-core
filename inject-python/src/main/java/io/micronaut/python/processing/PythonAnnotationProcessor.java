@@ -58,6 +58,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -460,7 +461,6 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
             boolean hasSrcDirs = srcDirs != null && srcDirs.length != 0;
             if (hasSrcDirs) {
                 environment = parseModel(transformedList, srcDirs, originatingElement);
-                generatedTypeSources.putAll(environment.typeSources());
             }
 
             StringBuilder filesList = new StringBuilder();
@@ -732,15 +732,19 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
                 .stream()
                 .map(PythonAstParser.TransformResult::transformedSource)
                 .toList();
-            PythonEnvironment environment = parser.parse(
+            PythonAstParser.ParsedModel model = parser.parseModel(
                 sourceList,
                 Arrays.asList(srcDirs),
                 javaVisitorContext
             );
+            PythonEnvironment environment = model.environment();
             Map<String, ClassDef> retained = PythonClassExclusions.retain(
                 environment.classes(),
                 processingEnv.getOptions().get(PythonClassExclusions.OPTION)
             );
+            Set<String> excludedTypes = new HashSet<>(environment.classes().keySet());
+            excludedTypes.removeAll(retained.keySet());
+            generatedTypeSources.putAll(generatedTypeSources(transformedList, model.typeSources(), excludedTypes));
             if (retained.size() == environment.classes().size()) {
                 return environment;
             }
@@ -749,12 +753,45 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
                 environment.scripts(),
                 environment.decorators(),
                 environment.shadowedTypes(),
-                environment.typeSources(),
                 environment.context()
             );
         } catch (Exception e) {
             throw new ProcessingException(originatingElement, "Error parsing transformed python code: " + (e.getMessage() != null ? e.getMessage() : e.toString()));
         }
+    }
+
+    /**
+     * The source each generated Java type is built from, by the path of the original source file: a transformed
+     * source can report its path percent-encoded ({@code %C3%A9clair.py} for {@code éclair.py}), while incremental
+     * compilation keys a source by its file. A class left out of the generation is not a generated type.
+     *
+     * @param transformedList The transformed sources the parser was handed
+     * @param typeSources The source of each generated type, by the path the parsed source reports
+     * @param excludedTypes The classes left out of the generation
+     * @return The source of each generated type, by the path of its file
+     */
+    static Map<String, String> generatedTypeSources(List<PythonAstParser.TransformResult> transformedList,
+                                                    Map<String, String> typeSources,
+                                                    Set<String> excludedTypes) {
+        Map<String, String> originalPaths = new HashMap<>();
+        for (PythonAstParser.TransformResult transformed : transformedList) {
+            originalPaths.put(sourcePath(transformed.transformedSource()), sourcePath(transformed.originalSource()));
+        }
+        Map<String, String> generated = new LinkedHashMap<>();
+        typeSources.forEach((type, source) -> {
+            if (!excludedTypes.contains(type)) {
+                generated.put(type, originalPaths.getOrDefault(source, source));
+            }
+        });
+        return generated;
+    }
+
+    /**
+     * The path of a source as the parser records it: its file, or its name when it has none.
+     */
+    private static String sourcePath(Source source) {
+        String path = source.getPath();
+        return path != null ? path : source.getName();
     }
 
     private void processPythonSourceVisitors(List<PythonAstParser.TransformResult> transformedList,

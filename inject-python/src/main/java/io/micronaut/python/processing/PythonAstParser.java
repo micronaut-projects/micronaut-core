@@ -16,6 +16,7 @@
 package io.micronaut.python.processing;
 
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.core.util.SupplierUtil;
 import io.micronaut.inject.ast.ClassElement;
@@ -40,6 +41,7 @@ import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -283,6 +285,19 @@ public final class PythonAstParser {
      * @return The parsed environment
      */
     public PythonEnvironment parse(List<Source> sources, List<String> srcDirs, VisitorContext visitorContext) {
+        return parseModel(sources, srcDirs, visitorContext).environment();
+    }
+
+    /**
+     * Parse the given sources located within the given source directories, and report the source each generated
+     * Java type is built from.
+     *
+     * @param sources The sources
+     * @param srcDirs  The source directories
+     * @param visitorContext The visitor context for constant resolution
+     * @return The parsed environment and the sources of its generated types
+     */
+    ParsedModel parseModel(List<Source> sources, List<String> srcDirs, VisitorContext visitorContext) {
         Map<String, DecoratorDef> decorators = new LinkedHashMap<>();
         Map<String, ClassDef> classes = new LinkedHashMap<>();
         Map<String, ScriptDef> scripts = new LinkedHashMap<>();
@@ -360,20 +375,26 @@ public final class PythonAstParser {
                     typeSources.put(typeName, winningSource);
                 } else if (candidate.element() instanceof ScriptDef scriptDef) {
                     scripts.put(resolveScriptQualifiedName(scriptDef.packageName(), scriptDef), scriptDef);
-                    if (PythonEnvironment.generatesClass(scriptDef)) {
+                    if (generatesClass(scriptDef)) {
                         typeSources.put(typeName, winningSource);
                     }
                 }
             }
         });
-        return new PythonEnvironment(
-            classes,
-            scripts,
-            decorators,
-            shadowedTypes,
-            typeSources,
-            context
+        return new ParsedModel(
+            new PythonEnvironment(classes, scripts, decorators, shadowedTypes, context),
+            typeSources
         );
+    }
+
+    /**
+     * Whether a module generates a Java class of its own: it has script functions, typed script attributes or
+     * module annotations, as {@link PythonEnvironment#scripts()} keeps it.
+     */
+    private static boolean generatesClass(ScriptDef script) {
+        return !script.functions().isEmpty()
+            || !script.attributes().isEmpty()
+            || !script.decorators().isEmpty();
     }
 
     /**
@@ -748,6 +769,22 @@ public final class PythonAstParser {
      * @param source  The defining source
      * @param element The class or script definition
      */
+    /**
+     * The model of parsed sources with the source each generated Java type is built from. Internal to the Python
+     * processing, which reports the sources to incremental compilation as the owners of the types.
+     *
+     * @param environment The parsed environment
+     * @param typeSources The path, as the parsed {@link Source} reports it, of the source each generated Java type is
+     *                    built from, keyed by the qualified Java type name: the classes, and the modules that generate
+     *                    a Java class of their own
+     */
+    @Internal
+    record ParsedModel(PythonEnvironment environment, Map<String, String> typeSources) {
+        ParsedModel {
+            typeSources = Collections.unmodifiableMap(typeSources);
+        }
+    }
+
     private record Definition(String source, Object element) {
 
         /**
