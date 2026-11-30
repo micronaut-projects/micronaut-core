@@ -107,8 +107,6 @@ final class TypeScriptStubGenerator {
     private static final String READ_POLYGLOT_VALUE = "readPolyglotValue";
     private static final String RESULT_FIELD = "micronautResult";
 
-    // the accessors of a polyglot value the run time has under the same name, answering for no value too
-    private static final Set<String> NULL_SAFE_ACCESSORS = Set.of("asInt", "asLong", "asFloat", "asBoolean", "asDouble");
     private static final String CONVERTER_FIELD = "micronautConverter";
     private static final String BEAN = "micronautJsBean";
     private static final Set<String> CONTAINERS = Set.of("java.util.List", "java.util.Collection", "java.util.Set", "java.util.Map", "java.util.Optional",
@@ -141,10 +139,12 @@ final class TypeScriptStubGenerator {
     private final Map<String, String> owners = new LinkedHashMap<>();
     private final Map<String, Set<String>> viewedBy = new LinkedHashMap<>();
     private @Nullable String generating;
+    private final TypeScriptStubConversions conversions;
 
     TypeScriptStubGenerator(TypeScriptProcessingEnvironment environment) {
         this.environment = environment;
         this.annotations = new TypeScriptAnnotationStubs(environment);
+        this.conversions = new TypeScriptStubConversions(this::isHandedOver);
     }
 
     /**
@@ -532,7 +532,7 @@ final class TypeScriptStubGenerator {
                         List<ExpressionDef> arguments = new ArrayList<>();
                         ParameterElement[] methodParameters = call.method().getParameters();
                         for (int i = 0; i < methodParameters.length; i++) {
-                            arguments.add(parameters.get(2).invoke("get", TypeDef.OBJECT, ExpressionDef.constant(i)).cast(literalType(methodParameters[i].getGenericType())));
+                            arguments.add(parameters.get(2).invoke("get", TypeDef.OBJECT, ExpressionDef.constant(i)).cast(TypeScriptStubConversions.literalType(methodParameters[i].getGenericType())));
                         }
                         // the object the class was given, or one that a method of such an object returned
                         ExpressionDef.InvokeInstanceMethod invocation = parameters.get(1).cast(call.fieldType())
@@ -562,7 +562,7 @@ final class TypeScriptStubGenerator {
                         continue;
                     }
                     String field = ARGUMENT_FIELD + fields++;
-                    builder.addField(FieldDef.builder(field, CONVERTER).addModifiers(Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL).initializer(converter(type, 0)).build());
+                    builder.addField(FieldDef.builder(field, CONVERTER).addModifiers(Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL).initializer(conversions.converter(type, 0)).build());
                     ofMethod.add(thisType.getStaticField(field, CONVERTER));
                 }
                 converters.add(ofMethod);
@@ -582,11 +582,9 @@ final class TypeScriptStubGenerator {
                             ClassElement type = methodParameters[i].getGenericType();
                             ExpressionDef given = JS_CONVERSIONS.invokeStatic("at", VALUE, parameters.get(1), ExpressionDef.constant(i));
                             if (type.isPrimitive() && !type.isArray()) {
-                                String accessor = GuestConversions.valueAccessor(type.getName());
-                                String conversion = accessor != null && NULL_SAFE_ACCESSORS.contains(accessor) ? accessor : "asDouble";
-                                arguments.add(JS_CONVERSIONS.invokeStatic(conversion, TypeDef.primitive(type.getName()), given));
+                                arguments.add(TypeScriptStubConversions.primitive(given, type));
                             } else {
-                                arguments.add(ofMethod.get(i).invoke("convert", TypeDef.OBJECT, given).cast(literalType(type)));
+                                arguments.add(ofMethod.get(i).invoke("convert", TypeDef.OBJECT, given).cast(TypeScriptStubConversions.literalType(type)));
                             }
                         }
                         ExpressionDef.InvokeInstanceMethod invocation = aThis.invoke(method.getName(), JavaSignatures.sourceSignatureType(method.getReturnType()), arguments);
@@ -629,7 +627,7 @@ final class TypeScriptStubGenerator {
                     List<ExpressionDef> values = new ArrayList<>();
                     values.add(MARKER.getStaticField("BY_SUBCLASS", MARKER));
                     for (int i = 0; i < javaParameterTypes.size(); i++) {
-                        values.add(JS_CONVERSIONS.invokeStatic("argument", TypeDef.OBJECT, parameters.get(1), ExpressionDef.constant(i), classLiteral(javaParameterTypes.get(i)))
+                        values.add(JS_CONVERSIONS.invokeStatic("argument", TypeDef.OBJECT, parameters.get(1), ExpressionDef.constant(i), TypeScriptStubConversions.classLiteral(javaParameterTypes.get(i)))
                             .cast(javaParameterDefs.get(i)));
                     }
                     List<ExpressionDef> named = new ArrayList<>();
@@ -661,9 +659,9 @@ final class TypeScriptStubGenerator {
                 // kept once for the class.
                 ClassElement returned = resultType(method.getReturnType());
                 ExpressionDef described;
-                if (!everyLoop && !everyObject && isCopied(returned)) {
+                if (!everyLoop && !everyObject && TypeScriptStubConversions.isCopied(returned)) {
                     String field = CONVERTER_FIELD + converterFields++;
-                    builder.addField(FieldDef.builder(field, CONVERTER).addModifiers(Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL).initializer(converter(returned, 0)).build());
+                    builder.addField(FieldDef.builder(field, CONVERTER).addModifiers(Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL).initializer(conversions.converter(returned, 0)).build());
                     described = ClassTypeDef.of(element.getName()).getStaticField(field, CONVERTER);
                 } else {
                     described = null;
@@ -741,10 +739,10 @@ final class TypeScriptStubGenerator {
                             continue;
                         }
                         ExpressionDef converts;
-                        if (isCopied(resultType(returnType))) {
+                        if (TypeScriptStubConversions.isCopied(resultType(returnType))) {
                             String field = CONVERTER_FIELD + converterFields++;
                             builder.addField(FieldDef.builder(field, CONVERTER).addModifiers(Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL)
-                                .initializer(converter(resultType(returnType), 0)).build());
+                                .initializer(conversions.converter(resultType(returnType), 0)).build());
                             converts = ClassTypeDef.of(element.getName()).getStaticField(field, CONVERTER);
                         } else {
                             converts = null;
@@ -882,10 +880,10 @@ final class TypeScriptStubGenerator {
         Set<String> given = new LinkedHashSet<>();
         for (ParameterElement parameter : created) {
             given.add(parameter.getName());
-            addConverter(builder, thisType, converters, parameter.getName(), parameter.getType());
+            conversions.addConverter(builder, thisType, converters, parameter.getName(), parameter.getType());
         }
         for (DataProperty property : properties) {
-            addConverter(builder, thisType, converters, property.field().name(), property.type());
+            conversions.addConverter(builder, thisType, converters, property.field().name(), property.type());
         }
         ParameterElement[] constructorParameters = created;
         String modulePath = environment.modulePath(element.getName());
@@ -893,13 +891,13 @@ final class TypeScriptStubGenerator {
         String exportName = type.exportName() != null ? type.exportName() : element.getSimpleName();
         // JavaScript makes the copy of an object whose properties the constructor is all given (D39)
         var jsCopy = copiedByJs(element)
-            ? TypeScriptDataCopies.add(builder, thisType, modulePath, exportName, constructorParameters, declared -> converter(declared, 0), this::copiedByJs) : null;
+            ? TypeScriptDataCopies.add(builder, thisType, modulePath, exportName, constructorParameters, declared -> conversions.converter(declared, 0), this::copiedByJs) : null;
         builder.addMethod(MethodDef.builder(FROM_POLYGLOT_VALUE).addModifiers(Modifier.PUBLIC, Modifier.STATIC).addParameter("value", VALUE).returns(thisType)
             .buildStatic(parameters -> {
                 ExpressionDef value = parameters.get(0);
                 List<ExpressionDef> arguments = new ArrayList<>();
                 for (ParameterElement parameter : constructorParameters) {
-                    arguments.add(read(value, parameter.getName(), parameter.getType(), converters));
+                    arguments.add(TypeScriptStubConversions.read(value, parameter.getName(), parameter.getType(), converters));
                 }
                 List<StatementDef> body = new ArrayList<>();
                 if (jsCopy != null) {
@@ -912,7 +910,7 @@ final class TypeScriptStubGenerator {
                         for (DataProperty property : properties) {
                             if (!given.contains(property.field().name())) {
                                 statements.add(copy.field(property.javaName(), JavaSignatures.sourceSignatureType(property.type()))
-                                    .assign(read(value, property.field().name(), property.type(), converters)));
+                                    .assign(TypeScriptStubConversions.read(value, property.field().name(), property.type(), converters)));
                             }
                         }
                         if (exception) {
@@ -933,7 +931,7 @@ final class TypeScriptStubGenerator {
                     List<StatementDef> statements = new ArrayList<>();
                     for (DataProperty property : properties) {
                         if (!property.field().readonly()) {
-                            ExpressionDef value = read(parameters.get(0), property.field().name(), property.type(), converters);
+                            ExpressionDef value = TypeScriptStubConversions.read(parameters.get(0), property.field().name(), property.type(), converters);
                             TypeDef fieldType = JavaSignatures.sourceSignatureType(property.type());
                             // the type variables of the class are in scope here, where the cast to a bound is not enough
                             statements.add(aThis.field(property.javaName(), fieldType)
@@ -950,7 +948,7 @@ final class TypeScriptStubGenerator {
                 for (ParameterElement parameter : constructorParameters) {
                     DataProperty property = byName.get(parameter.getName());
                     if (property != null) {
-                        ExpressionDef argument = written(loop, aThis.field(property.javaName(), JavaSignatures.sourceSignatureType(property.type())), property.type(),
+                        ExpressionDef argument = TypeScriptStubConversions.written(loop, aThis.field(property.javaName(), JavaSignatures.sourceSignatureType(property.type())), property.type(),
                             property.field().type().propertyPlan());
                         // what Java could not start the property as is what the default of the parameter computes
                         arguments.add(keepsDefault(parameter, property) && !(property.type().isPrimitive() && !property.type().isArray())
@@ -973,7 +971,7 @@ final class TypeScriptStubGenerator {
                                 continue;
                             }
                             ExpressionDef field = aThis.field(property.javaName(), JavaSignatures.sourceSignatureType(property.type()));
-                            StatementDef assign = object.invoke("putMember", TypeDef.VOID, ExpressionDef.constant(property.field().name()), written(loop, field, property.type(), property.field().type().propertyPlan()));
+                            StatementDef assign = object.invoke("putMember", TypeDef.VOID, ExpressionDef.constant(property.field().name()), TypeScriptStubConversions.written(loop, field, property.type(), property.field().type().propertyPlan()));
                             // what Java does not have is left as the class starts it
                             statements.add(property.type().isPrimitive() && !property.type().isArray() ? assign : field.isNonNull().doIf(assign));
                         }
@@ -1023,9 +1021,9 @@ final class TypeScriptStubGenerator {
             // what is returned is copied to Java on the event loop, as what a method of a bean returns is
             ClassElement returned = resultType(method.getReturnType());
             ExpressionDef described;
-            if (isCopied(returned)) {
+            if (TypeScriptStubConversions.isCopied(returned)) {
                 String field = RESULT_FIELD + results++;
-                builder.addField(FieldDef.builder(field, CONVERTER).addModifiers(Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL).initializer(converter(returned, 0)).build());
+                builder.addField(FieldDef.builder(field, CONVERTER).addModifiers(Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL).initializer(conversions.converter(returned, 0)).build());
                 described = ClassTypeDef.of(element.getName()).getStaticField(field, CONVERTER);
             } else {
                 described = null;
@@ -1315,43 +1313,6 @@ final class TypeScriptStubGenerator {
         return lost;
     }
 
-    // Keeps the converter of a property or a constructor parameter in a static field of the generated type
-    private void addConverter(ClassDef.ClassDefBuilder builder, ClassTypeDef owner, Map<String, ExpressionDef> converters, String name, ClassElement type) {
-        if (type.isPrimitive() && !type.isArray() || converters.containsKey(name)) {
-            return;
-        }
-        String field = CONVERTER_FIELD + converters.size();
-        builder.addField(FieldDef.builder(field, CONVERTER).addModifiers(Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL).initializer(converter(type, 0)).build());
-        converters.put(name, owner.getStaticField(field, CONVERTER));
-    }
-
-    // The member of a JavaScript object, as the Java value of the declared type
-    private static ExpressionDef read(ExpressionDef object, String name, ClassElement type, Map<String, ExpressionDef> converters) {
-        ExpressionDef member = object.invoke("getMember", VALUE, ExpressionDef.constant(name));
-        if (type.isPrimitive() && !type.isArray()) {
-            // the accessor the guest languages share, where the run time has one that also answers for no value
-            String accessor = GuestConversions.valueAccessor(type.getName());
-            String conversion = accessor != null && NULL_SAFE_ACCESSORS.contains(accessor) ? accessor : "asDouble";
-            return JS_CONVERSIONS.invokeStatic(conversion, TypeDef.primitive(type.getName()), member);
-        }
-        ExpressionDef converter = converters.get(name);
-        if (converter == null) {
-            throw new IllegalStateException("No converter was written for " + name);
-        }
-        // the cast names the class alone: a type variable of the class is out of scope where an object is created
-        return converter.invoke("convert", TypeDef.OBJECT, member).cast(literalType(type));
-    }
-
-    // The value of a Java field, as JavaScript is given it: a value as it is, anything else copied with what it holds
-    private static ExpressionDef written(ExpressionDef loop, ExpressionDef field, ClassElement type, @Nullable String plan) {
-        if (plan == null && (type.isPrimitive() || SCALARS.contains(type.getName()))) {
-            return field;
-        }
-        // Java has one map where TypeScript tells a Map from an object used as one: the declared type says which
-        return plan == null ? JS_CONVERSIONS.invokeStatic("copyToJs", TypeDef.OBJECT, loop, field)
-            : JS_CONVERSIONS.invokeStatic("copyToJs", TypeDef.OBJECT, loop, field, ExpressionDef.constant(plan));
-    }
-
     // A value marked to be copied for JavaScript with what it holds, as the declared type says where it says more
     // than the value does
     private static ExpressionDef copied(ExpressionDef value, @Nullable String plan) {
@@ -1365,7 +1326,8 @@ final class TypeScriptStubGenerator {
 
     // Whether JavaScript uses the default value of a parameter where Java has none
     private static boolean isDefaulted(ParameterElement parameter) {
-        return parameter.getNativeType() instanceof io.micronaut.typescript.compiler.TypeScriptModel.Parameter written && written.defaulted() && !parameter.getType().isPrimitive();
+        return parameter.getNativeType() instanceof io.micronaut.typescript.compiler.TypeScriptModel.Parameter written && written.defaulted()
+            && (!parameter.getType().isPrimitive() || parameter.getType().isArray());
     }
 
     private static boolean isChecked(ParameterElement parameter) {
@@ -1379,47 +1341,6 @@ final class TypeScriptStubGenerator {
 
     private static @Nullable String copyPlan(ParameterElement parameter) {
         return parameter.getNativeType() instanceof io.micronaut.typescript.compiler.TypeScriptModel.Parameter written ? written.type().copyPlan() : null;
-    }
-
-    /**
-     * How a value of JavaScript becomes a Java value of a type, as an expression the generated type evaluates once: a
-     * data class by its {@code fromPolyglotValue}, a list, a set, a map or an optional by the converter of what it
-     * holds, and a type the build knows nothing more of by the run time.
-     */
-    private ExpressionDef converter(ClassElement type, int depth) {
-        if (depth > 8) {
-            return runtimeConverter(type);
-        }
-        // which conversion a declared type gets is decided as for every guest language
-        return switch (GuestConversions.kindOf(type, declared -> isDataType(declared) || isHandedOver(declared) || isEnumType(declared))) {
-            case GUEST -> GuestConversions.fromPolyglotValueConverter(CONVERTER, ClassTypeDef.of(type.getName()));
-            case STRING -> JS_CONVERSIONS.getStaticField("STRING", CONVERTER);
-            case BOXED -> switch (type.getName()) {
-                case "java.lang.Integer" -> JS_CONVERSIONS.getStaticField("INTEGER", CONVERTER);
-                case "java.lang.Long" -> JS_CONVERSIONS.getStaticField("LONG", CONVERTER);
-                case "java.lang.Double" -> JS_CONVERSIONS.getStaticField("DOUBLE", CONVERTER);
-                case "java.lang.Boolean" -> JS_CONVERSIONS.getStaticField("BOOLEAN", CONVERTER);
-                default -> runtimeConverter(type);
-            };
-            case LIST -> JS_CONVERSIONS.invokeStatic("listOf", CONVERTER, argumentConverter(type, 0, depth));
-            case SET -> JS_CONVERSIONS.invokeStatic("setOf", CONVERTER, argumentConverter(type, 0, depth));
-            case OPTIONAL -> JS_CONVERSIONS.invokeStatic("optionalOf", CONVERTER, argumentConverter(type, 0, depth));
-            case MAP -> JS_CONVERSIONS.invokeStatic("mapOf", CONVERTER, argumentConverter(type, 0, depth), argumentConverter(type, 1, depth));
-            // a Java collection that is no list is copied as one
-            default -> isJavaType(type) && (type.getName().equals("java.util.Collection") || type.getName().equals("java.lang.Iterable"))
-                ? JS_CONVERSIONS.invokeStatic("listOf", CONVERTER, argumentConverter(type, 0, depth))
-                : runtimeConverter(type);
-        };
-    }
-
-    private static boolean isDataType(ClassElement type) {
-        return type instanceof TypeScriptClassElement declared && declared.isData();
-    }
-
-    // an enum of TypeScript, whose constant is found by the value JavaScript has for the member
-    private static boolean isEnumType(ClassElement type) {
-        return type instanceof TypeScriptClassElement declared && type.getArrayDimensions() == 0
-            && declared.getNativeType().isEnum();
     }
 
     /**
@@ -1468,7 +1389,7 @@ final class TypeScriptStubGenerator {
         }
         if (!assignable.isEmpty()) {
             List<ExpressionDef> literals = new ArrayList<>();
-            assignable.values().forEach(target -> literals.add(classLiteral(target)));
+            assignable.values().forEach(target -> literals.add(TypeScriptStubConversions.classLiteral(target)));
             mapping.addMethod(MethodDef.builder("assignableTargetTypes").addModifiers(Modifier.PUBLIC).returns(CLASS.array())
                 .build((aThis, parameters) -> CLASS.array().instantiate(literals).returning()));
         }
@@ -1523,24 +1444,6 @@ final class TypeScriptStubGenerator {
                 }
                 return StatementDef.multi(statements);
             });
-    }
-
-    private static boolean isJavaType(ClassElement type) {
-        return !(type instanceof TypeScriptClassElement || type instanceof GenericPlaceholderElement || type.isPrimitive() || type.isArray());
-    }
-
-    // The converter of a type argument by its position, or of any value where the type is named without it
-    private ExpressionDef argumentConverter(ClassElement type, int index, int depth) {
-        List<ClassElement> arguments = new ArrayList<>(type.getTypeArguments().values());
-        return index < arguments.size() ? converter(arguments.get(index), depth + 1) : JS_CONVERSIONS.getStaticField("ANY", CONVERTER);
-    }
-
-    // A type the build has no conversion of its own for is left to the run time: any value for Object, and
-    // otherwise the type by its class
-    private static ExpressionDef runtimeConverter(ClassElement type) {
-        return literalType(type) instanceof ClassTypeDef literal && literal.getName().equals(Object.class.getName())
-            ? JS_CONVERSIONS.getStaticField("ANY", CONVERTER)
-            : JS_CONVERSIONS.invokeStatic("of", CONVERTER, classLiteral(type));
     }
 
     // Calls the constructor of the Java class, or the constructor of the generated type of the class in between that
@@ -1617,7 +1520,7 @@ final class TypeScriptStubGenerator {
             types.add(JavaSignatures.sourceSignatureType(type));
             if (i == parameters.length - 1) {
                 values.add(runtime);
-            } else if (!type.isPrimitive()) {
+            } else if (!type.isPrimitive() || type.isArray()) {
                 values.add(ExpressionDef.nullValue());
             } else {
                 values.add(switch (type.getName()) {
@@ -1625,7 +1528,9 @@ final class TypeScriptStubGenerator {
                     case "long" -> ExpressionDef.constant(0L);
                     case "float" -> ExpressionDef.constant(0f);
                     case "double" -> ExpressionDef.constant(0d);
-                    default -> ExpressionDef.constant(0);
+                    case "int" -> ExpressionDef.constant(0);
+                    // an int is no byte, short or char where it is an argument: it is narrowed
+                    default -> ExpressionDef.constant(0).cast(TypeDef.primitive(type.getName()));
                 });
             }
         }
@@ -1678,16 +1583,16 @@ final class TypeScriptStubGenerator {
         boolean untypedItems = described != null || itemType(returnType) instanceof GenericPlaceholderElement;
         if (returnName.equals(COMPLETION_STAGE) || returnName.equals(COMPLETABLE_FUTURE)) {
             // a promise: the caller is handed a stage and never waits
-            return bean.invoke("callAsync", untypedItems ? TypeDef.OBJECT : declared, name, described != null ? described : classLiteral(itemType(returnType)), arguments).cast(cast).returning();
+            return bean.invoke("callAsync", untypedItems ? TypeDef.OBJECT : declared, name, described != null ? described : TypeScriptStubConversions.classLiteral(itemType(returnType)), arguments).cast(cast).returning();
         }
         if (returnName.equals(PUBLISHER)) {
             // an async generator: it starts when Java subscribes
-            return bean.invoke("callPublisher", untypedItems ? TypeDef.OBJECT : declared, name, described != null ? described : classLiteral(itemType(returnType)), arguments).cast(cast).returning();
+            return bean.invoke("callPublisher", untypedItems ? TypeDef.OBJECT : declared, name, described != null ? described : TypeScriptStubConversions.classLiteral(itemType(returnType)), arguments).cast(cast).returning();
         }
         // A converter kept without its type argument returns an object, which is what the declared type says it is.
         // So does a call for a type variable, which is asked for as an object.
         boolean untyped = described != null || returnType instanceof GenericPlaceholderElement;
-        ExpressionDef result = bean.invoke(waited ? "callWaited" : "call", untyped ? TypeDef.OBJECT : declared, name, described != null ? described : classLiteral(returnType), arguments);
+        ExpressionDef result = bean.invoke(waited ? "callWaited" : "call", untyped ? TypeDef.OBJECT : declared, name, described != null ? described : TypeScriptStubConversions.classLiteral(returnType), arguments);
         if (ofFactory) {
             // what a factory makes is a bean, which has an object on every loop: each has the method make its own
             result = JS_BEAN.invokeStatic("produced", TypeDef.OBJECT, result, bean, name, arguments);
@@ -1800,11 +1705,6 @@ final class TypeScriptStubGenerator {
         return given;
     }
 
-    // Whether a value of the type is copied as it leaves the loop: anything but a value Java has a type of its own for
-    private static boolean isCopied(ClassElement type) {
-        return !(type.isPrimitive() || type instanceof GenericPlaceholderElement || SCALARS.contains(type.getName()));
-    }
-
     // Whether a value of the type is, or holds, what JavaScript has an object of its own for: data, which is copied,
     // and an object of a class or an interface of the application, which stands for a JavaScript object
     static boolean mentionsData(ClassElement type, int depth) {
@@ -1825,25 +1725,6 @@ final class TypeScriptStubGenerator {
 
     private static ClassElement itemType(ClassElement generic) {
         return generic.getFirstTypeArgument().orElseGet(() -> ClassElement.of(Object.class));
-    }
-
-    static ExpressionDef classLiteral(ClassElement type) {
-        return new ExpressionDef.Constant(CLASS, literalType(type));
-    }
-
-    // The raw type a class literal names. It is taken from the name alone: the annotations of a TypeScript type cannot
-    // be read while the Java types are still being written.
-    private static TypeDef literalType(ClassElement type) {
-        if (type.isArray()) {
-            return literalType(type.fromArray()).array();
-        }
-        if (type.isPrimitive()) {
-            return TypeDef.primitive(type.getName());
-        }
-        if (type instanceof GenericPlaceholderElement placeholder) {
-            return literalType(JavaSignatures.resolvedOrFirstBound(placeholder));
-        }
-        return ClassTypeDef.of(JavaSignatures.javaTypeName(type));
     }
 
     /**

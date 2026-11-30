@@ -185,7 +185,7 @@ final class TypeScriptResultViews {
             description.add(ExpressionDef.constant(call.method().getName()));
             description.add(ExpressionDef.constant(call.number()));
             for (ParameterElement parameter : call.method().getParameters()) {
-                description.add(TypeScriptStubGenerator.classLiteral(parameter.getGenericType()));
+                description.add(TypeScriptStubConversions.classLiteral(parameter.getGenericType()));
             }
             view = view.invoke(call.direct() ? "direct" : "method", JS_BLOCKING_BUILDER, description);
             if (call.view() >= 0) {
