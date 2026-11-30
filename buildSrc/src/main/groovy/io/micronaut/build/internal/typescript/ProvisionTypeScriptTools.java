@@ -135,8 +135,14 @@ public abstract class ProvisionTypeScriptTools extends DefaultTask {
             throw new GradleException(lockFile + ": " + e.getMessage(), e);
         }
 
-        Path tarballs = getTarballs().get().getAsFile().toPath();
+        Path tarballs = getTarballs().get().getAsFile().toPath().toAbsolutePath().normalize();
         Files.createDirectories(tarballs);
+        File nodeModules = getNodeModules().get().getAsFile();
+        // what the lock names is kept and unpacked inside the directories of the task, and nowhere else
+        for (NpmLock.Package pkg : packages) {
+            inside(tarballs, pkg.tarballName(), pkg);
+            inside(nodeModules.toPath().toAbsolutePath().normalize(), pkg.directory(), pkg);
+        }
         // Every tarball is there and checked before the first is unpacked
         List<NpmLock.Package> missing = new ArrayList<>();
         for (NpmLock.Package pkg : packages) {
@@ -156,7 +162,6 @@ public abstract class ProvisionTypeScriptTools extends DefaultTask {
             fetch(pkg, registry, tarballs);
         }
 
-        File nodeModules = getNodeModules().get().getAsFile();
         getFiles().delete(spec -> spec.delete(nodeModules));
         for (NpmLock.Package pkg : packages) {
             unpack(tarballs.resolve(pkg.tarballName()).toFile(), new File(nodeModules, pkg.directory()));
@@ -165,9 +170,18 @@ public abstract class ProvisionTypeScriptTools extends DefaultTask {
             packages.size() - 1, platform, nodeModules);
     }
 
+    // A path below a directory, which a name that goes up or is absolute is not
+    private static void inside(Path directory, String name, NpmLock.Package pkg) {
+        if (!directory.resolve(name).normalize().startsWith(directory) || directory.resolve(name).normalize().equals(directory)) {
+            throw new GradleException("Refusing " + pkg.name() + " " + pkg.version() + ": " + name + " is outside " + directory);
+        }
+    }
+
     private void fetch(NpmLock.Package pkg, String registry, Path tarballs) throws IOException {
         URI address = URI.create(pkg.resolvedFrom(registry));
-        Path partial = tarballs.resolve(pkg.tarballName() + ".part");
+        refuseInsecure(address, pkg);
+        // a file of its own, which no other build that downloads the same tarball writes to
+        Path partial = Files.createTempFile(tarballs, pkg.tarballName(), ".part");
         getLogger().info("Downloading {}", address);
         IOException failure = null;
         for (int attempt = 1; attempt <= ATTEMPTS; attempt++) {
@@ -175,9 +189,16 @@ public abstract class ProvisionTypeScriptTools extends DefaultTask {
                 download(address, partial);
                 failure = null;
                 break;
+            } catch (RefusedDownload e) {
+                // the registry has no such tarball, or will not give it: asking again changes nothing
+                failure = e;
+                break;
             } catch (IOException e) {
                 failure = e;
                 getLogger().info("Attempt {} to download {} failed: {}", attempt, address, e.toString());
+                if (attempt < ATTEMPTS) {
+                    pause(attempt);
+                }
             }
         }
         if (failure != null) {
@@ -194,15 +215,56 @@ public abstract class ProvisionTypeScriptTools extends DefaultTask {
         Files.move(partial, tarballs.resolve(pkg.tarballName()), StandardCopyOption.REPLACE_EXISTING);
     }
 
+    // A tarball is downloaded over HTTPS, or over HTTP from this machine, as from a registry a test serves: every
+    // other scheme, as file: or jar:, is refused, whatever the lock or the registry it names says
+    private static void refuseInsecure(URI address, NpmLock.Package pkg) {
+        String scheme = address.getScheme() == null ? "" : address.getScheme().toLowerCase(java.util.Locale.ROOT);
+        String host = address.getHost() == null ? "" : address.getHost();
+        boolean local = host.equals("localhost") || host.equals("127.0.0.1") || host.equals("[::1]") || host.equals("::1");
+        if (!scheme.equals("https") && !(scheme.equals("http") && local)) {
+            throw new GradleException("Refusing to download " + pkg.name() + " " + pkg.version() + " from " + address
+                + ": a tarball is downloaded over https, or over http from this machine");
+        }
+    }
+
+    private static void pause(int attempt) throws IOException {
+        try {
+            Thread.sleep(1000L << (attempt - 1));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Interrupted while waiting to download again", e);
+        }
+    }
+
     private static void download(URI address, Path target) throws IOException {
         URLConnection connection = address.toURL().openConnection();
-        connection.setConnectTimeout(CONNECT_TIMEOUT);
-        connection.setReadTimeout(READ_TIMEOUT);
-        if (connection instanceof HttpURLConnection http && http.getResponseCode() != HttpURLConnection.HTTP_OK) {
-            throw new IOException("HTTP status " + http.getResponseCode());
+        try {
+            connection.setConnectTimeout(CONNECT_TIMEOUT);
+            connection.setReadTimeout(READ_TIMEOUT);
+            if (connection instanceof HttpURLConnection http) {
+                // it follows a redirect to the scheme it has alone, so https stays https
+                int status = http.getResponseCode();
+                if (status >= 400 && status < 500 && status != 408 && status != 429) {
+                    throw new RefusedDownload("HTTP status " + status);
+                }
+                if (status != HttpURLConnection.HTTP_OK) {
+                    throw new IOException("HTTP status " + status);
+                }
+            }
+            try (InputStream in = connection.getInputStream()) {
+                Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            if (connection instanceof HttpURLConnection http) {
+                http.disconnect();
+            }
         }
-        try (InputStream in = connection.getInputStream()) {
-            Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    // A status that says the request is wrong, which a request made again does not change
+    private static final class RefusedDownload extends IOException {
+        RefusedDownload(String message) {
+            super(message);
         }
     }
 
@@ -220,8 +282,14 @@ public abstract class ProvisionTypeScriptTools extends DefaultTask {
                     file.exclude();
                     return;
                 }
-                file.setRelativePath(new RelativePath(true, Arrays.copyOfRange(segments, 1, segments.length)));
-                int mode = file.getPermissions().toUnixNumeric() | 0644;
+                String[] stripped = Arrays.copyOfRange(segments, 1, segments.length);
+                // an entry that goes up, or is absolute, would be written outside the directory of the package
+                if (Arrays.stream(stripped).anyMatch(segment -> segment.isEmpty() || segment.equals("..") || segment.equals(".") || segment.contains("\\"))) {
+                    throw new GradleException("Refusing " + tarball.getName() + ": its entry " + file.getRelativePath() + " is outside the package");
+                }
+                file.setRelativePath(new RelativePath(true, stripped));
+                // what the owner may do, readable by all, and no bit that runs a file as its owner or its group
+                int mode = (file.getPermissions().toUnixNumeric() & 0777) | 0644;
                 file.permissions(permissions -> permissions.unix(mode));
             });
         });

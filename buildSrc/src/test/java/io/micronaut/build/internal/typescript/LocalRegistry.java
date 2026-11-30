@@ -107,6 +107,14 @@ final class LocalRegistry implements AutoCloseable {
     }
 
     /**
+     * Pins a package in the lock at an address of another registry, or of another scheme.
+     */
+    void pinAt(String path, String version, String resolved, String integrity) {
+        entries.removeIf(entry -> entry.startsWith("\"" + path + "\":"));
+        entries.add("\"" + path + "\": {\"version\": \"" + version + "\", \"resolved\": \"" + resolved + "\", \"integrity\": \"" + integrity + "\"}");
+    }
+
+    /**
      * Serves other bytes for a package than the ones the lock pins.
      */
     void serve(String served, byte[] tarball) {
