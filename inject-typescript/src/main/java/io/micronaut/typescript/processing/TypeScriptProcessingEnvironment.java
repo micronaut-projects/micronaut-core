@@ -16,33 +16,26 @@
 package io.micronaut.typescript.processing;
 
 import io.micronaut.annotation.processing.visitor.JavaVisitorContext;
-import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.annotation.MutableAnnotationMetadata;
 import io.micronaut.inject.ast.ClassElement;
-import io.micronaut.inject.ast.GenericPlaceholderElement;
-import io.micronaut.inject.ast.PrimitiveElement;
 import io.micronaut.inject.ast.annotation.ElementAnnotationMetadata;
 import io.micronaut.typescript.compiler.TypeScriptDocumentation;
 import io.micronaut.typescript.compiler.TypeScriptModel.Annotation;
 import io.micronaut.typescript.compiler.TypeScriptModel.Field;
 import io.micronaut.typescript.compiler.TypeScriptModel.Method;
-import io.micronaut.typescript.compiler.TypeScriptModel.SuperArgument;
 import io.micronaut.typescript.compiler.TypeScriptModel.Module;
 import io.micronaut.typescript.compiler.TypeScriptModel.Parameter;
+import io.micronaut.typescript.compiler.TypeScriptModel.SuperArgument;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
 import io.micronaut.typescript.compiler.TypeScriptModel.TypeKind;
-import io.micronaut.typescript.compiler.TypeScriptModel.TypeParameter;
 import io.micronaut.typescript.compiler.TypeScriptModel.TypeReference;
 import org.jspecify.annotations.Nullable;
 
-import javax.lang.model.SourceVersion;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -67,53 +60,13 @@ final class TypeScriptProcessingEnvironment {
     static final String INJECTION_HOOK_NAME = "micronautFieldsInjected";
     static final Parameter TEST_RUNTIME = new Parameter("micronautRuntime",
         new TypeReference("io.micronaut.context.typescript.JsRuntime", List.of(), false, false), List.of());
-    private static final String JUNIT = "org.junit.jupiter.";
-    private static final String INTROSPECTED = "io.micronaut.core.annotation.Introspected";
-    // a class the configuration is bound to keeps its values where the framework sets them, in Java
-    private static final String CONFIGURATION_READER = "io.micronaut.context.annotation.ConfigurationReader";
-    private static final Set<String> DATA_STEREOTYPES = Set.of(INTROSPECTED, CONFIGURATION_READER);
-    private static final String POST_CONSTRUCT = "jakarta.annotation.PostConstruct";
-    private static final Set<String> PARAMETER_INJECTION_STEREOTYPES = Set.of("jakarta.inject.Inject", "jakarta.inject.Qualifier",
-        "io.micronaut.context.annotation.Value", "io.micronaut.context.annotation.Property", "io.micronaut.context.annotation.Parameter");
-    private static final String CONFIGURATION_INJECT = "io.micronaut.context.annotation.ConfigurationInject";
-    private static final String PARAMETER = "io.micronaut.context.annotation.Parameter";
-    private static final String FACTORY = "io.micronaut.context.annotation.Factory";
-    private static final String BEAN = "io.micronaut.context.annotation.Bean";
-    private static final String PRE_DESTROY = "jakarta.annotation.PreDestroy";
-    private static final String BINDABLE = "io.micronaut.core.bind.annotation.Bindable";
-    // injected last by a class that has injected fields: see addInjectionHooks
+
+    // injected last by a class that has injected fields: see TypeScriptTypeClassifier#addInjectionHooks
     private static final Method INJECTION_HOOK = new Method(INJECTION_HOOK_NAME, false, false, List.of(), List.of(), TypeReference.VOID,
         List.of(new Annotation("jakarta.inject.Inject", Map.of())));
-    // what makes a method one that Micronaut calls while it creates a bean
-    private static final Set<String> CREATION_STEREOTYPES = Set.of("jakarta.inject.Inject", POST_CONSTRUCT);
-    // the methods every Java object has that a method of TypeScript cannot stand in for, those the build writes for
-    // data, and those of an exception
-    private static final Set<String> OBJECT_METHODS = Set.of("getClass", "notify", "notifyAll", "wait", "finalize", "hashCode");
-    // the methods of Object by their name and the number of their parameters
-    private static final Set<String> OBJECT_SIGNATURES = Set.of("getClass/0", "notify/0", "notifyAll/0", "wait/0", "wait/1", "wait/2",
-        "finalize/0", "clone/0", "hashCode/0", "toString/0", "equals/1");
-    // those of them that are final
-    private static final Set<String> FINAL_OBJECT_SIGNATURES = Set.of("getClass/0", "notify/0", "notifyAll/0", "wait/0", "wait/1", "wait/2");
-    private static final Set<String> GENERATED_METHODS = Set.of("fromPolyglotValue", "asPolyglotValue", "readPolyglotValue");
-    private static final Set<String> THROWABLE_METHODS = Set.of("getMessage", "getLocalizedMessage", "getCause", "initCause", "toString", "printStackTrace",
-        "fillInStackTrace", "getStackTrace", "setStackTrace", "addSuppressed", "getSuppressed", "getName", "micronautThrown", "micronautMessage");
-    // what makes a field of a Java class one that Micronaut injects
-    private static final Set<String> INJECTED_STEREOTYPES = Set.of("jakarta.inject.Inject", "jakarta.inject.Qualifier",
-        "io.micronaut.context.annotation.Value", "io.micronaut.context.annotation.Property");
-    private static final Map<String, String> BOXED = Map.of(
-        "int", "java.lang.Integer", "long", "java.lang.Long", "double", "java.lang.Double",
-        "boolean", "java.lang.Boolean", "void", "java.lang.Void"
-    );
-
-    private static final String BYTES = "byte[]";
-    // what the configuration is bound to an interface of getters by
-    private static final Set<String> ALLOWS_REFLECTION = Set.of("io.micronaut.core.annotation.AllowsReflection");
-    private static final Set<String> CONFIGURATION_INTERFACES = Set.of("io.micronaut.context.annotation.ConfigurationProperties", "io.micronaut.context.annotation.EachProperty");
 
     private final JavaVisitorContext java;
     private final Map<String, Type> types = new LinkedHashMap<>();
-    // the methods @Bean names to run before destruction, by their names, with the types they are named for
-    private @Nullable Map<String, Set<String>> namedBeforeDestruction;
     private final Map<String, String> modulePaths = new HashMap<>();
     // how many arguments the constructor of a class passes to super(), by the name of the class
     private final Map<String, List<SuperArgument>> superArguments = new HashMap<>();
@@ -124,7 +77,6 @@ final class TypeScriptProcessingEnvironment {
     private final Map<String, Integer> lines = new HashMap<>();
     private final Map<String, String> documentation = new HashMap<>();
     private final Map<String, TypeScriptClassElement> classes = new HashMap<>();
-    private final Map<String, Boolean> data = new HashMap<>();
     // the interfaces and object type aliases that are data by their shape
     private final Set<String> shapes = new LinkedHashSet<>();
     // the interfaces and object type aliases that have nothing but properties, whether they are data or not
@@ -137,6 +89,8 @@ final class TypeScriptProcessingEnvironment {
     private final Map<String, ElementAnnotationMetadata> typeUses = new HashMap<>();
     private final TypeScriptStubs stubs;
     private final TypeScriptAnnotationMetadataBuilder metadataBuilder;
+    private final TypeScriptTypeClassifier classifier;
+    private final TypeScriptTypeResolver resolver;
     private final TypeScriptElementAnnotationMetadataFactory metadataFactory;
     private final TypeScriptVisitorContext visitorContext;
     private boolean addedMembersHidden;
@@ -194,22 +148,24 @@ final class TypeScriptProcessingEnvironment {
                 });
             }
         }
-        resolveShapes();
+        TypeScriptShapeResolver.resolve(types, shapes, propertiesOnly, unions);
         // A shape has a Java type from the moment a signature names it. One that the sources compiled before declare
         // and that only these sources name has none yet, so it is written with the types of these sources.
         compiledBefore.removeIf(name -> (shapes.contains(name) || unions.contains(name)) && java.getElements().getTypeElement(name) == null);
         types.replaceAll((name, type) -> withOptionalParameters(type, false));
-        TypeScriptOverrides.apply(types, BOXED);
+        TypeScriptOverrides.apply(types, TypeScriptTypeResolver.BOXED);
         // a type whose Java type is not where it should be is left to the Java compiler to miss, where it is named
         this.stubs = new TypeScriptStubs(java.getElements(), types, this::isData, this::isInjected, this::isInjection, this::isConfiguration, this::isDataMethod,
             type -> hasJavaType(type) && (!compiledBefore.contains(type.qualifiedName()) || java.getElements().getTypeElement(type.qualifiedName()) != null));
         this.metadataBuilder = new TypeScriptAnnotationMetadataBuilder(java, stubs, extensions);
+        this.classifier = new TypeScriptTypeClassifier(java, types, shapes, metadataBuilder);
+        this.resolver = new TypeScriptTypeResolver(this, java, types);
         this.metadataFactory = new TypeScriptElementAnnotationMetadataFactory(false, metadataBuilder, java.getElementAnnotationMetadataFactory());
         this.visitorContext = new TypeScriptVisitorContext(this);
         // Java creates the objects of data too, as where a request is read: what it has nothing for is null to the
         // constructor, which then leaves the property as the class starts it
         types.replaceAll((name, type) -> type.isClass() ? withOptionalParameters(type, true) : type);
-        addInjectionHooks();
+        classifier.addInjectionHooks(INJECTION_HOOK);
     }
 
     // A parameter with a default value may be left out, which is null to Java: JavaScript is given undefined for it,
@@ -397,22 +353,7 @@ final class TypeScriptProcessingEnvironment {
      * @return Whether its objects are data
      */
     boolean isData(Type type) {
-        if (!type.isClass()) {
-            return shapes.contains(type.qualifiedName());
-        }
-        if (isConfigurationInterface(type)) {
-            return false;
-        }
-        Boolean known = data.get(type.qualifiedName());
-        if (known == null) {
-            // a class that extends itself is refused by the compiler, so the chain ends
-            data.put(type.qualifiedName(), false);
-            TypeReference superclass = type.superclass();
-            Type extended = superclass == null ? null : types.get(superclass.name());
-            known = isIntrospected(type.annotations(), new HashSet<>()) || extended != null && isData(extended) || isException(type);
-            data.put(type.qualifiedName(), known);
-        }
-        return known;
+        return classifier.isData(type);
     }
 
     /**
@@ -425,12 +366,7 @@ final class TypeScriptProcessingEnvironment {
      * @return Whether it is written as an interface the configuration is bound to
      */
     boolean isConfigurationInterface(Type type) {
-        if (type.kind() != TypeKind.ABSTRACT_CLASS || type.superclass() != null || !type.fields().isEmpty() || type.methods().isEmpty()
-            || type.constructor() != null && !type.constructor().parameters().isEmpty()) {
-            return false;
-        }
-        return type.methods().stream().allMatch(method -> !method.isStatic() && method.isAbstract())
-            && (type.annotations().stream().anyMatch(annotation -> CONFIGURATION_INTERFACES.contains(annotation.name())) || allowsReflection(type));
+        return classifier.isConfigurationInterface(type);
     }
 
     /**
@@ -444,154 +380,7 @@ final class TypeScriptProcessingEnvironment {
      * @return Whether its Java type is an interface with the annotations of the source
      */
     boolean isReflectedInterface(Type type) {
-        return allowsReflection(type) && isConfigurationInterface(type);
-    }
-
-    private boolean allowsReflection(Type type) {
-        return hasStereotype(type.annotations(), ALLOWS_REFLECTION, new HashSet<>());
-    }
-
-    /**
-     * Finds the interfaces and the aliases of object types that are data by their shape: they declare properties and
-     * no method, and a signature the build sees names them, of a class, of an interface with methods, or of another
-     * such shape. A type argument of what a class extends or implements names them too, and the bound of a type
-     * variable, since Java has to have a type there. A shape cannot carry a decorator, so there is nothing else to
-     * go by. The signatures of the sources compiled before count as those of the sources do. The model of each is replaced
-     * by one that has the properties of the interfaces it extends as its own, and a constructor that takes every
-     * property: its Java type is written as that of a data class, and an object of it in JavaScript is a plain
-     * object.
-     */
-    private void resolveShapes() {
-        Map<String, List<Field>> candidates = new LinkedHashMap<>();
-        for (Type type : List.copyOf(types.values())) {
-            List<Field> properties = shapeProperties(type, new HashSet<>());
-            if (properties != null && !properties.isEmpty()) {
-                candidates.put(type.qualifiedName(), properties);
-                propertiesOnly.add(type.qualifiedName());
-            }
-        }
-        Deque<String> named = new ArrayDeque<>();
-        for (Type type : types.values()) {
-            if (candidates.containsKey(type.qualifiedName())) {
-                continue;
-            }
-            if (type.isAnnotation()) {
-                // a member of a union that has a name is of the Java enum, as a member of an enum is
-                type.methods().forEach(member -> names(member.returnType(), named));
-                continue;
-            }
-            Method constructor = type.constructor();
-            if (constructor != null) {
-                constructor.parameters().forEach(parameter -> names(parameter.type(), named));
-            }
-            // What a class or an interface extends or implements has the shape it names and is no value of it. What
-            // it passes as a type argument, and what bounds a type variable, is a type Java has to have.
-            if (type.superclass() != null) {
-                type.superclass().arguments().forEach(argument -> names(argument, named));
-            }
-            type.interfaces().forEach(extended -> extended.arguments().forEach(argument -> names(argument, named)));
-            type.typeParameters().forEach(parameter -> bounds(parameter, named));
-            for (Method method : type.methods()) {
-                names(method.returnType(), named);
-                for (Parameter parameter : method.parameters()) {
-                    names(parameter.type(), named);
-                    // what the schema that checks a parameter takes is what a caller sends: Java has a type for it,
-                    // which the annotation of the parameter names
-                    for (Annotation annotation : parameter.annotations()) {
-                        if (annotation.name().equals(io.micronaut.typescript.compiler.TypeScriptModel.CHECKED)
-                            && annotation.members().get("input") instanceof io.micronaut.typescript.compiler.TypeScriptModel.ClassValue input) {
-                            named.add(input.name());
-                        }
-                    }
-                }
-                method.typeParameters().forEach(parameter -> bounds(parameter, named));
-            }
-            type.fields().forEach(field -> names(field.type(), named));
-        }
-        while (!named.isEmpty()) {
-            String name = named.poll();
-            List<Field> properties = candidates.get(name);
-            if (properties != null && shapes.add(name)) {
-                // what a shape holds is data with it
-                properties.forEach(property -> names(property.type(), named));
-            }
-            Type union = properties == null ? types.get(name) : null;
-            if (union != null && union.kind() == TypeKind.UNION) {
-                unions.add(name);
-            }
-        }
-        for (String name : shapes) {
-            Type shape = types.get(name);
-            List<Field> properties = candidates.get(name);
-            if (shape == null || properties == null) {
-                continue;
-            }
-            List<Parameter> parameters = new ArrayList<>();
-            properties.forEach(property -> parameters.add(new Parameter(property.name(), property.type(), List.of())));
-            Method constructor = new Method("constructor", false, false, List.of(), parameters, TypeReference.VOID, List.of());
-            types.put(name, new Type(shape.packageName(), shape.name(), shape.kind(), shape.typeParameters(), null, List.of(), shape.annotations(), constructor,
-                List.of(), List.of(), Map.of(), shape.exportName(), properties));
-        }
-    }
-
-    // The properties of an interface that has nothing but properties, those of the interfaces it extends first, or
-    // null if it is no such interface
-    private @Nullable List<Field> shapeProperties(Type type, Set<String> visiting) {
-        if (type.kind() != TypeKind.INTERFACE || !type.methods().isEmpty() || !visiting.add(type.qualifiedName())) {
-            return null;
-        }
-        Map<String, Field> properties = new LinkedHashMap<>();
-        for (TypeReference extended : type.interfaces()) {
-            Type parent = types.get(extended.name());
-            List<Field> inherited = parent == null ? null : shapeProperties(parent, visiting);
-            if (parent == null || inherited == null) {
-                return null;
-            }
-            // what the type variables of the interface it extends stand for here: Page<Book> has a list of books
-            Map<String, TypeReference> arguments = new HashMap<>();
-            for (int i = 0; i < parent.typeParameters().size() && i < extended.arguments().size(); i++) {
-                arguments.put(parent.typeParameters().get(i).name(), extended.arguments().get(i));
-            }
-            for (Field property : inherited) {
-                properties.put(property.name(), arguments.isEmpty() ? property
-                    : new Field(property.name(), bound(property.type(), arguments), property.isStatic(), property.readonly(), property.isPublic(),
-                        property.reassigned(), property.parameter(), property.annotations()));
-            }
-        }
-        for (Field property : type.fields()) {
-            if (!SourceVersion.isIdentifier(property.name())) {
-                // a property Java could not name
-                return null;
-            }
-            properties.put(property.name(), property);
-        }
-        visiting.remove(type.qualifiedName());
-        return List.copyOf(properties.values());
-    }
-
-    // A type with its type variables replaced by what they stand for
-    private static TypeReference bound(TypeReference type, Map<String, TypeReference> arguments) {
-        if (type.typeVariable()) {
-            TypeReference argument = arguments.get(type.name());
-            return argument == null ? type : type.nullable() ? argument.asNullable() : argument;
-        }
-        if (type.arguments().isEmpty()) {
-            return type;
-        }
-        List<TypeReference> replaced = new ArrayList<>();
-        type.arguments().forEach(argument -> replaced.add(bound(argument, arguments)));
-        return new TypeReference(type.name(), replaced, false, type.nullable(), type.keyed());
-    }
-
-    private static void bounds(TypeParameter parameter, Deque<String> named) {
-        if (parameter.bound() != null) {
-            names(parameter.bound(), named);
-        }
-    }
-
-    private static void names(TypeReference reference, Deque<String> named) {
-        named.add(reference.name());
-        reference.arguments().forEach(argument -> names(argument, named));
+        return classifier.isReflectedInterface(type);
     }
 
     /**
@@ -599,15 +388,7 @@ final class TypeScriptProcessingEnvironment {
      * @return Whether it is a test JUnit runs: a method of it, or of a class it extends, is called by JUnit
      */
     boolean isTest(Type type) {
-        Type current = type;
-        for (int depth = 0; current != null && current.isClass() && depth < 64; depth++) {
-            if (current.methods().stream().anyMatch(TypeScriptProcessingEnvironment::isTestMethod)) {
-                return true;
-            }
-            TypeReference superclass = current.superclass();
-            current = superclass == null ? null : types.get(superclass.name());
-        }
-        return false;
+        return classifier.isTest(type);
     }
 
     /**
@@ -615,7 +396,7 @@ final class TypeScriptProcessingEnvironment {
      * @return Whether JUnit calls it: it carries an annotation of JUnit, such as {@code @Test} or {@code @BeforeEach}
      */
     static boolean isTestMethod(Method method) {
-        return method.annotations().stream().anyMatch(annotation -> annotation.name().startsWith(JUNIT));
+        return TypeScriptTypeClassifier.isTestMethod(method);
     }
 
     /**
@@ -624,8 +405,7 @@ final class TypeScriptProcessingEnvironment {
      *     its own, and Micronaut Test reads its own and the properties of a test
      */
     static boolean isReadFromTestClass(String annotation) {
-        return annotation.startsWith("org.junit.") || annotation.startsWith("io.micronaut.test.")
-            || annotation.equals("io.micronaut.context.annotation.Property") || annotation.equals("io.micronaut.context.annotation.PropertySource");
+        return TypeScriptTypeClassifier.isReadFromTestClass(annotation);
     }
 
     /**
@@ -638,22 +418,7 @@ final class TypeScriptProcessingEnvironment {
      * @return Whether its objects are exceptions Java knows by their type
      */
     boolean isException(Type type) {
-        Type current = type;
-        for (int depth = 0; current != null && current.isClass() && current.exportName() != null && depth < 64; depth++) {
-            TypeReference superclass = current.superclass();
-            if (superclass == null) {
-                return false;
-            }
-            if (superclass.name().equals(JS_ERROR)) {
-                return true;
-            }
-            current = types.get(superclass.name());
-        }
-        return false;
-    }
-
-    private boolean isIntrospected(List<Annotation> annotations, Set<String> seen) {
-        return hasStereotype(annotations, DATA_STEREOTYPES, seen);
+        return classifier.isException(type);
     }
 
     /**
@@ -667,8 +432,7 @@ final class TypeScriptProcessingEnvironment {
      * @return Whether it is injected
      */
     boolean isInjected(Field field) {
-        return !field.isStatic() && !field.parameter() && !field.name().startsWith("#") && !field.annotations().isEmpty()
-            && hasStereotype(field.annotations(), INJECTED_STEREOTYPES, new HashSet<>());
+        return classifier.isInjected(field);
     }
 
     /**
@@ -677,7 +441,7 @@ final class TypeScriptProcessingEnvironment {
      *     by the annotation itself or by one that carries it
      */
     boolean isCalledAtCreation(Method method) {
-        return !method.isStatic() && !method.annotations().isEmpty() && hasStereotype(method.annotations(), CREATION_STEREOTYPES, new HashSet<>());
+        return classifier.isCalledAtCreation(method);
     }
 
     /**
@@ -686,11 +450,7 @@ final class TypeScriptProcessingEnvironment {
      *     a test is
      */
     boolean isFactory(@Nullable Type declared) {
-        return declared != null && hasStereotype(declared.annotations(), Set.of(FACTORY), new HashSet<>());
-    }
-
-    private static boolean isBeanField(Field field) {
-        return !field.isStatic() && !field.name().startsWith("#") && field.annotations().stream().anyMatch(annotation -> annotation.name().equals(BEAN));
+        return classifier.isFactory(declared);
     }
 
     /**
@@ -699,26 +459,7 @@ final class TypeScriptProcessingEnvironment {
      *     can wait, as the method of a test is: to Java it returns nothing.
      */
     static boolean isAfterInjection(Method method) {
-        return method.annotations().stream().anyMatch(annotation -> annotation.name().equals(POST_CONSTRUCT));
-    }
-
-    // A parameter of the constructor that declares a property of a data class carries the decorators of the property. One
-    // that says what is bound to it, as @QueryValue does, belongs to the property alone: a bean of a request is bound by
-    // its properties, and refused where a parameter of its constructor says what is bound to it.
-    private Type withoutBindings(Type type, Method constructor) {
-        boolean changed = false;
-        List<Parameter> parameters = new ArrayList<>();
-        for (Parameter parameter : constructor.parameters()) {
-            boolean property = type.fields().stream().anyMatch(field -> field.parameter() && field.name().equals(parameter.name()));
-            List<Annotation> kept = !property ? parameter.annotations() : parameter.annotations().stream()
-                .filter(annotation -> annotation.name().equals(BINDABLE) || !hasStereotype(List.of(annotation), Set.of(BINDABLE), new HashSet<>())).toList();
-            changed |= kept.size() != parameter.annotations().size();
-            parameters.add(parameter.with(parameter.type(), kept));
-        }
-        return !changed ? type : new Type(type.packageName(), type.name(), type.kind(), type.typeParameters(), type.superclass(), type.interfaces(), type.annotations(),
-            new Method(constructor.name(), constructor.isStatic(), constructor.isAbstract(), constructor.typeParameters(), parameters,
-                constructor.returnType(), constructor.annotations(), constructor.isProtected(), constructor.property()),
-            type.methods(), type.enumConstants(), type.memberDefaults(), type.exportName(), type.fields(), type.otherConstructors());
+        return TypeScriptTypeClassifier.isAfterInjection(method);
     }
 
     /**
@@ -728,109 +469,7 @@ final class TypeScriptProcessingEnvironment {
      *     method of a factory that makes an object of it
      */
     boolean isBeforeDestruction(String typeName, Method method) {
-        if (method.isStatic()) {
-            return false;
-        }
-        if (method.annotations().stream().anyMatch(annotation -> annotation.name().equals(PRE_DESTROY))) {
-            return true;
-        }
-        Map<String, Set<String>> named = namedBeforeDestruction;
-        if (named == null) {
-            named = new HashMap<>();
-            for (Type type : types.values()) {
-                addNamedBeforeDestruction(type.annotations(), type.qualifiedName(), named);
-                for (Method maker : type.methods()) {
-                    addNamedBeforeDestruction(maker.annotations(), maker.returnType().name(), named);
-                }
-            }
-            namedBeforeDestruction = named;
-        }
-        Set<String> declared = named.get(method.name());
-        return declared != null && method.parameters().isEmpty()
-            && declared.stream().anyMatch(target -> extendsType(target, typeName) || extendsType(typeName, target));
-    }
-
-    private static void addNamedBeforeDestruction(List<Annotation> annotations, String typeName, Map<String, Set<String>> named) {
-        for (Annotation annotation : annotations) {
-            if (annotation.name().equals(BEAN) && annotation.members().get("preDestroy") instanceof String method && !method.isEmpty()) {
-                named.computeIfAbsent(method, ignored -> new HashSet<>()).add(typeName);
-            }
-        }
-    }
-
-    // Whether a TypeScript type is another one, or extends or implements it
-    private boolean extendsType(String name, String other) {
-        if (name.equals(other)) {
-            return true;
-        }
-        Type type = types.get(name);
-        if (type == null) {
-            return false;
-        }
-        TypeReference superclass = type.superclass();
-        return superclass != null && extendsType(superclass.name(), other)
-            || type.interfaces().stream().anyMatch(implemented -> extendsType(implemented.name(), other));
-    }
-
-    /**
-     * Gives every class that has injected fields a method Micronaut injects after them, which takes nothing. Micronaut
-     * sets a field of the Java type and tells nobody, also when it injects a bean a second time: a bean it refreshes,
-     * or one that depends on what was built again. The method is how the Java type learns that its fields were set,
-     * so that the JavaScript objects the event loops already have are given what the fields hold now.
-     */
-    private void addInjectionHooks() {
-        for (Type type : List.copyOf(types.values())) {
-            if (type.isClass() && type.fields().stream().anyMatch(TypeScriptProcessingEnvironment::isBeanField)
-                && isFactory(type)) {
-                // A field of a factory that is marked as a bean, a test among the factories. Java would read the
-                // field of its own object, which never holds what the class assigned: the field is read from the
-                // JavaScript object as a method without parameters is called, and makes its bean as a method of
-                // the factory does.
-                List<Method> methods = new ArrayList<>(type.methods());
-                List<Field> fields = new ArrayList<>();
-                for (Field field : type.fields()) {
-                    if (isBeanField(field)) {
-                        methods.add(new Method(field.name(), false, false, List.of(), List.of(), field.type(), field.annotations(), false, field.name()));
-                    } else {
-                        fields.add(field);
-                    }
-                }
-                type = new Type(type.packageName(), type.name(), type.kind(), type.typeParameters(), type.superclass(), type.interfaces(),
-                    type.annotations(), type.constructor(), methods, type.enumConstants(), type.memberDefaults(), type.exportName(), fields, type.otherConstructors());
-                types.put(type.qualifiedName(), type);
-            }
-            Method constructor = type.constructor();
-            if (isConfiguration(type) && constructor != null && !constructor.parameters().isEmpty()
-                && !constructor.parameters().stream().allMatch(parameter -> parameter.annotations().stream().anyMatch(annotation -> annotation.name().equals(PARAMETER)))
-                && constructor.annotations().stream().noneMatch(annotation -> annotation.name().equals(CONFIGURATION_INJECT))) {
-                // The constructor of a class the configuration is bound to declares properties, as that of a
-                // record does: it is given the configuration, and not beans. TypeScript has no place to say so on
-                // a constructor, where Java writes @ConfigurationInject.
-                // It is left unmarked where every parameter is an @Parameter value of the entry, such as its name:
-                // as in Java, the object is then created once and its properties are bound again in place.
-                List<Annotation> annotations = new ArrayList<>(constructor.annotations());
-                annotations.add(new Annotation(CONFIGURATION_INJECT, Map.of()));
-                type = new Type(type.packageName(), type.name(), type.kind(), type.typeParameters(), type.superclass(), type.interfaces(), type.annotations(),
-                    new Method(constructor.name(), constructor.isStatic(), constructor.isAbstract(), constructor.typeParameters(), constructor.parameters(),
-                        constructor.returnType(), annotations, constructor.isProtected(), constructor.property()),
-                    type.methods(), type.enumConstants(), type.memberDefaults(), type.exportName(), type.fields(), type.otherConstructors());
-                types.put(type.qualifiedName(), type);
-            }
-            if (constructor != null && isData(type) && !isConfiguration(type)) {
-                type = withoutBindings(type, constructor);
-                types.put(type.qualifiedName(), type);
-            }
-            // A class the configuration is bound to is bound again in place when the configuration changes, which
-            // nobody is told of either: the copies the event loops have of it are brought up to date the same way
-            boolean injected = isData(type) ? isConfiguration(type) : type.fields().stream().anyMatch(this::isInjected);
-            if (!type.isClass() || !injected || type.methods().stream().anyMatch(method -> method.name().equals(INJECTION_HOOK.name()))) {
-                continue;
-            }
-            List<Method> methods = new ArrayList<>(type.methods());
-            methods.add(INJECTION_HOOK);
-            types.put(type.qualifiedName(), new Type(type.packageName(), type.name(), type.kind(), type.typeParameters(), type.superclass(), type.interfaces(),
-                type.annotations(), type.constructor(), methods, type.enumConstants(), type.memberDefaults(), type.exportName(), type.fields(), type.otherConstructors()));
-        }
+        return classifier.isBeforeDestruction(typeName, method);
     }
 
     /**
@@ -839,7 +478,7 @@ final class TypeScriptProcessingEnvironment {
      *     a class is a bean, of which there is one object, and data, which JavaScript has a copy of.
      */
     boolean isConfiguration(Type type) {
-        return type.isClass() && hasStereotype(type.annotations(), Set.of(CONFIGURATION_READER), new HashSet<>());
+        return classifier.isConfiguration(type);
     }
 
     /**
@@ -852,33 +491,7 @@ final class TypeScriptProcessingEnvironment {
      * @return Whether Java can call the method on an object of the generated type
      */
     boolean isDataMethod(Type type, Method method) {
-        if (!type.isClass() || type.exportName() == null || method.isProtected() || isInjectionHook(method) || SourceVersion.isKeyword(method.name())) {
-            return false;
-        }
-        String name = method.name();
-        int parameters = method.parameters().size();
-        TypeReference returned = method.returnType();
-        if (name.equals("toString") && parameters == 0) {
-            return returned.name().equals(String.class.getName());
-        }
-        if (name.equals("equals") && parameters == 1) {
-            return returned.name().equals("boolean") && !returned.nullable();
-        }
-        if (OBJECT_METHODS.contains(name) || GENERATED_METHODS.contains(name) || isException(type) && THROWABLE_METHODS.contains(name)) {
-            return false;
-        }
-        Type current = type;
-        for (int depth = 0; current != null && isData(current) && depth < 64; depth++) {
-            for (Field field : current.fields()) {
-                if (TypeScriptStubs.isProperty(field)
-                    && (name.equals(TypeScriptPropertyElement.getter(field).name()) || name.equals(TypeScriptPropertyElement.setter(field).name()))) {
-                    return false;
-                }
-            }
-            TypeReference superclass = current.superclass();
-            current = superclass == null ? null : types.get(superclass.name());
-        }
-        return true;
+        return classifier.isDataMethod(type, method);
     }
 
     /**
@@ -890,7 +503,7 @@ final class TypeScriptProcessingEnvironment {
      *     may declare
      */
     static boolean isObjectMethod(String name, int parameters) {
-        return OBJECT_SIGNATURES.contains(name + "/" + parameters);
+        return TypeScriptTypeClassifier.isObjectMethod(name, parameters);
     }
 
     /**
@@ -901,7 +514,7 @@ final class TypeScriptProcessingEnvironment {
      * @return Whether no Java type may declare it
      */
     static boolean isFinalObjectMethod(String name, int parameters) {
-        return FINAL_OBJECT_SIGNATURES.contains(name + "/" + parameters);
+        return TypeScriptTypeClassifier.isFinalObjectMethod(name, parameters);
     }
 
     /**
@@ -912,17 +525,7 @@ final class TypeScriptProcessingEnvironment {
      * @return Whether the Java type leaves it out
      */
     static boolean clashesWithObject(Method method) {
-        int parameters = method.parameters().size();
-        if (isFinalObjectMethod(method.name(), parameters)) {
-            return true;
-        }
-        String returned = method.returnType().name();
-        return switch (method.name() + "/" + parameters) {
-            case "hashCode/0" -> !returned.equals("int");
-            case "toString/0" -> !returned.equals(String.class.getName());
-            case "equals/1" -> !returned.equals("boolean") || method.returnType().nullable();
-            default -> false;
-        };
+        return TypeScriptTypeClassifier.clashesWithObject(method);
     }
 
     /**
@@ -953,30 +556,7 @@ final class TypeScriptProcessingEnvironment {
      *     value of the configuration or the name a bean is bound for, or it is a qualifier
      */
     boolean isInjection(Annotation annotation) {
-        return hasStereotype(List.of(annotation), PARAMETER_INJECTION_STEREOTYPES, new HashSet<>());
-    }
-
-    // Whether one of the annotations is one of the named ones, or carries one of them
-    private boolean hasStereotype(List<Annotation> annotations, Set<String> stereotypes, Set<String> seen) {
-        for (Annotation annotation : annotations) {
-            String name = annotation.name();
-            if (stereotypes.contains(name)) {
-                return true;
-            }
-            if (!seen.add(name)) {
-                continue;
-            }
-            Type declared = types.get(name);
-            if (declared != null ? hasStereotype(declared.annotations(), stereotypes, seen)
-                : java.getClassElement(name).filter(type -> stereotypes.stream().anyMatch(type::hasStereotype)).isPresent()) {
-                return true;
-            }
-            // an annotation a mapper of the build adds, as it adds @Introspected to an @Entity
-            if (hasStereotype(metadataBuilder.mapped(annotation, declared), stereotypes, seen)) {
-                return true;
-            }
-        }
-        return false;
+        return classifier.isInjection(annotation);
     }
 
     TypeScriptStubs stubs() {
@@ -1034,53 +614,7 @@ final class TypeScriptProcessingEnvironment {
      * @return The element: of a TypeScript type, of a Java type, or what a type variable stands for
      */
     ClassElement resolve(TypeReference reference, Map<String, ClassElement> variables, boolean boxed) {
-        String name = reference.name();
-        if (reference.typeVariable()) {
-            ClassElement bound = variables.get(name);
-            return bound != null ? bound : javaType(Object.class.getName());
-        }
-        if (name.equals(BYTES)) {
-            // the bytes of the helper module: Java's own array, which is no list of numbers
-            return PrimitiveElement.BYTE.toArray();
-        }
-        String wrapper = BOXED.get(name);
-        if (wrapper != null) {
-            boolean isVoid = name.equals("void");
-            if (!boxed && (isVoid || !reference.nullable())) {
-                return isVoid ? PrimitiveElement.VOID : PrimitiveElement.valueOf(name);
-            }
-            name = wrapper;
-        }
-        List<ClassElement> arguments = new ArrayList<>(reference.arguments().size());
-        for (TypeReference argument : reference.arguments()) {
-            arguments.add(use(argument, resolve(argument, variables, true)));
-        }
-        TypeScriptClassElement declared = findClassElement(name);
-        if (declared != null && !hasJavaType(declared.getNativeType())) {
-            // nothing of Java stands for it
-            return javaType(declared.getNativeType().kind() == TypeKind.UNION ? String.class.getName() : Object.class.getName());
-        }
-        ClassElement element = declared != null ? declared : declaredAnnotation(name) ? annotationType(name) : javaType(name);
-        if (arguments.isEmpty()) {
-            // a generic type named without type arguments is a raw type, as it is in Java
-            return element.getDeclaredGenericPlaceholders().isEmpty() ? element : element.withTypeArguments(Map.of());
-        }
-        List<? extends GenericPlaceholderElement> placeholders = element.getDeclaredGenericPlaceholders();
-        if (arguments.size() != placeholders.size() || arguments.stream().anyMatch(PrimitiveElement.class::isInstance)) {
-            // Bytes as a type argument, a publisher of them: an array of a primitive has no type of the Java
-            // compiler behind it, which binding by position asks every argument for. And a type parameter of
-            // TypeScript that has a default may be given no argument, Box<number> for Box<T, U = string>: Java
-            // has no default, and the parameter stands for what it is bound by.
-            Map<String, ClassElement> bound = new LinkedHashMap<>();
-            for (int i = 0; i < placeholders.size(); i++) {
-                GenericPlaceholderElement placeholder = placeholders.get(i);
-                List<? extends ClassElement> bounds = placeholder.getBounds();
-                bound.put(placeholder.getVariableName(), i < arguments.size() ? arguments.get(i)
-                    : bounds.isEmpty() ? javaType(Object.class.getName()) : bounds.get(0));
-            }
-            return element.withTypeArguments(bound);
-        }
-        return element.withTypeArguments(arguments);
+        return resolver.resolve(reference, variables, boxed);
     }
 
     /**
@@ -1092,25 +626,7 @@ final class TypeScriptProcessingEnvironment {
      * @return The element
      */
     ClassElement resolveDeclared(TypeReference reference, Map<String, ClassElement> variables, boolean boxed) {
-        return use(reference, resolve(reference, variables, boxed));
-    }
-
-    // A Java type that may be null, such as the response of Promise<HttpResponse | null>, says so where it is used,
-    // which is where Micronaut reads it: Java writes the annotation on the type. A TypeScript class or enum carries
-    // the mark itself, since the build asks what it is by its class, and so does a type variable.
-    private ClassElement use(TypeReference reference, ClassElement type) {
-        if (!reference.nullable() || type.isPrimitive() || type.isArray()) {
-            return type;
-        }
-        if (type instanceof TypeScriptGenericPlaceholderElement variable) {
-            return variable.withTypeUse(nullable());
-        }
-        if (type instanceof TypeScriptClassElement typeScript) {
-            return reference.typeVariable() ? type : typeScript.withTypeUse(java.getElementAnnotationMetadataFactory().buildMutable(nullable()));
-        }
-        // the build asks whether a type of Java is a type variable by its class too: the use of an enum is an enum
-        return reference.typeVariable() || type instanceof GenericPlaceholderElement ? type
-            : TypeUseClassElement.of(type, java.getElementAnnotationMetadataFactory().buildMutable(nullable()));
+        return resolver.resolveDeclared(reference, variables, boxed);
     }
 
     /**
@@ -1146,23 +662,6 @@ final class TypeScriptProcessingEnvironment {
             ignored -> use != null ? use : java.getElementAnnotationMetadataFactory().buildMutable(new MutableAnnotationMetadata()));
     }
 
-    private static MutableAnnotationMetadata nullable() {
-        MutableAnnotationMetadata nullable = new MutableAnnotationMetadata();
-        nullable.addDeclaredAnnotation(AnnotationUtil.NULLABLE, Map.of());
-        return nullable;
-    }
-
-    private boolean declaredAnnotation(String name) {
-        Type type = types.get(name);
-        return type != null && type.isAnnotation();
-    }
-
-    // An annotation the sources declare is a Java type once its source is compiled. Until then, where the sources
-    // of the classes are written, it is named, which is all that the type argument of a supertype asks of it.
-    private ClassElement annotationType(String name) {
-        return java.getClassElement(name).orElseGet(() -> ClassElement.of(name));
-    }
-
     /**
      * @param name The qualified name of a Java type
      * @return The type, where the class path has it
@@ -1183,24 +682,6 @@ final class TypeScriptProcessingEnvironment {
      * @return The supertype
      */
     ClassElement supertype(TypeReference reference, Map<String, ClassElement> variables) {
-        ClassElement resolved = resolve(reference, variables, true);
-        if (!reference.arguments().isEmpty() || resolved instanceof TypeScriptClassElement) {
-            return resolved;
-        }
-        List<? extends GenericPlaceholderElement> placeholders = resolved.getDeclaredGenericPlaceholders();
-        if (placeholders.isEmpty()) {
-            return resolved;
-        }
-        Map<String, ClassElement> bound = new LinkedHashMap<>();
-        for (GenericPlaceholderElement placeholder : placeholders) {
-            List<? extends ClassElement> bounds = placeholder.getBounds();
-            bound.put(placeholder.getVariableName(), bounds.isEmpty() ? javaType(Object.class.getName()) : bounds.get(0));
-        }
-        return resolved.withTypeArguments(bound);
-    }
-
-    private ClassElement javaType(String name) {
-        return java.getClassElement(name)
-            .orElseThrow(() -> new IllegalStateException("The type " + name + " is neither a type of the application nor on its class path"));
+        return resolver.supertype(reference, variables);
     }
 }

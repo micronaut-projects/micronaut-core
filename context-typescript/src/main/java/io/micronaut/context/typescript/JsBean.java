@@ -20,10 +20,8 @@ import io.micronaut.context.polyglot.PolyglotValueConverter;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.core.annotation.UsedByGeneratedCode;
 import io.micronaut.core.type.Argument;
-import io.micronaut.core.util.ArrayUtils;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.inject.ExecutableMethod;
-import io.micronaut.inject.proxy.InterceptedBeanProxy;
 import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.proxy.ProxyExecutable;
 import org.jspecify.annotations.Nullable;
@@ -38,10 +36,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Function;
 
 /**
@@ -78,67 +76,64 @@ public final class JsBean {
     public static final String SUPER_PREFIX = "micronautSuper$";
 
     private static final Logger LOG = LoggerFactory.getLogger(JsBean.class);
-
-    private static final PolyglotValueConverter<Object> NOTHING = value -> null;
     // how the build names the call of an accessor, as JavaScript names the function of one
     private static final String GETTER = "get ";
     private static final String SETTER = "set ";
-    // what the module micronaut defines once a class has a parameter that a schema checks: it replaces the methods
-    private static final String CHECKS_FUNCTION = "__micronautChecks";
 
     // whether the calls go to the class itself, which are those of its static methods, and no object is created
-    private boolean classOnly;
+    boolean classOnly;
     // Five fields are read by every thread that calls the bean and may be written after the bean was handed on, by
     // the first call of an object nobody bound and where a factory made the object: objectOnly, single, boundGroup,
     // home and instances. They are volatile, and written in an order that shows a reader nothing half done.
     // whether this stands for one object, which JavaScript created on one loop
-    private volatile boolean objectOnly;
+    volatile boolean objectOnly;
     // whether the bean has one object, on the first loop, because its class extends a Java class: there is one Java
     // object, and what the class does to it is done once
-    private volatile boolean single;
+    volatile boolean single;
     // whether that one object is on the loop that creates the bean, and made when it is first called
-    private volatile boolean whereCreated;
+    volatile boolean whereCreated;
     // whether that object was made
-    private volatile boolean made;
+    volatile boolean made;
     // the Java object of the generated type, which the JavaScript object of each loop is told of
-    private @Nullable Object holder;
+    @Nullable Object holder;
     // set once, after what the bean is bound with: a thread that finds the bean bound finds its slots and its loop
-    private volatile @Nullable JsEventLoopGroup boundGroup;
-    // whether an application context is creating the bean, which has no loops until it is created
-    private boolean initializing;
-    private final String module;
-    private final String exportName;
-    private final Object[] dependencies;
+    volatile @Nullable JsEventLoopGroup boundGroup;
+    final String module;
+    final String exportName;
+    final Object[] dependencies;
     // the Java object that implements the methods the framework provides, and their names
-    private @Nullable Object implementation;
-    private String[] providedMethods = StringUtils.EMPTY_STRING_ARRAY;
+    @Nullable Object implementation;
+    String[] providedMethods = StringUtils.EMPTY_STRING_ARRAY;
     // those of them the generated type calls itself, with the arguments copied as their types say, by their number
-    private String[] convertedMethods = StringUtils.EMPTY_STRING_ARRAY;
-    private @Nullable JsBlockingMethods blockingProvided;
+    String[] convertedMethods = StringUtils.EMPTY_STRING_ARRAY;
+    @Nullable JsBlockingMethods blockingProvided;
     // the Java object of a class that extends a Java class, and the names of the methods of that class
-    private @Nullable Object javaObject;
-    private String[] javaMethods = StringUtils.EMPTY_STRING_ARRAY;
+    @Nullable Object javaObject;
+    String[] javaMethods = StringUtils.EMPTY_STRING_ARRAY;
     // the Java object that holds what Micronaut injected into the fields of the class
-    private @Nullable JsInjectedFields injectedFields;
+    @Nullable JsInjectedFields injectedFields;
     // The calls Micronaut made as it created the bean, before the bean had its loops: a method it injects, a method
     // that runs after injection. Written by the thread that creates the bean, and read by the loops once it is bound,
     // or as a scope hands over what it calls while a loop creates the object, as a bean of a request is handed the
     // request: a list that can be read as it is written.
-    private final List<CreationCall> creationCalls = new java.util.concurrent.CopyOnWriteArrayList<>();
+    final List<JsBeanLifecycle.CreationCall> creationCalls = new CopyOnWriteArrayList<>();
     // the Java object of a data class, for what calls one method of it on a JavaScript object created from it
-    private @Nullable JsDataObject data;
+    @Nullable JsDataObject data;
     // the one loop that runs what other threads call, for an object that is not one per loop
-    private volatile @Nullable JsEventLoop home;
+    volatile @Nullable JsEventLoop home;
+    // the Java object that runs advice around methods of the class, and the names of those methods
+    @Nullable Object advisedBy;
+    // the parameters of each overload, by the name of the method
+    Map<String, List<Argument<?>[]>> advisedMethods = Map.of();
+    // for the object a method of a factory made: the factory, the method and what it was given
+    volatile JsBeanLifecycle.@Nullable Producer producer;
+
+    // whether an application context is creating the bean, which has no loops until it is created
+    private boolean initializing;
     // one slot for each loop, written and read by that loop's thread alone
     private volatile @Nullable Value[] instances = new Value[0];
     // the methods marked to run on an executor, each followed by the name of its executor
     private String[] executedOn = StringUtils.EMPTY_STRING_ARRAY;
-    // the Java object that runs advice around methods of the class, and the names of those methods
-    private @Nullable Object advisedBy;
-    // the parameters of each overload, by the name of the method
-    private Map<String, List<Argument<?>[]>> advisedMethods = Map.of();
-    // for the object a method of a factory made: the factory, the method and what it was given
-    private volatile @Nullable Producer producer;
     // The object each worker context has of the bean, read and written by the thread that is in the worker. The
     // event loops are known when the bean is bound and have a slot each. A worker is created when it is first
     // needed, and the bean keeps its object here, so that the object goes when the bean does.
@@ -227,7 +222,7 @@ public final class JsBean {
             JsBean bean = holder.micronautJsBean();
             if (bean.objectOnly && bean.javaObject == null && bean.producer == null) {
                 bean.holder = made;
-                bean.producer = new Producer(factory, method, arguments.clone());
+                bean.producer = new JsBeanLifecycle.Producer(factory, method, arguments.clone());
                 // Every loop has an object of it from now on, as of any bean. In this order a thread that calls the
                 // bean meanwhile finds either the one object on its loop, or a bean whose loops each make their own:
                 // never one object that has no loop, nor a bean that no factory made.
@@ -360,95 +355,6 @@ public final class JsBean {
         return this;
     }
 
-    // On a loop's thread: what a call of an advised method does where TypeScript makes it. The method of the Java
-    // object is called as the engine calls any, and what comes back is what TypeScript has for it.
-    private void advise(JsEventLoop loop, Value instance) {
-        Object advice = advisedBy;
-        if (advice == null || advisedMethods.isEmpty()) {
-            return;
-        }
-        Value host = loop.context().asValue(advice);
-        advisedMethods.forEach((name, overloads) -> {
-            Value method = host.getMember(name);
-            if (method != null && method.canExecute() && loop.inherits(instance, name)) {
-                instance.putMember(name, advice(loop, method, overloads));
-            }
-        });
-    }
-
-    private static ProxyExecutable advice(JsEventLoop loop, Value method, List<Argument<?>[]> overloads) {
-        return given -> {
-            Value result;
-            try {
-                result = method.execute(passed(loop, given, parametersFor(overloads, given.length)));
-            } catch (org.graalvm.polyglot.PolyglotException e) {
-                if (e.isHostException()) {
-                    throw JsExceptions.sneak(e.asHostException());
-                }
-                throw e;
-            }
-            return result.isHostObject() ? JsConversions.dataToJs(loop, result.asHostObject()) : result;
-        };
-    }
-
-    // The parameters of the overload a call goes to: the one that takes as many arguments as were given, or else the
-    // first whose defaults or rest parameter take them. The engine then chooses the Java method by what it is given.
-    private static Argument<?>[] parametersFor(List<Argument<?>[]> overloads, int given) {
-        Argument<?>[] fits = null;
-        for (Argument<?>[] parameters : overloads) {
-            if (parameters.length == given) {
-                return parameters;
-            }
-            if (fits == null && takes(parameters, given)) {
-                fits = parameters;
-            }
-        }
-        return fits != null ? fits : overloads.get(0);
-    }
-
-    // Whether the last parameter of a method is the one a rest parameter of TypeScript is
-    private static boolean collects(Argument<?>[] parameters) {
-        Argument<?> last = parameters.length == 0 ? null : parameters[parameters.length - 1];
-        return last != null && !last.isNullable() && (last.getType().isArray() || Collection.class.isAssignableFrom(last.getType()));
-    }
-
-    // Whether a method takes a number of arguments: those it does not take are what TypeScript left out, which have
-    // defaults, and those beyond its parameters are what a rest parameter takes
-    private static boolean takes(Argument<?>[] parameters, int given) {
-        int count = parameters.length;
-        boolean collects = collects(parameters);
-        int fixed = collects ? count - 1 : count;
-        return !(given < fixed && !parameters[given].isNullable() || given > count && !collects);
-    }
-
-    // The arguments of a call as the Java method takes them: it has one parameter for what a rest parameter takes, and
-    // takes every argument
-    private static Object[] passed(JsEventLoop loop, Value[] given, Argument<?>[] parameters) {
-        int count = parameters.length;
-        boolean collects = collects(parameters);
-        int fixed = collects ? count - 1 : count;
-        if (!takes(parameters, given.length)) {
-            return given;
-        }
-        if (given.length == count) {
-            Value value = collects ? given[count - 1] : null;
-            if (value == null || value.isNull() || value.hasArrayElements() || value.isHostObject()) {
-                return given;
-            }
-        }
-        // what TypeScript leaves out is null to Java, for which the method uses its default
-        Object[] passed = new Object[count];
-        System.arraycopy(given, 0, passed, 0, Math.min(given.length, fixed));
-        if (collects) {
-            Value rest = loop.newArray();
-            for (int i = fixed; i < given.length; i++) {
-                rest.setArrayElement(i - fixed, given[i]);
-            }
-            passed[fixed] = rest;
-        }
-        return passed;
-    }
-
     /**
      * Names the Java object that holds the fields of the class Micronaut injects. The JavaScript object of each loop
      * is assigned what they hold when the loop creates it: after the constructor of the class has run, and before
@@ -476,7 +382,7 @@ public final class JsBean {
      * @return This bean
      */
     public JsBean executedOn(String executor, String... methods) {
-        String[] marked = java.util.Arrays.copyOf(executedOn, executedOn.length + methods.length * 2);
+        String[] marked = Arrays.copyOf(executedOn, executedOn.length + methods.length * 2);
         for (int i = 0; i < methods.length; i++) {
             marked[executedOn.length + i * 2] = methods[i];
             marked[executedOn.length + i * 2 + 1] = executor;
@@ -495,7 +401,7 @@ public final class JsBean {
         for (int i = 0; i < marked.length; i += 2) {
             if (marked[i].equals(method)) {
                 for (Object argument : arguments) {
-                    if (ownerOf(argument, 0) != null) {
+                    if (JsBeanArguments.ownerOf(argument, 0) != null) {
                         return null;
                     }
                 }
@@ -519,7 +425,7 @@ public final class JsBean {
         return ofWorkers == null ? null : ofWorkers.get(loop);
     }
 
-    private void hold(JsEventLoop loop, @Nullable Value object) {
+    void hold(JsEventLoop loop, @Nullable Value object) {
         if (whereCreated && loop == home) {
             made = object != null;
         }
@@ -567,44 +473,18 @@ public final class JsBean {
 
     // The loop that runs a call made by a thread that is no event loop. A call that is given an object of one loop,
     // which JavaScript created there, runs on that loop: the object cannot go to another.
-    private JsEventLoop assigned(Object... arguments) {
+    JsEventLoop assigned(Object... arguments) {
         JsEventLoop loop = home;
         if (loop != null) {
             return loop;
         }
         for (Object argument : arguments) {
-            JsEventLoop owner = ownerOf(argument, 0);
+            JsEventLoop owner = JsBeanArguments.ownerOf(argument, 0);
             if (owner != null) {
                 return owner;
             }
         }
         return group().next();
-    }
-
-    // The loop of the object an argument is or holds, if it is or holds one that JavaScript created on a loop
-    private static @Nullable JsEventLoop ownerOf(@Nullable Object argument, int depth) {
-        if (argument instanceof JsBeanHolder given) {
-            JsBean bean = given.micronautJsBean();
-            return bean.objectOnly ? bean.home : null;
-        }
-        if (argument instanceof Copied marked) {
-            return ownerOf(marked.value(), depth);
-        }
-        if (depth > 4) {
-            return null;
-        }
-        if (argument instanceof java.util.Optional<?> optional) {
-            return ownerOf(optional.orElse(null), depth + 1);
-        }
-        java.util.Collection<?> held = argument instanceof java.util.Collection<?> collection ? collection
-            : argument instanceof java.util.Map<?, ?> map ? map.values() : List.of();
-        for (Object element : held) {
-            JsEventLoop owner = ownerOf(element, depth + 1);
-            if (owner != null) {
-                return owner;
-            }
-        }
-        return null;
     }
 
     /**
@@ -631,12 +511,12 @@ public final class JsBean {
                 return value == null || value.canExecute() ? null : JsFunctions.leaving(value);
             }));
         } catch (CompletionException e) {
-            throw rethrow(e);
+            throw JsBeanArguments.rethrow(e);
         }
     }
 
     // Whether a call made on a loop runs there: not the call of an object that lives on another loop
-    private boolean runsOn(@Nullable JsEventLoop loop) {
+    boolean runsOn(@Nullable JsEventLoop loop) {
         return loop != null && (!(objectOnly || single) || loop == home);
     }
 
@@ -745,7 +625,7 @@ public final class JsBean {
             // the calling thread is the one that may block: it runs the method itself
             JsEventLoop worker = workers.enter();
             try {
-                return leaving(converter.convert(invoke(worker, method, arguments)), method);
+                return JsBeanArguments.leaving(converter.convert(invoke(worker, method, arguments)), exportName, method);
             } finally {
                 workers.leave(worker);
             }
@@ -753,9 +633,9 @@ public final class JsBean {
         JsEventLoop assigned = assigned(arguments);
         try {
             // what the converter did not copy is a view of a JavaScript object, which the caller cannot be handed
-            return JsEventLoop.waitFor(assigned.submit(() -> leaving(converter.convert(invoke(assigned, method, arguments)), method)));
+            return JsEventLoop.waitFor(assigned.submit(() -> JsBeanArguments.leaving(converter.convert(invoke(assigned, method, arguments)), exportName, method)));
         } catch (CompletionException e) {
-            throw rethrow(e);
+            throw JsBeanArguments.rethrow(e);
         }
     }
 
@@ -774,9 +654,9 @@ public final class JsBean {
     public <T> @Nullable T call(String method, Class<T> type, Object[] arguments) {
         JsEventLoop loop = group(arguments).current();
         if (loop != null && runsOn(loop)) {
-            return convert(invoke(loop, method, arguments), type);
+            return JsBeanArguments.convert(invoke(loop, method, arguments), type);
         }
-        return call(method, converter(type), arguments);
+        return call(method, JsBeanArguments.converter(type), arguments);
     }
 
     /**
@@ -787,19 +667,7 @@ public final class JsBean {
      * @return The arguments with those of the list one by one
      */
     public static @Nullable Object[] spread(@Nullable Object[] arguments) {
-        int fixed = arguments.length - 1;
-        @Nullable Object[] rest = switch (arguments[fixed]) {
-            case null -> ArrayUtils.EMPTY_OBJECT_ARRAY;
-            case Collection<?> values -> values.toArray();
-            case Object[] values -> values;
-            case int[] values -> Arrays.stream(values).boxed().toArray();
-            case long[] values -> Arrays.stream(values).boxed().toArray();
-            case double[] values -> Arrays.stream(values).boxed().toArray();
-            default -> new Object[] {arguments[fixed]};
-        };
-        @Nullable Object[] spread = Arrays.copyOf(arguments, fixed + rest.length, Object[].class);
-        System.arraycopy(rest, 0, spread, fixed, rest.length);
-        return spread;
+        return JsBeanArguments.spread(arguments);
     }
 
     /**
@@ -810,7 +678,7 @@ public final class JsBean {
      * @return The marked argument, to be given to a call
      */
     public static @Nullable Object copied(@Nullable Object value) {
-        return value == null ? null : new Copied(value, null);
+        return JsBeanArguments.copied(value);
     }
 
     /**
@@ -822,7 +690,7 @@ public final class JsBean {
      * @return The marked argument, to be given to a call
      */
     public static @Nullable Object copied(@Nullable Object value, String plan) {
-        return value == null ? null : new Copied(value, plan);
+        return JsBeanArguments.copied(value, plan);
     }
 
     /**
@@ -833,7 +701,7 @@ public final class JsBean {
      * @return The argument, to be given to a call
      */
     public static Object orDefault(@Nullable Object value) {
-        return value == null || value instanceof JsBlockingMethods blocking && blocking.target() == null ? Absent.ABSENT : value;
+        return JsBeanArguments.orDefault(value);
     }
 
     /**
@@ -845,7 +713,7 @@ public final class JsBean {
      * @return The marked argument, to be given to a call
      */
     public static @Nullable Object asJava(@Nullable Object value) {
-        return value == null ? null : new Kept(value);
+        return JsBeanArguments.asJava(value);
     }
 
     /**
@@ -857,10 +725,10 @@ public final class JsBean {
     public void callVoid(String method, Object[] arguments) {
         if (boundGroup == null && initializing) {
             // called by a listener that is told of the bean before Micronaut has created it
-            creationCalls.add(new CreationCall(method, arguments.clone()));
+            creationCalls.add(new JsBeanLifecycle.CreationCall(method, arguments.clone()));
             return;
         }
-        call(method, NOTHING, arguments);
+        call(method, JsBeanLifecycle.NOTHING, arguments);
     }
 
     /**
@@ -885,24 +753,7 @@ public final class JsBean {
      * @param arguments The arguments
      */
     public void callDuringCreation(String method, Object[] arguments) {
-        if (boundGroup == null || whereCreated && !made) {
-            // also what a scope calls once it has created the bean, as a bean of a request is handed the request
-            creationCalls.add(new CreationCall(method, arguments.clone()));
-            return;
-        }
-        JsEventLoop loop = group().current();
-        if (loop == null) {
-            callAwaited(method, arguments);
-            return;
-        }
-        if (!runsOn(loop)) {
-            // the one object of the bean is on another loop, which makes the call; this loop does not wait for it
-            JsEventLoop owner = assigned(arguments);
-            reportLater(method, owner.submit(() -> owner.toCompletableFuture(invoke(owner, method, arguments), NOTHING)).thenCompose(Function.identity()));
-            return;
-        }
-        // an event loop cannot wait for a promise that only it can settle
-        reportLater(method, loop.toCompletableFuture(invoke(loop, method, arguments), NOTHING));
+        JsBeanLifecycle.callDuringCreation(this, method, arguments);
     }
 
     /**
@@ -915,37 +766,7 @@ public final class JsBean {
      * another loop, is logged.</p>
      */
     public void created() {
-        // a bean of one object creates it now, as a Java bean is constructed: what its constructor does happens as
-        // Micronaut creates the bean, in the order it creates them. A bean of an object per loop leaves each loop to
-        // create its object as it is first called
-        if (classOnly || whereCreated || creationCalls.isEmpty() && !single) {
-            return;
-        }
-        JsEventLoopGroup group = group();
-        JsEventLoop current = group.current();
-        List<CompletableFuture<Void>> others = new ArrayList<>();
-        // a worker makes the calls when it creates its object, which is when it is first called
-        for (JsEventLoop loop : group.loops()) {
-            if (loop != current && (!single || loop == home)) {
-                others.add(loop.submit(() -> {
-                    List<CompletableFuture<?>> returned = new ArrayList<>();
-                    create(loop, returned);
-                    return CompletableFuture.allOf(returned.toArray(CompletableFuture[]::new));
-                }).thenCompose(Function.identity()));
-            }
-        }
-        if (current != null) {
-            others.forEach(other -> reportLater("the methods called as the bean is created", other));
-            if (runsOn(current)) {
-                instance(current);
-            }
-            return;
-        }
-        try {
-            CompletableFuture.allOf(others.toArray(CompletableFuture[]::new)).join();
-        } catch (CompletionException e) {
-            throw rethrow(e);
-        }
+        JsBeanLifecycle.created(this);
     }
 
     /**
@@ -956,50 +777,7 @@ public final class JsBean {
      * so. An event loop assigns to its own object and does not wait for the others.
      */
     public void fieldsInjected() {
-        JsEventLoopGroup group = boundGroup;
-        JsInjectedFields injected = injectedFields;
-        if (group == null || injected == null) {
-            return;
-        }
-        @Nullable Object[] fields = injected.micronautJsFields();
-        JsEventLoop current = group.current();
-        List<CompletableFuture<Object>> others = new ArrayList<>();
-        for (JsEventLoop loop : group.contexts()) {
-            if (loop != current) {
-                others.add(loop.submit(() -> {
-                    assign(loop, fields);
-                    return null;
-                }));
-            }
-        }
-        if (current != null) {
-            others.forEach(other -> reportLater("the fields injected again", other));
-            assign(current, fields);
-            return;
-        }
-        try {
-            CompletableFuture.allOf(others.toArray(CompletableFuture[]::new)).join();
-        } catch (CompletionException e) {
-            throw rethrow(e);
-        }
-    }
-
-    // On a loop's thread: gives the object of the loop, if it has one, what the injected fields hold
-    private void assign(JsEventLoop loop, @Nullable Object[] fields) {
-        Value instance = held(loop);
-        if (instance != null) {
-            for (int i = 0; i + 1 < fields.length; i += 2) {
-                instance.putMember(String.valueOf(fields[i]), given(loop, fields[i + 1]));
-            }
-        }
-    }
-
-    private void reportLater(String what, CompletableFuture<?> settled) {
-        settled.whenComplete((ignored, failure) -> {
-            if (failure != null) {
-                LOG.warn("[{}] of the TypeScript class [{}] of [{}] failed after the bean was created", what, exportName, module, JsEventLoop.unwrap(failure));
-            }
-        });
+        JsBeanLifecycle.fieldsInjected(this);
     }
 
     /**
@@ -1016,7 +794,7 @@ public final class JsBean {
                 + "] is waited for, which an event loop cannot do: it is called by a thread of its own, such as the one a test runs on");
         }
         try {
-            callAsync(method, NOTHING, arguments).join();
+            callAsync(method, JsBeanLifecycle.NOTHING, arguments).join();
         } catch (CompletionException e) {
             Throwable cause = e.getCause();
             if (cause instanceof RuntimeException failure) {
@@ -1045,7 +823,7 @@ public final class JsBean {
      * @throws IllegalStateException On an event loop, which would wait for work only it can do
      */
     public <T> @Nullable T callWaited(String method, Class<T> type, Object[] arguments) {
-        return callWaited(method, converter(type), arguments);
+        return callWaited(method, JsBeanArguments.converter(type), arguments);
     }
 
     /**
@@ -1068,7 +846,7 @@ public final class JsBean {
         try {
             return callAsync(method, converter, arguments).join();
         } catch (CompletionException e) {
-            throw rethrow(e);
+            throw JsBeanArguments.rethrow(e);
         }
     }
 
@@ -1082,7 +860,7 @@ public final class JsBean {
      * @return The converted result, completed on the loop's thread
      */
     public <T> CompletableFuture<@Nullable T> callAsync(String method, Class<T> type, Object[] arguments) {
-        return callAsync(method, converter(type), arguments);
+        return callAsync(method, JsBeanArguments.converter(type), arguments);
     }
 
     /**
@@ -1096,7 +874,7 @@ public final class JsBean {
      * @return The publisher. It signals on the loop's thread.
      */
     public <T> Publisher<T> callPublisher(String method, Class<T> type, Object[] arguments) {
-        return callPublisher(method, converter(type), arguments);
+        return callPublisher(method, JsBeanArguments.converter(type), arguments);
     }
 
     /**
@@ -1163,7 +941,7 @@ public final class JsBean {
                     publisher = loop.toPublisher(invoke(loop, method, arguments), converter);
                 } catch (Exception e) {
                     publisher = failed -> {
-                        failed.onSubscribe(JsBean.NoSubscription.INSTANCE);
+                        failed.onSubscribe(JsBeanLifecycle.NoSubscription.INSTANCE);
                         failed.onError(e);
                     };
                 }
@@ -1173,7 +951,7 @@ public final class JsBean {
                 } else {
                     // an async generator runs as its items are asked for: what it has assigned is read with each
                     Value instance = instance(loop);
-                    publisher.subscribe(new ReadingBack<>(subscriber, () -> readBack(copied, instance)));
+                    publisher.subscribe(new JsBeanLifecycle.ReadingBack<>(subscriber, () -> JsBeanLifecycle.readBack(this, copied, instance)));
                 }
             });
         };
@@ -1209,13 +987,13 @@ public final class JsBean {
         if (whereCreated && owner != null) {
             // the scope that destroys the bean holds its lock: the object is told once the lock is free, if it was made
             if (made) {
-                reportLater(method, owner.submit(() -> owner.toCompletableFuture(invoke(owner, method, arguments), NOTHING)).thenCompose(Function.identity()));
+                JsBeanLifecycle.reportLater(this, method, owner.submit(() -> owner.toCompletableFuture(invoke(owner, method, arguments), JsBeanLifecycle.NOTHING)).thenCompose(Function.identity()));
             }
             return;
         }
         if (single && owner != null) {
             // the one object is told as it is called: an interceptor that proceeds to the method on another loop waits for it
-            call(method, NOTHING, arguments);
+            call(method, JsBeanLifecycle.NOTHING, arguments);
             return;
         }
         onEveryLoop(method, arguments, true);
@@ -1240,9 +1018,9 @@ public final class JsBean {
             if (!made) {
                 return CompletableFuture.completedFuture(null);
             }
-            CompletableFuture<@Nullable Void> told = owner.submit(() -> owner.toCompletableFuture(invoke(owner, method, arguments), NOTHING))
+            CompletableFuture<@Nullable Void> told = owner.submit(() -> owner.toCompletableFuture(invoke(owner, method, arguments), JsBeanLifecycle.NOTHING))
                 .thenCompose(Function.identity()).<@Nullable Void>thenApply(ignored -> null);
-            reportLater(method, told);
+            JsBeanLifecycle.reportLater(this, method, told);
             return told;
         }
         CompletableFuture<@Nullable Void> finished = onEveryLoopAsync(method, arguments, true);
@@ -1250,10 +1028,39 @@ public final class JsBean {
             try {
                 finished.join();
             } catch (CompletionException e) {
-                throw rethrow(e);
+                throw JsBeanArguments.rethrow(e);
             }
         }
         return finished;
+    }
+
+    /**
+     * Calls a method whose result arrives later on every event loop, on the object each loop has.
+     *
+     * @param method The name of the method. What its promises settle with is dropped.
+     * @param arguments The arguments. A JavaScript object is refused by every loop but its own.
+     * @return A stage that completes when the method has finished on every loop, with the first failure if one
+     *     failed. The caller never waits, whichever thread it is.
+     */
+    public CompletableFuture<@Nullable Void> callOnEveryLoopAsync(String method, Object[] arguments) {
+        return onEveryLoopAsync(method, arguments, objectOnly || single);
+    }
+
+    /**
+     * Creates the JavaScript object of every loop now, so that no request pays for it.
+     *
+     * @return A stage that completes when every loop has its object
+     */
+    public CompletableFuture<Void> warmUp() {
+        return group().onEveryLoop(this::instance);
+    }
+
+    /**
+     * @param loop A loop of the group. To be called on its thread.
+     * @return The JavaScript object of the bean on that loop
+     */
+    public Value instance(JsEventLoop loop) {
+        return JsBeanLifecycle.create(this, loop, null);
     }
 
     // On a loop's thread: the call, or nothing where only the loops that have an object are meant and this has none
@@ -1298,20 +1105,8 @@ public final class JsBean {
         try {
             CompletableFuture.allOf(others.toArray(CompletableFuture[]::new)).join();
         } catch (CompletionException e) {
-            throw rethrow(e);
+            throw JsBeanArguments.rethrow(e);
         }
-    }
-
-    /**
-     * Calls a method whose result arrives later on every event loop, on the object each loop has.
-     *
-     * @param method The name of the method. What its promises settle with is dropped.
-     * @param arguments The arguments. A JavaScript object is refused by every loop but its own.
-     * @return A stage that completes when the method has finished on every loop, with the first failure if one
-     *     failed. The caller never waits, whichever thread it is.
-     */
-    public CompletableFuture<@Nullable Void> callOnEveryLoopAsync(String method, Object[] arguments) {
-        return onEveryLoopAsync(method, arguments, objectOnly || single);
     }
 
     private CompletableFuture<@Nullable Void> onEveryLoopAsync(String method, Object[] arguments, boolean existing) {
@@ -1333,206 +1128,11 @@ public final class JsBean {
     }
 
     private static CompletableFuture<Object> settled(JsEventLoop loop, @Nullable Value result) {
-        return result == null ? CompletableFuture.completedFuture(null) : loop.toCompletableFuture(result, NOTHING);
-    }
-
-    /**
-     * Creates the JavaScript object of every loop now, so that no request pays for it.
-     *
-     * @return A stage that completes when every loop has its object
-     */
-    public CompletableFuture<Void> warmUp() {
-        return group().onEveryLoop(this::instance);
-    }
-
-    /**
-     * @param loop A loop of the group. To be called on its thread.
-     * @return The JavaScript object of the bean on that loop
-     */
-    public Value instance(JsEventLoop loop) {
-        return create(loop, null);
-    }
-
-    // Creates the object of a loop if it has none. What the methods called at creation return is added to the list,
-    // for whoever waits for it; without a list nobody does, and a promise that is rejected is logged.
-    private Value create(JsEventLoop loop, @Nullable List<CompletableFuture<?>> returned) {
-        Value instance = held(loop);
-        if (instance == null && classOnly) {
-            instance = loop.exported(module, exportName);
-            hold(loop, instance);
-        }
-        JsDataObject copied = data;
-        if (instance == null && copied != null) {
-            instance = loop.dataObject(copied);
-            hold(loop, instance);
-        }
-        if (instance == null && holder instanceof InterceptedBeanProxy<?> proxy) {
-            // A proxy that stands in front of the bean, as Micronaut gives a refreshable one: the bean behind it is
-            // another Java object, with JavaScript objects of its own, and is replaced when it is refreshed. What
-            // a class is handed follows it.
-            Object standsFor = holder;
-            // a method the proxy advises is called through the proxy, which finds the bean behind it itself
-            Value host = advisedMethods.isEmpty() ? null : loop.context().asValue(standsFor);
-            Map<String, ProxyExecutable> advised = new java.util.HashMap<>();
-            instance = loop.following(() -> {
-                if (proxy.interceptedTarget() instanceof JsBeanHolder behind && behind != standsFor) {
-                    return behind.micronautJsBean().instance(loop);
-                }
-                throw new IllegalStateException("The proxy of the TypeScript class [" + exportName + "] of [" + module + "] has no bean of the class behind it");
-            }, name -> {
-                List<Argument<?>[]> overloads = advisedMethods.get(name);
-                if (host == null || overloads == null) {
-                    return null;
-                }
-                return advised.computeIfAbsent(name, ignored -> {
-                    Value method = host.getMember(name);
-                    return method != null && method.canExecute() ? advice(loop, method, overloads) : given -> null;
-                });
-            });
-            hold(loop, instance);
-            loop.remember(instance, standsFor);
-            return instance;
-        }
-        Producer made = producer;
-        if (instance == null && made != null) {
-            // what a method of a factory made: this loop has the method make its own
-            Value product = made.factory().invoke(loop, made.method(), made.arguments());
-            if (product == null || product.isNull() || !JsEventLoop.isObject(product)) {
-                throw new IllegalStateException("The method [" + made.method() + "] of the factory [" + made.factory().exportName + "] of [" + made.factory().module
-                    + "] returned an object of the TypeScript class [" + exportName + "] on the event loop the bean was created on, and none on another");
-            }
-            instance = product;
-            hold(loop, instance);
-            Object standsFor = holder;
-            if (standsFor != null) {
-                loop.remember(instance, standsFor);
-            }
-        }
-        if (instance == null && objectOnly) {
-            throw new IllegalStateException("An object of the TypeScript class [" + exportName + "] of [" + module
-                + "] belongs to the event loop that created it, and is called on another: a JavaScript object does not leave its loop");
-        }
-        if (instance == null && single && loop != home) {
-            throw new IllegalStateException("The TypeScript class [" + exportName + "] of [" + module
-                + "] extends a Java class: the bean has one object, on another event loop, which its Java object reaches");
-        }
-        if (instance == null) {
-            Object[] arguments = new Object[dependencies.length];
-            for (int i = 0; i < arguments.length; i++) {
-                Object dependency = dependencies[i];
-                arguments[i] = given(loop, dependency);
-            }
-            Value type = loop.importModule(module).getMember(exportName);
-            if (type == null || !type.canInstantiate()) {
-                throw new IllegalStateException("The module [" + module + "] exports no class named [" + exportName + "]");
-            }
-            if (javaObject != null) {
-                // the constructor of the class calls super(), which asks whether the object has a Java object
-                loop.creating(type);
-            }
-            try {
-                instance = type.newInstance(arguments);
-            } finally {
-                loop.creating(null);
-            }
-            // Kept before the fields are assigned: where Micronaut permits two classes to hold each other, the
-            // second finds the object of the first here, and not another one in the making
-            hold(loop, instance);
-            Object standsFor = holder;
-            if (standsFor != null) {
-                loop.remember(instance, standsFor);
-            }
-            Object extended = javaObject;
-            if (extended != null) {
-                loop.extend(instance, extended, javaMethods);
-            }
-            JsInjectedFields injected = injectedFields;
-            if (injected != null) {
-                try {
-                    assign(loop, injected.micronautJsFields());
-                } catch (Exception e) {
-                    // an object that has some of its fields is not handed to anyone
-                    hold(loop, null);
-                    throw e;
-                }
-            }
-            if (!creationCalls.isEmpty()) {
-                try {
-                    for (CreationCall call : creationCalls) {
-                        CompletableFuture<Object> settled = loop.toCompletableFuture(
-                            instance.invokeMember(call.method(), prepared(loop, call.method(), call.arguments())), NOTHING);
-                        if (returned != null) {
-                            returned.add(settled);
-                        } else {
-                            reportLater(call.method(), settled);
-                        }
-                    }
-                } catch (Exception e) {
-                    // nor is one whose method that runs after injection failed: the next call tries again
-                    hold(loop, null);
-                    throw e;
-                }
-            }
-            // the methods of a class with a parameter that a schema checks are replaced before the object is handed
-            // on: a caller inside JavaScript may call one before the microtask that would replace them has run
-            Value checks = loop.context().getBindings("js").getMember(CHECKS_FUNCTION);
-            if (checks != null && checks.canExecute()) {
-                checks.execute();
-            }
-            advise(loop, instance);
-            Object implemented = implementation;
-            if (implemented != null && providedMethods.length > 0) {
-                // what Java implements is called there, and the data it returns comes back as TypeScript declares it
-                Value host = loop.context().asValue(implemented);
-                JsBlockingMethods blocking = blockingProvided;
-                Set<String> blockingNames = blocking == null ? Set.of() : blocking.methods().keySet();
-                JsBlockingView view = blocking == null ? null : new JsBlockingView(loop, blocking);
-                for (String name : providedMethods) {
-                    if (view != null && blockingNames.contains(name)) {
-                        // a method that blocks runs on a thread that may, and answers with the promise it is declared to return
-                        instance.putMember(name, view.getMember(name));
-                        continue;
-                    }
-                    int number = java.util.Arrays.asList(convertedMethods).indexOf(name);
-                    if (number >= 0 && implemented instanceof JsProvidedCalls calls) {
-                        // what is given is copied on the loop, so that the implementation may read it on any thread
-                        instance.putMember(name, (ProxyExecutable) given -> JsConversions.dataToJs(loop, providedCall(calls, number, given)));
-                        continue;
-                    }
-                    Value method = host.getMember(name);
-                    if (method != null && method.canExecute()) {
-                        instance.putMember(name, (ProxyExecutable) given -> {
-                            Value result = method.execute((Object[]) given);
-                            return result.isHostObject() ? JsConversions.dataToJs(loop, result.asHostObject()) : result;
-                        });
-                    }
-                }
-            }
-        }
-        return instance;
-    }
-
-    @SuppressWarnings("unchecked")
-    private static <E extends Throwable> @Nullable Object providedCall(JsProvidedCalls calls, int number, Value[] arguments) throws E {
-        try {
-            return calls.providedCall(number, arguments);
-        } catch (Exception e) {
-            // as the method threw it, a checked exception included: TypeScript catches what Java threw
-            throw (E) e;
-        }
-    }
-
-    // What the class is given for a Java object it is injected with
-    @SuppressWarnings("ConstantValue") // a field that was not injected holds null, whatever the description declares
-    private static @Nullable Object given(JsEventLoop loop, @Nullable Object dependency) {
-        if (dependency instanceof JsBlockingMethods blocking) {
-            return blocking.target() == null ? null : loop.blockingView(blocking);
-        }
-        return onLoop(loop, dependency);
+        return result == null ? CompletableFuture.completedFuture(null) : loop.toCompletableFuture(result, JsBeanLifecycle.NOTHING);
     }
 
     private JsEventLoopGroup group(Object[] arguments) {
-        if (boundGroup == null && arguments.length == 1 && (arguments[0] instanceof Copied copied ? copied.value() : arguments[0]) instanceof BeanCreatedEvent<?> event) {
+        if (boundGroup == null && arguments.length == 1 && JsBeanArguments.unwrapCopied(arguments[0]) instanceof BeanCreatedEvent<?> event) {
             // a listener for beans that are created is told of no other such listener, so nobody gave it its loops
             synchronized (this) {
                 if (boundGroup == null) {
@@ -1544,7 +1144,7 @@ public final class JsBean {
         return group();
     }
 
-    private JsEventLoopGroup group() {
+    JsEventLoopGroup group() {
         JsEventLoopGroup group = boundGroup;
         if (group == null) {
             // An object Java created outside an application context, as an introspection creates the builder of a
@@ -1577,8 +1177,8 @@ public final class JsBean {
         return group;
     }
 
-    private Value invoke(JsEventLoop loop, String method, Object[] arguments) {
-        Object[] given = prepared(loop, method, arguments);
+    Value invoke(JsEventLoop loop, String method, Object[] arguments) {
+        Object[] given = JsBeanArguments.prepared(loop, exportName, method, arguments);
         Value instance = instance(loop);
         Value result;
         if (method.startsWith(GETTER)) {
@@ -1597,10 +1197,10 @@ public final class JsBean {
         if (copied != null) {
             // What the method assigned, as far as it has run. A method that returns a promise goes on after it
             // returned: what it has assigned by the time the promise settles is read before anyone is told.
-            readBack(copied, instance);
+            JsBeanLifecycle.readBack(this, copied, instance);
             if (result != null && !result.isHostObject() && result.canInvokeMember("then")) {
                 ProxyExecutable settled = ignored -> {
-                    readBack(copied, instance);
+                    JsBeanLifecycle.readBack(this, copied, instance);
                     return null;
                 };
                 result.invokeMember("then", settled, settled);
@@ -1609,182 +1209,7 @@ public final class JsBean {
         return result;
     }
 
-    // Reads what a method of a data class assigned into the Java object. A class the configuration is bound to has
-    // one object, of which every loop has a copy: the other loops are told, as when Micronaut binds the object again.
-    private void readBack(JsDataObject copied, Value instance) {
-        copied.readPolyglotValue(instance);
-        if (copied instanceof JsSharedData shared) {
-            group().dataInjected(shared);
-        }
-    }
-
-    // The arguments of a call as the loop is given them
-    private Object[] prepared(JsEventLoop loop, String method, Object[] arguments) {
-        Object[] given = arguments;
-        boolean copied = false;
-        for (int i = 0; i < arguments.length; i++) {
-            Object argument = arguments[i];
-            if (argument instanceof Value value && !loop.context().equals(value.getContext()) && !value.isHostObject() && !isScalar(value)) {
-                throw new IllegalArgumentException("A JavaScript object does not leave its event loop: an argument of [" + exportName + "." + method
-                    + "] belongs to another loop. Pass a Java object, or copy the data");
-            }
-            if (argument instanceof JsBeanHolder || argument instanceof JsDataObject || argument instanceof Copied || argument instanceof JsError
-                || argument instanceof JsEnum || argument instanceof Kept || argument == Absent.ABSENT) {
-                if (!copied) {
-                    given = arguments.clone();
-                    copied = true;
-                }
-                given[i] = onLoop(loop, argument);
-            }
-        }
-        return given;
-    }
-
-    // The Java object of a TypeScript class is given to JavaScript as the object of the same loop behind it, and data
-    // as a copy made on the loop
-    private static @Nullable Object onLoop(JsEventLoop loop, @Nullable Object value) {
-        if (value instanceof Kept kept) {
-            return kept.value();
-        }
-        if (value instanceof JsBeanHolder holder) {
-            return holder.micronautJsBean().on(loop);
-        }
-        if (value == Absent.ABSENT) {
-            return loop.undefined();
-        }
-        if (value instanceof Copied marked) {
-            String plan = marked.plan();
-            return plan == null ? JsConversions.copyToJs(loop, marked.value()) : JsConversions.copyToJs(loop, marked.value(), plan);
-        }
-        return JsConversions.toJs(loop, value);
-    }
-
-    // A converter may give null, which the neutral interface does not say
-    private static <T> PolyglotValueConverter<T> converter(Class<T> type) {
-        return value -> convert(value, type);
-    }
-
-    private static <T> @Nullable T convert(Value value, Class<T> type) {
-        if (value.isNull()) {
-            return null;
-        }
-        if (value.isHostObject() && type.isInstance(value.asHostObject())) {
-            return type.cast(value.asHostObject());
-        }
-        return value.as(type);
-    }
-
-    // What a caller on another thread may be handed: Java's own values, never a view of a JavaScript object
-    private <T> @Nullable T leaving(@Nullable T result, String method) {
-        if (result == null || result instanceof String || result instanceof Number || result instanceof Boolean || result instanceof Character) {
-            return result;
-        }
-        Value guest = Value.asValue(result);
-        if (guest.isHostObject() || isScalar(guest) || JsFunctions.isCarried(guest)) {
-            // a function made the Java object of a functional interface carries its calls to its loop
-            return result;
-        }
-        throw new IllegalStateException("A JavaScript object does not leave its event loop: [" + exportName + "." + method
-            + "] returned one to a thread that is no event loop. Return a Java object or a value, or call it from an event loop");
-    }
-
-    private static boolean isScalar(Value value) {
-        return value.isNull() || value.isString() || value.isNumber() || value.isBoolean();
-    }
-
     static RuntimeException rethrow(CompletionException e) {
-        Throwable cause = JsEventLoop.unwrap(e);
-        if (cause instanceof RuntimeException runtime) {
-            return runtime;
-        }
-        if (cause instanceof Error error) {
-            throw error;
-        }
-        if (cause != e) {
-            // a checked exception of Java, which the caller is thrown as the caller on the loop is
-            throw JsExceptions.sneak(cause);
-        }
-        return e;
-    }
-
-    /**
-     * An argument to be copied with what it holds.
-     *
-     * @param value The argument
-     * @param plan How it is copied where the declared type says more than the value, or null
-     */
-    private record Copied(Object value, @Nullable String plan) {
-    }
-
-    // What stands for an argument Java does not have, of a parameter that has a default value
-    private enum Absent {
-        ABSENT
-    }
-
-    /**
-     * An argument to be handed over as the Java object it is.
-     *
-     * @param value The argument
-     */
-    private record Kept(Object value) {
-    }
-
-    /**
-     * What made the object of a bean that a factory makes.
-     *
-     * @param factory The factory
-     * @param method The name of its method
-     * @param arguments What the method was given
-     */
-    private record Producer(JsBean factory, String method, Object[] arguments) {
-    }
-
-    /**
-     * A call Micronaut made while it created the bean.
-     *
-     * @param method The name of the method
-     * @param arguments The arguments
-     */
-    private record CreationCall(String method, Object[] arguments) {
-    }
-
-    // Passes on what a method of a data class publishes, after what the method assigned has been read. The signals
-    // arrive on the thread of the loop that runs the method.
-    private record ReadingBack<T>(org.reactivestreams.Subscriber<? super T> subscriber, Runnable read) implements org.reactivestreams.Subscriber<T> {
-
-        @Override
-        public void onSubscribe(org.reactivestreams.Subscription subscription) {
-            subscriber.onSubscribe(subscription);
-        }
-
-        @Override
-        public void onNext(T item) {
-            read.run();
-            subscriber.onNext(item);
-        }
-
-        @Override
-        public void onError(Throwable failure) {
-            read.run();
-            subscriber.onError(failure);
-        }
-
-        @Override
-        public void onComplete() {
-            read.run();
-            subscriber.onComplete();
-        }
-    }
-
-    private enum NoSubscription implements org.reactivestreams.Subscription {
-        INSTANCE;
-
-        @Override
-        public void request(long n) {
-        }
-
-        @Override
-        public void cancel() {
-        }
+        return JsBeanArguments.rethrow(e);
     }
 }

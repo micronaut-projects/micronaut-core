@@ -26,42 +26,38 @@ import io.micronaut.core.propagation.PropagatedContext;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Engine;
 import org.graalvm.polyglot.HostAccess;
-import org.graalvm.polyglot.PolyglotException;
+import org.graalvm.polyglot.Source;
 import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.io.IOAccess;
-import org.graalvm.polyglot.proxy.ProxyArray;
 import org.graalvm.polyglot.proxy.ProxyExecutable;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.lang.reflect.InvocationTargetException;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
-import java.nio.charset.CharacterCodingException;
-import java.nio.charset.CodingErrorAction;
-import java.nio.charset.StandardCharsets;
-import java.security.SecureRandom;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -112,39 +108,12 @@ public final class JsEventLoop implements AutoCloseable {
             return Publishers.isConvertibleToPublisher(type) && (Publishers.isSingle(type) || Publishers.isCompletable(type));
         }
     };
-    // The name of the function the build writes into a module where a class extends a Java class: the class extends
-    // what the function returns
-    private static final String JAVA_BASE_FUNCTION = "__micronautJavaBase";
-    private static final String ADOPT_FUNCTION = "__micronautAdopt";
-    // The name of the function the build writes at the start of every catch block: what was caught goes through it
-    private static final String CAUGHT_FUNCTION = "__micronautCaught";
-    // what an await of a publisher of one result goes through, which the build writes into the module
-    private static final String SINGLE_FUNCTION = "__micronautSingle";
-    // what the build writes into a function that waits, see JsPropagation
-    private static final String CONTEXT_FUNCTION = "__micronautContext";
-    private static final String RESUME_FUNCTION = "__micronautResume";
-    private static final String VALUE_FUNCTION = "__micronautValue";
-    private static final String STORE_KEY_FUNCTION = "__micronautStoreKey";
-    private static final String STORE_RUN_FUNCTION = "__micronautStoreRun";
-    private static final String STORE_GET_FUNCTION = "__micronautStoreGet";
-    private static final String RUN_IN_FUNCTION = "__micronautRunIn";
-    private static final String CHECK_FAILED_FUNCTION = "__micronautCheckFailed";
-    // what the build calls with the prototype of a class and the methods it marks @EveryLoop, and the prefix of the
-    // member each such method is kept as, which the run time calls on every loop
-    private static final String EVERY_LOOP_FUNCTION = "__micronautEveryLoop";
-    private static final String PROTOTYPE = "prototype";
-
-    // Reactor gives its publishers a method named `then`, which takes another publisher. JavaScript takes any object
-    // with a callable `then` for a promise and calls it with two functions, so that awaiting a Mono, or returning a
-    // Flux from an async function, fails on the number of arguments. The members of the two types are therefore kept
-    // from JavaScript, which awaits a Mono and iterates a Flux and leaves their operators to Java.
-    private static final List<String> OPAQUE_TYPES = List.of("reactor.core.publisher.Mono", "reactor.core.publisher.Flux");
     private static final HostAccess DEFAULT_HOST_ACCESS = hostAccess(List.of());
 
     private final ScheduledExecutorService executor;
     // what other threads hand this loop while it waits for another loop, which it runs as it waits
     private final Object waiting = new Object();
-    private final java.util.ArrayDeque<Runnable> handedWhileWaiting = new java.util.ArrayDeque<>();
+    private final ArrayDeque<Runnable> handedWhileWaiting = new ArrayDeque<>();
     // how many waits the loop is in, one inside the other: written under the lock, and read without it by a thread
     // that hands a task over, which takes the lock only where the loop waits
     private volatile int waits;
@@ -179,32 +148,8 @@ public final class JsEventLoop implements AutoCloseable {
     private final Value mapFactory;
     private final Value bigIntFactory;
     private final Value setFactory;
-    // the classes the generated types create objects of, by the module and the name they are exported with
-    private final Map<String, Value> exported = new HashMap<>();
-    // the one copy the loop has of each shared object, of a class the configuration is bound to, by the Java object
-    private final Map<Object, Value> sharedData = new IdentityHashMap<>();
-    // the functions that make the Java copy of an object of a data class in JavaScript, by the type's JsDataCopy
-    private final IdentityHashMap<JsDataCopy, Value> dataCopies = new IdentityHashMap<>();
-    private volatile @Nullable Set<Object> sharedByGroup;
+    private final JsLoopInterop interop;
     private volatile @Nullable JsEventLoopGroup group;
-    // the class Micronaut is creating an object of, where that class extends a Java class
-    private @Nullable Value creating;
-    private volatile List<JsJavaBaseMapping<?>> javaBases = List.of();
-    // the classes that extend a class compiled before them, by the Java type of that class, the most derived first
-    private volatile Map<Class<?>, List<JsClassMapping<?>>> laterSubclasses = Map.of();
-    private final Map<Value, Optional<JsJavaBaseMapping<?>>> adopters = new HashMap<>();
-    // reads and writes the Java object a JavaScript object carries, evaluated when first needed
-    private @Nullable Value javaObjects;
-    // ties an object of a class that extends a Java class to its Java object, evaluated when first needed
-    private @Nullable Value javaTie;
-    // makes the object that follows a bean behind a proxy, evaluated when first needed
-    private @Nullable Value following;
-    // reaches the methods an object has from its class, evaluated when first needed
-    private @Nullable Value inheritance;
-    // the copies made of data that Java handed over as it is, by the Java object, for as long as that is held
-    private final JsStandIns standIns = new JsStandIns();
-    // answers the mapping of the class an object was handed to Java as, evaluated when first needed
-    private @Nullable Value classMappings;
     private final JsTimers timers;
     // what is told of a failure nothing awaits, until the application says what is
     private volatile Consumer<Throwable> uncaughtErrorHandler = error -> LOG.error("A timer, an immediate callback or another task of JavaScript failed, and nothing awaited it", error);
@@ -222,6 +167,7 @@ public final class JsEventLoop implements AutoCloseable {
         this.engine = engine;
         this.hostAccess = hostAccess;
         this.timers = new JsTimers(this, executor);
+        this.interop = new JsLoopInterop(this);
         Context.Builder builder = Context.newBuilder("js")
             .engine(engine)
             .allowIO(IOAccess.newBuilder().fileSystem(modules).build())
@@ -249,9 +195,9 @@ public final class JsEventLoop implements AutoCloseable {
             this.mapFactory = values.getMember("map");
             this.bigIntFactory = values.getMember("bigInt");
             this.setFactory = values.getMember("set");
-            interoperate();
+            JsPlatformInstaller.interoperate(this);
             CURRENT.set(this);
-            installPlatform(context);
+            this.modulePatcher = JsPlatformInstaller.installPlatform(this, context, timers, modules);
         } catch (RuntimeException | Error e) {
             // a loop that could not be created holds no context, and is not the loop of the thread
             if (CURRENT.get() == this) {
@@ -260,169 +206,6 @@ public final class JsEventLoop implements AutoCloseable {
             context.close(true);
             throw e;
         }
-    }
-
-    // What makes a stage awaitable and a publisher iterable, and reads what a Java object stands for
-    private void interoperate() {
-        Value installed = context.eval(JsScript.JAVA_INTEROP.source()).execute(
-            ProxyArray.fromArray(new Object(), (Runnable) () -> { }),
-            (ProxyExecutable) arguments -> isAwaitable(arguments[0]),
-            (ProxyExecutable) arguments -> awaitableToPromise(arguments[0]),
-            (ProxyExecutable) arguments -> isPublisher(arguments[0]),
-            (ProxyExecutable) arguments -> JsPublisherIterator.subscribe(this, publisherOf(arguments[0])),
-            (ProxyExecutable) arguments -> arguments[0].isHostObject()
-                && (arguments[0].asHostObject() instanceof JsDataObject || arguments[0].asHostObject() instanceof JsBeanHolder),
-            (ProxyExecutable) arguments -> standsFor(arguments[0].asHostObject()),
-            (ProxyExecutable) arguments -> readElsewhere(arguments[0].asHostObject(), arguments[1].asString()));
-        if (installed.asInt() == 0) {
-            throw new IllegalStateException("GraalJS gives a Java object no prototype of its own: the option js.foreign-object-prototype must not be disabled");
-        }
-    }
-
-    // What an event loop offers a context beyond the language: its timers, and the web APIs the engine leaves to
-    // whoever embeds it. A timer runs its callback on the loop's thread, in the context the callback belongs to.
-    private void installPlatform(Context target) {
-        Value global = target.getBindings("js");
-        timers.install(global);
-        target.eval("js", "globalThis.queueMicrotask = (callback) => { Promise.resolve().then(callback); };");
-        if (modules.isPatchable() && target.equals(context)) {
-            modulePatcher = target.eval(JsScript.MODULE_PATCHES.source());
-        }
-        // Names the Java type of an annotation that TypeScript declares: the build writes the call into its module
-        target.eval("js", "globalThis." + JsModuleFileSystem.JAVA_TYPE_MEMBER + " = (annotation, type) => { if (typeof annotation === 'function') { "
-            + "Object.defineProperty(annotation, '" + JsModuleFileSystem.JAVA_TYPE_MEMBER + "', { get: () => Java.type(type), configurable: true }); "
-            // it is the class of the annotation where Java takes one, and answers what TypeScript may ask a class
-            + "annotation.getName = () => type; annotation.getSimpleName = () => type.substring(Math.max(type.lastIndexOf('.'), type.lastIndexOf('$')) + 1); } };");
-        // What a class extends in place of a Java class, which JavaScript cannot extend: the build writes the call
-        // into the module. A constructor with a prototype of its own, which creates an ordinary object and takes no
-        // part in creating the Java object: that one exists before any JavaScript object does.
-        // The constructor is where super() of such a class ends up. Where TypeScript wrote new, no Java object
-        // exists yet, and the object is given one here.
-        global.putMember(ADOPT_FUNCTION, (ProxyExecutable) arguments -> {
-            adopt(arguments[0], arguments[1], arguments[2]);
-            return null;
-        });
-        target.eval("js", "globalThis." + JAVA_BASE_FUNCTION + " = () => function (...args) { " + ADOPT_FUNCTION + "(this, new.target, args); };");
-        // What a catch block caught. A Java method that throws hands JavaScript the Java exception, whatever it is.
-        // The exception of an error class of TypeScript stands for an error: the one that was thrown, if it was
-        // thrown on this loop, and otherwise a new error of the class. Anything else is what it was.
-        global.putMember(CAUGHT_FUNCTION, (ProxyExecutable) arguments -> {
-            Value caught = arguments[0];
-            if (caught.isHostObject() && caught.asHostObject() instanceof JsError error && target.equals(context)) {
-                return JsConversions.toJs(this, error);
-            }
-            return caught;
-        });
-        // A handler of a rejected promise is no catch block, which the build writes the call into: so that it is given the
-        // error of a class as a block is, a function handed to then for the rejection goes through the same call. A
-        // handler given to catch is one, since catch calls then; an await is not, since a block catches what it throws
-        target.eval(JsScript.REJECTION_HANDLERS.source()).executeVoid(global.getMember(CAUGHT_FUNCTION));
-        // What an await of a publisher of one result awaits: the build writes the call where the declarations say
-        // the value is one, as what HttpClient.retrieve returns. A Java publisher is a promise of its first item;
-        // anything else, such as the promise of an object a class is injected with, is what it was.
-        global.putMember(SINGLE_FUNCTION, (ProxyExecutable) arguments -> {
-            Value awaited = arguments[0];
-            Object host = awaited.isHostObject() ? awaited.asHostObject() : null;
-            if (target.equals(context) && host != null && !(host instanceof CompletionStage<?>) && Publishers.isConvertibleToPublisher(host)) {
-                return toPromise(publisherOf(awaited));
-            }
-            return awaited;
-        });
-        // What the build writes into a function that waits, so that it goes on after each await with the context of
-        // its own call, see JsPropagation: the context as the function begins, what brings it back, and a function
-        // that answers its first argument, which is there for the order its arguments are evaluated in
-        global.putMember(CONTEXT_FUNCTION, (ProxyExecutable) arguments -> JsPropagation.current());
-        global.putMember(RESUME_FUNCTION, (ProxyExecutable) arguments -> JsPropagation.resume(arguments[0]));
-        target.eval("js", "globalThis." + VALUE_FUNCTION + " = (value) => value;");
-        // What the module node:async_hooks keeps a store with, see JsAsyncStorage
-        global.putMember(STORE_KEY_FUNCTION, (ProxyExecutable) arguments -> JsAsyncStorage.key());
-        global.putMember(STORE_RUN_FUNCTION, (ProxyExecutable) arguments -> JsAsyncStorage.run(arguments[0], arguments[1], arguments[2]));
-        global.putMember(STORE_GET_FUNCTION, (ProxyExecutable) arguments -> JsAsyncStorage.get(arguments[0]));
-        global.putMember(RUN_IN_FUNCTION, (ProxyExecutable) arguments -> JsAsyncStorage.runIn(arguments[0], arguments[1]));
-        // What the module micronaut calls where a schema refuses what a parameter marked @Checked was given
-        global.putMember(CHECK_FAILED_FUNCTION, (ProxyExecutable) arguments -> {
-            throw JsConversions.refused(arguments[0], arguments[1], arguments[2]);
-        });
-        // What the build writes into a module whose class marks methods @EveryLoop: a call of one from JavaScript goes
-        // to the Java object of the bean, which calls the method on every loop, as a call from Java does
-        global.putMember(EVERY_LOOP_FUNCTION, target.eval(JsScript.EVERY_LOOP.source()).execute((ProxyExecutable) arguments -> {
-            Object java = target.equals(context) && isObject(arguments[0]) ? javaObjectOf(arguments[0]) : null;
-            return java instanceof JsBeanHolder ? java : null;
-        }, (ProxyExecutable) arguments -> {
-            JsEventLoopGroup loops = target.equals(context) ? group() : null;
-            if (loops == null) {
-                return false;
-            }
-            // the class of this loop's application, which need not be the one that last started
-            JsBean statics = loops.statics(arguments[0].asString(), arguments[1].asString());
-            Object[] given = new Object[(int) arguments[4].getArraySize()];
-            for (int i = 0; i < given.length; i++) {
-                Value argument = arguments[4].getArrayElement(i);
-                given[i] = argument.isNull() ? null : argument.isHostObject() ? argument.asHostObject()
-                    : argument.isString() || argument.isNumber() || argument.isBoolean() ? argument.as(Object.class) : argument;
-            }
-            if (arguments[3].asBoolean()) {
-                return statics.callOnEveryLoopAsync(arguments[2].asString(), given);
-            }
-            statics.callOnEveryLoop(arguments[2].asString(), given);
-            return null;
-        }));
-        long created = System.nanoTime();
-        // one generator for each context, used on the loop's thread
-        SecureRandom random = new SecureRandom();
-        target.eval(JsScript.WEB_APIS.source()).executeVoid(
-            (ProxyExecutable) arguments -> (System.nanoTime() - created) / 1_000_000d,
-            (ProxyExecutable) arguments -> toJsBytes(arguments[0].asString().getBytes(StandardCharsets.UTF_8)),
-            (ProxyExecutable) arguments -> decodeUtf8(arguments[0], arguments.length > 1 && arguments[1].asBoolean()),
-            (ProxyExecutable) arguments -> arguments[0].isHostObject() || arguments[0].isProxyObject(),
-            (ProxyExecutable) arguments -> {
-                byte[] bytes = new byte[arguments[0].asInt()];
-                random.nextBytes(bytes);
-                return toJsBytes(bytes);
-            });
-        target.eval(JsScript.URL.source()).executeVoid(
-            (ProxyExecutable) arguments -> java.net.IDN.toASCII(arguments[0].asString(), java.net.IDN.ALLOW_UNASSIGNED));
-        target.eval(JsScript.FETCH.source()).executeVoid(
-            (ProxyExecutable) arguments -> httpClient() != null,
-            (ProxyExecutable) this::fetch,
-            (ProxyExecutable) arguments -> toJsBytes(arguments[0].asString().getBytes(StandardCharsets.UTF_8)),
-            (ProxyExecutable) arguments -> decodeUtf8(arguments[0], false));
-        target.eval(JsScript.STREAMS.source()).executeVoid();
-        target.eval(JsScript.CRYPTO.source()).executeVoid((ProxyExecutable) JsCrypto::call,
-            (ProxyExecutable) arguments -> toJsBytes(arguments[0].asHostObject()));
-        target.eval(JsScript.PROCESS.source()).executeVoid(
-            (ProxyExecutable) arguments -> modules.access().environment(),
-            JsProcess.platform(), JsProcess.arch(), ProcessHandle.current().pid(), System.getProperty("user.dir", "/"),
-            (ProxyExecutable) arguments -> {
-                uncaught(rejection(arguments.length == 0 ? null : arguments[0]));
-                return null;
-            });
-        if (JsConsole.isAvailable()) {
-            // the context of the application imports the module; another context of the loop has no modules, and runs its text
-            JsConsole.install(target.eval(JsScript.CONSOLE.source()),
-                arguments -> target.equals(context) ? importModule(JsNodeModules.path("util").toString()) : target.eval(JsNodeModules.utilSource()), created);
-        }
-    }
-
-    // The client that sends what this loop fetches, where the application has one
-    private @Nullable JsHttpClient httpClient() {
-        JsEventLoopGroup joined = group;
-        JsHttpClient client = joined == null ? null : joined.httpClient();
-        return client != null && client.isAvailable() ? client : null;
-    }
-
-    private Object fetch(Value... arguments) {
-        JsHttpClient client = httpClient();
-        if (client == null) {
-            throw new IllegalStateException("The application has no HTTP client");
-        }
-        String[] headers = new String[Math.toIntExact(arguments[2].getArraySize())];
-        for (int i = 0; i < headers.length; i++) {
-            headers[i] = arguments[2].getArrayElement(i).asString();
-        }
-        // what the response settles continues with the propagated context of the call that fetches, which the client
-        // carries to what it tells the listener
-        return client.send(this, arguments[0].asString(), arguments[1].asString(), headers, arguments[3].isNull() ? null : toBytes(arguments[3]), arguments[4]);
     }
 
     /**
@@ -448,7 +231,7 @@ public final class JsEventLoop implements AutoCloseable {
             .option("js.esm-eval-returns-exports", "true");
         configure.accept(builder);
         Context created = builder.build();
-        installPlatform(created);
+        JsPlatformInstaller.installPlatform(this, created, timers, modules);
         ownedContexts.add(created);
         return created;
     }
@@ -460,7 +243,7 @@ public final class JsEventLoop implements AutoCloseable {
      * @return The host access, to create every event loop of the engine with
      */
     public static HostAccess hostAccess(Collection<? extends TargetTypeMapping<?>> mappings) {
-        return hostAccess(mappings, List.of());
+        return JsHostAccess.hostAccess(mappings);
     }
 
     /**
@@ -470,127 +253,12 @@ public final class JsEventLoop implements AutoCloseable {
      * @param functions The functional interfaces that a function is handed to, beside those of the JDK
      * @return The host access, to create every event loop of the engine with
      */
-    @SuppressWarnings("unchecked")
     public static HostAccess hostAccess(Collection<? extends TargetTypeMapping<?>> mappings, Collection<? extends JsFunctionTypes> functions) {
-        HostAccess.Builder builder = HostAccess.newBuilder(HostAccess.ALL);
-        JsFunctions.register(builder, functions);
-        for (Class<?> type : Publishers.getKnownReactiveTypes()) {
-            if (OPAQUE_TYPES.contains(type.getName())) {
-                builder.denyAccess(type);
-            }
-        }
-        List<JsClassMapping<?>> classes = new ArrayList<>();
-        for (TargetTypeMapping<?> mapping : mappings) {
-            register(builder, mapping);
-            if (mapping instanceof JsClassMapping<?> known) {
-                classes.add(known);
-            }
-        }
-        // Where a Java method declares no more than Object, a generic one for example, or the body of a response:
-        // - an object of a data class is the Java type of that class, and not a view of the JavaScript object: what
-        //   crosses is a copy, here as everywhere;
-        // - what an async generator returns is a publisher, as it is where a method of a class returns it:
-        //   HttpResponse.ok(lines());
-        // - what has no class is a copy: a plain object and a Map as a map, an array as a list, each with what it
-        //   holds copied the same way. A view of the JavaScript object would be good on this thread only, and only
-        //   until the loop goes on.
-        // - anything else arrives as the engine hands it over.
-        // One mapping decides, in that order: the engine checks every mapping that targets Object for each
-        // value of JavaScript handed to such a parameter, converting it for each, and a string or a Java object is
-        // turned away by its first question.
-        builder.targetTypeMapping(Value.class, Object.class, value -> objectPlan(classes, value) != ObjectPlan.NONE, value -> switch (objectPlan(classes, value)) {
-            case DATA -> Objects.requireNonNull(classMapping(classes, value)).convert(value);
-            case PUBLISHER -> JsFunctions.iterated(Objects.requireNonNull(CURRENT.get()), value);
-            case COPY -> JsConversions.ANY.convert(value);
-            case NONE -> value;
-        });
-        // A class of TypeScript that has a Java type is that type where a Java method takes a class, as the type of a
-        // body: client.exchange(request, Person); and an annotation is its Java type, as annotation metadata is asked
-        // for the value of one: metadata.stringValue(Named). One mapping again, for the same reason.
-        builder.targetTypeMapping(Value.class, Class.class,
-            value -> !value.isHostObject() && (javaType(classes, value) != null || annotationType(value) != null),
-            value -> {
-                Class<?> known = javaType(classes, value);
-                return known != null ? known : annotationType(value);
-            });
-        // A collection of JavaScript is copied where a Java method takes a collection, with what it holds converted as
-        // where it takes an Object: an array, or what can be iterated, as a list or a set, and a Map or a plain object
-        // as a map. The
-        // engine would hand over a view, good on this thread only, which a Set and a Map are not even that.
-        for (Class<?> listed : List.of(List.class, Collection.class, Iterable.class)) {
-            builder.targetTypeMapping(Value.class, (Class<Object>) listed, JsEventLoop::isIterated, value -> JsConversions.listOf(JsConversions.ANY).convert(value));
-        }
-        builder.targetTypeMapping(Value.class, Set.class, JsEventLoop::isIterated, value -> JsConversions.setOf(JsConversions.ANY).convert(value));
-        builder.targetTypeMapping(Value.class, Map.class,
-            value -> !value.isHostObject() && !value.isProxyObject() && (value.hasHashEntries() || isObject(value) && !value.hasArrayElements() && JsConversions.isCopiedUntyped(value)),
-            value -> JsConversions.mapOf(JsConversions.ANY, JsConversions.ANY).convert(value));
-        // A number that a float cannot hold exactly, as 0.1, is the nearest one where no overload takes a double
-        builder.targetTypeMapping(Double.class, Float.class, null, Double::floatValue, HostAccess.TargetMappingPrecedence.LOWEST);
-        // A Uint8Array or an array of numbers is copied where a Java method takes bytes. The engine does so itself
-        // for numbers a byte holds, and refuses the others: 200 is a byte of a Uint8Array, and -56 to Java.
-        builder.targetTypeMapping(Value.class, byte[].class, value -> !value.isHostObject() && value.hasArrayElements(), JsEventLoop::toBytes);
-        // What an async generator returns is a publisher where a Java method takes one
-        builder.targetTypeMapping(Value.class, Publisher.class, JsEventLoop::isAsyncIterable, value -> JsFunctions.iterated(Objects.requireNonNull(CURRENT.get()), value));
-        // An error of JavaScript is an exception where a Java method takes one, as the cause of another: the
-        // exception of its class where the class has one, and otherwise the one a call that threw it ends with
-        for (Class<?> thrown : List.of(Throwable.class, Exception.class, RuntimeException.class)) {
-            builder.targetTypeMapping(Value.class, (Class<Object>) thrown, value -> !value.isHostObject() && value.isException(), value -> {
-                JsClassMapping<?> mapping = isObject(value) ? classMapping(classes, value) : null;
-                if (mapping != null && mapping.convert(value) instanceof Throwable known) {
-                    return known;
-                }
-                JsError error = new JsError(value.toString());
-                error.micronautThrown(value);
-                return error;
-            });
-        }
-        return builder.build();
-    }
-
-    // An array of JavaScript, or what it can iterate that is no string, no Map and no object of Java
-    private static boolean isIterated(Value value) {
-        return !value.isHostObject() && !value.isProxyObject() && !value.isString() && (value.hasArrayElements() || value.hasIterator() && !value.hasHashEntries());
-    }
-
-    // What a value of JavaScript becomes where Java declares no more than Object
-    private enum ObjectPlan { DATA, PUBLISHER, COPY, NONE }
-
-    private static ObjectPlan objectPlan(List<JsClassMapping<?>> classes, Value value) {
-        // a string, a number, a boolean and null have no members; a Java object, a view of one and a function are
-        // handed over as they are
-        if (!value.hasMembers() || value.isHostObject() || value.isProxyObject() || value.canExecute()) {
-            return ObjectPlan.NONE;
-        }
-        if (!classes.isEmpty() && !value.hasArrayElements() && classMapping(classes, value) != null) {
-            return ObjectPlan.DATA;
-        }
-        if (isAsyncIterable(value)) {
-            return ObjectPlan.PUBLISHER;
-        }
-        return JsConversions.isCopiedUntyped(value) ? ObjectPlan.COPY : ObjectPlan.NONE;
+        return JsHostAccess.hostAccess(mappings, functions);
     }
 
     static byte[] toBytes(Value array) {
-        byte[] bytes = new byte[Math.toIntExact(array.getArraySize())];
-        // an array of bytes over a buffer, as a Uint8Array is, is read from the buffer in one piece: an element at a
-        // time is a call into the context for each byte
-        if (bytes.length > 16 && array.hasMembers()) {
-            Value width = array.getMember("BYTES_PER_ELEMENT");
-            Value buffer = array.getMember("buffer");
-            Value offset = array.getMember("byteOffset");
-            if (width != null && width.fitsInInt() && width.asInt() == 1 && buffer != null && buffer.hasBufferElements() && offset != null && offset.fitsInLong()) {
-                buffer.readBuffer(offset.asLong(), bytes, 0, bytes.length);
-                return bytes;
-            }
-        }
-        for (int i = 0; i < bytes.length; i++) {
-            Value element = array.getArrayElement(i);
-            if (!element.isNumber()) {
-                throw new ClassCastException("An array that is given as bytes holds numbers: " + element + " at " + i);
-            }
-            bytes[i] = (byte) (element.fitsInInt() ? element.asInt() : (long) element.asDouble());
-        }
-        return bytes;
+        return JsHostAccess.toBytes(array);
     }
 
     /**
@@ -605,109 +273,15 @@ public final class JsEventLoop implements AutoCloseable {
         return ByteBuffer.wrap(bytes);
     }
 
-    // The text of bytes in UTF-8: what is no UTF-8 is a replacement character, or, where the decoding is fatal, null
-    private static @Nullable String decodeUtf8(Value given, boolean fatal) {
-        byte[] bytes = given.isHostObject() && given.asHostObject() instanceof byte[] java ? java : toBytes(given);
-        if (!fatal) {
-            return new String(bytes, StandardCharsets.UTF_8);
-        }
-        try {
-            return StandardCharsets.UTF_8.newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT)
-                .decode(ByteBuffer.wrap(bytes))
-                .toString();
-        } catch (CharacterCodingException e) {
-            return null;
-        }
-    }
-
     // The publisher of an object that for await can iterate, or null for any other value
     static @Nullable Publisher<?> publisher(Value value) {
-        return isAsyncIterable(value) ? JsFunctions.iterated(Objects.requireNonNull(CURRENT.get()), value) : null;
-    }
-
-    // An object of JavaScript that for await can iterate, on the loop that is handing it to Java
-    private static boolean isAsyncIterable(Value value) {
-        JsEventLoop loop = CURRENT.get();
-        return loop != null && !value.isHostObject() && value.hasMembers() && loop.asyncIterable.execute(value).asBoolean();
-    }
-
-    // The Java type of an annotation, which is a function to JavaScript that knows it. Null for any other value, and
-    // for an annotation whose type the application does not have.
-    private static @Nullable Class<?> annotationType(Value value) {
-        if (value.isHostObject() || !value.canExecute() || !value.hasMember(JsModuleFileSystem.JAVA_TYPE_MEMBER)) {
-            return null;
-        }
-        try {
-            Value type = value.getMember(JsModuleFileSystem.JAVA_TYPE_MEMBER);
-            return type != null && type.isHostObject() && type.asHostObject() instanceof Class<?> known ? known : null;
-        } catch (PolyglotException e) {
-            return null;
-        }
-    }
-
-    // The Java type of a class of JavaScript, if it has one: that of the mapping an object of the class is known by
-    private static @Nullable Class<?> javaType(List<JsClassMapping<?>> classes, Value type) {
-        JsEventLoop loop = CURRENT.get();
-        if (loop == null || type.isHostObject() || !type.canInstantiate() || !type.hasMember(PROTOTYPE)) {
-            return null;
-        }
-        // an object of the class that no constructor ran for, which is all a mapping asks about
-        JsClassMapping<?> mapping = classMapping(classes, loop.objectOf.execute(type.getMember(PROTOTYPE)));
-        return mapping == null ? null : mapping.targetType();
-    }
-
-    // The mapping of the class an object is of, found once on each loop for each prototype. An object is of a class
-    // where instanceof says so, which its prototype decides: a property named constructor says nothing, since
-    // anything can be assigned to it.
-    private static @Nullable JsClassMapping<?> classMapping(List<JsClassMapping<?>> classes, Value value) {
-        JsEventLoop loop = CURRENT.get();
-        if (loop == null) {
-            return null;
-        }
-        Value known = loop.classMappings;
-        if (known == null) {
-            known = loop.context.eval(JsScript.CLASS_MAPPINGS.source());
-            loop.classMappings = known;
-        }
-        Value answer = known.execute(value);
-        if (answer.isHostObject()) {
-            return (JsClassMapping<?>) answer.asHostObject();
-        }
-        if (answer.isBoolean()) {
-            return null;
-        }
-        // an object of a class is one of every class it extends: it is known by the most derived of them
-        JsClassMapping<?> found = null;
-        for (JsClassMapping<?> candidate : classes) {
-            if ((found == null || found.targetType().isAssignableFrom(candidate.targetType())) && candidate.isInstance(value)) {
-                found = candidate;
-            }
-        }
-        known.executeVoid(value, found != null ? found : false);
-        return found;
-    }
-
-    @SuppressWarnings("unchecked")
-    private static <T> void register(HostAccess.Builder builder, TargetTypeMapping<T> mapping) {
-        // Data is copied from whatever has the shape of its class. An object of a class that is not data is handed
-        // to Java as itself, so only an object of that class will do.
-        java.util.function.Predicate<Value> accepts = mapping instanceof JsClassMapping<T> known && JsBeanHolder.class.isAssignableFrom(mapping.targetType())
-            ? value -> isObject(value) && known.isInstance(value)
-            // the member of an enum is a string or a number, and the constant that went to JavaScript came as one
-            : mapping instanceof JsEnumMapping<T> ? value -> value.isString() || value.isNumber()
-            : JsEventLoop::isObject;
-        builder.targetTypeMapping(Value.class, mapping.targetType(), accepts, mapping::convert);
-        for (Class<?> assignable : mapping.assignableTargetTypes()) {
-            builder.targetTypeMapping(Value.class, (Class<Object>) assignable, accepts, mapping::convert);
-        }
+        return JsHostAccess.publisher(value);
     }
 
     // An object of JavaScript itself: not a Java object passing through, a function or an array. The TypeScript
     // compiler checked that it has the shape of the type it is handed to.
     static boolean isObject(Value value) {
-        return value.hasMembers() && !value.isHostObject() && !value.isProxyObject() && !value.canExecute() && !value.hasArrayElements();
+        return JsHostAccess.isObject(value);
     }
 
     /**
@@ -1095,14 +669,7 @@ public final class JsEventLoop implements AutoCloseable {
      * @return The class, which is looked up once for the loop
      */
     public Value exported(String path, String name) {
-        requireEventLoop();
-        return exported.computeIfAbsent(path + "#" + name, ignored -> {
-            Value type = importModule(path).getMember(name);
-            if (type == null || !type.canInstantiate()) {
-                throw new IllegalStateException("The module [" + path + "] exports no class named [" + name + "]");
-            }
-            return type;
-        });
+        return interop.exported(path, name);
     }
 
     /**
@@ -1112,13 +679,7 @@ public final class JsEventLoop implements AutoCloseable {
      * @return Its function on this loop, evaluated once
      */
     Value dataCopy(JsDataCopy copy) {
-        requireEventLoop();
-        Value function = dataCopies.get(copy);
-        if (function == null) {
-            function = copy.evaluate(this);
-            dataCopies.put(copy, function);
-        }
-        return function;
+        return interop.dataCopy(copy);
     }
 
     /**
@@ -1127,7 +688,7 @@ public final class JsEventLoop implements AutoCloseable {
      * @param source A function of JavaScript, as one source that every loop evaluates
      * @return It evaluated on this loop
      */
-    Value eval(org.graalvm.polyglot.Source source) {
+    Value eval(Source source) {
         return context.eval(source);
     }
 
@@ -1139,6 +700,18 @@ public final class JsEventLoop implements AutoCloseable {
      */
     public boolean isInstance(Value value, String path, String name) {
         return instanceOf.execute(value, exported(path, name)).asBoolean();
+    }
+
+    boolean isAsyncIterable(Value value) {
+        return asyncIterable.execute(value).asBoolean();
+    }
+
+    Value objectOf(Value prototype) {
+        return objectOf.execute(prototype);
+    }
+
+    Value classMappings() {
+        return interop.classMappings();
     }
 
     /**
@@ -1231,7 +804,7 @@ public final class JsEventLoop implements AutoCloseable {
      * @param <T> The type of the result
      * @throws RejectedExecutionException If the executor of blocking calls takes no more
      */
-    <T> void blocking(Callable<T> call, java.util.function.BiConsumer<@Nullable T, @Nullable Throwable> then) {
+    <T> void blocking(Callable<T> call, BiConsumer<@Nullable T, @Nullable Throwable> then) {
         requireEventLoop();
         PropagatedContext carried = JsPropagation.current();
         Callable<T> carriedCall = JsPropagation.carry(carried, call);
@@ -1498,7 +1071,7 @@ public final class JsEventLoop implements AutoCloseable {
 
     static Throwable unwrap(Throwable failure) {
         Throwable current = failure;
-        while ((current instanceof CompletionException || current instanceof ExecutionException || current instanceof java.lang.reflect.InvocationTargetException) && current.getCause() != null) {
+        while ((current instanceof CompletionException || current instanceof ExecutionException || current instanceof InvocationTargetException) && current.getCause() != null) {
             current = current.getCause();
         }
         return current;
@@ -1508,7 +1081,7 @@ public final class JsEventLoop implements AutoCloseable {
         return value.isHostObject() && value.asHostObject() != null && PUBLISHER.get(value.asHostObject().getClass());
     }
 
-    private static boolean isAwaitable(Value value) {
+    static boolean isAwaitable(Value value) {
         if (!value.isHostObject()) {
             return false;
         }
@@ -1516,11 +1089,11 @@ public final class JsEventLoop implements AutoCloseable {
         return host instanceof CompletionStage<?> || host instanceof JsSinglePublisher<?> || (host != null && SINGLE_PUBLISHER.get(host.getClass()));
     }
 
-    private static Publisher<Object> publisherOf(Value value) {
+    static Publisher<Object> publisherOf(Value value) {
         return Publishers.convertToPublisher(ConversionService.SHARED, value.asHostObject());
     }
 
-    private Value awaitableToPromise(Value value) {
+    Value awaitableToPromise(Value value) {
         Object host = value.asHostObject();
         return host instanceof CompletionStage<?> stage ? toPromise(stage) : toPromise(publisherOf(value));
     }
@@ -1544,17 +1117,17 @@ public final class JsEventLoop implements AutoCloseable {
 
     // Micronaut is about to create the object of a bean whose class extends a Java class: its Java object exists
     void creating(@Nullable Value type) {
-        this.creating = type;
+        interop.creating(type);
     }
 
     // The group tells its loops how the classes that extend a Java class are given a Java object
     void javaBases(List<JsJavaBaseMapping<?>> mappings) {
-        this.javaBases = mappings;
+        interop.javaBases(mappings);
     }
 
     // The group tells its loops which classes extend a class that was compiled before them
     void laterSubclasses(Map<Class<?>, List<JsClassMapping<?>>> subclasses) {
-        this.laterSubclasses = subclasses;
+        interop.laterSubclasses(subclasses);
     }
 
     /**
@@ -1566,39 +1139,12 @@ public final class JsEventLoop implements AutoCloseable {
      * @return The Java type of the class that extends it and that the object is of, or null if it is of none
      */
     @Nullable Object laterSubclass(Value value, Class<?> type) {
-        List<JsClassMapping<?>> subclasses = laterSubclasses.get(type);
-        if (subclasses != null) {
-            for (JsClassMapping<?> subclass : subclasses) {
-                if (subclass.isInstance(value)) {
-                    return subclass.convert(value);
-                }
-            }
-        }
-        return null;
+        return interop.laterSubclass(value, type);
     }
 
     // Called as the constructor of a class that extends a Java class calls super()
-    private void adopt(Value object, Value newTarget, Value arguments) {
-        Value byMicronaut = creating;
-        if (byMicronaut != null && byMicronaut.equals(newTarget)) {
-            // the object of a bean, which has its Java object already
-            creating = null;
-            return;
-        }
-        JsJavaBaseMapping<?> mapping = adopters.computeIfAbsent(newTarget, type -> {
-            for (JsJavaBaseMapping<?> candidate : javaBases) {
-                if (candidate.isClass(type)) {
-                    return Optional.of(candidate);
-                }
-            }
-            return Optional.empty();
-        }).orElse(null);
-        if (mapping == null) {
-            Value name = newTarget.getMember("name");
-            throw new IllegalStateException("The class [" + (name == null ? "?" : name.asString()) + "] extends a Java class and is created with new, "
-                + "but the build wrote no Java type to create for it: the class has to be exported by its module");
-        }
-        mapping.adopt(object, arguments);
+    void adopt(Value object, Value newTarget, Value arguments) {
+        interop.adopt(object, newTarget, arguments);
     }
 
     /**
@@ -1610,20 +1156,7 @@ public final class JsEventLoop implements AutoCloseable {
      * @return The JavaScript object, which belongs to the loop
      */
     Value dataObject(JsDataObject data) {
-        if (!(data instanceof JsSharedData)) {
-            return data.asPolyglotValue(this);
-        }
-        requireEventLoop();
-        Value copy = sharedData.get(data);
-        if (copy == null) {
-            copy = data.asPolyglotValue(this);
-            sharedData.put(data, copy);
-            Set<Object> copied = sharedByGroup;
-            if (copied != null) {
-                copied.add(data);
-            }
-        }
-        return copy;
+        return interop.dataObject(data);
     }
 
     /**
@@ -1633,19 +1166,12 @@ public final class JsEventLoop implements AutoCloseable {
      * @param data The Java object, which Micronaut has injected again
      */
     void refresh(JsSharedData data) {
-        requireEventLoop();
-        Value copy = sharedData.get(data);
-        if (copy != null) {
-            Value now = data.asPolyglotValue(this);
-            for (String member : now.getMemberKeys()) {
-                copy.putMember(member, now.getMember(member));
-            }
-        }
+        interop.refresh(data);
     }
 
     // Drops the copy the loop has of a shared object that Micronaut has destroyed. To be called on the loop's thread.
     void forget(JsSharedData data) {
-        sharedData.remove(data);
+        interop.forget(data);
     }
 
     /**
@@ -1657,14 +1183,8 @@ public final class JsEventLoop implements AutoCloseable {
      *     and {@code null} for any other name
      * @return The object
      */
-    Value following(Supplier<Value> current, java.util.function.Function<String, @Nullable ProxyExecutable> advised) {
-        requireEventLoop();
-        Value factory = following;
-        if (factory == null) {
-            factory = context.eval(JsScript.FOLLOWING.source());
-            following = factory;
-        }
-        return factory.execute((ProxyExecutable) ignored -> current.get(), (ProxyExecutable) name -> advised.apply(name[0].asString()));
+    Value following(Supplier<Value> current, Function<String, @Nullable ProxyExecutable> advised) {
+        return interop.following(current, advised);
     }
 
     /**
@@ -1673,7 +1193,7 @@ public final class JsEventLoop implements AutoCloseable {
      * @return Whether the object has the method from its class, and not as a property of its own
      */
     boolean inherits(Value instance, String name) {
-        return inheritance().getMember("has").execute(instance, name).asBoolean();
+        return interop.inherits(instance, name);
     }
 
     /**
@@ -1686,46 +1206,20 @@ public final class JsEventLoop implements AutoCloseable {
      * @return What the method returned
      */
     Value inherited(Value instance, String name, Object[] arguments) {
-        Object[] given = new Object[arguments.length + 2];
-        given[0] = instance;
-        given[1] = name;
-        System.arraycopy(arguments, 0, given, 2, arguments.length);
-        return inheritance().getMember("call").execute(given);
+        return interop.inherited(instance, name, arguments);
     }
 
-    private Value inheritance() {
-        requireEventLoop();
-        Value known = inheritance;
-        if (known == null) {
-            known = context.eval(JsScript.INHERITANCE.source());
-            inheritance = known;
-        }
-        return known;
+    @Nullable Object standsFor(Object java) {
+        return interop.standsFor(java);
     }
 
-    // The object this loop has for a Java object that a Java method handed to TypeScript as it is: the object of a
-    // bean, or a copy of data, which is made once for each Java object so that what is read twice is the same
-    private @Nullable Object standsFor(Object java) {
-        if (java instanceof JsBeanHolder holder) {
-            // the one object of a bean that lives on another loop has no member this loop can read: it is read there
-            JsBean bean = holder.micronautJsBean();
-            return bean.elsewhere(this) ? null : bean.instance(this);
-        }
-        return standIns.copyOf(java, copied -> JsConversions.toJs(this, copied));
-    }
-
-    // A field of the one object of a bean that lives on another loop, read there; undefined for anything else
-    private @Nullable Object readElsewhere(Object java, String member) {
-        if (java instanceof JsBeanHolder holder && holder.micronautJsBean().elsewhere(this)) {
-            Object read = holder.micronautJsBean().readElsewhere(member);
-            return read == null ? null : JsConversions.toJs(this, read);
-        }
-        return null;
+    @Nullable Object readElsewhere(Object java, String member) {
+        return interop.readElsewhere(java, member);
     }
 
     // The group tells its loops where it keeps which shared objects any of them has copied
     void shareWith(Set<Object> copiedByGroup) {
-        this.sharedByGroup = copiedByGroup;
+        interop.shareWith(copiedByGroup);
     }
 
     // and which group they are of
@@ -1767,8 +1261,7 @@ public final class JsEventLoop implements AutoCloseable {
      * @param java The Java object
      */
     void remember(Value object, Object java) {
-        requireEventLoop();
-        javaObjects().getMember("set").executeVoid(object, java);
+        interop.remember(object, java);
     }
 
     /**
@@ -1776,18 +1269,7 @@ public final class JsEventLoop implements AutoCloseable {
      * @return The Java object that stands for it, or null if it has none yet
      */
     @Nullable Object javaObjectOf(Value object) {
-        requireEventLoop();
-        Value java = javaObjects().getMember("get").execute(object);
-        return java.isHostObject() ? java.asHostObject() : null;
-    }
-
-    private Value javaObjects() {
-        Value known = javaObjects;
-        if (known == null) {
-            known = context.eval(JsScript.JAVA_OBJECTS.source());
-            javaObjects = known;
-        }
-        return known;
+        return interop.javaObjectOf(object);
     }
 
     /**
@@ -1802,18 +1284,10 @@ public final class JsEventLoop implements AutoCloseable {
      * @param methods The names of the methods of the Java class
      */
     void extend(Value instance, Object java, String[] methods) {
-        requireEventLoop();
-        Value tie = javaTie;
-        if (tie == null) {
-            tie = context.eval(JsScript.JAVA_TIE.source());
-            javaTie = tie;
-        }
-        // what the Java method returns comes back as TypeScript declares it: data as an object of its class
-        ProxyExecutable converted = returned -> returned[0].isHostObject() ? JsConversions.dataToJs(this, returned[0].asHostObject()) : returned[0];
-        tie.executeVoid(instance, java, ProxyArray.fromArray((Object[]) methods), JsBean.SUPER_PREFIX, converted);
+        interop.extend(instance, java, methods);
     }
 
-    private void requireEventLoop() {
+    void requireEventLoop() {
         if (!inEventLoop()) {
             throw new IllegalStateException("A JavaScript context is only used on " + name + ", not on [" + Thread.currentThread().getName() + "]");
         }

@@ -22,14 +22,7 @@ import org.graalvm.polyglot.io.FileSystem;
 import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.UncheckedIOException;
 import java.net.URI;
-import java.net.URL;
-import java.net.URLDecoder;
-import java.nio.ByteBuffer;
-import java.nio.channels.ClosedChannelException;
-import java.nio.channels.NonWritableChannelException;
 import java.nio.channels.SeekableByteChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AccessMode;
@@ -42,7 +35,6 @@ import java.nio.file.Path;
 import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
-import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -78,15 +70,8 @@ public final class JsModuleFileSystem implements FileSystem {
      * The function a module that can be patched calls with its path and with what evaluates in its scope.
      */
     static final String MODULE_FUNCTION = "__micronautModule";
-    // where the modules of the npm packages are
-    private static final String NPM_ROOT = "/node_modules/";
 
     private static final String JAVA_SCHEME = "java:";
-    // what the build writes: the emitted modules by their path, and a line for every name imported from Java
-    private static final String MODULES = "META-INF/micronaut/typescript/modules";
-    private static final String JAVA_IMPORTS = "META-INF/micronaut/typescript/java.imports";
-    // and a line for every name a package is imported by, with the path of the module that answers it
-    private static final String PACKAGE_IMPORTS = "META-INF/micronaut/typescript/package.imports";
     // a frame of the stack of an error, as V8 and GraalJS write it: at name (path:line:column), or at path:line:column
     private static final Pattern STACK_FRAME = Pattern.compile("^\\s*at (?:(.*?) \\()?([^()\\s]+):(\\d+):(\\d+)\\)?\\s*$");
     // the line a module ends with for an annotation or an interface it declares, which names the Java type of it
@@ -100,8 +85,6 @@ public final class JsModuleFileSystem implements FileSystem {
     private static final Path CONSOLE_ROOT = JsModulePath.of("/micronaut-console");
     // Where a module is found as it is, while a test has another stand in its place
     private static final Path ACTUAL_ROOT = JsModulePath.of("/micronaut-actual");
-    // an import of a relative path, as a compiler emits it: after from, and after import with or without a parenthesis
-    private static final Pattern RELATIVE_IMPORT = Pattern.compile("(\\bfrom\\s*|\\bimport\\s*\\(?\\s*)([\"'])(\\.\\.?/[^\"'\\n]*)\\2");
     // The module an application imports `annotation` from, to declare annotations of its own
     private static final String HELPER_MODULE = "micronaut";
     private static final Path HELPER_MODULE_PATH = JAVA_ROOT.resolve("micronaut-helpers" + JAVA_MODULE_SUFFIX);
@@ -112,8 +95,7 @@ public final class JsModuleFileSystem implements FileSystem {
     private final Map<String, Optional<JsSourceLines>> sourceLines = new ConcurrentHashMap<>();
     // what stands in the place of a module, for the thread that put it there: the event loop a test runs on
     private final Map<String, Map<Thread, byte[]>> standIns = new ConcurrentHashMap<>();
-    // the path of the module behind each name a package is imported by, such as "chai" or "@vitest/utils/error"
-    private final Map<String, String> packageImports = new ConcurrentHashMap<>();
+    private final JsPackageResolver packageResolver = new JsPackageResolver();
     // where a module that was not added is looked for
     private final @Nullable ClassLoader classLoader;
     // whether a module hands the context what evaluates in its scope, so that it can be patched while it runs
@@ -161,7 +143,7 @@ public final class JsModuleFileSystem implements FileSystem {
     // Whether a module is one the build emitted for a source of the application, which an edit may patch: not the
     // module of an npm package, which no edit of a source changes
     private static boolean isApplicationModule(String key) {
-        return key.endsWith(".js") && !key.startsWith(NPM_ROOT);
+        return key.endsWith(".js") && !key.startsWith(JsPackageResolver.NPM_ROOT);
     }
 
     /**
@@ -188,7 +170,7 @@ public final class JsModuleFileSystem implements FileSystem {
      * @return The JavaScript the class path has for it now, or null where it has none
      */
     @Nullable String current(String path) {
-        byte[] content = classLoader == null ? null : load(classLoader, key(path));
+        byte[] content = classLoader == null ? null : JsPackageResolver.load(classLoader, key(path));
         return content == null ? null : new String(content, StandardCharsets.UTF_8);
     }
 
@@ -240,7 +222,7 @@ public final class JsModuleFileSystem implements FileSystem {
     // up when the annotation is handed to Java as a class. A package of npm is not asked: it would name any class.
     private boolean names(String className) {
         modules.forEach((path, content) -> {
-            if (!path.contains(NPM_ROOT) && namesRead.put(path, content) != content) {
+            if (!path.contains(JsPackageResolver.NPM_ROOT) && namesRead.put(path, content) != content) {
                 Matcher line = NAMED_JAVA_TYPE.matcher(new String(content, StandardCharsets.UTF_8));
                 while (line.find()) {
                     named.add(line.group(1));
@@ -266,40 +248,7 @@ public final class JsModuleFileSystem implements FileSystem {
      */
     public static JsModuleFileSystem ofClassPath(ClassLoader classLoader) {
         JsModuleFileSystem fileSystem = new JsModuleFileSystem(classLoader);
-        try {
-            Enumeration<URL> manifests = classLoader.getResources(JAVA_IMPORTS);
-            while (manifests.hasMoreElements()) {
-                for (String line : new String(read(manifests.nextElement()), StandardCharsets.UTF_8).split("\n")) {
-                    String[] imported = line.strip().split(" ");
-                    if (imported.length != 3) {
-                        continue;
-                    }
-                    JavaModule module = fileSystem.javaModule(imported[1]);
-                    int nested = imported[2].indexOf('.');
-                    if (nested > 0) {
-                        // a type an annotation declares, as Mapper.Mapping: a member of what the annotation is exported as
-                        module.nested(imported[2].substring(0, nested), imported[2].substring(nested + 1), imported[0]);
-                        continue;
-                    }
-                    switch (imported[0]) {
-                        case "annotation" -> module.annotation(imported[2]);
-                        case "factory" -> module.annotationFactory(imported[2]);
-                        default -> module.type(imported[2]);
-                    }
-                }
-            }
-            Enumeration<URL> packages = classLoader.getResources(PACKAGE_IMPORTS);
-            while (packages.hasMoreElements()) {
-                for (String line : new String(read(packages.nextElement()), StandardCharsets.UTF_8).split("\n")) {
-                    String[] imported = line.strip().split(" ");
-                    if (imported.length == 2) {
-                        fileSystem.packageImport(imported[0], imported[1]);
-                    }
-                }
-            }
-        } catch (IOException e) {
-            throw new UncheckedIOException("Failed to read what the TypeScript of the application imports from Java", e);
-        }
+        JsPackageResolver.loadManifests(classLoader, fileSystem);
         return fileSystem;
     }
 
@@ -312,7 +261,7 @@ public final class JsModuleFileSystem implements FileSystem {
      * @return This file system
      */
     public JsModuleFileSystem packageImport(String name, String path) {
-        packageImports.put(name, path);
+        packageResolver.register(name, path);
         return this;
     }
 
@@ -449,21 +398,10 @@ public final class JsModuleFileSystem implements FileSystem {
 
     // The module itself, by the path it has under the root of the modules as they are: its relative imports are
     // written as absolute ones, since the module is read from another place than its own
-    private byte @Nullable [] actualContent(Path real) throws IOException {
+    private byte @Nullable [] actualContent(Path real) {
         Path module = JsModulePath.ROOT.resolve(ACTUAL_ROOT.relativize(real));
         byte[] content = original(module);
-        if (content == null) {
-            return null;
-        }
-        Path directory = module.getParent();
-        Matcher imported = RELATIVE_IMPORT.matcher(new String(content, StandardCharsets.UTF_8));
-        StringBuilder written = new StringBuilder(content.length + 64);
-        while (imported.find()) {
-            String absolute = key(directory == null ? JsModulePath.of(imported.group(3)) : directory.resolve(imported.group(3)));
-            imported.appendReplacement(written, Matcher.quoteReplacement(imported.group(1) + imported.group(2) + absolute + imported.group(2)));
-        }
-        imported.appendTail(written);
-        return written.toString().getBytes(StandardCharsets.UTF_8);
+        return content == null ? null : JsPackageResolver.rewriteActualImports(module, content);
     }
 
     // The lines of the source of a module, from what was added or from what the build wrote beside the module
@@ -474,7 +412,7 @@ public final class JsModuleFileSystem implements FileSystem {
             return sourceLines(key(path).substring(actual.length() - 1));
         }
         return sourceLines.computeIfAbsent(key(path), module -> {
-            byte[] table = classLoader == null ? null : load(classLoader, module + ".lines");
+            byte[] table = classLoader == null ? null : JsPackageResolver.load(classLoader, module + ".lines");
             return table == null ? Optional.empty() : Optional.of(JsSourceLines.parse(new String(table, StandardCharsets.UTF_8)));
         }).orElse(null);
     }
@@ -560,7 +498,7 @@ public final class JsModuleFileSystem implements FileSystem {
 
     @Override
     public SeekableByteChannel newByteChannel(Path path, Set<? extends OpenOption> options, FileAttribute<?>... attrs) throws IOException {
-        return new ReadOnlyChannel(content(path));
+        return JsPackageResolver.readOnlyChannel(content(path));
     }
 
     @Override
@@ -587,53 +525,7 @@ public final class JsModuleFileSystem implements FileSystem {
             return given;
         }
         Path real = toAbsolutePath(given).normalize();
-        Path name = real.getFileName();
-        Path node = null;
-        if (!given.isAbsolute()) {
-            // The loader hands over an import by the name of a package as the name, and a relative import resolved
-            // against the importing module. So a name a package is imported by is the package, before a module of
-            // the application that has the name as its path.
-            String bare = packageImports.get(key(real).substring(1));
-            if (bare != null) {
-                return JsModulePath.of(bare);
-            }
-            // and then a module of Node.js, where no package of the name is installed
-            String bareName = key(real).substring(1);
-            node = JsNodeModules.bare(bareName);
-            if (node != null && !JsNodeModules.isAbsent(bareName)) {
-                return node;
-            }
-        }
-        if (name == null || real.startsWith(JAVA_ROOT) || real.startsWith(CONSOLE_ROOT) || real.startsWith(ACTUAL_ROOT) || exists(real)) {
-            return real;
-        }
-        // TypeScript imports another source without its extension, and the compiler emits the import as written:
-        // "./books" is the module books.js, or the index of a directory of that name
-        Path module = real.resolveSibling(name + ".js");
-        if (exists(module)) {
-            return module;
-        }
-        Path index = real.resolve("index.js");
-        if (exists(index)) {
-            return index;
-        }
-        // A name a package is imported by that reaches here as a path: what the path ends with
-        String wanted = key(real);
-        String imported = null;
-        String answering = null;
-        for (Map.Entry<String, String> candidate : packageImports.entrySet()) {
-            String specifier = candidate.getKey();
-            if ((wanted.equals("/" + specifier) || wanted.endsWith("/" + specifier)) && (imported == null || specifier.length() > imported.length())) {
-                imported = specifier;
-                answering = candidate.getValue();
-            }
-        }
-        if (answering != null) {
-            return JsModulePath.of(answering);
-        }
-        // a module of Node.js that is not there, where the application has no module of the name either: reading it
-        // says what to use in its place
-        return node != null ? node : real;
+        return packageResolver.resolveRealPath(given, real, this::exists, JAVA_ROOT, CONSOLE_ROOT, ACTUAL_ROOT);
     }
 
     // Whether a module of the application has this path
@@ -645,7 +537,7 @@ public final class JsModuleFileSystem implements FileSystem {
         if (classLoader == null) {
             return false;
         }
-        byte[] content = load(classLoader, key);
+        byte[] content = JsPackageResolver.load(classLoader, key);
         if (content == null) {
             return false;
         }
@@ -703,17 +595,7 @@ public final class JsModuleFileSystem implements FileSystem {
             }
             content = original(real);
             if (content != null && patchable && isApplicationModule(key(real))) {
-                // on a line of its own after the last, so that no line of the module is another. The function takes
-                // nothing: a parameter would be a name of the scope the script is evaluated in, before one of the module.
-                byte[] hook = ("\n" + MODULE_FUNCTION + "(" + quote(key(real)) + ", () => eval(" + MODULE_FUNCTION + ".script));\n").getBytes(StandardCharsets.UTF_8);
-                // before the comment that names the source map of the module, where it ends with one: a debugger
-                // reads the comment only where nothing but a comment follows it
-                int end = sourceMapComment(content);
-                byte[] hooked = new byte[content.length + hook.length];
-                System.arraycopy(content, 0, hooked, 0, end);
-                System.arraycopy(hook, 0, hooked, end, hook.length);
-                System.arraycopy(content, end, hooked, end + hook.length, content.length - end);
-                content = hooked;
+                content = JsPackageResolver.appendPatchHook(key(real), content);
             }
         }
         if (content == null) {
@@ -726,72 +608,12 @@ public final class JsModuleFileSystem implements FileSystem {
     private byte @Nullable [] original(Path real) {
         byte[] content = modules.get(key(real));
         if (content == null && classLoader != null) {
-            content = load(classLoader, key(real));
+            content = JsPackageResolver.load(classLoader, key(real));
             if (content != null) {
                 modules.put(key(real), content);
             }
         }
         return content;
-    }
-
-    // Where the comment that names a source map starts, if it is the last line of a module, or else where the module ends
-    private static int sourceMapComment(byte[] module) {
-        int end = module.length;
-        while (end > 0 && (module[end - 1] == '\n' || module[end - 1] == '\r')) {
-            end--;
-        }
-        int line = end;
-        while (line > 0 && module[line - 1] != '\n') {
-            line--;
-        }
-        byte[] comment = "//# sourceMappingURL=".getBytes(StandardCharsets.US_ASCII);
-        if (end - line < comment.length) {
-            return module.length;
-        }
-        for (int i = 0; i < comment.length; i++) {
-            if (module[line + i] != comment[i]) {
-                return module.length;
-            }
-        }
-        return line;
-    }
-
-    private static byte @Nullable [] load(ClassLoader classLoader, String path) {
-        try {
-            // every resource of the name is asked for, which is what a class loader of compiled sources answers
-            Enumeration<URL> found = classLoader.getResources(MODULES + path);
-            while (found.hasMoreElements()) {
-                // a class loader of compiled sources may answer with every resource the name begins
-                URL resource = found.nextElement();
-                String address = resource.getPath();
-                // an address writes a space and a letter outside ASCII otherwise than the path of the module does
-                if (address.endsWith(MODULES + path) || decoded(address).endsWith(MODULES + path)) {
-                    return read(resource);
-                }
-            }
-            return null;
-        } catch (IOException e) {
-            throw new UncheckedIOException("Failed to read the module " + path, e);
-        }
-    }
-
-    // The path of an address without its percent escapes, or as it is where they are none
-    private static String decoded(String address) {
-        if (address.indexOf('%') < 0) {
-            return address;
-        }
-        try {
-            // a plus sign is itself in a path
-            return URLDecoder.decode(address.replace("+", "%2B"), StandardCharsets.UTF_8);
-        } catch (IllegalArgumentException e) {
-            return address;
-        }
-    }
-
-    private static byte[] read(URL resource) throws IOException {
-        try (InputStream stream = resource.openStream()) {
-            return stream.readAllBytes();
-        }
     }
 
     private static Path javaModulePath(String name) {
@@ -960,73 +782,6 @@ public final class JsModuleFileSystem implements FileSystem {
                 source.append(";\n");
             });
             return source.toString();
-        }
-    }
-
-    private static final class ReadOnlyChannel implements SeekableByteChannel {
-        private final byte[] content;
-        private int position;
-        private boolean open = true;
-
-        ReadOnlyChannel(byte[] content) {
-            this.content = content;
-        }
-
-        @Override
-        public int read(ByteBuffer dst) throws IOException {
-            ensureOpen();
-            if (position >= content.length) {
-                return -1;
-            }
-            int length = Math.min(dst.remaining(), content.length - position);
-            dst.put(content, position, length);
-            position += length;
-            return length;
-        }
-
-        @Override
-        public int write(ByteBuffer src) {
-            throw new NonWritableChannelException();
-        }
-
-        @Override
-        public long position() throws IOException {
-            ensureOpen();
-            return position;
-        }
-
-        @Override
-        public SeekableByteChannel position(long newPosition) throws IOException {
-            ensureOpen();
-            position = (int) Math.max(0, Math.min(newPosition, content.length));
-            return this;
-        }
-
-        @Override
-        public long size() throws IOException {
-            ensureOpen();
-            return content.length;
-        }
-
-        @Override
-        public SeekableByteChannel truncate(long size) {
-            throw new NonWritableChannelException();
-        }
-
-        @Override
-        public boolean isOpen() {
-            return open;
-        }
-
-        @Override
-        public void close() {
-            open = false;
-        }
-
-        private void ensureOpen() throws ClosedChannelException {
-            if (!open) {
-                throw new ClosedChannelException();
-            }
         }
     }
 }

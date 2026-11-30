@@ -20,63 +20,25 @@ import io.micronaut.typescript.compiler.TypeScriptCompilationException;
 import io.micronaut.typescript.compiler.TypeScriptCompiler;
 import io.micronaut.typescript.compiler.TypeScriptModel;
 import io.micronaut.typescript.compiler.TypeScriptModelFile;
-
-import io.micronaut.typescript.processing.TypeScriptBeanDefinitionProcessor;
 import io.micronaut.typescript.processing.TypeScriptIncrement;
 import io.micronaut.typescript.typings.JavaApiTypings;
-import io.micronaut.typescript.typings.JavadocReader;
 import io.micronaut.typescript.typings.NodeTypings;
 import org.jspecify.annotations.Nullable;
 
-import javax.annotation.processing.Processor;
-import javax.tools.Diagnostic;
-import javax.tools.DiagnosticCollector;
-import javax.tools.JavaCompiler;
-import javax.tools.JavaFileObject;
-import javax.tools.SimpleJavaFileObject;
-import javax.tools.StandardJavaFileManager;
-import javax.tools.ToolProvider;
-import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.PrintStream;
-
 import java.io.UncheckedIOException;
-import java.net.URI;
-import java.net.URISyntaxException;
-import java.net.URL;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.BasicFileAttributes;
-import java.security.CodeSource;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
-import java.util.Comparator;
-import java.util.HashSet;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-
-import java.util.ServiceLoader;
 import java.util.Set;
-import java.util.TreeMap;
-import java.util.TreeSet;
-import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
-import java.util.function.Predicate;
 import java.util.function.Supplier;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Stream;
-import java.util.zip.CRC32;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipFile;
 
 /**
  * Compiles the TypeScript sources of one or more directories into a directory of classes: the Java types that stand
@@ -120,46 +82,12 @@ public final class TypeScriptCompile {
     // the name of the package other sources import the sources of the compilation from
     static final String NAME = "META-INF/micronaut/typescript/library.name";
 
-    // The classes of the JDK that are declared beside those of the class path, which cannot be listed for the JDK
-    private static final List<String> JDK_CLASSES = List.of("java.lang.Runnable", "java.util.function.Function",
-        "java.lang.Throwable", "java.lang.Exception", "java.lang.RuntimeException", "java.lang.IllegalStateException");
-
-    // The Java compiler needs a source to start on: the Java types of the TypeScript ones are written while it runs
-    // the code the Java compiler gives a warning that a processor printed
-    private static final String PROCESSOR_WARNING = "compiler.warn.proc.messager";
-    private static final String TRIGGER_PACKAGE = "micronaut_typescript_build";
-    private static final String TRIGGER = "Sources";
-    // the version of Vitest whose internals the run time uses, and where a package says its own
+    // the version of Vitest whose internals the run time uses
     private static final String VITEST_MAJOR = "5";
-    // what cmd.exe reads as its own in an argument Java does not quote, one without a space, or in quotes as well
-    private static final String CMD_CHARACTERS = "\"%!^&|<>";
-    private static final int JUNCTION_TIMEOUT_SECONDS = 30;
     private static final Pattern PACKAGE_NAME = Pattern.compile("(?:@[a-z0-9][\\w.-]*/)?[a-z0-9][\\w.-]*");
-    private static final Pattern VERSION = Pattern.compile("\"version\"\\s*:\\s*\"([^\"]+)\"");
-
-    // the files a package manager keeps in the directory it installs into, and writes whenever it installs
-    private static final List<String> INSTALLATIONS = List.of(".package-lock.json", ".modules.yaml", ".yarn-state.yml", ".yarn-integrity");
-    // what names the processors, the visitors and what changes the annotations they read, in what loads them
-    private static final List<String> SERVICES = List.of(
-        "META-INF/services/javax.annotation.processing.Processor",
-        "META-INF/services/io.micronaut.inject.visitor.TypeElementVisitor",
-        "META-INF/micronaut/io.micronaut.inject.visitor.TypeElementVisitor",
-        "META-INF/services/io.micronaut.inject.visitor.PackageElementVisitor",
-        "META-INF/micronaut/io.micronaut.inject.visitor.PackageElementVisitor",
-        "META-INF/services/io.micronaut.inject.annotation.AnnotationMapper",
-        "META-INF/micronaut/io.micronaut.inject.annotation.AnnotationMapper",
-        "META-INF/services/io.micronaut.inject.annotation.AnnotationTransformer",
-        "META-INF/micronaut/io.micronaut.inject.annotation.AnnotationTransformer",
-        "META-INF/services/io.micronaut.inject.annotation.AnnotationRemapper",
-        "META-INF/micronaut/io.micronaut.inject.annotation.AnnotationRemapper"
-    );
-
-    // beside the declarations of the Java API: what they were written from, and the functional interfaces they declare
-    private static final String DECLARED_RECORD = "declared.record";
 
     private final Path tsc;
     private final List<Path> sourceDirectories;
-
     private final List<Path> classpath;
     private final Path output;
     private final Path work;
@@ -192,7 +120,6 @@ public final class TypeScriptCompile {
                              List<String> options) {
         this.tsc = tsc;
         this.sourceDirectories = List.copyOf(sourceDirectories);
-
         this.classpath = List.copyOf(classpath);
         this.output = output;
         this.work = work;
@@ -325,44 +252,7 @@ public final class TypeScriptCompile {
      * @param args The arguments
      */
     public static void main(String[] args) {
-        Map<String, String> named = new LinkedHashMap<>();
-        List<String> options = new ArrayList<>();
-        for (int i = 0; i < args.length; i++) {
-            if (args[i].startsWith("-A")) {
-                options.add(args[i]);
-            } else if (args[i].startsWith("--") && i + 1 < args.length) {
-                named.put(args[i].substring(2), args[++i]);
-            } else {
-                fail("Unexpected argument: " + args[i]);
-            }
-        }
-        String packages = named.get("packages");
-
-        TypeScriptCompile compile = new TypeScriptCompile(
-            Path.of(required(named, "tsc")),
-            paths(required(named, "sources")),
-
-            paths(required(named, "classpath")),
-            Path.of(required(named, "output")),
-            Path.of(required(named, "work")),
-            packages == null ? DEFAULT_PACKAGES : entries(packages, ","),
-            options
-        );
-        String nodeModules = named.get("node-modules");
-        if (nodeModules != null) {
-            compile.nodeModules(Path.of(nodeModules));
-        }
-        if (named.containsKey("name")) {
-            compile.name(named.get("name"));
-        }
-        if (named.containsKey("tests-in")) {
-            compile.testsIn(Path.of(named.get("tests-in")));
-        }
-        if (named.containsKey("documentation")) {
-            compile.documentation(paths(named.get("documentation")));
-        }
-        compile.incremental(Boolean.parseBoolean(named.get("incremental")));
-        compile.sourceMaps(Boolean.parseBoolean(named.get("source-maps")));
+        TypeScriptCompile compile = TypeScriptCompileArgs.parse(args).toCompile();
         if (!compile.run(System.err)) {
             System.exit(1);
         }
@@ -391,10 +281,10 @@ public final class TypeScriptCompile {
         compiledSources = List.of();
         changes = null;
         try {
-            Map<String, String> sources = sources(sourceDirectories);
+            Map<String, String> sources = TypeScriptLibraryReader.sources(sourceDirectories);
             leaveOutTests(sources, messages);
-            Path packages = nodeModules;
-            if (packages == null) {
+            Path npmModules = nodeModules;
+            if (npmModules == null) {
                 // a test file written against Vitest imports the package, which the compiler has nowhere to find
                 List<String> tests = sources.keySet().stream().filter(TypeScriptCompile::isVitestFile).toList();
                 if (!tests.isEmpty()) {
@@ -427,21 +317,23 @@ public final class TypeScriptCompile {
             // and leaves the configuration there
             boolean configured = kept != null && kept.serves(tsc, project, before.names());
             // the compiler looks for a package in the node_modules directory of the project it compiles
-            link(project.resolve("node_modules"), packages == null ? null : packages.toRealPath());
+            TypeScriptLibraryReader.link(project.resolve("node_modules"), npmModules == null ? null : npmModules.toRealPath());
             Path declarations = project.resolve(".micronaut/types");
             // sources that import nothing from Java have no declarations of Java, and the directory is still included
             Files.createDirectories(declarations);
-            if (packages == null || !Files.isDirectory(packages.resolve("vitest"))) {
+            if (npmModules == null || !Files.isDirectory(npmModules.resolve("vitest"))) {
                 Files.deleteIfExists(declarations.resolve("micronaut-test.d.ts"));
             }
             List<String> texts = new ArrayList<>(sources.values());
             texts.addAll(library.values());
-            Map<String, JavaApiTypings.FunctionType> functionTypes = declareJavaApi(project, texts);
+            TypeScriptLibraryReader.DeclaredApi api = TypeScriptLibraryReader.declareJavaApi(project, texts, classpath, packages, documentation, kept, incremental);
+            declared = api.digest();
+            Map<String, JavaApiTypings.FunctionType> functionTypes = api.functions();
             // and what the run time has of Node.js, unless the project has declarations of Node.js of its own
-            NodeTypings.writeTo(declarations, packages);
-            if (packages != null && Files.isDirectory(packages.resolve("vitest"))) {
+            NodeTypings.writeTo(declarations, npmModules);
+            if (npmModules != null && Files.isDirectory(npmModules.resolve("vitest"))) {
                 JavaApiTypings.writeTestModule(declarations);
-                String version = vitestVersion(packages.resolve("vitest"));
+                String version = vitestVersion(npmModules.resolve("vitest"));
                 if (version != null && !version.startsWith(VITEST_MAJOR + ".")) {
                     messages.accept("warning: the test files are run with Vitest " + version + ", and the run time is written for version " + VITEST_MAJOR
                         + ": it uses two internals of Vitest, its runner and the state of a worker, which another version may have changed");
@@ -485,7 +377,7 @@ public final class TypeScriptCompile {
                 return false;
             }
             compiledSources = List.copyOf(sources.keySet());
-            keep(sources, compiled, project);
+            TypeScriptLibraryReader.keep(sources, compiled, project, output, name);
             return true;
         } catch (IOException e) {
             throw new UncheckedIOException(e);
@@ -507,6 +399,18 @@ public final class TypeScriptCompile {
      */
     public @Nullable Changes getOutputChanges() {
         return changes;
+    }
+
+    /**
+     * What tells one installation of npm packages from another: the file its package manager keeps in the directory,
+     * by its size and time, and the description of every package of the directory, by its size and time too. A
+     * package that is another version has another description, whoever installed it.
+     *
+     * @param nodeModules The {@code node_modules} directory, or null
+     * @return What the directory has installed, as a text that is the same for as long as it has the same
+     */
+    public static String installed(@Nullable Path nodeModules) {
+        return TypeScriptLibraryReader.installed(nodeModules);
     }
 
     void compiled(Collection<String> paths, @Nullable Changes changed) {
@@ -545,390 +449,49 @@ public final class TypeScriptCompile {
             + (sourceMaps ? "\nwith source maps" : "");
     }
 
-    // Makes the node_modules directory of the project the one that was named, or removes it where none is. A link
-    // that leads there already is left as it is: an editor that watches the project sees nothing happen. Windows
-    // lets an administrator or a developer mode alone create a symbolic link, and anybody a junction.
-    private static void link(Path link, @Nullable Path target) throws IOException {
-        if (target != null && Files.exists(link) && link.toRealPath().equals(target)) {
-            return;
-        }
-        Files.deleteIfExists(link);
-        if (target == null) {
-            return;
-        }
-        try {
-            Files.createSymbolicLink(link, target);
-        } catch (IOException | UnsupportedOperationException | SecurityException e) {
-            if (!System.getProperty("os.name", "").toLowerCase(Locale.ENGLISH).contains("windows")) {
-                throw e;
-            }
-            junction(link, target, e);
-        }
+    TypeScriptIncrement.@Nullable Outcome process(TypeScriptCompiler.Result compiled, Map<String, JavaApiTypings.FunctionType> functionTypes, Consumer<String> messages,
+                                                  Path into, List<Path> against, @Nullable TypeScriptIncrement increment) throws IOException {
+        return TypeScriptJavaCompiler.compile(compiled, functionTypes, options, work, messages, into, against, increment);
     }
 
-    private static void junction(Path link, Path target, Exception refused) throws IOException {
-        Process process = new ProcessBuilder(junctionCommand(link, target)).redirectErrorStream(true).start();
-        String said;
-        try {
-            // what mklink says is a line, which the pipe holds until the process has ended
-            if (!process.waitFor(JUNCTION_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                process.destroyForcibly();
-                throw new IOException("The npm packages of " + target + " could not be linked into the project the TypeScript compiler compiles: mklink did not end within "
-                    + JUNCTION_TIMEOUT_SECONDS + " seconds", refused);
-            }
-            try (InputStream output = process.getInputStream()) {
-                said = new String(output.readAllBytes(), StandardCharsets.UTF_8).strip();
-            }
-            if (process.exitValue() != 0) {
-                throw new IOException("The npm packages of " + target + " could not be linked into the project the TypeScript compiler compiles, as a symbolic link ("
-                    + refused.getMessage() + ") or as a junction (" + said + ")", refused);
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IOException("Interrupted while linking the npm packages of " + target, e);
-        }
-    }
-
-    /**
-     * @param link Where the junction is made
-     * @param target The directory it leads to
-     * @return The command that makes it. The command line is read by cmd.exe, which takes some characters as its own
-     *     where Java does not quote the argument they are in, and others in quotes too: a path with one of those is
-     *     refused, and not run.
-     * @throws IOException If a path has such a character
-     */
     static List<String> junctionCommand(Path link, Path target) throws IOException {
-        for (Path path : List.of(link, target)) {
-            String text = path.toString();
-            for (int i = 0; i < text.length(); i++) {
-                char c = text.charAt(i);
-                if (c < ' ' || CMD_CHARACTERS.indexOf(c) >= 0) {
-                    throw new IOException("The npm packages cannot be linked by a junction at " + text + ": cmd.exe, which makes one, takes the character '" + c
-                        + "' of the path as its own. Name a directory whose path does not have it, or let this user create symbolic links");
-                }
-            }
-        }
-        return List.of("cmd", "/c", "mklink", "/J", link.toString(), target.toString());
+        return TypeScriptLibraryReader.junctionCommand(link, target);
     }
 
-    /**
-     * What tells one installation of npm packages from another: the file its package manager keeps in the directory,
-     * by its size and time, and the description of every package of the directory, by its size and time too. A
-     * package that is another version has another description, whoever installed it.
-     *
-     * @param nodeModules The {@code node_modules} directory, or null
-     * @return What the directory has installed, as a text that is the same for as long as it has the same
-     */
-    public static String installed(@Nullable Path nodeModules) {
-        if (nodeModules == null || !Files.isDirectory(nodeModules)) {
-            return "";
-        }
-        StringBuilder installed = new StringBuilder();
-        for (String kept : INSTALLATIONS) {
-            stamp(nodeModules.resolve(kept), kept, installed);
-        }
-        try {
-            for (Path entry : listed(nodeModules)) {
-                String name = entry.getFileName().toString();
-                if (name.startsWith("@")) {
-                    // the packages of a scope
-                    for (Path scoped : listed(entry)) {
-                        stamp(scoped.resolve("package.json"), name + "/" + scoped.getFileName(), installed);
-                    }
-                } else if (!name.startsWith(".")) {
-                    stamp(entry.resolve("package.json"), name, installed);
-                }
-            }
-        } catch (IOException e) {
-            installed.append(e).append('\n');
-        }
-        return installed.toString();
-    }
-
-    private static List<Path> listed(Path directory) throws IOException {
-        if (!Files.isDirectory(directory)) {
-            return List.of();
-        }
-        try (Stream<Path> entries = Files.list(directory)) {
-            return entries.sorted().toList();
-        }
-    }
-
-    // A file by its size and time, where it is one
-    private static void stamp(Path file, String name, StringBuilder stamps) {
-        try {
-            BasicFileAttributes attributes = Files.readAttributes(file, BasicFileAttributes.class);
-            if (attributes.isRegularFile()) {
-                stamps.append(name).append(' ').append(attributes.size()).append(' ').append(attributes.lastModifiedTime().toMillis()).append('\n');
-            }
-        } catch (IOException | RuntimeException e) {
-            // no such file: nothing to tell an installation by
-        }
-    }
-
-    // What compiles the sources: the jars of the class path of the JVM, each by its size and time, and what the
-    // processors and the visitors are loaded from, wherever that is. A build runs the tool with the compiler and
-    // the processors on the class path of the JVM, a development mode loads them as it sees fit, and a build of
-    // several projects has them in directories of classes: another release of any of them writes another output.
-    // And the JDK the tool runs on, by its version: the declarations of the types of the JDK are written from its
-    // classes, so those another JDK wrote are not the ones this one would write.
     static String tools() {
-        StringBuilder tools = new StringBuilder();
-        tools.append("jdk ").append(Runtime.version()).append(' ').append(System.getProperty("java.vendor", "")).append('\n');
-        Set<Path> stamped = new HashSet<>();
-        for (String entry : entries(System.getProperty("java.class.path", ""), File.pathSeparator)) {
-            try {
-                Path file = Path.of(entry).toAbsolutePath().normalize();
-                if (Files.isRegularFile(file) && stamped.add(file)) {
-                    stamp(file, entry, tools);
-                }
-            } catch (RuntimeException e) {
-                tools.append(entry).append('\n');
-            }
-        }
-        for (Path container : containers(TypeScriptCompile.class.getClassLoader())) {
-            if (stamped.add(container)) {
-                tools.append(stamp(container));
-            }
-        }
-        return tools.toString();
+        return TypeScriptJavaCompiler.tools();
     }
 
-    /**
-     * @param loader What loads the processors and the visitors
-     * @return The jars and the directories it loads them from, and the one this tool is loaded from
-     */
     static Set<Path> containers(@Nullable ClassLoader loader) {
-        Set<Path> containers = new TreeSet<>();
-        try {
-            CodeSource source = TypeScriptCompile.class.getProtectionDomain().getCodeSource();
-            if (source != null && source.getLocation() != null && "file".equals(source.getLocation().getProtocol())) {
-                containers.add(Path.of(source.getLocation().toURI()).toAbsolutePath().normalize());
-            }
-            if (loader != null) {
-                for (String service : SERVICES) {
-                    for (URL found : Collections.list(loader.getResources(service))) {
-                        Path container = container(found, service);
-                        if (container != null) {
-                            containers.add(container);
-                        }
-                    }
-                }
-            }
-        } catch (IOException | URISyntaxException | RuntimeException e) {
-            // what cannot be asked is not told apart
-        }
-        return containers;
+        return TypeScriptJavaCompiler.containers(loader);
     }
 
-    // The jar or the directory a resource is in, or null where it is in neither
-    private static @Nullable Path container(URL resource, String name) throws URISyntaxException {
-        String address = resource.toString();
-        if (address.startsWith("jar:file:")) {
-            int end = address.indexOf("!/");
-            return end < 0 ? null : Path.of(new URI(address.substring("jar:".length(), end))).toAbsolutePath().normalize();
-        }
-        if (!address.startsWith("file:")) {
-            return null;
-        }
-        Path file = Path.of(resource.toURI()).toAbsolutePath().normalize();
-        for (int i = name.split("/").length; i > 0 && file != null; i--) {
-            file = file.getParent();
-        }
-        return file;
-    }
-
-    /**
-     * @param container A jar or a directory of classes
-     * @return What tells it from another release of itself: the size and time of the jar, or of every file of the
-     *     directory
-     */
     static String stamp(Path container) {
-        StringBuilder stamps = new StringBuilder();
-        if (Files.isDirectory(container)) {
-            try (Stream<Path> files = Files.walk(container)) {
-                for (Path file : files.sorted().toList()) {
-                    stamp(file, file.toString(), stamps);
-                }
-            } catch (IOException | RuntimeException e) {
-                stamps.append(container).append(' ').append(e).append('\n');
-            }
-        } else {
-            stamp(container, container.toString(), stamps);
-        }
-        return stamps.toString();
+        return TypeScriptJavaCompiler.stamp(container);
     }
 
-    // Keeps beside the classes what a later compilation needs of the sources: the declarations the compiler wrote
-    // for each, which say nothing of what is private to it, and the model. A test file is no part of what others
-    // import from.
-    private void keep(Map<String, String> sources, TypeScriptCompiler.Result compiled, Path project) throws IOException {
-        Path sourceRoot = project.resolve(TypeScriptCompiler.SOURCE_DIRECTORY);
-        Map<String, TypeScriptModel.Module> model = new LinkedHashMap<>();
-        for (TypeScriptModel.Module module : compiled.modules()) {
-            String path = sourceRoot.relativize(Path.of(module.fileName())).toString().replace(File.separatorChar, '/');
-            String source = sources.get(path);
-            if (source == null || isVitestFile(path)) {
-                continue;
-            }
-            // a source for which the compiler wrote none is kept as it is: one that holds nothing but declarations
-            String declarations = compiled.declarations().get(path);
-            Path kept = output.resolve(DECLARATIONS + (declarations == null ? path : TypeScriptCompiler.declarationPath(path)));
-            Files.createDirectories(kept.getParent());
-            Files.writeString(kept, declarations == null ? source : declarations);
-            model.put(path, module);
-        }
-        Path file = output.resolve(MODEL);
-        Files.createDirectories(file.getParent());
-        Files.writeString(file, TypeScriptModelFile.write(model));
-        if (name != null) {
-            Files.writeString(output.resolve(NAME), name);
-            // where the run time finds the module behind each name
-            StringBuilder imports = new StringBuilder();
-            names(name, compiled.declarations().keySet()).forEach((imported, path) -> imports.append(imported).append(" /").append(path).append(".js\n"));
-            Files.writeString(output.resolve(NpmPackages.IMPORTS), imports);
-        }
-    }
-
-    // The names the sources of a library are imported by, each with the path of the source without its ending
     static Map<String, String> names(String library, Collection<String> paths) {
-        Map<String, String> names = new LinkedHashMap<>();
-        for (String path : paths) {
-            if (isVitestFile(path)) {
-                continue;
-            }
-            String module = path.replaceFirst("(?:\\.d)?\\.ts$", "");
-            names.put(library + "/" + module, module);
-            if (module.equals("index")) {
-                names.put(library, module);
-            } else if (module.endsWith("/index")) {
-                names.put(library + "/" + module.substring(0, module.length() - "/index".length()), module);
-            }
-        }
-        return names;
+        return TypeScriptLibraryReader.names(library, paths);
     }
 
-    /**
-     * Reads what is kept beside the classes of a class path of the TypeScript sources they were written for.
-     *
-     * @param classpath Jars and directories of classes
-     * @param warnings Receives what the build is to be told: an entry whose model this build does not read, and
-     *     declarations that two entries have and that are not the same in both
-     * @return The declarations by the path they are imported by, and the model of each source by the same path
-     * @throws IOException If an entry cannot be read
-     */
     static Library compiledBefore(List<Path> classpath, List<String> warnings) throws IOException {
-        Map<String, String> found = new LinkedHashMap<>();
-        Map<String, TypeScriptModel.Module> model = new LinkedHashMap<>();
-        Map<String, Path> origins = new LinkedHashMap<>();
-        Map<String, JavaType> javaTypes = new LinkedHashMap<>();
-        Map<String, String> packageNames = new LinkedHashMap<>();
-        for (Path entry : classpath) {
-            Kept kept = kept(entry);
-            if (kept.declarations().isEmpty()) {
-                continue;
-            }
-            if (kept.name() != null) {
-                names(kept.name(), kept.declarations().keySet()).forEach(packageNames::putIfAbsent);
-            }
-            // Two libraries that both name a shape of a third each write its Java type. That is one type while one
-            // release wrote both, and otherwise the first of the class path is loaded for both.
-            Map<Path, List<String>> unlike = new LinkedHashMap<>();
-            for (JavaType type : kept.javaTypes()) {
-                JavaType first = javaTypes.putIfAbsent(type.name(), type);
-                if (first != null && first.checksum() != type.checksum()) {
-                    unlike.computeIfAbsent(first.entry(), ignored -> new ArrayList<>()).add(type.name());
-                }
-            }
-            unlike.forEach((first, names) -> warnings.add(first.getFileName() + " and " + entry.getFileName() + " both have the Java type " + names.get(0)
-                + (names.size() > 1 ? " and " + (names.size() - 1) + " more" : "") + ", and not the same: the one of " + first.getFileName()
-                + " is loaded, which is first on the class path. Compile both with one release of Micronaut"));
-            // the model is written by the path of a source, and the declarations of books.ts are in books.d.ts
-            Map<String, TypeScriptModel.Module> modules = new LinkedHashMap<>();
-            kept.model().forEach((source, module) -> modules.put(kept.declarations().containsKey(source) ? source : TypeScriptCompiler.declarationPath(source), module));
-            if (!modules.keySet().containsAll(kept.declarations().keySet())) {
-                warnings.add(entry.getFileName() + " keeps the declarations of its TypeScript sources without a model of them that this build reads. Its types "
-                    + "are read from the declarations, which do not say what is data, a bean or an annotation. Compile it with this release of Micronaut");
-            }
-            // the first entry of a class path that has a path is the one that counts, as for a class
-            Map<Path, List<String>> different = new LinkedHashMap<>();
-            kept.declarations().forEach((path, text) -> {
-                String first = found.putIfAbsent(path, text);
-                if (first == null) {
-                    origins.put(path, entry);
-                    TypeScriptModel.Module module = modules.get(path);
-                    if (module != null) {
-                        model.put(path, module);
-                    }
-                } else if (!first.equals(text)) {
-                    different.computeIfAbsent(origins.get(path), ignored -> new ArrayList<>()).add(path);
-                }
-            });
-            different.forEach((first, paths) -> warnings.add(first.getFileName() + " and " + entry.getFileName() + " both have the TypeScript declarations "
-                + paths.get(0) + (paths.size() > 1 ? " and " + (paths.size() - 1) + " more" : "") + ", and not the same: those of " + first.getFileName()
-                + " are read, which is first on the class path"));
-        }
-        return new Library(found, model, packageNames);
+        return TypeScriptLibraryReader.compiledBefore(classpath, warnings);
     }
 
-    // What one entry of a class path keeps: a directory of classes, or a jar
-    private static Kept kept(Path entry) throws IOException {
-        if (Files.isDirectory(entry)) {
-            Path kept = entry.resolve(DECLARATIONS);
-            if (!Files.isDirectory(kept)) {
-                return Kept.NONE;
-            }
-            Path model = entry.resolve(MODEL);
-            List<JavaType> javaTypes = new ArrayList<>();
-            try (Stream<Path> files = Files.walk(entry)) {
-                for (Path file : files.filter(candidate -> candidate.toString().endsWith(".class")).sorted().toList()) {
-                    String name = entry.relativize(file).toString().replace(File.separatorChar, '/');
-                    if (!name.startsWith("META-INF/")) {
-                        CRC32 checksum = new CRC32();
-                        checksum.update(Files.readAllBytes(file));
-                        javaTypes.add(new JavaType(name.substring(0, name.length() - ".class".length()).replace('/', '.'), entry, checksum.getValue()));
-                    }
-                }
-            }
-            Path named = entry.resolve(NAME);
-            return new Kept(sources(List.of(kept)), Files.isRegularFile(model) ? TypeScriptModelFile.read(Files.readString(model)) : Map.of(), javaTypes,
-                Files.isRegularFile(named) ? Files.readString(named).strip() : null);
-        }
-        if (!Files.isRegularFile(entry) || !entry.getFileName().toString().endsWith(".jar")) {
-            return Kept.NONE;
-        }
-        Map<String, String> declarations = new LinkedHashMap<>();
-        Map<String, TypeScriptModel.Module> model = Map.of();
-        List<JavaType> javaTypes = new ArrayList<>();
-        String libraryName = null;
-        try (ZipFile jar = new ZipFile(entry.toFile())) {
-            if (jar.getEntry(MODEL) == null && jar.stream().noneMatch(candidate -> candidate.getName().startsWith(DECLARATIONS))) {
-                return Kept.NONE;
-            }
-            for (ZipEntry file : jar.stream().filter(candidate -> candidate.getName().endsWith(".class") && !candidate.getName().startsWith("META-INF/")).toList()) {
-                String name = file.getName();
-                javaTypes.add(new JavaType(name.substring(0, name.length() - ".class".length()).replace('/', '.'), entry, file.getCrc()));
-            }
-            for (ZipEntry file : jar.stream().filter(candidate -> !candidate.isDirectory() && candidate.getName().startsWith(DECLARATIONS)
-                && candidate.getName().endsWith(".ts")).sorted(Comparator.comparing(ZipEntry::getName)).toList()) {
-                try (InputStream stream = jar.getInputStream(file)) {
-                    declarations.put(file.getName().substring(DECLARATIONS.length()), new String(stream.readAllBytes(), StandardCharsets.UTF_8));
-                }
-            }
-            ZipEntry kept = jar.getEntry(MODEL);
-            if (kept != null) {
-                try (InputStream stream = jar.getInputStream(kept)) {
-                    model = TypeScriptModelFile.read(new String(stream.readAllBytes(), StandardCharsets.UTF_8));
-                }
-            }
-            ZipEntry named = jar.getEntry(NAME);
-            if (named != null) {
-                try (InputStream stream = jar.getInputStream(named)) {
-                    libraryName = new String(stream.readAllBytes(), StandardCharsets.UTF_8).strip();
-                }
-            }
-        }
-        return new Kept(declarations, model, javaTypes, libraryName);
+    static @Nullable String vitestVersion(Path vitest) throws IOException {
+        return TypeScriptLibraryReader.vitestVersion(vitest);
+    }
+
+    static String digest(String text) {
+        return TypeScriptLibraryReader.digest(text);
+    }
+
+    static String located(String message, Path project, List<Path> sourceDirectories) {
+        return TypeScriptJavaCompiler.located(message, project, sourceDirectories);
+    }
+
+    static boolean isVitestFile(String path) {
+        return path.endsWith(".test.ts") || path.endsWith(".spec.ts");
     }
 
     // Takes the test files out of sources whose tests are sources of their own, and says which. A session, which
@@ -948,322 +511,6 @@ public final class TypeScriptCompile {
         if ((session == null || session.tells(work, warning)) && !warning.isEmpty()) {
             messages.accept("warning: " + warning);
         }
-    }
-
-    // The sources of every directory, by their path below it
-    private static Map<String, String> sources(List<Path> directories) throws IOException {
-        Map<String, String> sources = new LinkedHashMap<>();
-        for (Path directory : directories) {
-            if (!Files.isDirectory(directory)) {
-                continue;
-            }
-            try (Stream<Path> files = Files.walk(directory)) {
-                for (Path file : files.filter(candidate -> candidate.toString().endsWith(".ts")).sorted().toList()) {
-                    // of two directories with a source of the same path, the first has it, as a message names it
-                    sources.putIfAbsent(directory.relativize(file).toString().replace(File.separatorChar, '/'), Files.readString(file));
-                }
-            }
-        }
-        return sources;
-    }
-
-    /**
-     * @param vitest The directory of the package
-     * @return Its version, or null where its description says none
-     * @throws IOException If the description cannot be read
-     */
-    static @Nullable String vitestVersion(Path vitest) throws IOException {
-        Path description = vitest.resolve("package.json");
-        if (!Files.isRegularFile(description)) {
-            return null;
-        }
-        // read without a JSON mapper, which need not be on the class path of the compilation. A package
-        // as npm installs it has its version at the top
-        Matcher matcher = VERSION.matcher(Files.readString(description));
-        return matcher.find() ? matcher.group(1) : null;
-    }
-
-    // Writes the declarations of the Java types TypeScript can import, where the configuration of the project
-    // includes them
-    private Map<String, JavaApiTypings.FunctionType> declareJavaApi(Path project, Collection<String> sources) throws IOException {
-        // of the JDK, the types the sources import and a few that every application meets
-        Map<String, byte[]> jdkTypes = JavaApiTypings.jdkTypes(sources, JDK_CLASSES);
-        List<byte[]> jdk = List.copyOf(jdkTypes.values());
-        // a prefix selects the package it names and the ones below it, and a package a source imports is selected
-        // whether it is named or not
-        Set<String> imported = JavaApiTypings.importedPackages(sources);
-        Predicate<String> selected = name -> imported.contains(name)
-            || packages.stream().anyMatch(prefix -> (name + ".").startsWith(prefix.endsWith(".") ? prefix : prefix + "."));
-        List<Path> present = classpath.stream().filter(Files::exists).toList();
-        Path directory = project.resolve(".micronaut/types");
-        // Reading the class path takes longer than the rest of a compilation. The compilations of a session read it
-        // once for as long as it stays the same, and the sources import the same packages and types of the JDK.
-        Session kept = session;
-        String read = kept == null && !incremental ? "" : declaredFrom(present, imported, jdkTypes.keySet());
-        declared = read;
-        if (kept != null && Files.isRegularFile(directory.resolve("micronaut.d.ts"))) {
-            Map<String, JavaApiTypings.FunctionType> functions = kept.declared(project, read);
-            if (functions != null) {
-                return functions;
-            }
-        }
-        // A JVM that compiles once, as a command of a build tool does, has no session: the declarations another
-        // JVM wrote from the same class path, with the same tool, are the ones it would write
-        String written = read.isEmpty() ? "" : digest(read + "\n" + tools());
-        Map<String, JavaApiTypings.FunctionType> before = written.isEmpty() ? null : declaredBefore(directory, written);
-        if (before != null) {
-            if (kept != null) {
-                kept.declared(project, read, before);
-            }
-            return before;
-        }
-        List<Path> documented = documentation.stream().filter(Files::exists).toList();
-        JavaApiTypings.Result declared = JavaApiTypings.generate(present, jdk, selected, documented.isEmpty() ? Map.of() : JavadocReader.read(documented, selected));
-        declared.writeTo(directory);
-        if (kept != null) {
-            kept.declared(project, read, declared.functions());
-        }
-        if (!written.isEmpty()) {
-            StringBuilder record = new StringBuilder(written).append('\n');
-            new TreeMap<>(declared.functions()).forEach((name, function) -> record.append(name).append('\t').append(function.parameters()).append('\t').append(function.returns()).append('\n'));
-            Files.writeString(directory.resolve(DECLARED_RECORD), record);
-        }
-        // the functional interfaces these declare a function for, which the run time is told of
-        return declared.functions();
-    }
-
-    // What the declarations of a directory say of the functional interfaces, where they were written from what the
-    // digest stands for; null where they were written from anything else, or are not all there
-    private static @Nullable Map<String, JavaApiTypings.FunctionType> declaredBefore(Path directory, String written) throws IOException {
-        Path record = directory.resolve(DECLARED_RECORD);
-        if (!Files.isRegularFile(record) || !Files.isRegularFile(directory.resolve("micronaut.d.ts"))) {
-            return null;
-        }
-        List<String> lines = Files.readAllLines(record);
-        if (lines.isEmpty() || !lines.get(0).equals(written)) {
-            return null;
-        }
-        Map<String, JavaApiTypings.FunctionType> functions = new LinkedHashMap<>();
-        for (String line : lines.subList(1, lines.size())) {
-            String[] fields = line.split("\t");
-            if (fields.length != 3) {
-                return null;
-            }
-            try {
-                functions.put(fields[0], new JavaApiTypings.FunctionType(Integer.parseInt(fields[1]), fields[2]));
-            } catch (NumberFormatException e) {
-                return null;
-            }
-        }
-        return functions;
-    }
-
-    /**
-     * @param text A text
-     * @return Its SHA-256 digest, in hexadecimal: what tells the text from another
-     */
-    static String digest(String text) {
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException(e);
-        }
-    }
-
-    // What the declarations of the Java API are written from, as a digest: the packages and the types of the JDK
-    // that are declared, each jar by its size and time, and the classes of each directory as far as they declare
-    // something: an edit of what a Java method does is no other class path to the TypeScript sources
-    private String declaredFrom(List<Path> present, Set<String> imported, Set<String> jdkTypes) throws IOException {
-        MessageDigest digest;
-        try {
-            digest = MessageDigest.getInstance("SHA-256");
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException(e);
-        }
-        digest.update((packages + "\n" + imported + "\n" + new TreeSet<>(jdkTypes) + "\n").getBytes(StandardCharsets.UTF_8));
-        for (Path entry : present) {
-            digest.update((entry + "\n").getBytes(StandardCharsets.UTF_8));
-            if (Files.isDirectory(entry)) {
-                try (Stream<Path> files = Files.walk(entry)) {
-                    for (Path file : files.filter(candidate -> candidate.toString().endsWith(".class")).sorted().toList()) {
-                        digest.update((entry.relativize(file) + "\n").getBytes(StandardCharsets.UTF_8));
-                        digest.update(ClassDeclarations.of(Files.readAllBytes(file)));
-                    }
-                }
-            } else {
-                digest.update((Files.size(entry) + " " + Files.getLastModifiedTime(entry).toMillis() + "\n").getBytes(StandardCharsets.UTF_8));
-            }
-        }
-        // and the sources their documentation is read from: declarations written without it are others
-        for (Path sources : documentation) {
-            if (Files.isRegularFile(sources)) {
-                digest.update((sources + " " + Files.size(sources) + " " + Files.getLastModifiedTime(sources).toMillis() + "\n").getBytes(StandardCharsets.UTF_8));
-            } else if (Files.isDirectory(sources)) {
-                // each source of the directory, by its size and time: an edit of the documentation is another declaration
-                digest.update((sources + "\n").getBytes(StandardCharsets.UTF_8));
-                try (Stream<Path> files = Files.walk(sources)) {
-                    for (Path file : files.filter(candidate -> candidate.toString().endsWith(".java")).sorted().toList()) {
-                        digest.update((sources.relativize(file) + " " + Files.size(file) + " " + Files.getLastModifiedTime(file).toMillis() + "\n")
-                            .getBytes(StandardCharsets.UTF_8));
-                    }
-                }
-            }
-        }
-        return HexFormat.of().formatHex(digest.digest());
-    }
-
-    // Runs the Java compiler on nothing but a source to start on, with the processors of the class path and the one
-    // that writes the Java types of the TypeScript sources
-    // The outcome is null where the sources did not compile. Where some of the sources are compiled, the processor
-    // is told of all of them.
-    TypeScriptIncrement.@Nullable Outcome process(TypeScriptCompiler.Result compiled, Map<String, JavaApiTypings.FunctionType> functionTypes, Consumer<String> messages,
-                                                  Path into, List<Path> against, @Nullable TypeScriptIncrement increment) throws IOException {
-        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
-        if (compiler == null) {
-            messages.accept("The TypeScript sources are compiled with the Java compiler, which this Java runtime does not have");
-            return null;
-        }
-        Files.createDirectories(into);
-        // the Java sources of the generated types are kept beside the other work, out of what is packaged
-        Path generated = Files.createDirectories(work.resolve("java"));
-        List<Processor> processors = new ArrayList<>();
-        TypeScriptBeanDefinitionProcessor processor = new TypeScriptBeanDefinitionProcessor(compiled, null).functionTypes(functionTypes).output(into);
-        if (increment == null || !increment.modulesOnly()) {
-            // those of Micronaut's annotation processing write their class files to the output themselves, see DirectOutput
-            Set<Path> created = new HashSet<>();
-            ServiceLoader.load(Processor.class, TypeScriptCompile.class.getClassLoader()).stream()
-                .forEach(found -> processors.add(DirectOutput.of(found.get(), found.type().getName(), into, created)));
-        }
-        if (increment != null) {
-            processor.increment(increment);
-        }
-        processors.add(processor);
-        List<String> arguments = new ArrayList<>(List.of("-d", into.toString(), "-s", generated.toString(), "-parameters"));
-        if (!against.isEmpty()) {
-            arguments.add("-classpath");
-            arguments.add(String.join(File.pathSeparator, against.stream().map(Path::toString).toList()));
-        }
-        arguments.addAll(options);
-        DiagnosticCollector<JavaFileObject> diagnostics = new DiagnosticCollector<>();
-        boolean compiledJava;
-        try (StandardJavaFileManager files = compiler.getStandardFileManager(diagnostics, Locale.ENGLISH, StandardCharsets.UTF_8)) {
-            JavaCompiler.CompilationTask task = compiler.getTask(null, files, diagnostics, arguments, null, List.of(new Trigger()));
-            task.setProcessors(processors);
-            compiledJava = task.call();
-        }
-        for (Diagnostic<? extends JavaFileObject> diagnostic : diagnostics.getDiagnostics()) {
-            // A warning is said where a processor reports it: about the sources, which their author can change.
-            // What the Java compiler itself warns of is about the Java types the build writes, and is not said.
-            if (diagnostic.getKind() == Diagnostic.Kind.ERROR || diagnostic.getKind() == Diagnostic.Kind.MANDATORY_WARNING
-                || diagnostic.getKind() == Diagnostic.Kind.WARNING && PROCESSOR_WARNING.equals(diagnostic.getCode())) {
-                messages.accept(diagnostic.getKind().name().toLowerCase(Locale.ENGLISH) + ": " + diagnostic.getMessage(Locale.ENGLISH));
-            }
-        }
-        // the class of the source the compiler started on is not part of what was compiled
-        Path trigger = into.resolve(TRIGGER_PACKAGE);
-        Files.deleteIfExists(trigger.resolve(TRIGGER + ".class"));
-        try (Stream<Path> left = Files.isDirectory(trigger) ? Files.list(trigger) : Stream.empty()) {
-            if (left.findAny().isEmpty()) {
-                Files.deleteIfExists(trigger);
-            }
-        }
-        return compiledJava ? processor.getOutcome() : null;
-    }
-
-    /**
-     * A message of the compiler names a source by its path in the project of the work directory, where the sources
-     * are copied: relative to the project, or absolute. A reader and an editor want the file of the source directory
-     * it was copied from, so that is what the message names where one of the directories has it.
-     *
-     * @param message The message
-     * @param project The project in the work directory
-     * @param sourceDirectories The directories of the sources
-     * @return The message, naming the file of a source directory
-     */
-    static String located(String message, Path project, List<Path> sourceDirectories) {
-        Path sourceRoot = project.resolve(TypeScriptCompiler.SOURCE_DIRECTORY);
-        // the compiler names a file with slashes, and a message of the build with the separator of the system
-        String slashed = sourceRoot.toString().replace(File.separatorChar, '/') + "/";
-        for (String prefix : List.of(sourceRoot + File.separator, slashed, TypeScriptCompiler.SOURCE_DIRECTORY + "/")) {
-            if (!message.startsWith(prefix)) {
-                continue;
-            }
-            int end = prefix.length();
-            while (end < message.length() && message.charAt(end) != '(' && message.charAt(end) != ':') {
-                end++;
-            }
-            String relative = message.substring(prefix.length(), end);
-            for (Path directory : sourceDirectories) {
-                Path file = directory.resolve(relative);
-                if (Files.isRegularFile(file)) {
-                    return file.toAbsolutePath().normalize() + message.substring(end);
-                }
-            }
-        }
-        return message;
-    }
-
-    static boolean isVitestFile(String path) {
-        return path.endsWith(".test.ts") || path.endsWith(".spec.ts");
-    }
-
-    private static List<Path> paths(String list) {
-        return entries(list, File.pathSeparator).stream().map(Path::of).toList();
-    }
-
-    // The entries of a list, without the empty ones
-    private static List<String> entries(String list, String separator) {
-        List<String> entries = new ArrayList<>();
-        int start = 0;
-        while (start <= list.length()) {
-            int end = list.indexOf(separator, start);
-            String entry = (end < 0 ? list.substring(start) : list.substring(start, end)).trim();
-            if (!entry.isEmpty()) {
-                entries.add(entry);
-            }
-            if (end < 0) {
-                break;
-            }
-            start = end + separator.length();
-        }
-        return entries;
-    }
-
-    private static String required(Map<String, String> named, String name) {
-        String value = named.get(name);
-        if (value == null) {
-            System.err.println("Missing argument: --" + name);
-            System.exit(2);
-            return "";
-        }
-        return value;
-    }
-
-    private static void fail(String message) {
-        System.err.println(message);
-        System.exit(2);
-    }
-
-    /**
-     * What an entry of a class path keeps of the compilation that wrote its classes.
-     *
-     * @param declarations The declarations of the TypeScript sources, by their path below the source directory
-     * @param model The model of the sources, by the path of each source, where it is kept in a form this build reads
-     * @param javaTypes The classes of the entry
-     * @param name The name of the package other sources import the sources from, or null
-     */
-    private record Kept(Map<String, String> declarations, Map<String, TypeScriptModel.Module> model, List<JavaType> javaTypes, @Nullable String name) {
-        static final Kept NONE = new Kept(Map.of(), Map.of(), List.of(), null);
-    }
-
-    /**
-     * A class of an entry of the class path.
-     *
-     * @param name Its name
-     * @param entry The entry
-     * @param checksum The checksum of the class file
-     */
-    private record JavaType(String name, Path entry, long checksum) {
     }
 
     /**
@@ -1371,19 +618,6 @@ public final class TypeScriptCompile {
         }
 
         private record Declared(String read, Map<String, JavaApiTypings.FunctionType> functions) {
-        }
-    }
-
-    // The one Java source of a compilation
-    private static final class Trigger extends SimpleJavaFileObject {
-
-        Trigger() {
-            super(URI.create("string:///" + TRIGGER_PACKAGE + "/" + TRIGGER + ".java"), Kind.SOURCE);
-        }
-
-        @Override
-        public CharSequence getCharContent(boolean ignoreEncodingErrors) {
-            return "package " + TRIGGER_PACKAGE + "; final class " + TRIGGER + " { }";
         }
     }
 }

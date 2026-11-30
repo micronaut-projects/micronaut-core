@@ -12,7 +12,7 @@ micronautBuild {
 noReflection {
     // The processors of a compilation are found on the class path as the Java compiler finds them. It is a step of
     // a build and never runs in an application.
-    allowIn("io.micronaut.typescript.tool.TypeScriptCompile", "SERVICE_LOADING")
+    allowIn("io.micronaut.typescript.tool.TypeScriptJavaCompiler", "SERVICE_LOADING")
 }
 
 dependencies {
