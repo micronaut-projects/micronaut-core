@@ -94,17 +94,9 @@ const methods = {
             return this;
         }
         // the one added last, as Node.js removes it
-        const at = registered.findLastIndex((entry) => entry.listener === listener);
-        if (at < 0) {
-            return this;
-        }
-        if (registered.length === 1) {
-            listeners.delete(name);
-        } else {
-            listeners.set(name, registered.filter((ignored, index) => index !== at));
-        }
-        if (listeners.has("removeListener")) {
-            this.emit("removeListener", name, listener);
+        const entry = registered.findLast((each) => each.listener === listener);
+        if (entry !== undefined) {
+            remove(this, name, entry);
         }
         return this;
     },
@@ -175,7 +167,7 @@ const methods = {
             }
             // what Node.js hands out for a listener added with once: a function that removes it and calls it
             const wrapper = (...args) => {
-                this.removeListener(name, entry.listener);
+                remove(this, name, entry);
                 return entry.listener.apply(this, args);
             };
             wrapper.listener = entry.listener;
@@ -215,9 +207,28 @@ const call = (emitter, name, registered, args) => {
                 continue;
             }
             entry.fired = true;
-            emitter.removeListener(name, entry.listener);
+            // the entry that fires, and not the one added last with the same function, which may be one added with on
+            remove(emitter, name, entry);
         }
         entry.listener.apply(emitter, args);
+    }
+};
+
+// Takes an entry out of the listeners of an event, and tells the listeners of removeListener
+const remove = (emitter, name, entry) => {
+    const listeners = table(emitter);
+    const registered = listeners.get(name);
+    const at = registered === undefined ? -1 : registered.indexOf(entry);
+    if (at < 0) {
+        return;
+    }
+    if (registered.length === 1) {
+        listeners.delete(name);
+    } else {
+        listeners.set(name, registered.filter((ignored, index) => index !== at));
+    }
+    if (listeners.has("removeListener")) {
+        emitter.emit("removeListener", name, entry.listener);
     }
 };
 
