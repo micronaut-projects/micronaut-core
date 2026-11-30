@@ -1126,6 +1126,7 @@ public final class PythonAstParser {
             def diagnostic_runtime_code(source=src, package_name=package_name, source_root=source_root):
                 diagnostic_runtime_transformer = MicronautTransformer(
                     callback_get_class_element, callback_get_class_elements, True, package_name, source_root,
+                    python_source_dirs=python_source_dirs,
                     callback_is_dependency_python_module=callback_is_dependency_python_module
                 )
                 return unparse(diagnostic_runtime_transformer.visit(ast.parse(source)))
@@ -1139,7 +1140,8 @@ public final class PythonAstParser {
                 source_root,
                 facades=facades,
                 caches=_mn_transform_caches,
-                annotation_functions=transformer.annotation_functions
+                annotation_functions=transformer.annotation_functions,
+                python_source_dirs=python_source_dirs
             )
             transformed_runtime_tree = runtime_transformer.visit(executable_runtime_tree)
             if runtime_transformer.modified:

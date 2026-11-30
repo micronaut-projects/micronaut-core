@@ -706,5 +706,72 @@ class UnresolvedJavaImportTest(unittest.TestCase):
             self.assertEqual(2, len(self._errors(source)))
 
 
+    def test_known_local_module_import_makes_no_java_lookups(self):
+        lookups = []
+
+        def recording_class_element(name):
+            lookups.append(name)
+            return None
+
+        def recording_class_elements(package):
+            lookups.append(package)
+            return []
+
+        with tempfile.TemporaryDirectory() as source_dir:
+            with open(os.path.join(source_dir, "helpers.py"), "w") as module:
+                module.write("value = 1\n")
+            transformer = MicronautTransformer(recording_class_element, recording_class_elements, source_root=source_dir,
+                                               python_source_dirs=[source_dir])
+            transformer.visit(ast.parse("from helpers import value\n"))
+            self.assertEqual([], transformer.validation_errors)
+            self.assertEqual([], lookups)
+
+
+class LocalModuleShadowsJavaAnnotationTest(unittest.TestCase):
+    """
+    A module of the project's sources that shares its name with a Java package is the module Python imports,
+    so the compile-time and the runtime transformers both leave the import, and its decorator, as written.
+    """
+
+    SOURCE = (
+        "from markers import Tag\n"
+        "@Tag\n"
+        "class Service:\n"
+        "    pass\n"
+    )
+
+    @staticmethod
+    def _java_tag(name):
+        # a Java annotation markers.Tag on the compile classpath
+        return java_class_element("io.micronaut.context.annotation.Executable") if name == "markers.Tag" else None
+
+    def _runtime_code(self, python_source_dirs):
+        transformer = MicronautRuntimeTransformer(self._java_tag, no_class_elements, None, python_source_dirs=python_source_dirs)
+        return unparse(transformer.visit(ast.parse(self.SOURCE)))
+
+    def test_runtime_transformer_keeps_a_local_decorator_that_takes_the_class(self):
+        import sys
+        with tempfile.TemporaryDirectory() as source_dir:
+            with open(os.path.join(source_dir, "markers.py"), "w") as module:
+                module.write("def Tag(target):\n    target.tagged = True\n    return target\n")
+            compile_transformer = MicronautTransformer(self._java_tag, no_class_elements, python_source_dirs=[source_dir])
+            compile_code = unparse(compile_transformer.visit(ast.parse(self.SOURCE)))
+            runtime_code = self._runtime_code([source_dir])
+            self.assertIn("from markers import Tag", compile_code)
+            self.assertIn("from markers import Tag", runtime_code)
+            self.assertIn("@Tag\nclass Service", runtime_code)
+            # without the source roots the runtime pass took Tag for the Java annotation
+            self.assertIn("@Tag()", self._runtime_code(None))
+            sys.path.insert(0, source_dir)
+            sys.modules.pop("markers", None)
+            try:
+                namespace = {}
+                exec(compile(runtime_code, "service.py", "exec"), namespace)
+                self.assertTrue(namespace["Service"].tagged)
+            finally:
+                sys.path.remove(source_dir)
+                sys.modules.pop("markers", None)
+
+
 if __name__ == "__main__":
     unittest.main()
