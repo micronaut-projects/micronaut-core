@@ -4,7 +4,11 @@ import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Requires
 import io.micronaut.http.HttpHeaders
 import io.micronaut.http.HttpRequest
+import io.micronaut.http.HttpStatus
+import io.micronaut.http.context.event.HttpRequestReceivedEvent
+import io.micronaut.context.event.ApplicationEventListener
 import io.micronaut.http.annotation.Controller
+import io.micronaut.http.annotation.Error
 import io.micronaut.http.annotation.Get
 import io.micronaut.http.annotation.RequestFilter
 import io.micronaut.http.annotation.ServerFilter
@@ -51,6 +55,7 @@ class LoopbackHostCheckSpec extends Specification {
     private void start(Map<String, Object> properties) {
         server = ApplicationContext.run(EmbeddedServer, ['spec.name': SPEC_NAME] + properties)
         server.applicationContext.getBean(CountingFilter).count.set(0)
+        server.applicationContext.getBean(ReceivedListener).count.set(0)
     }
 
     def 'a loopback listener refuses a rebound host before the filters run: #host'() {
@@ -64,10 +69,11 @@ class LoopbackHostCheckSpec extends Specification {
         response.startsWith('HTTP/1.1 421 ')
         response.toLowerCase(Locale.ROOT).contains('cache-control: no-store')
         server.applicationContext.getBean(CountingFilter).count.get() == 0
+        server.applicationContext.getBean(ReceivedListener).count.get() == 0
 
         where:
         host << ['attacker.example', 'attacker.example:8080', 'localhost.attacker.example', '128.0.0.1', '10.0.0.1',
-                 'not a host', '[::2]']
+                 'not a host', '[::2]', '[abc.de]', '[abc.de]:8080']
     }
 
     def 'a loopback listener answers the loopback names: #host'() {
@@ -84,6 +90,61 @@ class LoopbackHostCheckSpec extends Specification {
         where:
         host << ['localhost:PORT', 'LOCALHOST', 'localhost.', 'app.localhost:PORT', '127.0.0.1:PORT', '127.1.2.3',
                  '[::1]:PORT', '[::ffff:127.0.0.1]']
+    }
+
+    def 'a request the server cannot route is refused before the error handlers run: #target'() {
+        given:
+        start('micronaut.server.host': '127.0.0.1')
+
+        when:
+        def response = http1Raw("GET $target HTTP/1.1\r\nHost: attacker.example\r\nConnection: close\r\n\r\n")
+
+        then:
+        response.startsWith('HTTP/1.1 421 ')
+        !response.contains('app error handler')
+        server.applicationContext.getBean(CountingFilter).count.get() == 0
+        server.applicationContext.getBean(ReceivedListener).count.get() == 0
+
+        where:
+        target << ['/x/%zz', '/loopback-host?a=|', '/loopback-host/{x}']
+    }
+
+    def 'a request whose head is too long is answered without the error handlers'() {
+        given:
+        start('micronaut.server.host': '127.0.0.1')
+
+        when:
+        def response = http1Raw("GET /loopback-host?${'a' * 5000} HTTP/1.1\r\nHost: attacker.example\r\nConnection: close\r\n\r\n")
+
+        then:
+        response ==~ /(?s)HTTP\/1\.[01] 413 .*/
+        response.toLowerCase(Locale.ROOT).contains('cache-control: no-store')
+        !response.contains('app error handler')
+        server.applicationContext.getBean(CountingFilter).count.get() == 0
+    }
+
+    def 'a connection from a PROXY protocol proxy is not checked'() {
+        given:
+        start('micronaut.server.host': '127.0.0.1', 'micronaut.server.netty.proxy-protocol': true)
+
+        expect:
+        http1Raw("PROXY TCP4 10.0.0.1 127.0.0.1 1234 ${server.port}\r\nGET /loopback-host HTTP/1.1\r\nHost: app.example\r\nConnection: close\r\n\r\n")
+            .startsWith('HTTP/1.1 200 ')
+    }
+
+    def 'the hosts of explicit listeners are answered'() {
+        given:
+        def configuration = new io.micronaut.http.server.netty.configuration.NettyHttpServerConfiguration()
+        def listener = new io.micronaut.http.server.netty.configuration.NettyHttpServerConfiguration.NettyListenerConfiguration()
+        listener.host = 'DevBox.Test'
+        configuration.listeners = [listener]
+        configuration.host = '0.0.0.0'
+        configuration.allowedHostsOnLoopback = ['other.test', 'http://not-a-host']
+
+        expect:
+        configuration.answersOnLoopback('devbox.test')
+        configuration.answersOnLoopback('other.test')
+        !configuration.answersOnLoopback('0.0.0.0')
     }
 
     def 'two Host headers are refused'() {
@@ -246,6 +307,36 @@ class LoopbackHostCheckSpec extends Specification {
         @Get(produces = 'text/plain')
         String index(HttpRequest<?> request) {
             return 'ok'
+        }
+    }
+
+    @Requires(property = 'spec.name', value = SPEC_NAME)
+    @Controller('/loopback-host-errors')
+    static class ErrorController {
+        @Error(global = true)
+        String error(HttpRequest<?> request, Throwable e) {
+            return 'app error handler'
+        }
+
+        @Error(global = true, status = HttpStatus.REQUEST_ENTITY_TOO_LARGE)
+        String tooLarge() {
+            return 'app error handler'
+        }
+
+        @Error(global = true, status = HttpStatus.BAD_REQUEST)
+        String badRequest() {
+            return 'app error handler'
+        }
+    }
+
+    @Requires(property = 'spec.name', value = SPEC_NAME)
+    @Singleton
+    static class ReceivedListener implements ApplicationEventListener<HttpRequestReceivedEvent> {
+        final AtomicInteger count = new AtomicInteger()
+
+        @Override
+        void onApplicationEvent(HttpRequestReceivedEvent event) {
+            count.incrementAndGet()
         }
     }
 

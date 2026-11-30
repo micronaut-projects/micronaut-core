@@ -19,7 +19,6 @@ import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
 
 import java.net.InetAddress;
-import java.net.UnknownHostException;
 import java.util.Locale;
 
 /**
@@ -55,15 +54,31 @@ public final class LoopbackHosts {
             return true;
         }
         if (name.startsWith("[")) {
-            // an IPv6 literal, which hostName checked to contain only hex digits, colons and dots: parsing it does
-            // not look anything up. An IPv4-mapped address is parsed to the IPv4 address it maps
+            // an IPv6 literal. ofLiteral never resolves a name, unlike getByName, which would look up a value such as
+            // "abc.de" in the DNS. An IPv4-mapped address is parsed to the IPv4 address it maps
             try {
-                return InetAddress.getByName(name.substring(1, name.length() - 1)).isLoopbackAddress();
-            } catch (UnknownHostException | IllegalArgumentException e) {
+                return InetAddress.ofLiteral(name.substring(1, name.length() - 1)).isLoopbackAddress();
+            } catch (IllegalArgumentException e) {
                 return false;
             }
         }
         return isIpv4Loopback(name);
+    }
+
+    /**
+     * Whether a host name is the wildcard address, {@code 0.0.0.0} or {@code [::]}, which a server binds to but no
+     * client names.
+     *
+     * @param name A host name as {@link #hostName(String)} returns it
+     * @return Whether it is the wildcard address
+     */
+    public static boolean isWildcardName(String name) {
+        try {
+            String literal = name.startsWith("[") ? name.substring(1, name.length() - 1) : name;
+            return InetAddress.ofLiteral(literal).isAnyLocalAddress();
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
     }
 
     private static boolean isIpv4Loopback(String name) {
@@ -97,7 +112,8 @@ public final class LoopbackHosts {
                 return null;
             }
             String name = value.substring(0, end + 1);
-            return name.length() > 2 && isIpv6Chars(name.substring(1, name.length() - 1)) ? name : null;
+            String address = name.substring(1, name.length() - 1);
+            return address.indexOf(':') >= 0 && isIpv6Chars(address) ? name : null;
         }
         int colon = value.indexOf(':');
         if (colon >= 0) {

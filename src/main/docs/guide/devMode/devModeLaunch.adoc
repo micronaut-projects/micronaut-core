@@ -169,7 +169,7 @@ A compilation failure answered to the application's own routes shows the compile
 
 === Allowed hosts
 
-A development page, and a compilation failure, answer only a request whose `Host` is `localhost`, a name under `.localhost`, a loopback address such as `127.0.0.1` or `[::1]`, on any port. Any other host is refused with a 403: a page of another site whose name was made to resolve to the machine, as DNS rebinding does, cannot read them. The same holds for the 503 the launcher answers while no generation runs, which says only that the application is not running; why is in the console. The responder answers a few connections at a time and closes the others.
+A development page, and a compilation failure, answer only a request whose `Host` is `localhost`, a name under `.localhost`, a loopback address such as `127.0.0.1` or `[::1]`, on any port. Any other host is refused, with a 403 when the server is not bound to the loopback address, or else with the server's own 421 described below: a page of another site whose name was made to resolve to the machine, as DNS rebinding does, cannot read them. The same holds for the 503 the launcher answers while no generation runs, which says only that the application is not running; why is in the console. The responder answers a few connections at a time and closes the others.
 
 To open the application through another name, such as a LAN host or a development container whose ports are forwarded, list it in `micronaut.dev.allowed-hosts`, comma-separated, in the manifest, as a system property of the launcher or in the application's configuration. The host the server is bound to with `micronaut.server.host` is allowed too.
 

@@ -17,7 +17,6 @@ package io.micronaut.dev.http;
 
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.context.env.DevelopmentActive;
-import io.micronaut.context.env.Environment;
 import io.micronaut.context.event.BeanCreatedEvent;
 import io.micronaut.context.event.BeanCreatedEventListener;
 import io.micronaut.core.annotation.Internal;
@@ -26,14 +25,12 @@ import io.micronaut.dev.DevRuntime;
 import io.micronaut.http.server.HttpServerConfiguration;
 import jakarta.inject.Singleton;
 
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Set;
-
 /**
- * Adds the hosts the development pages answer, {@code micronaut.dev.allowed-hosts}, to the hosts the server answers
- * while it is bound to a loopback address, {@code micronaut.server.allowed-hosts-on-loopback}, as development mode
- * binds it. {@link DevAccess} answers the server's list too, so both answer one list of hosts.
+ * Makes the server answer the hosts the development pages answer, {@code micronaut.dev.allowed-hosts}, while it is
+ * bound to a loopback address, as development mode binds it, besides those of
+ * {@code micronaut.server.allowed-hosts-on-loopback}. {@link DevAccess} answers the server's list too, so both answer
+ * one list of hosts. The server asks {@link DevAccess} on every check, so a change of the configuration applies to
+ * both at once.
  *
  * @author Jonas Konrad
  * @since 5.3.0
@@ -46,19 +43,15 @@ import java.util.Set;
 final class DevLoopbackHosts implements BeanCreatedEventListener<HttpServerConfiguration> {
 
     private final DevAccess access;
-    private final Environment environment;
 
-    DevLoopbackHosts(DevRuntime runtime, Environment environment) {
+    DevLoopbackHosts(DevRuntime runtime) {
         this.access = runtime.access();
-        this.environment = environment;
     }
 
     @Override
     public HttpServerConfiguration onCreated(BeanCreatedEvent<HttpServerConfiguration> event) {
         HttpServerConfiguration configuration = event.getBean();
-        Set<String> hosts = new LinkedHashSet<>(configuration.getAllowedHostsOnLoopback());
-        hosts.addAll(access.allowedHosts(environment));
-        configuration.setAllowedHostsOnLoopback(List.copyOf(hosts));
+        configuration.addLoopbackHostNames(access::allowedHostNames);
         return configuration;
     }
 }

@@ -20,6 +20,7 @@ import io.micronaut.context.annotation.Property;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.convert.format.ReadableBytes;
+import io.micronaut.core.io.socket.LoopbackHosts;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.core.util.Toggleable;
 import io.micronaut.http.HttpVersion;
@@ -42,12 +43,15 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
@@ -163,6 +167,8 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
     private String host;
     private boolean loopbackHostCheck = DEFAULT_LOOPBACK_HOST_CHECK;
     private List<String> allowedHostsOnLoopback = List.of();
+    private volatile @Nullable Set<String> loopbackHostNames;
+    private volatile Supplier<Set<String>> addedLoopbackHostNames = Set::of;
     @Nullable
     private Integer readTimeout;
     private long maxRequestSize = DEFAULT_MAX_REQUEST_SIZE;
@@ -503,6 +509,7 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
     public void setHost(String host) {
         if (StringUtils.isNotEmpty(host)) {
             this.host = host;
+            loopbackHostNames = null;
         }
     }
 
@@ -552,6 +559,78 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
      */
     public void setAllowedHostsOnLoopback(@Nullable List<String> allowedHostsOnLoopback) {
         this.allowedHostsOnLoopback = allowedHostsOnLoopback == null ? List.of() : List.copyOf(allowedHostsOnLoopback);
+        for (String allowed : this.allowedHostsOnLoopback) {
+            if (LoopbackHosts.hostName(allowed) == null) {
+                LOG.warn("Ignoring the entry [{}] of micronaut.server.allowed-hosts-on-loopback: it is not a host name or "
+                    + "address. The entries are names, such as myapp.test, not patterns or URLs.", allowed);
+            }
+        }
+        loopbackHostNames = null;
+    }
+
+    /**
+     * The host names, as {@link LoopbackHosts#hostName(String)} gives them, that a listener bound to a loopback
+     * address answers besides the loopback names: the configured {@link #getHost() host} and the hosts of
+     * {@link #getAllowedHostsOnLoopback()}. A wildcard address is no host a client names, and is left out.
+     *
+     * @return The names
+     * @since 5.3.0
+     */
+    @Internal
+    public Set<String> getLoopbackHostNames() {
+        Set<String> names = loopbackHostNames;
+        if (names == null) {
+            Set<String> collected = new HashSet<>();
+            addLoopbackHostName(collected, host);
+            for (String allowed : allowedHostsOnLoopback) {
+                addLoopbackHostName(collected, allowed);
+            }
+            names = Set.copyOf(collected);
+            loopbackHostNames = names;
+        }
+        return names;
+    }
+
+    /**
+     * Whether a listener bound to a loopback address answers a host name besides the loopback names: one of
+     * {@link #getLoopbackHostNames()} or of the {@link #addLoopbackHostNames(Supplier) added names}.
+     *
+     * @param name The name, as {@link LoopbackHosts#hostName(String)} gives it
+     * @return Whether it is answered
+     * @since 5.3.0
+     */
+    @Internal
+    public boolean answersOnLoopback(String name) {
+        return getLoopbackHostNames().contains(name) || addedLoopbackHostNames.get().contains(name);
+    }
+
+    /**
+     * Adds the names, as {@link LoopbackHosts#hostName(String)} gives them, that a source such as development mode
+     * keeps current, to the names a listener bound to a loopback address answers. They are asked for on every
+     * check, and stay when the configuration is bound again.
+     *
+     * @param names The names
+     * @since 5.3.0
+     */
+    @Internal
+    public void addLoopbackHostNames(Supplier<Set<String>> names) {
+        addedLoopbackHostNames = Objects.requireNonNull(names, "names");
+    }
+
+    /**
+     * Adds the name of a host to the {@link #getLoopbackHostNames() names a loopback listener answers}, unless it is
+     * no host or the wildcard address.
+     *
+     * @param names The names
+     * @param host The host
+     * @since 5.3.0
+     */
+    @Internal
+    protected static void addLoopbackHostName(Set<String> names, @Nullable String host) {
+        String name = LoopbackHosts.hostName(host);
+        if (name != null && !LoopbackHosts.isWildcardName(name)) {
+            names.add(name);
+        }
     }
 
     /**

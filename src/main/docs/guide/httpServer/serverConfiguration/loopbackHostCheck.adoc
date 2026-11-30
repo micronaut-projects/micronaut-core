@@ -4,12 +4,12 @@ The browser sends that name in the `Host` header, or in the `:authority` pseudo-
 
 * `localhost`, or a name ending in `.localhost`
 * an IPv4 loopback address in `127.0.0.0/8`, `[::1]`, or an IPv4-mapped form such as `[::ffff:127.0.0.1]`
-* the host of `micronaut.server.host`
+* the host of `micronaut.server.host`, or of a listener in `micronaut.server.netty.listeners`
 * a host listed in `micronaut.server.allowed-hosts-on-loopback`
 
-The port is not compared. A request for any other host, or with more than one `Host` header, is answered with `421 Misdirected Request` and `Cache-Control: no-store` before any filter, route or management endpoint runs. This includes WebSocket handshakes. The first refusal is logged at `WARN` level.
+The port is not compared. A request for any other host, or with more than one `Host` header, is answered with `421 Misdirected Request` and `Cache-Control: no-store` as soon as it arrives. Nothing of the application runs for it: no `HttpRequestReceivedEvent` listener, filter, route, error handler or management endpoint, and no redirect to HTTPS. This includes WebSocket handshakes. The first refusal is logged at `WARN` level. A request whose request line or headers are too long to read, so that its host is unknown, is answered with a plain `413` or `400`, without the application's error handlers. A request without a `Host` header is answered, since a browser always sends one.
 
-Whether a listener is bound to a loopback address is decided by the address it is bound to, never by the `Host` header. A listener bound to the wildcard address `0.0.0.0` or `[::]`, or to any other address, is not checked. This matches the usual setup where development mode binds to loopback and production binds to `0.0.0.0`. The Netty server reports the address of each listener, including the listeners of `micronaut.server.netty.listeners`. A server that does not report it, as other server implementations may not, is not checked.
+Whether a listener is bound to a loopback address is decided by the address it is bound to, never by the `Host` header. A listener bound to the wildcard address `0.0.0.0` or `[::]`, or to any other address, is not checked, and neither is a connection that starts with a <<proxyProtocol, PROXY protocol>> header carrying the client's address: it comes from a proxy, not from a browser. This matches the usual setup where development mode binds to loopback and production binds to `0.0.0.0`. The Netty server reports the address of each listener, including the listeners of `micronaut.server.netty.listeners`. A server that does not report it, as other server implementations may not, is not checked.
 
 To reach a loopback-bound server under another name, for example one in `/etc/hosts` or the name of a development container, list that name:
 

@@ -147,6 +147,12 @@ public class RequestLifecycle {
      * @deprecated Will be removed after 4.3.0
      */
     @Deprecated(forRemoval = true, since = "4.3.0")
+    /**
+     * Execute this request normally.
+     *
+     * @param request The request
+     * @return The response to the request.
+     */
     protected final ExecutionFlow<HttpResponse<?>> normalFlow() {
         return normalFlow(request);
     }
@@ -177,16 +183,22 @@ public class RequestLifecycle {
     }
 
     /**
-     * Execute this request normally.
+     * The {@link LoopbackHostCheck} of a request, before its filters run. A server that checks the requests as they
+     * arrive, with the configuration of the server that received them, returns {@code null}.
      *
      * @param request The request
-     * @return The response to the request.
+     * @return The refusal of the request, or {@code null} to proceed
+     * @since 5.3.0
      */
+    protected @Nullable HttpResponse<?> checkLoopbackHost(HttpRequest<?> request) {
+        return LoopbackHostCheck.check(request, routeExecutor.serverConfiguration);
+    }
+
     protected final ExecutionFlow<HttpResponse<?>> normalFlow(@Nullable HttpRequest<?> request) {
         try {
             Objects.requireNonNull(request, "request");
             // before the filters and the routing: a refused request reaches nothing of the application
-            HttpResponse<?> misdirected = LoopbackHostCheck.check(request, routeExecutor.serverConfiguration);
+            HttpResponse<?> misdirected = checkLoopbackHost(request);
             if (misdirected != null) {
                 return ExecutionFlow.just(misdirected);
             }

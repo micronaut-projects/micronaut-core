@@ -164,6 +164,14 @@ public final class DevAccess {
     }
 
     /**
+     * @return The host names the development pages answer besides the loopback ones, lower case, IPv6 addresses in
+     * brackets, as the last configuration gave them
+     */
+    public Set<String> allowedHostNames() {
+        return allowedHosts;
+    }
+
+    /**
      * @return The token of this launch
      */
     public String token() {
@@ -238,7 +246,7 @@ public final class DevAccess {
             if (name != null && !name.equals("0.0.0.0") && !name.equals("[::]")) {
                 names.add(name);
             } else if (name == null) {
-                LOG.warn("Ignoring {}={}: not a host name", DevManifest.ALLOWED_HOSTS, host);
+                LOG.warn("Ignoring the allowed host [{}]: not a host name", host);
             }
         }
         return Set.copyOf(names);

@@ -27,8 +27,8 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.SocketAddress;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -49,9 +49,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @Internal
 public final class LoopbackHostCheck {
 
-    private static final Logger LOG = LoggerFactory.getLogger(LoopbackHostCheck.class);
-    private static final String REFUSED = "This server is bound to a loopback address and does not answer requests for "
+    /**
+     * The body of the refusal.
+     */
+    public static final String REFUSED = "This server is bound to a loopback address and does not answer requests for "
         + "this host. Use localhost, or add the host to micronaut.server.allowed-hosts-on-loopback.\n";
+    private static final Logger LOG = LoggerFactory.getLogger(LoopbackHostCheck.class);
     private static final AtomicBoolean REFUSAL_LOGGED = new AtomicBoolean();
 
     private LoopbackHostCheck() {
@@ -65,31 +68,47 @@ public final class LoopbackHostCheck {
      * @return The {@code 421} response, or {@code null} to proceed
      */
     public static @Nullable HttpResponse<?> check(HttpRequest<?> request, HttpServerConfiguration configuration) {
-        if (!configuration.isLoopbackHostCheck() || !isLoopbackListener(request)) {
+        if (!configuration.isLoopbackHostCheck()
+            || !(request instanceof ServerHttpRequest<?> serverRequest)
+            || !isLoopback(serverRequest.getListenerAddress())) {
             return null;
         }
-        List<String> hosts = request.getHeaders().getAll(HttpHeaders.HOST);
-        if (hosts.isEmpty()) {
-            // an HTTP/1.0 request without a host: a browser always sends one, so this is no page of another site
+        if (!refuses(request.getHeaders().getAll(HttpHeaders.HOST), request.getPath(), configuration)) {
             return null;
+        }
+        return HttpResponse.status(HttpStatus.MISDIRECTED_REQUEST)
+            .header(HttpHeaders.CACHE_CONTROL, "no-store")
+            .contentType(MediaType.TEXT_PLAIN_TYPE)
+            .body(REFUSED);
+    }
+
+    /**
+     * Whether a listener bound to a loopback address refuses a request with the given hosts, which is logged.
+     *
+     * @param hosts The values of the {@code Host} header of the request
+     * @param path The path of the request, for the log
+     * @param configuration The server configuration
+     * @return Whether the request is refused
+     */
+    public static boolean refuses(List<String> hosts, String path, HttpServerConfiguration configuration) {
+        if (hosts.isEmpty()) {
+            // a browser always sends a host, so a request without one is no page of another site
+            return false;
         }
         String host = hosts.size() == 1 ? hosts.get(0) : null;
         if (host != null && allows(host, configuration)) {
-            return null;
+            return false;
         }
         if (REFUSAL_LOGGED.compareAndSet(false, true)) {
             // the first refusal is logged so that the 421 a legitimate client gets is easy to explain
             LOG.warn("Refused a request to {} for the host {}: the server is bound to a loopback address and answers only "
                     + "localhost, the loopback addresses and the hosts of micronaut.server.allowed-hosts-on-loopback. "
                     + "Add the host there, or set micronaut.server.loopback-host-check to false. Further refusals are "
-                    + "logged at DEBUG level.", request.getPath(), hosts);
+                    + "logged at DEBUG level.", path, hosts);
         } else {
-            LOG.debug("Refused a request to {} for the host {}, which a server bound to a loopback address does not answer", request.getPath(), hosts);
+            LOG.debug("Refused a request to {} for the host {}, which a server bound to a loopback address does not answer", path, hosts);
         }
-        return HttpResponse.status(HttpStatus.MISDIRECTED_REQUEST)
-            .header(HttpHeaders.CACHE_CONTROL, "no-store")
-            .contentType(MediaType.TEXT_PLAIN_TYPE)
-            .body(REFUSED);
+        return true;
     }
 
     /**
@@ -105,27 +124,19 @@ public final class LoopbackHostCheck {
         if (name == null) {
             return false;
         }
-        if (LoopbackHosts.isLoopbackName(name) || name.equals(configuration.getHost().map(LoopbackHosts::hostName).orElse(null))) {
-            return true;
-        }
-        for (String allowed : configuration.getAllowedHostsOnLoopback()) {
-            if (name.equals(LoopbackHosts.hostName(allowed))) {
-                return true;
-            }
-        }
-        return false;
+        return LoopbackHosts.isLoopbackName(name) || configuration.answersOnLoopback(name);
     }
 
     /**
-     * Whether the listener that accepted the connection of the request is bound to a loopback address. A listener on
-     * the wildcard address, or one the server does not report, is not.
+     * Whether a listener is bound to a loopback address. A listener on the wildcard address, or one the server does
+     * not report, is not.
+     *
+     * @param listenerAddress The address of the listener, see {@link ServerHttpRequest#getListenerAddress()}
+     * @return Whether it is a loopback address
      */
-    private static boolean isLoopbackListener(HttpRequest<?> request) {
-        if (request instanceof ServerHttpRequest<?> serverRequest
-            && serverRequest.getListenerAddress() instanceof InetSocketAddress address) {
-            InetAddress inetAddress = address.getAddress();
-            return inetAddress != null && inetAddress.isLoopbackAddress();
-        }
-        return false;
+    public static boolean isLoopback(@Nullable SocketAddress listenerAddress) {
+        return listenerAddress instanceof InetSocketAddress address
+            && address.getAddress() != null
+            && address.getAddress().isLoopbackAddress();
     }
 }
