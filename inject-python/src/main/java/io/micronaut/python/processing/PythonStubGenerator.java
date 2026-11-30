@@ -59,6 +59,7 @@ import io.micronaut.inject.ast.TypedElement;
 import io.micronaut.inject.processing.BeanDefinitionCreatorFactory;
 import io.micronaut.inject.processing.ProcessingException;
 import io.micronaut.python.processing.model.ArgumentDef;
+import io.micronaut.python.processing.model.AttributeDef;
 import io.micronaut.python.processing.model.DecoratorDef;
 import io.micronaut.python.processing.model.DefaultFactoryDef;
 import io.micronaut.python.processing.model.FunctionDef;
@@ -2033,9 +2034,11 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             // created through its __init__, which applies the defaults it declares to the arguments left out and
             // runs its __post_init__: a deserializer passes null for a field the document omits. Every argument is
             // passed by name, so a keyword-only field without a default may follow a defaulted one.
+            // A field declared field(init=False) is not a constructor argument: only __init__ (or __post_init__)
+            // initializes it, from its default, its default factory or code.
             final boolean appliesPythonDefaults = !isAbstractIntroCtor
                 && isPythonDataclass(element)
-                && hasDefaultOnlyPythonCanApply(parameters);
+                && (hasDefaultOnlyPythonCanApply(parameters) || hasFieldInitializedOnlyByPython(element, parameters));
                 builder.addMethod(
                 constructor.addModifiers(Modifier.PUBLIC).build(((aThis, methodParameters) -> {
                     if (constructsJavaBaseFirst(model, isAbstractIntroCtor)) {
@@ -2108,6 +2111,14 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                             ExpressionDef defaultValue = defaultedConstructorParameterValue(parameter);
                             if (defaultValue != null) {
                                 parameterValue = parameterValue.isNull().doIfElse(defaultValue, parameterValue);
+                            } else if (field.getType() instanceof TypeDef.Primitive primitiveField && !parameter.getType().isPrimitive()) {
+                                // a defaulted primitive (count: int = 5) is taken as its wrapper: null is the default
+                                ExpressionDef literal = new PythonParameterDefaultValueProvider().defaultValueExpression(parameter, null)
+                                    .filter(value -> !(value instanceof ExpressionDef.Constant constant && constant.value() == null))
+                                    .orElse(null);
+                                parameterValue = literal == null
+                                    ? parameterValue.cast(primitiveField)
+                                    : parameterValue.isNull().doIfElse(literal, parameterValue.cast(primitiveField));
                             }
                             assignments.add(aThis.field(field).assign(convertPojoSetterValue(beanProperty, parameterValue)));
                         }
@@ -3141,6 +3152,29 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                 && defaultValueProvider.defaultValueExpression(parameter, null).isEmpty()) {
                 return true;
             }
+        }
+        return false;
+    }
+
+    /**
+     * Whether a dataclass declares a field that its constructor does not take (declared {@code field(init=False)})
+     * and that Python initializes: from its default or default factory, or in {@code __post_init__}. Assigning the
+     * constructor arguments to the generated fields would leave it {@code null}.
+     */
+    private static boolean hasFieldInitializedOnlyByPython(ClassElement element, ParameterElement[] parameters) {
+        if (!(element instanceof AbstractPythonClassElement pythonClassElement)) {
+            return false;
+        }
+        io.micronaut.python.processing.model.ClassDef classDef = pythonClassElement.getNativeType();
+        boolean hasPostInit = classDef.functions().stream().anyMatch(function -> "__post_init__".equals(function.name()));
+        for (AttributeDef attribute : classDef.attributes()) {
+            if (attribute.annotation() == null
+                || attribute.isStatic()
+                || !(attribute.hasDefaultValue() || hasPostInit)
+                || indexOfParameter(parameters, attribute.name()) >= 0) {
+                continue;
+            }
+            return true;
         }
         return false;
     }
