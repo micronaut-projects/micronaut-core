@@ -764,12 +764,6 @@ public final class PythonAstParser {
     }
 
     /**
-     * A source definition of a generated Java type.
-     *
-     * @param source  The defining source
-     * @param element The class or script definition
-     */
-    /**
      * The model of parsed sources with the source each generated Java type is built from. Internal to the Python
      * processing, which reports the sources to incremental compilation as the owners of the types.
      *
@@ -785,6 +779,12 @@ public final class PythonAstParser {
         }
     }
 
+    /**
+     * A source definition of a generated Java type.
+     *
+     * @param source  The defining source
+     * @param element The class or script definition
+     */
     private record Definition(String source, Object element) {
 
         /**

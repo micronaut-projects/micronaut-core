@@ -108,8 +108,11 @@ class PythonAnnotationProcessorTest {
 
             // the file as the original source reads it, which is the path incremental compilation keys it by
             String original = transformed.get(0).originalSource().getPath();
-            assertTrue(original.endsWith("/bookshelf/\u00E9clair.py"), original);
-            assertEquals("%C3%A9clair.py", model.typeSources().get("bookshelf.\u00C9clair").substring(original.lastIndexOf('/') + 1));
+            assertEquals(file.toRealPath(), Path.of(original).toRealPath());
+            // the parser reports the encoded name: take it after the reported path's own last separator
+            String reported = model.typeSources().get("bookshelf.\u00C9clair");
+            int separator = Math.max(reported.lastIndexOf('/'), reported.lastIndexOf('\\'));
+            assertEquals("%C3%A9clair.py", reported.substring(separator + 1));
             assertEquals(Set.of("bookshelf.Internal"), excluded);
             assertEquals(
                 Map.of(
