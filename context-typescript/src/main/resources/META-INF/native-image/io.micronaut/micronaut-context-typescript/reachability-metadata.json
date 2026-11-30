@@ -1,6 +1,8 @@
 {
   "reflection": [
-    { "type": "io.micronaut.context.typescript.JsDataCopy", "methods": [ { "name": "function", "parameterTypes": [] } ] },
+    { "type": "io.micronaut.context.typescript.JsDataCopy", "allPublicMethods": true },
+    { "type": "io.micronaut.context.typescript.JsDataCopy$Copies", "allPublicMethods": true },
+    { "type": "io.micronaut.context.typescript.JsDataCopy$Strings", "allPublicMethods": true },
     { "type": "io.micronaut.context.polyglot.PolyglotValueConverter", "methods": [ { "name": "convert", "parameterTypes": ["org.graalvm.polyglot.Value"] } ] },
 
     { "type": "java.lang.Object", "allPublicMethods": true },
