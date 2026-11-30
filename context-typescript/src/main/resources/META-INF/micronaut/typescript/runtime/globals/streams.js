@@ -113,7 +113,9 @@
             }
             let size;
             try {
-                size = Number(this.size(chunk));
+                // called as a function, as the standard calls it
+                const measure = this.size;
+                size = Number(measure(chunk));
                 if (Number.isNaN(size) || size < 0 || size === Infinity) {
                     throw new RangeError("The size of a chunk is a finite number that is not negative");
                 }
@@ -418,7 +420,7 @@
                     pair.release();
                     return transformer.cancel?.(reason);
                 }
-            }, { highWaterMark: most(readableStrategy, 0) });
+            }, { highWaterMark: most(readableStrategy, 0), size: readableStrategy?.size });
             this.#writable = new WritableStream({
                 start(sink) {
                     pair.sink = sink;

@@ -79,15 +79,19 @@
         closing = false;
         disturbed = false;
         closed = Promise.withResolvers();
+        // the size of each chunk in the queue, as the strategy of the stream measures it, and their sum
+        sizes = [];
+        queued = 0;
 
-        constructor(source, most) {
+        constructor(source, most, measure) {
             this.source = source;
             this.most = most;
+            this.measure = measure;
             this.closed.promise.catch(() => undefined);
         }
 
         size() {
-            return this.status === "errored" ? null : this.status === "closed" ? 0 : this.most - this.queue.length;
+            return this.status === "errored" ? null : this.status === "closed" ? 0 : this.most - this.queued;
         }
 
         enqueue(chunk) {
@@ -95,9 +99,26 @@
                 throw new TypeError("A stream that is closed takes nothing more");
             }
             if (this.waiting.length > 0) {
+                // a chunk that a read waits for is not queued, and so not measured
                 this.waiting.shift().resolve({ value: chunk, done: false });
             } else {
+                let size = 1;
+                if (this.measure !== undefined) {
+                    try {
+                        // called as a function, as the standard calls it
+                        const measure = this.measure;
+                        size = Number(measure(chunk));
+                        if (Number.isNaN(size) || size < 0 || size === Infinity) {
+                            throw new RangeError("The size of a chunk is a finite number that is not negative");
+                        }
+                    } catch (e) {
+                        this.fail(e);
+                        throw e;
+                    }
+                }
                 this.queue.push(chunk);
+                this.sizes.push(size);
+                this.queued += size;
             }
             this.pull();
         }
@@ -124,13 +145,19 @@
             }
             this.status = "errored";
             this.reason = reason;
-            this.queue = [];
+            this.empty();
             this.waiting.splice(0).forEach((read) => read.reject(reason));
             this.closed.reject(reason);
         }
 
+        empty() {
+            this.queue = [];
+            this.sizes = [];
+            this.queued = 0;
+        }
+
         pull() {
-            if (!this.started || this.status !== "readable" || this.closing || (this.waiting.length === 0 && this.queue.length >= this.most)) {
+            if (!this.started || this.status !== "readable" || this.closing || (this.waiting.length === 0 && this.queued >= this.most)) {
                 return;
             }
             if (this.pulling) {
@@ -163,6 +190,8 @@
             }
             if (this.queue.length > 0) {
                 const value = this.queue.shift();
+                // as the standard has it, a sum that rounding leaves below nothing is nothing
+                this.queued = this.queue.length === 0 ? 0 : Math.max(0, this.queued - this.sizes.shift());
                 if (this.closing && this.queue.length === 0) {
                     this.finish();
                 } else {
@@ -187,7 +216,7 @@
             if (this.status === "errored") {
                 return Promise.reject(this.reason);
             }
-            this.queue = [];
+            this.empty();
             this.finish();
             try {
                 return Promise.resolve(this.source.cancel?.(reason)).then(() => undefined);
@@ -212,7 +241,17 @@
             if (source.type !== undefined) {
                 throw new RangeError("A stream of the type " + source.type + " is not supported");
             }
-            this.#state = new State(source, strategy.highWaterMark ?? 1);
+            // the queue holds up to the high-water mark of the strategy, as its size measures the chunks: a
+            // ByteLengthQueuingStrategy counts bytes
+            const most = strategy?.highWaterMark === undefined ? 1 : Number(strategy.highWaterMark);
+            if (Number.isNaN(most) || most < 0) {
+                throw new RangeError("The highWaterMark of a stream is a number that is not negative");
+            }
+            const measure = strategy?.size;
+            if (measure !== undefined && typeof measure !== "function") {
+                throw new TypeError("The size of a queuing strategy is a function");
+            }
+            this.#state = new State(source, most, measure);
             this.#state.controller = new ReadableStreamDefaultController(this);
             const started = source.start?.(this.#state.controller);
             Promise.resolve(started).then(() => {
