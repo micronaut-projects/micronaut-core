@@ -947,11 +947,16 @@ class MicronautAstVisitor(ast.NodeVisitor):
                 default_factory_name = self._dataclass_default_factory_name(node.value)
                 # field(...) declares a default only through default= or default_factory=
                 has_default = node.value is not None and self._dataclass_field_has_default(node.value)
-                if self._is_dataclass_field_call(node.value) and self._dataclass_field_keyword_is_false(node.value, "init"):
+                excluded_from_init = self._is_dataclass_field_call(node.value) \
+                    and self._dataclass_field_keyword_is_false(node.value, "init")
+                if excluded_from_init:
                     self.current_class_non_init_fields.add(attr_name)
                 if has_default and default_factory_name is None and not self._literal_constant_value(node.value)[0]:
                     self.current_class_unevaluated_defaults[attr_name] = ast.unparse(node.value)
-                attr_def = JavaAttributeDef(attr_name, annotation, type_name, value, has_default, decorators, None, is_static, None, default_factory_name)
+                # the field(init=False) flag tells the class element that only Python initializes the field,
+                # whatever the signature of __init__ (generated or written by hand)
+                attr_def = JavaAttributeDef(attr_name, annotation, type_name, value, has_default, decorators, None, is_static, None,
+                                            default_factory_name, excluded_from_init)
                 self.current_class_attributes.append(attr_def)
                 self.last_attribute = attr_def
 
@@ -1123,7 +1128,8 @@ class MicronautAstVisitor(ast.NodeVisitor):
                     inspect.cleandoc(docstring),
                     self.last_attribute.isStatic(),
                     None,
-                    self.last_attribute.defaultFactoryName()
+                    self.last_attribute.defaultFactoryName(),
+                    self.last_attribute.excludedFromInit()
                 )
                 # Replace the last attribute in the list
                 if self.current_class_attributes and self.current_class_attributes[-1] == self.last_attribute:

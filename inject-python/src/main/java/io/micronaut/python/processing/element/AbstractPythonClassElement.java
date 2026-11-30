@@ -16,6 +16,7 @@
 package io.micronaut.python.processing.element;
 
 import io.micronaut.core.annotation.Experimental;
+import java.lang.annotation.Annotation;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -91,6 +92,10 @@ public abstract sealed class AbstractPythonClassElement extends AbstractPythonEl
     public static final String PYTHON_DEFAULT_PACKAGE = "python";
     private static final String SERDE_CONFIG = "io.micronaut.serde.config.annotation.SerdeConfig";
     private static final String SERDE_READ_ONLY = "readOnly";
+    private static final String SERDE_WRITE_ONLY = "writeOnly";
+    private static final String JSON_PROPERTY = "com.fasterxml.jackson.annotation.JsonProperty";
+    private static final String JSON_PROPERTY_ACCESS = "access";
+    private static final String JSON_PROPERTY_ACCESS_AUTO = "AUTO";
 
     protected final int arrayDimensions;
     protected final PythonProcessingEnvironment environment;
@@ -759,9 +764,10 @@ public abstract sealed class AbstractPythonClassElement extends AbstractPythonEl
                     owningType,
                     environment.metadataFactory()
                 );
-                if (isDataclassFieldExcludedFromInit(declaringClassDef, field) && !propertyElement.hasAnnotation(SERDE_CONFIG)) {
+                if (isDataclassFieldExcludedFromInit(declaringClassDef, field) && !declaresSerdeAccess(propertyElement)) {
                     // field(init=False) is not an input of the dataclass: Python initializes it, so a
-                    // deserializer does not read it from a document, as it cannot pass it to __init__
+                    // deserializer does not read it from a document, as it cannot pass it to __init__.
+                    // The other members of the annotation (a renamed property) are kept.
                     propertyElement.annotate(SERDE_CONFIG, builder -> builder.member(SERDE_READ_ONLY, true));
                 }
                 int inheritedIndex = indexOfProperty(inheritedProperties, field.name());
@@ -776,11 +782,13 @@ public abstract sealed class AbstractPythonClassElement extends AbstractPythonEl
     }
 
     /**
-     * Whether an attribute is a field of a dataclass that its generated {@code __init__} does not take: one declared
-     * {@code field(init=False)}. An {@code __init__} the class defines itself keeps its own signature.
+     * Whether an attribute is a field of a dataclass declared {@code field(init=False)}, as the parser records it,
+     * that the constructor of the class does not take: Python code ({@code __init__}, generated or written by hand,
+     * or {@code __post_init__}) initializes it. A handwritten {@code __init__} that does take an argument of that
+     * name lets a deserializer pass it.
      */
     private static boolean isDataclassFieldExcludedFromInit(ClassDef classDef, AttributeDef attribute) {
-        if (attribute.annotation() == null || attribute.isStatic()) {
+        if (!attribute.excludedFromInit() || attribute.annotation() == null || attribute.isStatic()) {
             return false;
         }
         boolean dataclass = classDef.decorators().stream()
@@ -789,13 +797,23 @@ public abstract sealed class AbstractPythonClassElement extends AbstractPythonEl
             return false;
         }
         FunctionDef constructor = classDef.constructor();
-        if (constructor == null) {
-            // every field of the dataclass is declared init=False
-            return classDef.functions().stream().noneMatch(function -> "__init__".equals(function.name()));
-        }
-        boolean generated = constructor.decorators().stream().anyMatch(decorator -> "dataclass".equals(decorator.name()));
-        return generated && constructor.arguments().arguments().stream()
+        return constructor == null || constructor.arguments().arguments().stream()
             .noneMatch(argument -> argument.name().equals(attribute.name()));
+    }
+
+    /**
+     * Whether the property declares how a deserializer accesses it: {@code @SerdeConfig(readOnly/writeOnly)} or a
+     * {@code @JsonProperty} access other than {@code AUTO}. A name-only {@code @JsonProperty} declares none.
+     */
+    private static boolean declaresSerdeAccess(PythonPropertyElement propertyElement) {
+        AnnotationValue<Annotation> serdeConfig = propertyElement.getAnnotation(SERDE_CONFIG);
+        if (serdeConfig != null && (serdeConfig.contains(SERDE_READ_ONLY) || serdeConfig.contains(SERDE_WRITE_ONLY))) {
+            return true;
+        }
+        AnnotationValue<Annotation> jsonProperty = propertyElement.getAnnotation(JSON_PROPERTY);
+        return jsonProperty != null && jsonProperty.stringValue(JSON_PROPERTY_ACCESS)
+            .filter(access -> !JSON_PROPERTY_ACCESS_AUTO.equals(access))
+            .isPresent();
     }
 
     private static int indexOfProperty(List<PropertyElement> properties, String name) {

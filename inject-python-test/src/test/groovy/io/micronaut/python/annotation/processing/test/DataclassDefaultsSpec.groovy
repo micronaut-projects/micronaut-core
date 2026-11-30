@@ -496,6 +496,117 @@ class Order:
         context?.close()
     }
 
+    void "test a renamed init=False field is not read from a document"() {
+        given:
+        def pythonCode = '''
+from dataclasses import dataclass, field
+from typing import Annotated
+from com.fasterxml.jackson.annotation import JsonProperty
+from micronaut.core.annotation import AllowsReflection
+from micronaut.serde.annotation import Serdeable
+
+
+@AllowsReflection
+@Serdeable
+@dataclass
+class Order:
+    product: str
+    quantity: int = 1
+    summary: Annotated[str, JsonProperty("order_summary")] = field(init=False, default="")
+    note: Annotated[str, JsonProperty(value="order_note", access=JsonProperty.Access.READ_WRITE)] = field(init=False, default="")
+
+    def __post_init__(self):
+        self.summary = f"{self.quantity} x {self.product}"
+
+
+@Serdeable
+@dataclass
+class Draft:
+    product: str
+    summary: Annotated[str, JsonProperty("draft_summary")] = field(init=False, default="")
+
+    def __post_init__(self):
+        self.summary = f"draft of {self.product}"
+'''
+
+        when:
+        def context = buildContext(pythonCode, true)
+        def mapper = context.getBean(JsonMapper)
+        def orderClass = context.classLoader.loadClass("python.Order")
+        def draftClass = context.classLoader.loadClass("python.Draft")
+        def order = mapper.readValue('{"product":"pen","quantity":2,"order_summary":"forged","summary":"forged","order_note":"fragile"}', orderClass)
+        def draft = mapper.readValue('{"product":"ink","draft_summary":"forged","summary":"forged"}', draftClass)
+        def orderSetter = orderClass.getMethod("setSummary", String).getAnnotation(com.fasterxml.jackson.annotation.JsonProperty)
+        def draftSetter = draftClass.getMethod("setSummary", String).getAnnotation(com.fasterxml.jackson.annotation.JsonProperty)
+
+        then: "the renamed property is read-only under its JSON name: __post_init__ sets it"
+        order.summary == "2 x pen"
+        order.asPolyglotValue().getMember("summary").asString() == "2 x pen"
+        orderSetter.value() == "order_summary"
+        orderSetter.access() == com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY
+        getBeanIntrospection(context, "python.Order").getRequiredProperty("summary", String)
+            .stringValue("com.fasterxml.jackson.annotation.JsonProperty").get() == "order_summary"
+        getBeanIntrospection(context, "python.Order").getRequiredProperty("summary", String)
+            .booleanValue("io.micronaut.serde.config.annotation.SerdeConfig", "readOnly").orElse(false)
+        mapper.writeValueAsString(order).contains('"order_summary":"2 x pen"')
+
+        and: "an access the field declares is kept"
+        order.note == "fragile"
+        !getBeanIntrospection(context, "python.Order").getRequiredProperty("note", String)
+            .booleanValue("io.micronaut.serde.config.annotation.SerdeConfig", "readOnly").orElse(false)
+
+        and: "without reflection data Jackson sees the field name, read-only too; Micronaut Serde the JSON name"
+        draft.summary == "draft of ink"
+        draftSetter.value() == ""
+        draftSetter.access() == com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY
+        getBeanIntrospection(context, "python.Draft").getRequiredProperty("summary", String)
+            .stringValue("com.fasterxml.jackson.annotation.JsonProperty").get() == "draft_summary"
+        getBeanIntrospection(context, "python.Draft").getRequiredProperty("summary", String)
+            .booleanValue("io.micronaut.serde.config.annotation.SerdeConfig", "readOnly").orElse(false)
+
+        cleanup:
+        context?.close()
+    }
+
+    void "test an init=False field of a dataclass with a handwritten __init__ is not read from a document"() {
+        given:
+        def pythonCode = '''
+from dataclasses import dataclass, field
+from micronaut.serde.annotation import Serdeable
+
+
+@Serdeable
+@dataclass
+class Order:
+    product: str
+    summary: str = field(init=False, default="")
+
+    def __init__(self, product: str):
+        self.product = product
+        self.summary = f"order of {product}"
+'''
+
+        when:
+        def context = buildContext(pythonCode, true)
+        def mapper = context.getBean(JsonMapper)
+        def orderClass = context.classLoader.loadClass("python.Order")
+        def order = mapper.readValue('{"product":"pen","summary":"forged"}', orderClass)
+
+        then: "the handwritten __init__ sets it, not the document"
+        order.summary == "order of pen"
+        order.asPolyglotValue().getMember("summary").asString() == "order of pen"
+        getBeanIntrospection(context, "python.Order").getRequiredProperty("summary", String)
+            .booleanValue("io.micronaut.serde.config.annotation.SerdeConfig", "readOnly").orElse(false)
+        orderClass.getMethod("setSummary", String).getAnnotation(com.fasterxml.jackson.annotation.JsonProperty).access() ==
+            com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY
+
+        and: "it is still written to a document"
+        mapper.writeValueAsString(order).contains('"summary":"order of pen"')
+
+        cleanup:
+        context?.close()
+    }
+
     void "test a field excluded from __init__ is initialized by Python"() {
         given:
         def pythonCode = '''

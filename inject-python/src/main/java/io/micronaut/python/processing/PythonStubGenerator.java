@@ -304,6 +304,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     private static final String ANN_MICRONAUT_TEST = "io.micronaut.test.extensions.junit5.annotation.MicronautTest";
     public static final String ANN_JSON_PROPERTY = "com.fasterxml.jackson.annotation.JsonProperty";
     private static final String ANN_SERDE_CONFIG = "io.micronaut.serde.config.annotation.SerdeConfig";
+    private static final String JSON_PROPERTY_ACCESS = "access";
     public static final String ANN_JSON_CREATOR = "com.fasterxml.jackson.annotation.JsonCreator";
 
     @Override
@@ -5929,14 +5930,30 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
      * Marks the setter of a property that a deserializer must not write ({@code field(init=False)} of a dataclass,
      * annotated {@code @SerdeConfig(readOnly = true)} by the class element) read-only for Jackson, which binds a
      * document to the generated Java class: Micronaut Serde reads the annotation of the introspected property.
+     * An access the property declares other than {@code AUTO} is left as it is. The other members of a
+     * {@code @JsonProperty} the property declares (its JSON name) are kept when the generated field carries that
+     * annotation too (the reflection gate allows it), so that Jackson sees one renamed property; otherwise Jackson
+     * sees neither and the setter keeps the name of the field, as a renamed setter would split the property.
      */
-    private static void addReadOnlyJsonProperty(PropertyElement beanProperty, MethodDef.MethodDefBuilder setter, VisitorContext visitorContext) {
+    private void addReadOnlyJsonProperty(PropertyElement beanProperty, MethodDef.MethodDefBuilder setter, VisitorContext visitorContext) {
         if (!beanProperty.booleanValue(ANN_SERDE_CONFIG, "readOnly").orElse(false)
-            || beanProperty.hasAnnotation(ANN_JSON_PROPERTY)) {
+            || beanProperty.getWriteMethod().filter(method -> !method.isSynthetic() && method.hasDeclaredAnnotation(ANN_JSON_PROPERTY)).isPresent()) {
             return;
         }
+        AnnotationValue<Annotation> declared = beanProperty.getAnnotation(ANN_JSON_PROPERTY);
+        if (declared != null && declared.stringValue(JSON_PROPERTY_ACCESS).filter(access -> !"AUTO".equals(access)).isPresent()) {
+            return;
+        }
+        String owningTypeName = beanProperty.getOwningType().getName();
+        boolean fieldCarriesJsonProperty = declared != null && attributeField(beanProperty)
+            .filter(field -> field.hasDeclaredAnnotation(ANN_JSON_PROPERTY))
+            .filter(field -> isCopiedRuntimeAnnotation(ANN_JSON_PROPERTY, ElementType.FIELD, owningTypeName, field, visitorContext))
+            .isPresent();
+        AnnotationValue<Annotation> readOnly = (fieldCarriesJsonProperty ? AnnotationValue.builder(declared) : AnnotationValue.<Annotation>builder(ANN_JSON_PROPERTY))
+            .member(JSON_PROPERTY_ACCESS, "READ_ONLY")
+            .build();
         visitorContext.getClassElement(ANN_JSON_PROPERTY).ifPresent(jsonProperty -> setter.addAnnotation(
-            reflectiveAnnotationDef(AnnotationValue.builder(ANN_JSON_PROPERTY).member("access", "READ_ONLY").build(), beanProperty, visitorContext)
+            reflectiveAnnotationDef(readOnly, beanProperty, visitorContext)
         ));
     }
 
