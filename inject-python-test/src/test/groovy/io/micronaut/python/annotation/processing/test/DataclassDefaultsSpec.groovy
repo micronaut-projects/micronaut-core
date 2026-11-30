@@ -412,6 +412,90 @@ class Sized:
         context?.close()
     }
 
+    void "test __post_init__ runs when every default is a literal"() {
+        given:
+        def pythonCode = '''
+from dataclasses import dataclass
+from micronaut.serde.annotation import Serdeable
+
+
+@Serdeable
+@dataclass
+class Product:
+    name: str
+    count: int = 1
+
+    def __post_init__(self):
+        self.name = self.name.upper()
+'''
+
+        when:
+        def context = buildContext(pythonCode, true)
+        def mapper = context.getBean(JsonMapper)
+        def productClass = context.classLoader.loadClass("python.Product")
+        def omitted = mapper.readValue('{"name":"pen"}', productClass)
+        def given = mapper.readValue('{"name":"ink","count":0}', productClass)
+
+        then: "the dataclass is created through __init__, which applies the default and runs __post_init__"
+        omitted.name == "PEN"
+        omitted.count == 1
+        given.name == "INK"
+        given.count == 0
+        given.asPolyglotValue().getMember("name").asString() == "INK"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "test an init=False field is not read from a document"() {
+        given:
+        def pythonCode = '''
+from dataclasses import dataclass, field
+from micronaut.serde.annotation import Serdeable
+
+
+@Serdeable
+@dataclass
+class Order:
+    product: str
+    quantity: int = 1
+    summary: str = field(init=False, default="")
+
+    def __post_init__(self):
+        self.summary = f"{self.quantity} x {self.product}"
+'''
+
+        when:
+        def context = buildContext(pythonCode, true)
+        def mapper = context.getBean(JsonMapper)
+        def orderClass = context.classLoader.loadClass("python.Order")
+        def order = mapper.readValue('{"product":"pen","quantity":2,"summary":"forged"}', orderClass)
+
+        then: "the document cannot set it: __post_init__ does"
+        order.summary == "2 x pen"
+        order.asPolyglotValue().getMember("summary").asString() == "2 x pen"
+
+        and: "Micronaut Serde reads the introspected property as read-only, Jackson the generated setter"
+        getBeanIntrospection(context, "python.Order").getRequiredProperty("summary", String)
+            .booleanValue("io.micronaut.serde.config.annotation.SerdeConfig", "readOnly").orElse(false)
+        !getBeanIntrospection(context, "python.Order").getRequiredProperty("product", String)
+            .booleanValue("io.micronaut.serde.config.annotation.SerdeConfig", "readOnly").orElse(false)
+        orderClass.getMethod("setSummary", String).getAnnotation(com.fasterxml.jackson.annotation.JsonProperty).access() ==
+            com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY
+
+        and: "it is still written to a document"
+        mapper.writeValueAsString(order).contains('"summary":"2 x pen"')
+
+        when: "Java code sets it, as Python code may"
+        order.summary = "changed"
+
+        then:
+        order.summary == "changed"
+
+        cleanup:
+        context?.close()
+    }
+
     void "test a field excluded from __init__ is initialized by Python"() {
         given:
         def pythonCode = '''

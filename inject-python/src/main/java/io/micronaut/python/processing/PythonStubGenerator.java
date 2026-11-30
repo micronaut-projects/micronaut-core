@@ -303,6 +303,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     private static final String JUNIT_PACKAGE_PREFIX = "org.junit.";
     private static final String ANN_MICRONAUT_TEST = "io.micronaut.test.extensions.junit5.annotation.MicronautTest";
     public static final String ANN_JSON_PROPERTY = "com.fasterxml.jackson.annotation.JsonProperty";
+    private static final String ANN_SERDE_CONFIG = "io.micronaut.serde.config.annotation.SerdeConfig";
     public static final String ANN_JSON_CREATOR = "com.fasterxml.jackson.annotation.JsonCreator";
 
     @Override
@@ -2035,7 +2036,8 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             // runs its __post_init__: a deserializer passes null for a field the document omits. Every argument is
             // passed by name, so a keyword-only field without a default may follow a defaulted one.
             // A field declared field(init=False) is not a constructor argument: only __init__ (or __post_init__)
-            // initializes it, from its default, its default factory or code.
+            // initializes it, from its default, its default factory or code. A class with a __post_init__ is always
+            // created through __init__, so that the hook runs even when every default is a literal.
             final boolean appliesPythonDefaults = !isAbstractIntroCtor
                 && isPythonDataclass(element)
                 && (hasDefaultOnlyPythonCanApply(parameters) || hasFieldInitializedOnlyByPython(element, parameters));
@@ -3157,24 +3159,36 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     }
 
     /**
-     * Whether a dataclass declares a field that its constructor does not take (declared {@code field(init=False)})
-     * and that Python initializes: from its default or default factory, or in {@code __post_init__}. Assigning the
-     * constructor arguments to the generated fields would leave it {@code null}.
+     * Whether only Python can initialize a dataclass: it defines (or inherits) {@code __post_init__}, which may
+     * normalize any field or set one its constructor does not take, or it declares a field that its constructor does
+     * not take ({@code field(init=False)}) with a default or default factory. Assigning the constructor arguments to
+     * the generated fields would skip {@code __post_init__} and leave such a field {@code null}.
      */
     private static boolean hasFieldInitializedOnlyByPython(ClassElement element, ParameterElement[] parameters) {
         if (!(element instanceof AbstractPythonClassElement pythonClassElement)) {
             return false;
         }
+        if (definesPostInit(pythonClassElement)) {
+            return true;
+        }
         io.micronaut.python.processing.model.ClassDef classDef = pythonClassElement.getNativeType();
-        boolean hasPostInit = classDef.functions().stream().anyMatch(function -> "__post_init__".equals(function.name()));
         for (AttributeDef attribute : classDef.attributes()) {
             if (attribute.annotation() == null
                 || attribute.isStatic()
-                || !(attribute.hasDefaultValue() || hasPostInit)
+                || !attribute.hasDefaultValue()
                 || indexOfParameter(parameters, attribute.name()) >= 0) {
                 continue;
             }
             return true;
+        }
+        return false;
+    }
+
+    private static boolean definesPostInit(AbstractPythonClassElement element) {
+        for (ClassElement type = element; type instanceof AbstractPythonClassElement pythonType; type = pythonType.getSuperType().orElse(null)) {
+            if (pythonType.getNativeType().functions().stream().anyMatch(function -> "__post_init__".equals(function.name()))) {
+                return true;
+            }
         }
         return false;
     }
@@ -5915,12 +5929,28 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             .addModifiers(Modifier.PUBLIC)
             .returns(returnType);
         copyAccessorAnnotations(beanProperty, wm, propertySetter, visitorContext);
+        addReadOnlyJsonProperty(beanProperty, propertySetter, visitorContext);
 
         propertySetter.addParameter(propertySourceType(beanProperty));
 
         builder.addMethod(propertySetter.build(((aThis, methodParameters) ->
             aThis.field(field).assign(convertPojoSetterValue(beanProperty, methodParameters.getFirst()))
         )));
+    }
+
+    /**
+     * Marks the setter of a property that a deserializer must not write ({@code field(init=False)} of a dataclass,
+     * annotated {@code @SerdeConfig(readOnly = true)} by the class element) read-only for Jackson, which binds a
+     * document to the generated Java class: Micronaut Serde reads the annotation of the introspected property.
+     */
+    private static void addReadOnlyJsonProperty(PropertyElement beanProperty, MethodDef.MethodDefBuilder setter, VisitorContext visitorContext) {
+        if (!beanProperty.booleanValue(ANN_SERDE_CONFIG, "readOnly").orElse(false)
+            || beanProperty.hasAnnotation(ANN_JSON_PROPERTY)) {
+            return;
+        }
+        visitorContext.getClassElement(ANN_JSON_PROPERTY).ifPresent(jsonProperty -> setter.addAnnotation(
+            reflectiveAnnotationDef(AnnotationValue.builder(ANN_JSON_PROPERTY).member("access", "READ_ONLY").build(), beanProperty, visitorContext)
+        ));
     }
 
     private ExpressionDef convertPojoSetterValue(PropertyElement beanProperty, ExpressionDef methodParameter) {

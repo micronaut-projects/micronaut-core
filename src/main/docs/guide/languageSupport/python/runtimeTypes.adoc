@@ -62,7 +62,7 @@ class Order:
     priority: Priority = Priority.NORMAL                # omitted or null: Priority.NORMAL
     gift_message: Optional[str] = "none"                # omitted or null: "none"
     tags: list[str] = field(default_factory=list)       # omitted or null: a new empty list
-    summary: str = field(init=False, default="")        # not read from the document
+    summary: str = field(init=False, default="")        # ignored in the document
 
     def __post_init__(self):
         self.summary = f"{self.quantity} x {self.product}"
@@ -79,7 +79,8 @@ class OrderController:
 * A field without a default typed `X | None`, `Optional[X]` or `Union[X, None]` (`note`) may be left out; it is then `None`.
 * A field with a default (`quantity`, `priority`, `gift_message`, `tags`) gets that default when the body leaves it out, whatever the default is: a literal, an enum member, a call or a `default_factory`. The dataclass is created through its `__init__`, so `__post_init__` runs and a factory creates a new value for each object.
 * An explicit JSON `null` for a field with a default selects the default too, even where the default is not `None`: `{"product": "pen", "priority": null}` gets `Priority.NORMAL`. The deserializer passes the same `null` for an omitted property and for an explicit one, so the two cannot be told apart. Give a field the default `None` (`note: str | None = None`) where `null` has to mean `None`.
-* A field declared `field(init=False)` (`summary`) is not a constructor argument, so it is not read from the document: Python initializes it from its default or in `__post_init__`.
+* A field declared `field(init=False)` (`summary`) is not a constructor argument and is read-only for deserialization: a value the document supplies for it is ignored, and Python initializes it from its default or in `__post_init__`. It is still written when the object is serialized, and code can still assign it.
+* A dataclass that defines `__post_init__` is always created through its `__init__`, so the hook runs for every deserialized object, even when all of its defaults are literals.
 
 === `java.time` Values
 
