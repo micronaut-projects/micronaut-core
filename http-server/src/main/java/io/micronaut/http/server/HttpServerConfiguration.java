@@ -148,12 +148,21 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
     @SuppressWarnings("WeakerAccess")
     public static final int DEFAULT_MAX_PARAMS = 1024;
 
+    /**
+     * The default value of {@link #isLoopbackHostCheck()}.
+     *
+     * @since 5.3.0
+     */
+    public static final boolean DEFAULT_LOOPBACK_HOST_CHECK = true;
+
     private static final Logger LOG = LoggerFactory.getLogger(HttpServerConfiguration.class);
 
     @Nullable
     private Integer port;
     @Nullable
     private String host;
+    private boolean loopbackHostCheck = DEFAULT_LOOPBACK_HOST_CHECK;
+    private List<String> allowedHostsOnLoopback = List.of();
     @Nullable
     private Integer readTimeout;
     private long maxRequestSize = DEFAULT_MAX_REQUEST_SIZE;
@@ -495,6 +504,54 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
         if (StringUtils.isNotEmpty(host)) {
             this.host = host;
         }
+    }
+
+    /**
+     * @return Whether a listener bound to a loopback address answers only the hosts of
+     * {@link #getAllowedHostsOnLoopback()}. Defaults to {@value #DEFAULT_LOOPBACK_HOST_CHECK}.
+     * @since 5.3.0
+     */
+    public boolean isLoopbackHostCheck() {
+        return loopbackHostCheck;
+    }
+
+    /**
+     * Sets whether a listener bound to a loopback address, as development mode binds the server, answers only
+     * requests whose {@code Host} (the {@code :authority} of HTTP/2 and HTTP/3) names {@code localhost}, a subdomain
+     * of it, a loopback address, the configured {@link #getHost() host}, or a host of
+     * {@link #getAllowedHostsOnLoopback()}. Other requests, including WebSocket handshakes, are answered with
+     * {@code 421 Misdirected Request} before any filter or route runs. This stops a page of another site whose name
+     * the attacker makes resolve to {@code 127.0.0.1} (DNS rebinding) from reaching the server through the
+     * visitor's browser. A listener bound to the wildcard address or to another address is not checked. Default
+     * value {@value #DEFAULT_LOOPBACK_HOST_CHECK}.
+     *
+     * @param loopbackHostCheck Whether to check the host
+     * @since 5.3.0
+     */
+    public void setLoopbackHostCheck(boolean loopbackHostCheck) {
+        this.loopbackHostCheck = loopbackHostCheck;
+    }
+
+    /**
+     * @return The hosts a listener bound to a loopback address answers besides the loopback names
+     * @since 5.3.0
+     */
+    public List<String> getAllowedHostsOnLoopback() {
+        return allowedHostsOnLoopback;
+    }
+
+    /**
+     * Sets the hosts a listener bound to a loopback address answers besides {@code localhost}, its subdomains and
+     * the loopback addresses, see {@link #setLoopbackHostCheck(boolean)}: host names or addresses, without a port,
+     * compared without case, for example a name in {@code /etc/hosts} that points to this machine. Unlike
+     * {@code micronaut.server.host-resolution.allowed-hosts}, these are names, not patterns. In development mode the
+     * hosts of {@code micronaut.dev.allowed-hosts} are added.
+     *
+     * @param allowedHostsOnLoopback The hosts
+     * @since 5.3.0
+     */
+    public void setAllowedHostsOnLoopback(@Nullable List<String> allowedHostsOnLoopback) {
+        this.allowedHostsOnLoopback = allowedHostsOnLoopback == null ? List.of() : List.copyOf(allowedHostsOnLoopback);
     }
 
     /**

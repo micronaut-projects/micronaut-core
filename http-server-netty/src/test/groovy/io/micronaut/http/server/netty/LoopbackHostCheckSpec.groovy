@@ -1,0 +1,272 @@
+package io.micronaut.http.server.netty
+
+import io.micronaut.context.ApplicationContext
+import io.micronaut.context.annotation.Requires
+import io.micronaut.http.HttpHeaders
+import io.micronaut.http.HttpRequest
+import io.micronaut.http.annotation.Controller
+import io.micronaut.http.annotation.Get
+import io.micronaut.http.annotation.RequestFilter
+import io.micronaut.http.annotation.ServerFilter
+import io.micronaut.runtime.server.EmbeddedServer
+import io.micronaut.websocket.annotation.OnMessage
+import io.micronaut.websocket.annotation.ServerWebSocket
+import io.netty.bootstrap.Bootstrap
+import io.netty.channel.Channel
+import io.netty.channel.ChannelHandlerContext
+import io.netty.channel.ChannelInitializer
+import io.netty.channel.SimpleChannelInboundHandler
+import io.netty.channel.nio.NioEventLoopGroup
+import io.netty.channel.socket.SocketChannel
+import io.netty.channel.socket.nio.NioSocketChannel
+import io.netty.handler.codec.http.DefaultFullHttpRequest
+import io.netty.handler.codec.http.FullHttpResponse
+import io.netty.handler.codec.http.HttpHeaderNames
+import io.netty.handler.codec.http.HttpMethod
+import io.netty.handler.codec.http.HttpVersion
+import io.netty.handler.codec.http2.DefaultHttp2Connection
+import io.netty.handler.codec.http2.HttpConversionUtil
+import io.netty.handler.codec.http2.HttpToHttp2ConnectionHandlerBuilder
+import io.netty.handler.codec.http2.InboundHttp2ToHttpAdapterBuilder
+import jakarta.inject.Singleton
+import spock.lang.AutoCleanup
+import spock.lang.Specification
+
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * A listener bound to a loopback address answers only the hosts that name this machine, so that a page of another
+ * site cannot reach it under a name that resolves to 127.0.0.1 (DNS rebinding).
+ */
+class LoopbackHostCheckSpec extends Specification {
+
+    static final String SPEC_NAME = 'LoopbackHostCheckSpec'
+
+    @AutoCleanup
+    EmbeddedServer server
+
+    private void start(Map<String, Object> properties) {
+        server = ApplicationContext.run(EmbeddedServer, ['spec.name': SPEC_NAME] + properties)
+        server.applicationContext.getBean(CountingFilter).count.set(0)
+    }
+
+    def 'a loopback listener refuses a rebound host before the filters run: #host'() {
+        given:
+        start('micronaut.server.host': '127.0.0.1')
+
+        when:
+        def response = http1('GET', '/loopback-host', host)
+
+        then:
+        response.startsWith('HTTP/1.1 421 ')
+        response.toLowerCase(Locale.ROOT).contains('cache-control: no-store')
+        server.applicationContext.getBean(CountingFilter).count.get() == 0
+
+        where:
+        host << ['attacker.example', 'attacker.example:8080', 'localhost.attacker.example', '128.0.0.1', '10.0.0.1',
+                 'not a host', '[::2]']
+    }
+
+    def 'a loopback listener answers the loopback names: #host'() {
+        given:
+        start('micronaut.server.host': '127.0.0.1')
+
+        when:
+        def response = http1('GET', '/loopback-host', host.replace('PORT', server.port.toString()))
+
+        then:
+        response.startsWith('HTTP/1.1 200 ')
+        response.endsWith('ok')
+
+        where:
+        host << ['localhost:PORT', 'LOCALHOST', 'localhost.', 'app.localhost:PORT', '127.0.0.1:PORT', '127.1.2.3',
+                 '[::1]:PORT', '[::ffff:127.0.0.1]']
+    }
+
+    def 'two Host headers are refused'() {
+        given:
+        start('micronaut.server.host': '127.0.0.1')
+
+        expect:
+        http1Raw("GET /loopback-host HTTP/1.1\r\nHost: localhost\r\nHost: attacker.example\r\nConnection: close\r\n\r\n").startsWith('HTTP/1.1 4')
+    }
+
+    def 'a listener bound to localhost is checked too'() {
+        given:
+        start('micronaut.server.host': 'localhost')
+
+        expect:
+        http1('GET', '/loopback-host', 'attacker.example').startsWith('HTTP/1.1 421 ')
+        http1('GET', '/loopback-host', 'localhost').startsWith('HTTP/1.1 200 ')
+    }
+
+    def 'a wildcard listener is not checked'() {
+        given:
+        start([:])
+
+        expect:
+        http1('GET', '/loopback-host', 'attacker.example').startsWith('HTTP/1.1 200 ')
+    }
+
+    def 'the configured hosts are answered'() {
+        given:
+        start('micronaut.server.host': '127.0.0.1', 'micronaut.server.allowed-hosts-on-loopback': ['MyApp.Test', '192.168.1.10'])
+
+        expect:
+        http1('GET', '/loopback-host', 'myapp.test:8080').startsWith('HTTP/1.1 200 ')
+        http1('GET', '/loopback-host', '192.168.1.10').startsWith('HTTP/1.1 200 ')
+        http1('GET', '/loopback-host', 'other.test').startsWith('HTTP/1.1 421 ')
+    }
+
+    def 'the check can be turned off'() {
+        given:
+        start('micronaut.server.host': '127.0.0.1', 'micronaut.server.loopback-host-check': false)
+
+        expect:
+        http1('GET', '/loopback-host', 'attacker.example').startsWith('HTTP/1.1 200 ')
+    }
+
+    def 'a WebSocket handshake with a rebound host is refused'() {
+        given:
+        start('micronaut.server.host': '127.0.0.1')
+        def upgrade = { String host ->
+            http1Raw("GET /loopback-host-ws HTTP/1.1\r\nHost: $host\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+                "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nOrigin: http://$host\r\n\r\n")
+        }
+
+        expect:
+        upgrade('attacker.example').startsWith('HTTP/1.1 421 ')
+        upgrade("localhost:$server.port").startsWith('HTTP/1.1 101 ')
+        server.applicationContext.getBean(CountingFilter).count.get() == 1
+    }
+
+    def 'the :authority of an HTTP/2 request is checked: #authority'() {
+        given:
+        start('micronaut.server.host': '127.0.0.1', 'micronaut.server.http-version': '2.0')
+
+        when:
+        FullHttpResponse response = http2(authority.replace('PORT', server.port.toString()))
+
+        then:
+        response.status().code() == status
+        response.headers().get(HttpHeaderNames.CACHE_CONTROL) == (status == 421 ? 'no-store' : null)
+
+        cleanup:
+        response?.release()
+
+        where:
+        authority        | status
+        'attacker.example' | 421
+        'localhost:PORT' | 200
+    }
+
+    private String http1(String method, String path, String host) {
+        return http1Raw("$method $path HTTP/1.1\r\nHost: $host\r\nConnection: close\r\n\r\n")
+    }
+
+    private String http1Raw(String request) {
+        Socket socket = new Socket(InetAddress.getLoopbackAddress(), server.port)
+        try {
+            socket.soTimeout = 10_000
+            socket.outputStream.write(request.getBytes(StandardCharsets.ISO_8859_1))
+            socket.outputStream.flush()
+            def response = new ByteArrayOutputStream()
+            def buffer = new byte[4096]
+            int n
+            try {
+                while ((n = socket.inputStream.read(buffer)) > 0) {
+                    response.write(buffer, 0, n)
+                    // an accepted upgrade keeps the connection open
+                    if (response.toString(StandardCharsets.ISO_8859_1).startsWith('HTTP/1.1 101 ') && response.toString(StandardCharsets.ISO_8859_1).contains('\r\n\r\n')) {
+                        break
+                    }
+                }
+            } catch (SocketTimeoutException ignored) {
+            }
+            return response.toString(StandardCharsets.ISO_8859_1)
+        } finally {
+            socket.close()
+        }
+    }
+
+    /**
+     * A request over HTTP/2 with prior knowledge. The HTTP/1 Host header is sent as the :authority pseudo-header.
+     */
+    private FullHttpResponse http2(String authority) {
+        def group = new NioEventLoopGroup(1)
+        try {
+            def future = new CompletableFuture<FullHttpResponse>()
+            Channel channel = new Bootstrap()
+                .group(group)
+                .channel(NioSocketChannel)
+                .remoteAddress(InetAddress.getLoopbackAddress(), server.port)
+                .handler(new ChannelInitializer<SocketChannel>() {
+                    @Override
+                    protected void initChannel(SocketChannel ch) {
+                        def connection = new DefaultHttp2Connection(false)
+                        ch.pipeline()
+                            .addLast(new HttpToHttp2ConnectionHandlerBuilder()
+                                .connection(connection)
+                                .frameListener(new InboundHttp2ToHttpAdapterBuilder(connection).maxContentLength(100_000).build())
+                                .build())
+                            .addLast(new SimpleChannelInboundHandler<FullHttpResponse>() {
+                                @Override
+                                protected void channelRead0(ChannelHandlerContext ctx, FullHttpResponse msg) {
+                                    future.complete(msg.retain())
+                                }
+
+                                @Override
+                                void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
+                                    future.completeExceptionally(cause)
+                                }
+                            })
+                    }
+                })
+                .connect().sync().channel()
+            def request = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, '/loopback-host')
+            request.headers().set(HttpHeaderNames.HOST, authority)
+            request.headers().set(HttpConversionUtil.ExtensionHeaderNames.SCHEME.text(), 'http')
+            channel.writeAndFlush(request).sync()
+            try {
+                return future.get(10, TimeUnit.SECONDS)
+            } finally {
+                channel.close()
+            }
+        } finally {
+            group.shutdownGracefully(0, 0, TimeUnit.SECONDS)
+        }
+    }
+
+    @Requires(property = 'spec.name', value = SPEC_NAME)
+    @Controller('/loopback-host')
+    static class LoopbackHostController {
+        @Get(produces = 'text/plain')
+        String index(HttpRequest<?> request) {
+            return 'ok'
+        }
+    }
+
+    @Requires(property = 'spec.name', value = SPEC_NAME)
+    @ServerWebSocket('/loopback-host-ws')
+    static class LoopbackHostWebSocket {
+        @OnMessage
+        String onMessage(String message) {
+            return message
+        }
+    }
+
+    @Requires(property = 'spec.name', value = SPEC_NAME)
+    @ServerFilter('/**')
+    @Singleton
+    static class CountingFilter {
+        final AtomicInteger count = new AtomicInteger()
+
+        @RequestFilter
+        void filter(HttpRequest<?> request) {
+            count.incrementAndGet()
+        }
+    }
+}

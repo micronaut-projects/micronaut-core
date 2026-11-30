@@ -17,6 +17,8 @@ package io.micronaut.dev;
 
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.io.socket.LoopbackHosts;
+import io.micronaut.core.value.PropertyResolver;
 import io.micronaut.dev.manifest.DevManifest;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -70,9 +72,14 @@ public final class DevAccess {
      */
     static final String SERVER_HOST = "micronaut.server.host";
 
+    /**
+     * The server-wide list of the hosts a server bound to a loopback address answers, whose names the development
+     * pages answer too.
+     */
+    static final String SERVER_ALLOWED_HOSTS = "micronaut.server.allowed-hosts-on-loopback";
+
     private static final Logger LOG = LoggerFactory.getLogger(DevAccess.class);
     private static final int TOKEN_BYTES = 32;
-    private static final String LOCALHOST = "localhost";
 
     private final String token;
     private final byte[] tokenBytes;
@@ -114,8 +121,9 @@ public final class DevAccess {
 
     /**
      * Takes the settings the manifest leaves out from a generation's configuration, {@code application.properties} for
-     * instance: the manifest wins, then the application, then the defaults. The name the server is bound to, when the
-     * configuration gives one, is answered too.
+     * instance: the manifest wins, then the application, then the defaults. The names of
+     * {@value #SERVER_ALLOWED_HOSTS} and the name the server is bound to, when the configuration gives one, are
+     * answered too, see {@link #allowedHosts(PropertyResolver)}.
      *
      * @param generation The generation, or null when none runs, which leaves the settings as they are
      */
@@ -124,11 +132,7 @@ public final class DevAccess {
             return;
         }
         try {
-            Set<String> hosts = new LinkedHashSet<>(manifest.sets(DevManifest.ALLOWED_HOSTS)
-                ? manifest.allowedHosts()
-                : generation.getEnvironment().getProperty(DevManifest.ALLOWED_HOSTS, String[].class).map(List::of).orElse(List.of()));
-            generation.getEnvironment().getProperty(SERVER_HOST, String.class).ifPresent(hosts::add);
-            allowedHosts = normalized(hosts);
+            allowedHosts = normalized(allowedHosts(generation.getEnvironment()));
             tokenEnabled = manifest.sets(DevManifest.ACCESS_TOKEN_ENABLED)
                 ? manifest.accessTokenEnabled()
                 : generation.getEnvironment().getProperty(DevManifest.ACCESS_TOKEN_ENABLED, Boolean.class).orElse(true);
@@ -136,6 +140,27 @@ public final class DevAccess {
             // a value that does not convert, or a context stopped meanwhile: the settings in force stay
             LOG.warn("Ignoring the development access settings of the application's configuration: {}", e.getMessage());
         }
+    }
+
+    /**
+     * The host names a generation's configuration allows besides the loopback ones: those of
+     * {@value DevManifest#ALLOWED_HOSTS}, from the manifest if it sets them, else from the configuration; those of the
+     * server-wide {@value #SERVER_ALLOWED_HOSTS}; and the name the server is bound to. The development pages and the
+     * host check of a server bound to a loopback address answer the same names: development mode adds these to the
+     * server's list.
+     *
+     * @param configuration The configuration of a generation
+     * @return The names, as configured
+     */
+    public Set<String> allowedHosts(PropertyResolver configuration) {
+        Set<String> hosts = new LinkedHashSet<>(manifest == null
+            ? allowedHosts
+            : manifest.sets(DevManifest.ALLOWED_HOSTS)
+            ? manifest.allowedHosts()
+            : configuration.getProperty(DevManifest.ALLOWED_HOSTS, String[].class).map(List::of).orElse(List.of()));
+        configuration.getProperty(SERVER_ALLOWED_HOSTS, String[].class).ifPresent(names -> hosts.addAll(List.of(names)));
+        configuration.getProperty(SERVER_HOST, String.class).ifPresent(hosts::add);
+        return hosts;
     }
 
     /**
@@ -188,10 +213,11 @@ public final class DevAccess {
      * Whether a host name is one of this machine's loopback names, which every browser resolves to this machine.
      *
      * @param name A host name, lower case, IPv6 addresses in brackets
-     * @return True for {@code localhost}, its subdomains, {@code 127.0.0.1} and {@code [::1]}
+     * @return True for {@code localhost}, its subdomains, {@code 127.0.0.0/8}, {@code [::1]} and the IPv4-mapped
+     * loopback addresses
      */
     public static boolean isLoopback(String name) {
-        return name.equals(LOCALHOST) || name.endsWith("." + LOCALHOST) || name.equals("127.0.0.1") || name.equals("[::1]");
+        return LoopbackHosts.isLoopbackName(name);
     }
 
     /**
@@ -202,41 +228,7 @@ public final class DevAccess {
      * @return The name, or null when the value is not a host
      */
     public static @Nullable String hostName(@Nullable String host) {
-        if (host == null) {
-            return null;
-        }
-        String value = host.trim().toLowerCase(Locale.ROOT);
-        String name;
-        if (value.startsWith("[")) {
-            int end = value.indexOf(']');
-            if (end < 0 || end + 1 < value.length() && !isPort(value.substring(end + 1))) {
-                return null;
-            }
-            name = value.substring(0, end + 1);
-            return name.length() > 2 && name.substring(1, name.length() - 1).chars().allMatch(c -> Character.digit(c, 16) >= 0 || c == ':' || c == '.') ? name : null;
-        }
-        int colon = value.indexOf(':');
-        if (colon >= 0) {
-            if (value.indexOf(':', colon + 1) >= 0) {
-                // a bare IPv6 address, as a setting gives it: never what a Host header carries
-                return value.chars().allMatch(c -> Character.digit(c, 16) >= 0 || c == ':' || c == '.') ? "[" + value + "]" : null;
-            }
-            if (!isPort(value.substring(colon))) {
-                return null;
-            }
-            value = value.substring(0, colon);
-        }
-        if (value.endsWith(".")) {
-            value = value.substring(0, value.length() - 1);
-        }
-        if (value.isEmpty() || !value.chars().allMatch(c -> c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '.' || c == '_')) {
-            return null;
-        }
-        return value;
-    }
-
-    private static boolean isPort(String suffix) {
-        return suffix.length() > 1 && suffix.length() <= 6 && suffix.charAt(0) == ':' && suffix.substring(1).chars().allMatch(c -> c >= '0' && c <= '9');
+        return LoopbackHosts.hostName(host);
     }
 
     private static Set<String> normalized(Collection<String> hosts) {

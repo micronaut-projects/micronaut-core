@@ -28,6 +28,10 @@ The `health-check` setting of `micronaut.http.services.<id>` now belongs to the 
 
 Host resolution now ignores `Forwarded` and `X-Forwarded-*` headers by default. Applications behind a trusted proxy can enable either family independently. See <<hostResolution, Host Resolution>> for the configuration and <<breaks, Breaking Changes>> for migration guidance.
 
+=== DNS Rebinding Protection for Loopback Listeners in Micronaut Framework 5.3
+
+A server bound to a loopback address, as development mode binds it, now answers only requests whose `Host` names this machine, such as `localhost` or `127.0.0.1`, or a host listed in `micronaut.server.allowed-hosts-on-loopback`. This keeps a page of another site from reaching the server through DNS rebinding. Servers bound to `0.0.0.0` are not affected. See <<loopbackHostCheck, Host Check on Loopback Listeners>>.
+
 === Pre-compressed Static Resources in Micronaut Framework 5.3
 
 Static resources can be served from pre-compressed siblings, such as `app.js.br`, `app.js.zst` and `app.js.gz`, negotiated with the request's `Accept-Encoding` header. Enable it per mapping with `micronaut.router.static-resources.*.pre-compressed`, or with `StaticResources.preCompressed(true)` on a functional route. Those responses carry `Vary: Accept-Encoding` and a per-encoding `ETag` validated by `If-None-Match`. Small resources can also be cached in memory with `cache-max-entries`, or `StaticResources.cache(...)`, which avoids reading the file on each request. See <<staticResources, Serving Static Resources>>.

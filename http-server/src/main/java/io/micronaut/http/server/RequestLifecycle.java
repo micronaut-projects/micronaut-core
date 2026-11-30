@@ -185,6 +185,11 @@ public class RequestLifecycle {
     protected final ExecutionFlow<HttpResponse<?>> normalFlow(@Nullable HttpRequest<?> request) {
         try {
             Objects.requireNonNull(request, "request");
+            // before the filters and the routing: a refused request reaches nothing of the application
+            HttpResponse<?> misdirected = LoopbackHostCheck.check(request, routeExecutor.serverConfiguration);
+            if (misdirected != null) {
+                return ExecutionFlow.just(misdirected);
+            }
             if (!multipartEnabled) {
                 MediaType contentType = request.getContentType().orElse(null);
                 if (contentType != null &&
