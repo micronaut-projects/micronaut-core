@@ -67,6 +67,7 @@ import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -128,6 +129,9 @@ public final class TypeScriptCompile {
     private static final String TRIGGER = "Sources";
     // the version of Vitest whose internals the run time uses (BL33), and where a package says its own
     private static final String VITEST_MAJOR = "5";
+    // what cmd.exe reads as its own in an argument Java does not quote, one without a space, or in quotes as well
+    private static final String CMD_CHARACTERS = "\"%!^&|<>";
+    private static final int JUNCTION_TIMEOUT_SECONDS = 30;
     private static final Pattern PACKAGE_NAME = Pattern.compile("(?:@[a-z0-9][\\w.-]*/)?[a-z0-9][\\w.-]*");
     private static final Pattern VERSION = Pattern.compile("\"version\"\\s*:\\s*\"([^\"]+)\"");
 
@@ -561,13 +565,19 @@ public final class TypeScriptCompile {
     }
 
     private static void junction(Path link, Path target, Exception refused) throws IOException {
-        Process process = new ProcessBuilder("cmd", "/c", "mklink", "/J", link.toString(), target.toString()).redirectErrorStream(true).start();
+        Process process = new ProcessBuilder(junctionCommand(link, target)).redirectErrorStream(true).start();
         String said;
-        try (InputStream output = process.getInputStream()) {
-            said = new String(output.readAllBytes(), StandardCharsets.UTF_8).strip();
-        }
         try {
-            if (process.waitFor() != 0) {
+            // what mklink says is a line, which the pipe holds until the process has ended
+            if (!process.waitFor(JUNCTION_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                throw new IOException("The npm packages of " + target + " could not be linked into the project the TypeScript compiler compiles: mklink did not end within "
+                    + JUNCTION_TIMEOUT_SECONDS + " seconds", refused);
+            }
+            try (InputStream output = process.getInputStream()) {
+                said = new String(output.readAllBytes(), StandardCharsets.UTF_8).strip();
+            }
+            if (process.exitValue() != 0) {
                 throw new IOException("The npm packages of " + target + " could not be linked into the project the TypeScript compiler compiles, as a symbolic link ("
                     + refused.getMessage() + ") or as a junction (" + said + ")", refused);
             }
@@ -575,6 +585,28 @@ public final class TypeScriptCompile {
             Thread.currentThread().interrupt();
             throw new IOException("Interrupted while linking the npm packages of " + target, e);
         }
+    }
+
+    /**
+     * @param link Where the junction is made
+     * @param target The directory it leads to
+     * @return The command that makes it. The command line is read by cmd.exe, which takes some characters as its own
+     *     where Java does not quote the argument they are in, and others in quotes too: a path with one of those is
+     *     refused, and not run.
+     * @throws IOException If a path has such a character
+     */
+    static List<String> junctionCommand(Path link, Path target) throws IOException {
+        for (Path path : List.of(link, target)) {
+            String text = path.toString();
+            for (int i = 0; i < text.length(); i++) {
+                char c = text.charAt(i);
+                if (c < ' ' || CMD_CHARACTERS.indexOf(c) >= 0) {
+                    throw new IOException("The npm packages cannot be linked by a junction at " + text + ": cmd.exe, which makes one, takes the character '" + c
+                        + "' of the path as its own. Name a directory whose path does not have it, or let this user create symbolic links");
+                }
+            }
+        }
+        return List.of("cmd", "/c", "mklink", "/J", link.toString(), target.toString());
     }
 
     /**

@@ -43,6 +43,7 @@ import java.util.zip.ZipOutputStream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -50,6 +51,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * from its class path: the declarations of each source, and the model of all of them.
  */
 class TypeScriptCompileTest {
+
+    @Test
+    void aJunctionIsMadeForAPathCmdReadsAsItIsWrittenAndRefusedForAnother() throws IOException {
+        assertEquals(List.of("cmd", "/c", "mklink", "/J", "C:\\Program Files (x86)\\work\\node_modules", "C:\\app\\node_modules"),
+            TypeScriptCompile.junctionCommand(Path.of("C:\\Program Files (x86)\\work\\node_modules"), Path.of("C:\\app\\node_modules")));
+        for (String path : List.of("C:\\a&b\\node_modules", "C:\\100%\\node_modules", "C:\\a|b", "C:\\a\"b", "C:\\a^b", "C:\\a\nb")) {
+            IOException refused = assertThrows(IOException.class, () -> TypeScriptCompile.junctionCommand(Path.of("C:\\work\\node_modules"), Path.of(path)));
+            assertTrue(refused.getMessage().contains("cmd.exe"), refused.getMessage());
+        }
+    }
 
     @TempDir
     Path directory;
