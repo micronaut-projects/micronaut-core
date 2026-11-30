@@ -26,4 +26,4 @@ The build passes `native-image` nothing for TypeScript, and the module has no na
 own: the image has what `micronaut-context-typescript` carries and what the compilation of the TypeScript
 sources writes to `META-INF/native-image`. A test that fails only in the image shows a gap in one of the two.
 
-Last verified with Oracle GraalVM 25.0.4 on macOS arm64: 15 tests pass on the JVM and in the image.
+Last verified with Oracle GraalVM 25.0.4 on macOS arm64: 18 tests pass on the JVM and in the image.
