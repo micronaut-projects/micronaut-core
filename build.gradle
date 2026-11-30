@@ -234,6 +234,8 @@ tasks.register("typescriptCheck") {
     description = "Runs the checks of the projects that compile or run TypeScript."
     dependsOn(requireTypeScriptTools, checkTypeScriptSnippets)
     dependsOn(typescriptTestProjects.collect { "${it}:check" })
+    // the application the benchmarks serve has no tests, and is compiled so that it keeps compiling
+    dependsOn(":test-suite-typescript-benchmark:compileTypeScript")
 }
 // The benchmarks have no tests: the Java CI already compiles them
 if (providers.gradleProperty("python-ci").isPresent()) {
