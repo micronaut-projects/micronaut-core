@@ -187,7 +187,7 @@ def _unchanged(repository) -> str:
     import copy
     import json
     import pickle
-    book = repository.findAll()[0]
+    book = next(b for b in repository.findAll() if b.title == "A")
     equal = ShelvedBook(book.id, book.title, book.pages, book.status)
     # the object keeps its own attributes only: it compares, serializes and copies as one Python made
     return "|".join([
@@ -205,8 +205,9 @@ def _collected(repository) -> str:
     references = java.type("java.lang.ref.WeakReference")
     system = java.type("java.lang.System")
     books = repository.findAll()
-    book = books[0]
-    wrapper = references(books.get(0))
+    index = next(i for i, b in enumerate(books) if b.title == "A")
+    book = books[index]
+    wrapper = references(books.get(index))
     del books
     for _ in range(100):
         gc.collect()

@@ -680,6 +680,11 @@ class Editor:
     def rename(self, notes: list[Note]) -> None:
         notes[0].title = "renamed"
 
+    def copy_of(self, notes: list[Note]) -> Note:
+        copied = copy.copy(notes[0])
+        copied.title = "copied"
+        return copied
+
     def edit(self, notes: list[Note]) -> str:
         note = notes[0]
         note.title = note.title + "!"
@@ -707,6 +712,14 @@ class Editor:
         editor.rename([owned])
 
         then:
+        owned.getTitle() == 'renamed'
+
+        when: 'a modified shallow copy of it goes back to Java'
+        def copied = editor.copy_of([owned])
+
+        then: 'it is not taken for the original'
+        !copied.is(owned)
+        copied.getTitle() == 'copied'
         owned.getTitle() == 'renamed'
 
         when:

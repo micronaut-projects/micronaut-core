@@ -174,6 +174,21 @@ public final class PythonHostMembers {
     }
 
     /**
+     * The back-reference a handed-over object keeps in place of the one its pooled instance's owner set on it
+     * ({@link PythonPooledInstance}), which moves out of the object: a copy of the object would otherwise carry
+     * it, and resolve to the wrapper of the original.
+     *
+     * @param preset The back-reference set on the object
+     * @return The back-reference to the same wrapper, or {@code null} when the one set is not a back-reference
+     */
+    @UsedByGeneratedCode
+    public static @Nullable Object handedOverOwner(Value preset) {
+        return preset.isHostObject() && preset.asHostObject() instanceof ValueCoercible.HostObjectReference(Object owner)
+            ? new HandedOverOwner(owner, null)
+            : null;
+    }
+
+    /**
      * The content of a Java {@link Optional} Python reads ({@code get()}, {@code orElseThrow()}), handed
      * over as {@link #pythonElements(Value, int)} hands over the elements of a collection.
      *

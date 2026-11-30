@@ -174,6 +174,14 @@ def _micronaut_associate(value, reference):
     return True
 
 
+def _micronaut_members():
+    global _micronaut_host_members
+    if _micronaut_host_members is None:
+        import java
+        _micronaut_host_members = java.type("io.micronaut.context.python.PythonHostMembers")
+    return _micronaut_host_members
+
+
 def _micronaut_track_writes(cls, value, reference):
     """Makes an attribute written on a handed-over object reach its wrapper, and exposes the back-reference.
 
@@ -182,11 +190,7 @@ def _micronaut_track_writes(cls, value, reference):
     """
     if cls.__dict__.get("__micronaut_writes_tracked__"):
         return
-    global _micronaut_host_members
-    if _micronaut_host_members is None:
-        import java
-        _micronaut_host_members = java.type("io.micronaut.context.python.PythonHostMembers")
-    host_members = _micronaut_host_members
+    host_members = _micronaut_members()
     original = cls.__setattr__
     properties = _micronaut_install_accessor_aliases(cls, value, reference, host_members)
 
@@ -204,7 +208,8 @@ def _micronaut_track_writes(cls, value, reference):
     def get_owner(self):
         reference = _micronaut_owner(self)
         if reference is None:
-            return self.__dict__.get(_MICRONAUT_HOST_MEMBER)  # set otherwise (a pooled instance), or None
+            # set otherwise (a pooled instance that was not handed over), or None
+            return self.__dict__.get(_MICRONAUT_HOST_MEMBER)
         # None once the wrapper is collected: Java then wraps the object anew
         return host_members.hostObjectReference(reference)
 
@@ -277,9 +282,21 @@ def __micronaut_hand_over(size, *arguments):
     for i in range(size, len(arguments), 3):
         index, reference = arguments[i], arguments[i + 1]
         value = result[index]
-        if getattr(value, "__dict__", None) is None or not _micronaut_associate(value, reference):
+        attributes = getattr(value, "__dict__", None)
+        # the back-reference a pooled instance's owner set (PythonPooledInstance.attachOwner) moves out of the
+        # object, which a copy would otherwise carry, and resolve to the original's wrapper
+        preset = attributes.get(_MICRONAUT_HOST_MEMBER) if attributes is not None else None
+        if preset is not None:
+            owner = _micronaut_members().handedOverOwner(preset)
+            if owner is not None:
+                reference = owner
+            else:
+                preset = None
+        if attributes is None or not _micronaut_associate(value, reference):
             result[index] = arguments[i + 2]
         else:
+            if preset is not None:
+                attributes.pop(_MICRONAUT_HOST_MEMBER, None)
             _micronaut_track_writes(type(value), value, reference)
     return result
 
