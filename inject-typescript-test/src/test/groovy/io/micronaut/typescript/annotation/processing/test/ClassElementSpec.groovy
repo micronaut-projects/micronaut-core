@@ -151,6 +151,32 @@ export class Concrete extends SuperType implements SomeInt {
         }
     }
 
+    void "an array of a class is assignable as Java's arrays are"() {
+        when:
+        Map<String, Boolean> assignable = buildClassElement("app", '''
+export class Part {
+}
+''', "Part") { ClassElement part ->
+            ClassElement parts = part.toArray()
+            [
+                partFromParts       : part.isAssignable(parts),
+                partsFromParts      : parts.isAssignable(parts),
+                partsFromPart       : parts.isAssignable(part),
+                partsToObject       : parts.isAssignable(Object.name),
+                partsToCloneable    : parts.isAssignable(Cloneable.name),
+                partsToSerializable : parts.isAssignable(Serializable.name),
+                partsToPartName     : parts.isAssignable(part.name),
+                rowsToObjects       : parts.toArray().isAssignable(ClassElement.of(Object).toArray()),
+                rowsToParts         : parts.toArray().isAssignable(parts),
+                partsToObjects      : parts.isAssignable(ClassElement.of(Object).toArray()),
+            ]
+        }
+
+        then:
+        assignable == [partFromParts: false, partsFromParts: true, partsFromPart: false, partsToObject: true, partsToCloneable: true, partsToSerializable: true,
+                       partsToPartName: false, rowsToObjects: true, rowsToParts: false, partsToObjects: true]
+    }
+
     void "the constructors of a class are its own"() {
         given:
         String source = '''

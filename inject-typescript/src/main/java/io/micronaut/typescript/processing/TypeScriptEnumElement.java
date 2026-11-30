@@ -24,6 +24,7 @@ import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.FieldElement;
 import io.micronaut.inject.ast.MemberElement;
 import io.micronaut.inject.ast.MethodElement;
+import io.micronaut.inject.ast.annotation.ElementAnnotationMetadataFactory;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
 
 import javax.lang.model.element.Element;
@@ -43,8 +44,8 @@ final class TypeScriptEnumElement extends TypeScriptClassElement implements Enum
 
     private static final String VALUE_METHOD = "jsValue";
 
-    TypeScriptEnumElement(TypeScriptProcessingEnvironment environment, Type type) {
-        super(environment, type, null, 0);
+    TypeScriptEnumElement(TypeScriptProcessingEnvironment environment, Type type, ElementAnnotationMetadataFactory metadataFactory) {
+        super(environment, type, null, 0, metadataFactory);
     }
 
     @Override
@@ -102,7 +103,7 @@ final class TypeScriptEnumElement extends TypeScriptClassElement implements Enum
 
     @Override
     protected TypeScriptClassElement copyThis() {
-        return new TypeScriptEnumElement(environment, getNativeType());
+        return new TypeScriptEnumElement(environment, getNativeType(), elementAnnotationMetadataFactory);
     }
 
     /**

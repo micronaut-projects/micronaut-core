@@ -117,7 +117,10 @@ public final class TypeScriptVisitorContext implements VisitorContext {
         ClassElement declared = environment.findClassElement(name);
         // The factory is the caller's to choose: one that reads only keeps what the caller adds to the element to
         // itself. The interface a listener method is adapted to is asked for that way, once for every method, and
-        // each adds the method it adapts.
+        // each adds the method it adapts. A factory of Java elements builds nothing for a TypeScript one.
+        if (declared instanceof TypeScriptClassElement typeScript && annotationMetadataFactory instanceof TypeScriptElementAnnotationMetadataFactory) {
+            return Optional.of(typeScript.withMetadataFactory(annotationMetadataFactory));
+        }
         return declared != null ? Optional.of(declared) : java.getClassElement(name, annotationMetadataFactory);
     }
 
