@@ -82,7 +82,7 @@ declare module "node:events" {
     export class EventEmitter {
         constructor(options?: { captureRejections?: false });
         static defaultMaxListeners: number;
-        static readonly errorMonitor: unique symbol;
+        static readonly errorMonitor: typeof errorMonitor;
         static once(emitter: EventEmitter | EventTarget, eventName: EventName, options?: { signal?: AbortSignal }): Promise<any[]>;
         static listenerCount(emitter: EventEmitter, eventName: EventName): number;
         static getEventListeners(emitter: EventEmitter, eventName: EventName): Function[];
@@ -233,8 +233,15 @@ declare module "node:buffer" {
     export const constants: { readonly MAX_LENGTH: number; readonly MAX_STRING_LENGTH: number };
     export function isUtf8(bytes: ArrayBuffer | ArrayBufferView): boolean;
     export function isAscii(bytes: ArrayBuffer | ArrayBufferView): boolean;
+    /** How many bytes the inspection of a buffer shows. */
+    export let INSPECT_MAX_BYTES: number;
+    export const atob: typeof globalThis.atob;
+    export const btoa: typeof globalThis.btoa;
+    export const Blob: typeof globalThis.Blob;
+    export const File: typeof globalThis.File;
     const module: {
         Buffer: typeof Buffer; kMaxLength: number; kStringMaxLength: number; constants: typeof constants; isUtf8: typeof isUtf8; isAscii: typeof isAscii;
+        INSPECT_MAX_BYTES: number; atob: typeof atob; btoa: typeof btoa; Blob: typeof Blob; File: typeof File;
     };
     export default module;
 }
@@ -327,9 +334,8 @@ declare module "node:util" {
     export function format(format?: unknown, ...args: unknown[]): string;
     export function formatWithOptions(options: InspectOptions, format?: unknown, ...args: unknown[]): string;
     export const promisify: {
-        <T>(original: (callback: (error: any, value: T) => void) => void): () => Promise<T>;
-        <A, T>(original: (a: A, callback: (error: any, value: T) => void) => void): (a: A) => Promise<T>;
-        <A, B, T>(original: (a: A, b: B, callback: (error: any, value: T) => void) => void): (a: A, b: B) => Promise<T>;
+        /** A function whose last parameter is a callback, as a function of the others that returns a promise. */
+        <A extends unknown[], T>(original: (...args: [...A, (error: any, value: T) => void]) => void): (...args: A) => Promise<T>;
         (original: Function): (...args: any[]) => Promise<any>;
         readonly custom: unique symbol;
     };
@@ -376,7 +382,8 @@ declare module "node:util" {
     const module: {
         inspect: typeof inspect; format: typeof format; formatWithOptions: typeof formatWithOptions; promisify: typeof promisify; callbackify: typeof callbackify;
         inherits: typeof inherits; deprecate: typeof deprecate; debuglog: typeof debuglog; isDeepStrictEqual: typeof isDeepStrictEqual; types: typeof types;
-        stripVTControlCharacters: typeof stripVTControlCharacters; toUSVString: typeof toUSVString;
+        stripVTControlCharacters: typeof stripVTControlCharacters; toUSVString: typeof toUSVString; TextEncoder: typeof TextEncoder;
+        TextDecoder: typeof TextDecoder;
     };
     export default module;
 }
