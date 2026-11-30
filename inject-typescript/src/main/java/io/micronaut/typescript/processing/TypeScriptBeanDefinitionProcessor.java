@@ -117,11 +117,11 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     // what a module calls with the prototype of a class whose methods are marked @EveryLoop, and the annotation
     private static final String EVERY_LOOP_FUNCTION = "__micronautEveryLoop";
     private static final String EVERY_LOOP = "io.micronaut.context.typescript.EveryLoop";
-    // a constant the emitted JavaScript declares with the helper that declares a Java interface
-    // an import of names from a java: specifier in emitted JavaScript, and any mention of such a specifier
     // what makes Micronaut call a method, or put advice around it
     private static final List<String> ADVISING = List.of("io.micronaut.context.annotation.Executable", "io.micronaut.aop.InterceptorBinding",
         "io.micronaut.aop.InterceptorBindingDefinitions", "io.micronaut.aop.Around", "io.micronaut.aop.Introduction", "io.micronaut.aop.Adapter");
+    // a constant the emitted JavaScript declares with the helper that declares a Java interface
+    // an import of names from a java: specifier in emitted JavaScript, and any mention of such a specifier
     private static final java.util.regex.Pattern EMITTED_JAVA_IMPORT = java.util.regex.Pattern.compile("\\bimport\\s*\\{([^}]*)}\\s*from\\s*[\"']java:([^\"']+)[\"']");
     // a specifier of Java where a module names one: after from, after import, or as what import() and require() are given
     private static final java.util.regex.Pattern JAVA_SPECIFIER = java.util.regex.Pattern.compile("\\b(?:from|import|require)\\s*\\(?\\s*[\"']java:([^\"']+)[\"']");
