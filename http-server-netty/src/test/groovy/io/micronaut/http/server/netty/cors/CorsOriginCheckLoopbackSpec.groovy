@@ -12,6 +12,8 @@ import io.micronaut.http.annotation.RequestFilter
 import io.micronaut.http.annotation.ServerFilter
 import io.micronaut.http.server.annotation.PreMatching
 import io.micronaut.runtime.server.EmbeddedServer
+import io.micronaut.websocket.annotation.OnMessage
+import io.micronaut.websocket.annotation.ServerWebSocket
 import spock.lang.AutoCleanup
 import spock.lang.Specification
 
@@ -139,6 +141,45 @@ class CorsOriginCheckLoopbackSpec extends Specification {
         logger.detachAppender(appender)
     }
 
+    void "a host that host resolution rejects is compared as the request names it, not as the localhost fallback"() {
+        given: 'host resolution that falls back to http://localhost for any host but app.test'
+        start(['micronaut.server.cors.origin-check': 'all',
+               'micronaut.server.host-resolution.allowed-hosts': ['http://app\\.test(:\\d+)?']], false)
+
+        expect: 'a page on localhost does not match a request for another host'
+        status(origin: 'http://localhost', host: "127.0.0.1:${server.port}") == 403
+        status(origin: "http://localhost:${server.port}", host: "127.0.0.1:${server.port}") == 403
+
+        and: 'a same-origin request is accepted, whether host resolution allows its host or not'
+        status(origin: 'http://localhost', host: 'localhost') == 200
+        status(origin: "http://127.0.0.1:${server.port}", host: "127.0.0.1:${server.port}") == 200
+        status(origin: "http://app.test:${server.port}", host: "app.test:${server.port}") == 200
+    }
+
+    void "the WebSocket handshake to a server bound to loopback is checked"() {
+        given:
+        start([:])
+
+        expect:
+        handshake(OTHER_LOCAL_ORIGIN).startsWith('HTTP/1.1 403 ')
+        handshake("http://127.0.0.1:${server.port}").startsWith('HTTP/1.1 101 ')
+    }
+
+    private String handshake(String origin) {
+        Socket socket = new Socket("127.0.0.1", server.port)
+        try {
+            socket.soTimeout = 10_000
+            socket.outputStream.write(("GET /check-loopback-ws HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\n" +
+                "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+                "Sec-WebSocket-Version: 13\r\nOrigin: ${origin}\r\n\r\n").getBytes(StandardCharsets.US_ASCII))
+            socket.outputStream.flush()
+            BufferedReader reader = new BufferedReader(new InputStreamReader(socket.inputStream, StandardCharsets.US_ASCII))
+            return reader.readLine()
+        } finally {
+            socket.close()
+        }
+    }
+
     private int status(Map args) {
         String line = response(args).readLines().first()
         return Integer.parseInt(line.split(' ')[1])
@@ -182,6 +223,15 @@ class CorsOriginCheckLoopbackSpec extends Specification {
         @Consumes(MediaType.TEXT_PLAIN)
         String post(@Body String body) {
             return 'ok'
+        }
+    }
+
+    @Requires(property = 'spec.name', value = 'CorsOriginCheckLoopbackSpec')
+    @ServerWebSocket('/check-loopback-ws')
+    static class LoopbackWebSocket {
+        @OnMessage
+        String onMessage(String message) {
+            return message
         }
     }
 

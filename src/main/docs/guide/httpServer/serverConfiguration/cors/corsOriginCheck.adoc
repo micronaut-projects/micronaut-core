@@ -53,4 +53,6 @@ The host of the request is read from the `Host` header, or from the headers that
 
 Whether the server is bound to a loopback address is decided per listener, from the address the listener is bound to, not from the `Host` header of the request, which a page of another site can choose with DNS rebinding. The Netty server reports it; with a server that does not, the `localhost` level checks the annotated routes only.
 
+The origin is compared with the host that <<hostResolution, host resolution>> resolves. When `micronaut.server.host-resolution.allowed-hosts` rejects that host, host resolution falls back to `http://localhost`. In that case the check compares the origin with the `Host` header of the request instead, so a page on `localhost` cannot match a request for another host. WebSocket handshakes are checked like other requests.
+
 NOTE: The check does not protect against DNS rebinding, where a page of another site sends requests with a `Host` header and an `Origin` of a name that resolves to the server's address.

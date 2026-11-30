@@ -107,6 +107,10 @@ public class CorsFilter implements Ordered, ConditionalFilter {
     private static final String SEC_FETCH_SITE = "Sec-Fetch-Site";
     private static final String SAME_ORIGIN = "same-origin";
     private static final String NULL_ORIGIN = "null";
+    /**
+     * The host the default {@link HttpHostResolver} answers when it rejects the host of a request.
+     */
+    private static final String FALLBACK_HOST = "http://localhost";
     private static final ArgumentConversionContext<HttpMethod> CONVERSION_CONTEXT_HTTP_METHOD = ImmutableArgumentConversionContext.of(HttpMethod.class);
 
     protected final HttpServerConfiguration.CorsConfiguration corsConfiguration;
@@ -346,7 +350,7 @@ public class CorsFilter implements Ordered, ConditionalFilter {
      */
     private boolean isOriginAccepted(HttpRequest<?> request, String origin, List<RouteMatch<?>> routeMatches) {
         HttpOrigin parsed = HttpOrigin.of(request);
-        String host = httpHostResolver != null ? httpHostResolver.resolve(request) : RouteConditionContext.fallback().host(request);
+        String host = hostOf(request);
         if (parsed != null && (parsed.isHostOf(host) || allowsByName(origin, routeMatches))) {
             return true;
         }
@@ -360,6 +364,25 @@ public class CorsFilter implements Ordered, ConditionalFilter {
             LOG.debug("The origin {} is not the host {} of the request, and no CORS configuration allows it by name. The request is forbidden", origin, host);
         }
         return false;
+    }
+
+    /**
+     * The host the origin of a checked request is compared with: the host the {@link HttpHostResolver} resolves. The
+     * default resolver answers {@value #FALLBACK_HOST} when {@code micronaut.server.host-resolution.allowed-hosts}
+     * rejects the host of the request, which is not the host the browser sent the request to and would match a page
+     * on {@code localhost}: the {@code Host} the request names is compared instead, and a request with no single
+     * {@code Host} is refused.
+     *
+     * @param request The request
+     * @return The host, or {@code null} if the request names none
+     */
+    private @Nullable String hostOf(HttpRequest<?> request) {
+        String resolved = httpHostResolver != null ? httpHostResolver.resolve(request) : RouteConditionContext.fallback().host(request);
+        if (!FALLBACK_HOST.equals(resolved)) {
+            return resolved;
+        }
+        List<String> hosts = request.getHeaders().getAll(HttpHeaders.HOST);
+        return hosts.size() == 1 ? hosts.get(0) : null;
     }
 
     private boolean isOriginChecked(HttpRequest<?> request, List<RouteMatch<?>> routeMatches) {
