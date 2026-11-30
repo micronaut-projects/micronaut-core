@@ -337,21 +337,46 @@ class DefaultRetryRunnerPublisherSpec extends Specification {
         rejecting.shutdown()
         DefaultRetryRunner runner = new DefaultRetryRunner(executor, SLEEPER, Schedulers.fromExecutorService(rejecting))
         RecordingRetry state = new RecordingRetry(3, Duration.ZERO)
+        IllegalStateException attemptFailure = new IllegalStateException("down")
         AtomicInteger calls = new AtomicInteger()
         Supplier<Publisher<String>> supplier = {
             calls.incrementAndGet()
-            Mono.<String>error(new IllegalStateException("down"))
+            Mono.<String>error(attemptFailure)
         } as Supplier<Publisher<String>>
 
         when:
         Throwable failure = failure(runner.executePublisher(supplier, state, "rejected", emitter))
 
-        then:
+        then: "the rejection reaches the caller with the attempt's exception suppressed"
         failure instanceof RejectedExecutionException
+        failure.suppressed.any { it.is(attemptFailure) }
         calls.get() == 1
         events.size() == 1
 
         and: "the state is not ended"
+        state.closed.isEmpty()
+        state.cancels.get() == 0
+    }
+
+    void "a delay too long for Reactor fails the call with the attempt's exception suppressed"() {
+        given: "a multiplier that makes the second delay overflow a Duration in nanoseconds"
+        DefaultRetryRunner runner = new DefaultRetryRunner(executor, SLEEPER)
+        RecordingRetry state = new RecordingRetry(3, Duration.ofMillis(1), 1e300d)
+        List<Throwable> failures = (1..2).collect { new IllegalStateException("attempt " + it) }
+        AtomicInteger calls = new AtomicInteger()
+        Supplier<Publisher<String>> supplier = {
+            Mono.<String>error(failures[calls.getAndIncrement()])
+        } as Supplier<Publisher<String>>
+
+        when:
+        Throwable failure = failure(runner.executePublisher(supplier, state, "overflowing-delay", emitter))
+
+        then:
+        failure instanceof ArithmeticException
+        failure.suppressed.any { it.is(failures[1]) }
+        calls.get() == 2
+
+        and: "as before #14627, the state is not ended"
         state.closed.isEmpty()
         state.cancels.get() == 0
     }
@@ -470,7 +495,11 @@ class DefaultRetryRunnerPublisherSpec extends Specification {
         final AtomicInteger cancels = new AtomicInteger()
 
         RecordingRetry(int maxAttempts, Duration delay, @Nullable Class<? extends Throwable> capturedException = null) {
-            super(maxAttempts, 1, delay, null, capturedException, 0)
+            this(maxAttempts, delay, 1d, capturedException)
+        }
+
+        RecordingRetry(int maxAttempts, Duration delay, double multiplier, @Nullable Class<? extends Throwable> capturedException = null) {
+            super(maxAttempts, multiplier, delay, null, capturedException, 0)
         }
 
         @Override

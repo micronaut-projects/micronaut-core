@@ -214,8 +214,8 @@ public final class DefaultRetryRunner {
      * @param logContext The log context
      * @param retryEventEmitter The retry event emitter
      * @return A publisher that emits once the next attempt may start, or that fails with the
-     * exception when there is no next attempt, or with what the retry state or the event emitter
-     * threw, the exception of the attempt then being suppressed by it
+     * exception when there is no next attempt, or with what the retry state, the event emitter or
+     * the delay threw, the exception of the attempt then being suppressed by it
      */
     private Mono<?> onAttemptFailure(Throwable exception,
                                      MutableRetryState retryState,
@@ -224,11 +224,15 @@ public final class DefaultRetryRunner {
         try {
             return decideAfterFailure(exception, retryState, logContext, retryEventEmitter);
         } catch (Throwable thrown) {
-            if (thrown != exception) {
-                thrown.addSuppressed(exception);
-            }
-            return Mono.error(thrown);
+            return Mono.error(suppressing(thrown, exception));
         }
+    }
+
+    private static Throwable suppressing(Throwable thrown, Throwable exception) {
+        if (thrown != exception) {
+            thrown.addSuppressed(exception);
+        }
+        return thrown;
     }
 
     private Mono<?> decideAfterFailure(Throwable exception,
@@ -251,7 +255,9 @@ public final class DefaultRetryRunner {
         if (LOG.isDebugEnabled()) {
             LOG.debug(RETRYING_MESSAGE, logContext, delayMillis, exception.getMessage(), exception);
         }
-        return Mono.delay(Duration.ofMillis(delayMillis), delayScheduler());
+        return Mono.delay(Duration.ofMillis(delayMillis), delayScheduler())
+            // e.g. a RejectedExecutionException of a disposed scheduler
+            .onErrorMap(delayFailure -> suppressing(delayFailure, exception));
     }
 
     private static boolean isCaptured(MutableRetryState retryState, Throwable exception) {
