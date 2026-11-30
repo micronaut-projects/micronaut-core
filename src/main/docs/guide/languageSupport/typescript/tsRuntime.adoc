@@ -6,7 +6,7 @@ Truffle compiles JavaScript to native code at run time only when the JVM provide
 
 == There is no Node.js
 
-GraalJS is the language and nothing else. There is no `require`, and the modules of Node.js that read files, open sockets or start processes (`node:fs`, `node:http`, `node:net` and the others) do not exist: an import of one fails with a message that names what an application uses in its place, and an npm package that needs one does not load. Five modules that need nothing but the language are written for the run time, each as a subset: `node:events`, `node:buffer`, `node:path`, `node:util` and `node:assert`; see <<tsModules, Modules, Packages and npm>>. A package that is written as ECMAScript modules and uses only the language, those modules and the web APIs below can be loaded.
+GraalJS is the language and nothing else. There is no `require`, and the modules of Node.js that read files, open sockets or start processes (`node:fs`, `node:http`, `node:net` and the others) do not exist: an import of one fails with a message that names what an application uses in its place, and an npm package that needs one does not load. Six modules that need nothing but the language are written for the run time, each as a subset: `node:async_hooks`, `node:events`, `node:buffer`, `node:path`, `node:util` and `node:assert`; see <<tsModules, Modules, Packages and npm>>. A package that is written as ECMAScript modules and uses only the language, those modules and the web APIs below can be loaded.
 
 == What JavaScript may reach
 
@@ -103,16 +103,12 @@ snippet::docs.logging[tags="console", indent=0, source="main", language="typescr
 
 So a level is set for a module or for a directory of modules, in the configuration of the application or in that of the logging system:
 
-[source,json]
+[configuration]
 ----
-{
-  "logger": {
-    "levels": {
-      "shop": "DEBUG",
-      "shop.prices": "WARN"
-    }
-  }
-}
+logger:
+  levels:
+    shop: DEBUG
+    shop.prices: WARN
 ----
 
 The build gives a module its console: a module that names `console` imports it, before everything else it imports, from an address the run time answers. Three kinds of module keep the console of the global object, whose logger is `micronaut.typescript.console`: one that declares something named `console`, the modules of an npm package, and a test file.
@@ -210,13 +206,20 @@ micronaut:
 
 `event-loops` is the number of event loops, and of JavaScript contexts, when the application has no Netty server; with the server, TypeScript runs on the event loops of the server's worker group. `warm-up` creates the JavaScript object of every bean on every loop when the application starts, and not when a loop first calls the bean. `workers` is how many worker contexts each executor may have that a method is marked to run on with `@ExecuteOn`; see <<tsAsync, Promises and Blocking Calls>>.
 
+The properties of the run time:
+
+include::{includedir}configurationProperties/io.micronaut.context.typescript.JsConfiguration.adoc[]
+
 == A loop that is held up
 
 JavaScript that does not return, or a Java call it makes that blocks, holds up every request of its event loop. In the `dev` environment the run time watches the loops, and logs a warning with what the thread of a loop is doing when the loop has not come back for two seconds, and another when it is back. `micronaut.typescript.blocked-loop-warning` sets the limit in any environment, as `500ms`, and `0s` switches the watch off. A watched loop is handed a task that does nothing twice in that time, and a call costs what it cost.
 
 == Debugging
 
-A debugger that speaks the protocol of Chrome DevTools attaches to the JavaScript of an application where the configuration names a port and the inspector of GraalVM, `org.graalvm.polyglot:inspect`, is on the class path:
+A debugger that speaks the protocol of Chrome DevTools attaches to the JavaScript of an application where the configuration names a port and the inspector of GraalVM is on the class path:
+
+dependency:inspect[groupId="org.graalvm.polyglot", scope="runtimeOnly"]
+
 
 [configuration]
 ----

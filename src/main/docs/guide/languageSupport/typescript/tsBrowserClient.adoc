@@ -1,0 +1,43 @@
+`micronaut-http-browser-client` writes a TypeScript module with which a page in the browser calls the controllers of the application: a function for each route, and an interface for each type a route takes or returns. A change to a controller that the page does not follow is then an error when the page is compiled. It reads the routes as Micronaut has them, so the controllers may be written in Java, Kotlin, Groovy or TypeScript.
+
+The module is a visitor of the build: add it where the processors of the application are, the annotation processor path of a Java application or the class path of the TypeScript compile tool (<<tsBuilding, Building an Application>>).
+
+dependency:micronaut-http-browser-client[scope="annotationProcessor"]
+
+The build writes the module to `META-INF/micronaut/http/browser-client.ts` among its output. Where the processor option `micronaut.http.browser.client.directory` names a directory, it also writes it there as `server.ts`, which is where a front end keeps its sources:
+
+----
+-Amicronaut.http.browser.client.directory=src/main/web
+----
+
+A page imports the functions by the names of the controllers, and says once where the server is and what each call sends:
+
+[source,typescript]
+----
+import { book, configure, HttpError, type Book } from "./server.ts";
+
+configure({
+    baseUrl: "https://shop.example.com",
+    headers: () => ({ Authorization: `Bearer ${token}` }),
+    // asked when the server answers 401: true sends the call again
+    unauthorized: async () => renewToken(),
+});
+
+const found: Book = await book.find("Dune");
+try {
+    await book.find("Ulysses");
+} catch (e) {
+    if (e instanceof HttpError) {
+        console.log(e.status, e.body);
+    }
+}
+----
+
+`configure` also takes `credentials`, which `fetch` is given, and `fetch`, a function to send with in place of the global one. Each function takes, after the arguments of its route, options of the one call, such as `headers` and a `signal` that aborts it.
+
+The client knows path variables, query values, a body of JSON, of text, of bytes, of a form or of a form with files, and results of JSON, text or bytes, server-sent events, which are an async iterable, and streams of JSON. A WebSocket is a function that opens it.
+
+Two more processor options:
+
+* `micronaut.http.browser.client.naming` says how properties are named in JSON where a class does not say, as the configuration of the application does with `micronaut.serde.property-naming-strategy`, which the build does not read: `SNAKE_CASE`, say.
+* `micronaut.http.browser.client.include` names controllers of libraries whose routes the client has beside those the build compiles: names of classes separated by commas, or packages, as `com.example.shop.*`.

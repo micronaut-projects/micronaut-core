@@ -8,6 +8,7 @@ TypeScript support is under development. This is what an application cannot do t
 * TypeScript has no declaration of a package, so an annotation of a package, such as `@Configuration` or an `@Introspected` that lists the classes of a package, cannot be written.
 * The class a function returns, as a mixin does, has no Java type: a bean that extends one runs its methods in TypeScript, and Java and injection see nothing of what it inherits.
 * A type variable with several bounds, `T extends A & B`, has the first one in Java.
+* A method of a Java interface that returns a `CompletionStage` is implemented by a method that returns a `JavaFuture`, and not by an `async` method.
 * A decorator value is a literal, a constant or an array of those: `"a" + B` is refused. An annotation that a visitor, a transformer or a mapper makes an injection or a qualifier injects nothing, since the Java type of the class is written before they run; put `@Inject` beside it. In the same way a class that a visitor marks as introspected has no properties.
 
 == Data and exceptions
@@ -69,18 +70,18 @@ TypeScript support is under development. This is what an application cannot do t
 
 == Tests
 
-* `vi.mock` and inline snapshots do not work. Snapshot files are kept beside the test file, as on Node.
+* Inline snapshots do not work. Snapshot files are kept beside the test file, as on Node.
+* `vi.mock` works as <<tsMockingModules, Mocking a module>> says. `vi.resetModules` does nothing, and a file under `__mocks__` is not looked for.
 * A class of tests written with the annotations of JUnit cannot have one object for all its tests, nor its context built again before each, and has no nested tests.
 * A test file has no transaction of its own. Micronaut Test begins a transaction before the method of a test and rolls it back after it, and the one method of a test file returns while its tests still run. The build therefore writes `transactional = false` for a test file, whatever a class marked `@MicronautTest` in it says: what a test saves stays in the database for the next test of the run.
 * A test cannot close the application context it runs in: closing waits for the event loop the test is on. A context the test starts itself it can close. It has the context it is given destroy a bean to see what runs before destruction: `context.destroyBean(Cache)`.
 
 == Tooling
 
-* There is no command-line tool and no build plugin for applications yet.
+* There is no command-line tool and no build plugin for applications yet: a build runs the compile tool itself, as <<tsBuilding, Building an Application>> describes.
 * Development mode compiles the TypeScript sources a manifest lists (<<devModeLaunch, The Launcher and the Manifest>>), but the build plugins do not write those entries yet, so `mnDev`, `mn:dev` and their test modes do not start it for a TypeScript application.
-* In development mode an edit of what methods and functions do is given to the running application, and any other edit of a TypeScript source restarts it: a module is not evaluated a second time on an event loop that runs. See <<devModeReload, Reloading>> for what is patched and what is not.
-* In the test mode of development mode every change runs every test where tests are written in TypeScript. The test files written against Vitest have not been tried there.
+* In development mode an edit of what methods and functions do is given to the running application, and any other edit of a TypeScript source restarts it: a module is not evaluated a second time on an event loop that runs. See <<devModeReload, What a Change Does>> for what is patched and what is not.
+* In the test mode of development mode a change of a TypeScript source runs the tests that it affects: a test whose source reaches the changed source through its imports, and every test that calls the application from outside, through its server, an HTTP client, its context or `fetch`. What imports do not show, as a bean found by an interface it implements, is not followed, as it is not for Java.
 * The main class of an application is the one of the run time, which runs the `main.ts` of the application where it has one. `main.ts` runs before the application, with no event loop: it imports the Java API and no module of the application. See <<tsRuntime, Runtime Requirements>>.
-* A method of a Java interface that returns a `CompletionStage` is implemented by a method that returns a `JavaFuture`, and not by an `async` method.
 * An editor is given the declarations through a configuration that a `tsconfig.json` of each source directory extends by hand; nothing writes that file yet.
 * A project that has `@types/node` installed is not given the declarations of the modules of Node.js the run time has, and the compiler reads the package only for a source that names it with `/// <reference types="node" />`.

@@ -418,6 +418,7 @@ languageSupport:
   typescript:
     title: Micronaut for TypeScript
     tsRuntime: Runtime Requirements
+    tsBuilding: Building an Application
     tsFromNestJS: Coming from NestJS
     tsEventLoops: Event Loops and State
     tsAsync: Promises and Blocking Calls
@@ -428,6 +429,7 @@ languageSupport:
     tsData: Data Classes
     tsShapes: Interfaces and Type Aliases
     tsSchemas: Schemas and Web Responses
+    tsBrowserClient: A Client for the Browser
     tsTypes: Type Mapping
     tsExceptions: Exceptions
     tsModules: Modules, Packages and npm
