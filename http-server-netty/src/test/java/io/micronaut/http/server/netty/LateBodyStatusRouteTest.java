@@ -25,6 +25,8 @@ import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Error;
 import io.micronaut.http.annotation.Put;
 import io.micronaut.runtime.server.EmbeddedServer;
+import io.micronaut.scheduling.TaskExecutors;
+import io.micronaut.scheduling.annotation.ExecuteOn;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -105,6 +107,29 @@ class LateBodyStatusRouteTest {
         }
     }
 
+    @Test
+    void lateBodyOfRouteOnAnotherExecutor() throws IOException, InterruptedException {
+        try (Socket socket = new Socket("127.0.0.1", server.getPort())) {
+            socket.setSoTimeout(5_000);
+            OutputStream out = socket.getOutputStream();
+            InputStream in = socket.getInputStream();
+            socket.setTcpNoDelay(true);
+            out.write("PUT /late-body/executor HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\nContent-Length: 5\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            // the head is routed before the body arrives
+            Thread.sleep(300);
+            out.write("hello".getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            String response;
+            try {
+                response = readHead(in);
+            } catch (SocketTimeoutException e) {
+                response = "no response within 5s";
+            }
+            assertTrue(response.startsWith("HTTP/1.1 404"), response);
+        }
+    }
+
     private static String head(String body) {
         return "PUT /late-body/people/Nobody HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: " + body.length() + "\r\n";
     }
@@ -134,6 +159,12 @@ class LateBodyStatusRouteTest {
         @Error(status = HttpStatus.NOT_FOUND)
         HttpResponse<String> notFound() {
             return HttpResponse.<String>status(HttpStatus.NOT_FOUND).body("handled");
+        }
+
+        @ExecuteOn(TaskExecutors.BLOCKING)
+        @Put(value = "/executor", consumes = MediaType.TEXT_PLAIN)
+        HttpResponse<String> executor(@Body String body) {
+            return HttpResponse.notFound();
         }
     }
 }
