@@ -1,0 +1,15 @@
+bytes {"length":80007,"own":"[object ArrayBuffer]","ends":"e282acf09f9880","round":true,"lone":"61efbfbd62","random":"64 true","uuid":true,"digest":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","blob":"é€"}
+decoding {"invalid":"TypeError: The bytes are no UTF-8","overlong":"TypeError: The bytes are no UTF-8","surrogate":"TypeError: The bytes are no UTF-8","truncated":"TypeError: The bytes are no UTF-8","valid":"aé","again":"b","replaced":[97,65533,98],"parts":["","","😀a",""],"fatalParts":["","é"],"view":"ab"}
+headers {"seen":["a=1","c=3","set-cookie=x","set-cookie=y"],"keys":["a","c","set-cookie","set-cookie"],"after":["a=9","c=3","set-cookie=x","set-cookie=y"]}
+urls {"href":"https://example.com/a%20b/%C3%A9?q=%C3%BC&x=1#f%20g","search":["q=ü","x=1"],"params":["a=é","b= c","d=😀","e=%zz","f=plain"],"encoded":"k=%C3%A9+%E2%82%AC%F0%9F%98%80+%26%3D&lone=%EF%BF%BD","plain":"/plain/path"}
+buffers {"whole":"0000000001020304feff000000000000","read":[16909060,-2,2,16909060],"range":"RangeError: The value of \"offset\" is out of range. It must be >= 0 and <= 4. Received 6","text":["héllo",2,"x"],"utf8":[false,true]}
+pipes {"written":["a0","a1","a2"],"through":["t"],"listening":0}
+strategies {"pulls":[10,6,2],"desired":5,"thrown":"measured","failed":"rejected measured","negative":"RangeError: The highWaterMark of a stream is a number that is not negative","transformed":3}
+aborted ["live signal"]
+hosts ["http://[::1]/path","http://[::1]:8080/path","http://example.net/path","http://example.com/path","http://a/path","http://[::1]:8080/path","http://example.net/path","http://example.com/path","http://example.com:8080/path","http://example.com/path","http://example.com/path","http://example.com:81/path","http://example.net/path","foo:///path","file:///tmp/x","mailto:me@example.net"]
+emitters {"seen":[1,1,2,3,4],"counts":[1,1]}
+assertions ["passed","AssertionError: The error is expected to be an instance of \"Plain\". Received \"Other {}\"","passed","AssertionError: The error is expected to be an instance of \"java.lang.IllegalStateException\". Received \"java.lang.NumberFormatException\"","AssertionError: The error is expected to be an instance of \"RangeError\". Received \"TypeError\"","passed","AssertionError: Missing expected exception (java.lang.IllegalStateException).","AssertionError: Got unwanted exception."]
+rejections ["passed","AssertionError: The error is expected to be an instance of \"Plain\". Received \"Error\""]
+paths ["Error: node:path resolves \"a\" against the working directory \"C:\\\\Users\\\\me\", which is no path of POSIX: the module is a subset written for the run time, with the paths of POSIX only. Resolve an absolute path, one that starts with /","/x/y"]
+badHeaders TypeError: fetch failed: the response has a header that is not valid (Not a valid name of a header: bad name)
+body {"length":65536,"sum":8355840,"last":255,"form":"TypeError: A form is not read from multipart/form-data in Micronaut, only from application/x-www-form-urlencoded: read the parts with a route of Micronaut that takes them, or the bytes with arrayBuffer()"}
