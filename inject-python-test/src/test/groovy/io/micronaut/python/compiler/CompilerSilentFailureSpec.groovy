@@ -531,13 +531,12 @@ class Service:
      */
     private String shelfMembers() {
         PythonContextRuntime.resetContext()
-        def classLoader = new URLClassLoader(targetDir.toURI().toURL())
-        def context = ApplicationContext.builder().classLoader(classLoader).build().start()
-        try {
-            return context.getBean(classLoader.loadClass("bookshelf.Shelf")).members()
+        try (def classLoader = new URLClassLoader(targetDir.toURI().toURL())) {
+            // started inside the loader's scope, so a startup failure still closes the loader
+            try (def context = ApplicationContext.builder().classLoader(classLoader).build().start()) {
+                return context.getBean(classLoader.loadClass("bookshelf.Shelf")).members()
+            }
         } finally {
-            context.close()
-            classLoader.close()
             PythonContextRuntime.resetContext()
         }
     }
