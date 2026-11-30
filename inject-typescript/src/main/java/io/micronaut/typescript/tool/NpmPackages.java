@@ -30,10 +30,12 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
@@ -75,6 +77,8 @@ public final class NpmPackages {
     // The conditions of an export that select a module to import, in the order they are tried
     private static final List<String> CONDITIONS = List.of("import", "module", "default");
     private static final List<String> COMMON_JS_CONDITIONS = List.of("require", "default");
+    // what Node.js tries after the main file a package names where there is no such file
+    private static final List<String> MAIN_ENDINGS = List.of(".js", ".mjs", "/index.js", "/index.mjs");
 
     private final Map<String, Path> files = new LinkedHashMap<>();
     private final Map<String, String> converted = new LinkedHashMap<>();
@@ -108,7 +112,7 @@ public final class NpmPackages {
                 if (!seen.add(name) || name.startsWith("@types/")) {
                     continue;
                 }
-                Path directory = nodeModules.resolve(name);
+                Path directory = nodeModules.resolve(name).normalize();
                 JsonNode description = manifest(directory);
                 if (description == null) {
                     read.leftOut.add(name + ": not installed in " + nodeModules);
@@ -376,9 +380,21 @@ public final class NpmPackages {
         return found;
     }
 
-    private static String withPaths(String source, Map<String, String> scope) {
-        return IMPORTED.matcher(source).replaceAll(found -> Matcher.quoteReplacement(
-            found.group(1) + found.group(2) + scope.getOrDefault(found.group(3), found.group(3)) + found.group(2)));
+    // Writes the paths of the packages installed below another into what a module imports. What a comment or a
+    // string says is nothing the module imports, and stays as it is.
+    static String withPaths(String source, Map<String, String> scope) {
+        JavaScriptCode code = JavaScriptCode.read(source);
+        Matcher found = IMPORTED.matcher(code.text());
+        StringBuilder written = new StringBuilder(source.length());
+        int copied = 0;
+        while (found.find()) {
+            String path = scope.get(found.group(3));
+            if (path != null && !code.isQuoted(found.start())) {
+                written.append(source, copied, found.start(3)).append(path);
+                copied = found.end(3);
+            }
+        }
+        return written.append(source, copied, source.length()).toString();
     }
 
     // The names of the packages of a node_modules directory, those of a scope included
@@ -407,7 +423,7 @@ public final class NpmPackages {
         if (!Files.isRegularFile(manifest)) {
             return null;
         }
-        return JsonMapper.createDefault().readValue(Files.readAllBytes(manifest), Argument.of(JsonNode.class));
+        return Mapper.INSTANCE.readValue(Files.readAllBytes(manifest), Argument.of(JsonNode.class));
     }
 
     private static List<String> dependencies(JsonNode description) {
@@ -419,9 +435,13 @@ public final class NpmPackages {
         return names;
     }
 
-    private void add(String name, Path directory, JsonNode description, String base, Map<String, String> names) throws IOException {
+    private void add(String name, Path packageDirectory, JsonNode description, String base, Map<String, String> names) throws IOException {
+        // what is below the directory is told by its normalized path: a file of ../ is not
+        Path directory = packageDirectory.normalize();
         packageNames.put(base, name);
         boolean module = "module".equals(text(description.get("type")));
+        // a directory with a package.json of its own says the format of its files, as a package of both formats does
+        Map<Path, Optional<Boolean>> types = new HashMap<>();
         List<String> moduleFiles = new ArrayList<>();
         // A package that is a link, as npm installs one from a directory beside the project and pnpm installs every
         // package, is read where the link leads: a walk does not follow the link it starts at.
@@ -429,7 +449,7 @@ public final class NpmPackages {
         try (Stream<Path> walk = Files.walk(root)) {
             for (Path file : walk.filter(Files::isRegularFile).sorted().toList()) {
                 Path relative = root.relativize(file);
-                if (!relative.startsWith(NODE_MODULES) && isModule(file, module)) {
+                if (!relative.startsWith(NODE_MODULES) && isModule(root, file, module, types)) {
                     moduleFiles.add(relative.toString().replace('\\', '/'));
                 }
             }
@@ -445,8 +465,9 @@ public final class NpmPackages {
                 } else if (export.getKey().contains("*")) {
                     patterns.add(export);
                 } else {
+                    // a name in full is what it names, as Node.js matches it before any pattern, also one that is null
                     String target = target(export.getValue());
-                    if (target != null && !isHidden(export.getKey(), hidden)) {
+                    if (target != null) {
                         entries.put(export.getKey().equals(".") ? name : name + export.getKey().substring(1), target);
                     }
                 }
@@ -465,12 +486,12 @@ public final class NpmPackages {
             if (target == null) {
                 target = text(description.get("main"));
             }
-            entries.put(name, target == null ? "index.js" : target);
+            entries.put(name, target == null ? "index.js" : mainFile(directory, target));
         }
         int taken = 0;
         for (Map.Entry<String, String> entry : entries.entrySet()) {
             Path file = directory.resolve(entry.getValue()).normalize();
-            if (file.startsWith(directory) && Files.isRegularFile(file) && isModule(file, module)) {
+            if (file.startsWith(directory) && Files.isRegularFile(file) && isModule(directory, file, module, types)) {
                 names.put(entry.getKey(), base + directory.relativize(file).toString().replace('\\', '/'));
                 taken++;
             }
@@ -533,19 +554,21 @@ public final class NpmPackages {
             if (file.length() >= targetPrefix.length() + targetSuffix.length() && file.startsWith(targetPrefix) && file.endsWith(targetSuffix)) {
                 String matched = file.substring(targetPrefix.length(), file.length() - targetSuffix.length());
                 String subpath = "." + keyPrefix + matched + keySuffix;
-                if (!isHidden(subpath, hidden)) {
+                if (!isHidden(subpath, key, hidden)) {
                     entries.putIfAbsent(name + subpath.substring(1), file);
                 }
             }
         }
     }
 
-    // Whether an export that is null, named in full or as a pattern, hides a subpath of the package
-    private static boolean isHidden(String subpath, List<String> hidden) {
+    // Whether an export that is null hides a subpath a pattern matches: one named in full, or a pattern that says as
+    // much before its * as the pattern, which Node.js then matches the subpath by, wherever either is written
+    private static boolean isHidden(String subpath, String pattern, List<String> hidden) {
         for (String key : hidden) {
             int star = key.indexOf('*');
             if (star < 0 ? key.equals(subpath)
-                : subpath.length() >= key.length() - 1 && subpath.startsWith(key.substring(0, star)) && subpath.endsWith(key.substring(star + 1))) {
+                : star >= pattern.indexOf('*') && subpath.length() >= key.length() - 1 && subpath.startsWith(key.substring(0, star))
+                    && subpath.endsWith(key.substring(star + 1))) {
                 return true;
             }
         }
@@ -583,13 +606,51 @@ public final class NpmPackages {
         return null;
     }
 
-    // Whether a file is a module the run time can import: .mjs always, .js where the package says its files are
-    private static boolean isModule(Path file, boolean modulePackage) {
+    // Whether a file is a module the run time can import: .mjs always, .js where the nearest package.json says the
+    // files are, that of the package or one of a directory below it, as Node.js decides
+    private static boolean isModule(Path top, Path file, boolean modulePackage, Map<Path, Optional<Boolean>> types) throws IOException {
         String name = file.getFileName().toString();
-        return name.endsWith(".mjs") || modulePackage && name.endsWith(".js");
+        if (name.endsWith(".mjs")) {
+            return true;
+        }
+        if (!name.endsWith(".js")) {
+            return false;
+        }
+        for (Path directory = file.getParent(); directory != null && directory.startsWith(top) && !directory.equals(top); directory = directory.getParent()) {
+            Optional<Boolean> type = types.get(directory);
+            if (type == null) {
+                JsonNode description = manifest(directory);
+                type = description == null ? Optional.empty() : Optional.of("module".equals(text(description.get("type"))));
+                types.put(directory, type);
+            }
+            if (type.isPresent()) {
+                return type.get();
+            }
+        }
+        return modulePackage;
+    }
+
+    // The file the main or the module of a package names, where it names it without its ending, as Node.js finds it
+    private static String mainFile(Path directory, String target) {
+        if (Files.isRegularFile(directory.resolve(target))) {
+            return target;
+        }
+        for (String ending : MAIN_ENDINGS) {
+            if (Files.isRegularFile(directory.resolve(target + ending))) {
+                return target + ending;
+            }
+        }
+        return target;
     }
 
     private static @Nullable String text(@Nullable JsonNode node) {
         return node != null && node.isString() ? node.getStringValue() : null;
+    }
+
+    /**
+     * The mapper of the descriptions of the packages, looked up once.
+     */
+    private static final class Mapper {
+        static final JsonMapper INSTANCE = JsonMapper.createDefault();
     }
 }
