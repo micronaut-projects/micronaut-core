@@ -37,6 +37,8 @@ import io.micronaut.python.processing.util.PythonValues;
  * @param isStatic Whether the attribute is static (class-level).
  * @param declaringClass The class that declares this attribute.
  * @param defaultFactoryName The dataclass default factory function name, when declared through {@code field(default_factory=...)}.
+ * @param excludedFromInit Whether the attribute is a dataclass field declared {@code field(init=False)}, which the
+ *                         generated {@code __init__} does not take and which Python code initializes.
  * @see <a href="https://docs.python.org/3/library/ast.html#ast.Assign">Python AST Assign</a>
  * @see <a href="https://docs.python.org/3/library/ast.html#ast.AnnAssign">Python AST AnnAssign</a>
  */
@@ -51,15 +53,16 @@ public record AttributeDef(
     String documentation,
     boolean isStatic,
     ClassDef declaringClass,
-    String defaultFactoryName
+    String defaultFactoryName,
+    boolean excludedFromInit
 ) implements ElementDef, MemberDef {
 
     public AttributeDef(String name) {
-        this(name, null, null, null, false, List.of(), null, false, null, null);
+        this(name, null, null, null, false, List.of(), null, false, null, null, false);
     }
 
     public AttributeDef(String name, String annotation, Object value) {
-        this(name, annotation, null, value, value != null, List.of(), null, false, null, null);
+        this(name, annotation, null, value, value != null, List.of(), null, false, null, null, false);
     }
 
     public AttributeDef(String name,
@@ -70,7 +73,7 @@ public record AttributeDef(
                         String documentation,
                         boolean isStatic,
                         ClassDef declaringClass) {
-        this(name, annotation, typeName, value, value != null, decorators, documentation, isStatic, declaringClass, null);
+        this(name, annotation, typeName, value, value != null, decorators, documentation, isStatic, declaringClass, null, false);
     }
 
     public AttributeDef(String name,
@@ -82,7 +85,20 @@ public record AttributeDef(
                         String documentation,
                         boolean isStatic,
                         ClassDef declaringClass) {
-        this(name, annotation, typeName, value, hasDefaultValue, decorators, documentation, isStatic, declaringClass, null);
+        this(name, annotation, typeName, value, hasDefaultValue, decorators, documentation, isStatic, declaringClass, null, false);
+    }
+
+    public AttributeDef(String name,
+                        String annotation,
+                        TypeRef typeName,
+                        Object value,
+                        boolean hasDefaultValue,
+                        List<DecoratorDef> decorators,
+                        String documentation,
+                        boolean isStatic,
+                        ClassDef declaringClass,
+                        String defaultFactoryName) {
+        this(name, annotation, typeName, value, hasDefaultValue, decorators, documentation, isStatic, declaringClass, defaultFactoryName, false);
     }
 
     public AttributeDef {
@@ -101,7 +117,7 @@ public record AttributeDef(
      * @return A new AttributeDef with the declaring class set
      */
     public AttributeDef withDeclaringClass(ClassDef declaringClass) {
-        return new AttributeDef(name, annotation, typeName, value, hasDefaultValue, decorators, documentation, isStatic, declaringClass, defaultFactoryName);
+        return new AttributeDef(name, annotation, typeName, value, hasDefaultValue, decorators, documentation, isStatic, declaringClass, defaultFactoryName, excludedFromInit);
     }
 
     @Override
