@@ -66,8 +66,13 @@ export const resolve = (...paths) => {
         }
     }
     if (!resolved.startsWith("/")) {
-        // the working directory of the JVM
+        // the working directory of the JVM, which is a path of POSIX but on Windows: the module has no paths of
+        // Windows, and says so rather than make a path of POSIX of one, which would name no file
         const directory = globalThis.process?.cwd?.() ?? "/";
+        if (!directory.startsWith("/")) {
+            throw new Error("node:path resolves " + JSON.stringify(resolved) + " against the working directory " + JSON.stringify(directory)
+                + ", which is no path of POSIX: the module is a subset written for the run time, with the paths of POSIX only. Resolve an absolute path, one that starts with /");
+        }
         resolved = resolved.length === 0 ? directory : directory + "/" + resolved;
     }
     const normalized = segments(resolved, false);
