@@ -340,6 +340,12 @@ public final class TypeScriptCompiler implements AutoCloseable {
      * @throws TypeScriptCompilationException If the sources do not compile
      */
     public Result compile(Map<String, String> sources, Map<String, String> library, Map<String, TypeScriptModel.Module> compiledBefore) {
+        if (!client.getProcess().isAlive()) {
+            // the process was ended where a request took too long, or died since the last compilation: a new one
+            // serves this compilation, rather than every later one failing for the one that is gone
+            client.close();
+            client = TscApiClient.start(tsc, project);
+        }
         try {
             return compileOnce(sources, library, compiledBefore);
         } catch (TscApiException e) {
