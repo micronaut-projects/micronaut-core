@@ -28,6 +28,7 @@ import org.jspecify.annotations.Nullable;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.List;
+import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -77,6 +78,35 @@ public class DefaultHttpHostResolver implements HttpHostResolver {
         return validateHost(host);
     }
 
+    @Override
+    public @Nullable String resolveRequested(HttpRequest<?> request) {
+        if (getClass() != DefaultHttpHostResolver.class) {
+            // a subclass may override how the host is resolved: only a rejected host is known to be no answer
+            String host = resolve(request);
+            return host.equals(DEFAULT_HOST) ? null : host;
+        }
+        HostResolutionConfiguration configuration = serverConfiguration.getHostResolution();
+        String host;
+        if (configuration != null && configuration.headersConfigured()) {
+            String hostHeader = configuration.getHostHeader();
+            boolean portInHost = configuration.isPortInHost();
+            if (hostHeader == null) {
+                // no host header is configured, only the protocol or the port: the host is the one the client sent
+                hostHeader = HttpHeaders.HOST;
+                portInHost = true;
+            }
+            host = configuredHost(request, configuration.getProtocolHeader(), hostHeader, configuration.getPortHeader(), portInHost, false);
+        } else {
+            host = defaultHost(request);
+        }
+        if (host == null) {
+            return null;
+        }
+        String validated = validateHost(host);
+        // validateHost answers DEFAULT_HOST for a host allowed-hosts rejects
+        return validated.equals(DEFAULT_HOST) && !host.equals(DEFAULT_HOST) ? null : validated;
+    }
+
     /**
      * Validates the host transforming the host value if necessary.
      * @param host The host
@@ -119,6 +149,14 @@ public class DefaultHttpHostResolver implements HttpHostResolver {
      * @return The default host
      */
     protected String getDefaultHost(HttpRequest request) {
+        String host = defaultHost(request);
+        return host != null ? host : getEmbeddedHost();
+    }
+
+    /**
+     * The host of {@link #getDefaultHost(HttpRequest)}, or {@code null} where it falls back to the embedded server.
+     */
+    private @Nullable String defaultHost(HttpRequest<?> request) {
         HostResolutionConfiguration configuration = serverConfiguration.getHostResolution();
         if (configuration == null) {
             // no host-resolution property is set: use the defaults of the configuration class
@@ -153,7 +191,7 @@ public class DefaultHttpHostResolver implements HttpHostResolver {
             return createHost(uri.getScheme(), uri.getHost(), port);
         }
 
-        return getEmbeddedHost();
+        return null;
     }
 
     /**
@@ -174,6 +212,14 @@ public class DefaultHttpHostResolver implements HttpHostResolver {
      * @return The configured host
      */
     protected String getConfiguredHost(HttpRequest request, @Nullable String schemeHeader, @Nullable String hostHeader, @Nullable String portHeader, boolean isPortInHost) {
+        return Objects.requireNonNull(configuredHost(request, schemeHeader, hostHeader, portHeader, isPortInHost, true));
+    }
+
+    /**
+     * The host of {@link #getConfiguredHost(HttpRequest, String, String, String, boolean)}, or, without
+     * {@code fallback}, {@code null} where it falls back to the host of the embedded server.
+     */
+    private @Nullable String configuredHost(HttpRequest<?> request, @Nullable String schemeHeader, @Nullable String hostHeader, @Nullable String portHeader, boolean isPortInHost, boolean fallback) {
         HttpHeaders headers = request.getHeaders();
         String scheme = null;
         if (schemeHeader != null) {
@@ -208,6 +254,9 @@ public class DefaultHttpHostResolver implements HttpHostResolver {
         }
         if (host == null) {
             host = request.getUri().getHost();
+        }
+        if (host == null && !fallback) {
+            return null;
         }
         if (host == null && embeddedServer != null) {
             host = embeddedServer.get().getHost();

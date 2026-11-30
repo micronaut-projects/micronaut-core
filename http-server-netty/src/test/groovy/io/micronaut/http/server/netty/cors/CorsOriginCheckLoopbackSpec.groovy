@@ -9,6 +9,7 @@ import io.micronaut.http.annotation.Consumes
 import io.micronaut.http.annotation.Controller
 import io.micronaut.http.annotation.Post
 import io.micronaut.http.annotation.RequestFilter
+import io.micronaut.http.annotation.SameOrigin
 import io.micronaut.http.annotation.ServerFilter
 import io.micronaut.http.server.annotation.PreMatching
 import io.micronaut.runtime.server.EmbeddedServer
@@ -141,19 +142,53 @@ class CorsOriginCheckLoopbackSpec extends Specification {
         logger.detachAppender(appender)
     }
 
-    void "a host that host resolution rejects is compared as the request names it, not as the localhost fallback"() {
-        given: 'host resolution that falls back to http://localhost for any host but app.test'
+    void "a request whose host host resolution rejects is refused"() {
+        given: 'host resolution that rejects any host but app.test'
         start(['micronaut.server.cors.origin-check': 'all',
+               'micronaut.server.cors.localhost-pass-through': true,
                'micronaut.server.host-resolution.allowed-hosts': ['http://app\\.test(:\\d+)?']], false)
 
-        expect: 'a page on localhost does not match a request for another host'
+        expect: 'a page on localhost does not match the fallback of host resolution'
         status(origin: 'http://localhost', host: "127.0.0.1:${server.port}") == 403
-        status(origin: "http://localhost:${server.port}", host: "127.0.0.1:${server.port}") == 403
+        status(origin: 'https://localhost', host: "127.0.0.1:${server.port}") == 403
 
-        and: 'a same-origin request is accepted, whether host resolution allows its host or not'
-        status(origin: 'http://localhost', host: 'localhost') == 200
-        status(origin: "http://127.0.0.1:${server.port}", host: "127.0.0.1:${server.port}") == 200
+        and: 'a page whose name resolves to the server, as DNS rebinding makes it, is refused too'
+        status(origin: "http://other.test:${server.port}", host: "other.test:${server.port}") == 403
+
+        and: 'a request for an allowed host is accepted from its own origin'
         status(origin: "http://app.test:${server.port}", host: "app.test:${server.port}") == 200
+    }
+
+    void "a forwarded host of localhost is compared like any other"() {
+        given:
+        start(['micronaut.server.cors.origin-check': 'all',
+               'micronaut.server.host-resolution.allow-xforwarded': true], false)
+
+        expect:
+        status(origin: 'http://localhost', host: "127.0.0.1:${server.port}", headers: ['X-Forwarded-Host': 'localhost']) == 200
+        status(origin: 'http://localhost:3000', host: "127.0.0.1:${server.port}", headers: ['X-Forwarded-Host': 'localhost']) == 403
+    }
+
+    void "a request without the configured host header is refused, not compared with the server's own host"() {
+        given:
+        start(['micronaut.server.cors.origin-check': 'all',
+               'micronaut.server.host-resolution.host-header': 'X-Forwarded-Host'])
+
+        expect:
+        status(origin: 'http://127.0.0.1', host: "127.0.0.1:${server.port}") == 403
+        status(origin: "http://127.0.0.1:${server.port}", host: "127.0.0.1:${server.port}") == 403
+        status(origin: 'http://app.test', host: 'backend.internal', headers: ['X-Forwarded-Host': 'app.test']) == 200
+    }
+
+    void "with only a protocol header configured, the origin is compared with the Host of the request"() {
+        given:
+        start(['micronaut.server.cors.origin-check': 'all',
+               'micronaut.server.host-resolution.protocol-header': 'X-Forwarded-Proto'], false)
+
+        expect:
+        status(origin: 'https://app.test', host: 'app.test', headers: ['X-Forwarded-Proto': 'https']) == 200
+        status(origin: 'https://localhost', host: 'app.test', headers: ['X-Forwarded-Proto': 'https']) == 403
+        status(origin: "http://localhost:${server.port}", host: 'app.test') == 403
     }
 
     void "the WebSocket handshake to a server bound to loopback is checked"() {
@@ -165,11 +200,21 @@ class CorsOriginCheckLoopbackSpec extends Specification {
         handshake("http://127.0.0.1:${server.port}").startsWith('HTTP/1.1 101 ')
     }
 
-    private String handshake(String origin) {
+    void "a @SameOrigin WebSocket on a public bind is checked"() {
+        given:
+        start([:], false)
+
+        expect:
+        handshake('http://attacker.test', '/check-same-origin-ws', 'app.test').startsWith('HTTP/1.1 403 ')
+        handshake('http://app.test', '/check-same-origin-ws', 'app.test').startsWith('HTTP/1.1 101 ')
+        handshake('http://attacker.test', '/check-loopback-ws', 'app.test').startsWith('HTTP/1.1 101 ')
+    }
+
+    private String handshake(String origin, String path = '/check-loopback-ws', String host = null) {
         Socket socket = new Socket("127.0.0.1", server.port)
         try {
             socket.soTimeout = 10_000
-            socket.outputStream.write(("GET /check-loopback-ws HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\n" +
+            socket.outputStream.write(("GET ${path} HTTP/1.1\r\nHost: ${host ?: "127.0.0.1:${server.port}"}\r\n" +
                 "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
                 "Sec-WebSocket-Version: 13\r\nOrigin: ${origin}\r\n\r\n").getBytes(StandardCharsets.US_ASCII))
             socket.outputStream.flush()
@@ -223,6 +268,16 @@ class CorsOriginCheckLoopbackSpec extends Specification {
         @Consumes(MediaType.TEXT_PLAIN)
         String post(@Body String body) {
             return 'ok'
+        }
+    }
+
+    @Requires(property = 'spec.name', value = 'CorsOriginCheckLoopbackSpec')
+    @SameOrigin
+    @ServerWebSocket('/check-same-origin-ws')
+    static class SameOriginWebSocket {
+        @OnMessage
+        String onMessage(String message) {
+            return message
         }
     }
 

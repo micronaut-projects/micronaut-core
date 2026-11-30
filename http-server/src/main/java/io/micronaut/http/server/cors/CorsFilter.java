@@ -110,7 +110,6 @@ public class CorsFilter implements Ordered, ConditionalFilter {
     /**
      * The host the default {@link HttpHostResolver} answers when it rejects the host of a request.
      */
-    private static final String FALLBACK_HOST = "http://localhost";
     private static final ArgumentConversionContext<HttpMethod> CONVERSION_CONTEXT_HTTP_METHOD = ImmutableArgumentConversionContext.of(HttpMethod.class);
 
     protected final HttpServerConfiguration.CorsConfiguration corsConfiguration;
@@ -298,8 +297,9 @@ public class CorsFilter implements Ordered, ConditionalFilter {
     /**
      * Whether a request from an origin that no CORS configuration allows by name or pattern is rejected, see
      * {@link OriginCheck}: when the request is checked and its origin does not name the host and the port of the
-     * request. The host is resolved by the {@link HttpHostResolver}, which reads a forwarded host only as
-     * {@code micronaut.server.host-resolution} configures it. A browser sends such a header to another origin only
+     * request. The host is resolved by the {@link HttpHostResolver#resolveRequested(HttpRequest)}, which reads a
+     * forwarded host only as {@code micronaut.server.host-resolution} configures it, and a request whose host it cannot
+     * tell is rejected. A browser sends such a header to another origin only
      * after a preflight, which {@link #shouldRejectCrossOriginPreflight} refuses when the request would be rejected
      * here. The opaque origin {@code null} and a request with two origins are rejected.
      *
@@ -367,22 +367,16 @@ public class CorsFilter implements Ordered, ConditionalFilter {
     }
 
     /**
-     * The host the origin of a checked request is compared with: the host the {@link HttpHostResolver} resolves. The
-     * default resolver answers {@value #FALLBACK_HOST} when {@code micronaut.server.host-resolution.allowed-hosts}
-     * rejects the host of the request, which is not the host the browser sent the request to and would match a page
-     * on {@code localhost}: the {@code Host} the request names is compared instead, and a request with no single
-     * {@code Host} is refused.
+     * The host the origin of a checked request is compared with: the host the request was sent to, as
+     * {@link HttpHostResolver#resolveRequested(HttpRequest)} resolves it. When that cannot be told, because
+     * {@code micronaut.server.host-resolution.allowed-hosts} rejects the host or the request lacks the configured host
+     * header, there is none, and the request is refused unless a CORS configuration allows its origin by name.
      *
      * @param request The request
-     * @return The host, or {@code null} if the request names none
+     * @return The host, or {@code null} if it cannot be told
      */
     private @Nullable String hostOf(HttpRequest<?> request) {
-        String resolved = httpHostResolver != null ? httpHostResolver.resolve(request) : RouteConditionContext.fallback().host(request);
-        if (!FALLBACK_HOST.equals(resolved)) {
-            return resolved;
-        }
-        List<String> hosts = request.getHeaders().getAll(HttpHeaders.HOST);
-        return hosts.size() == 1 ? hosts.get(0) : null;
+        return httpHostResolver != null ? httpHostResolver.resolveRequested(request) : RouteConditionContext.fallback().host(request);
     }
 
     private boolean isOriginChecked(HttpRequest<?> request, List<RouteMatch<?>> routeMatches) {
@@ -458,7 +452,9 @@ public class CorsFilter implements Ordered, ConditionalFilter {
      * was sent with is checked as well, so that such headers cannot switch the guard off.
      */
     static boolean isTargetLocal(HttpHostResolver hostResolver, HttpRequest<?> request) {
-        if (isHostLocal(hostResolver.resolve(request))) {
+        // a host that cannot be told is taken to be local, as the fallback of host resolution is
+        String requested = hostResolver.resolveRequested(request);
+        if (requested == null || isHostLocal(requested)) {
             return true;
         }
         HttpHeaders headers = request.getHeaders();
