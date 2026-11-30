@@ -16,6 +16,7 @@
 package io.micronaut.python.processing.model;
 
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.Internal;
 import java.util.List;
 import java.util.Objects;
 
@@ -38,7 +39,9 @@ import io.micronaut.python.processing.util.PythonValues;
  * @param declaringClass The class that declares this attribute.
  * @param defaultFactoryName The dataclass default factory function name, when declared through {@code field(default_factory=...)}.
  * @param excludedFromInit Whether the attribute is a dataclass field declared {@code field(init=False)}, which the
- *                         generated {@code __init__} does not take and which Python code initializes.
+ *                         generated {@code __init__} does not take and which Python code initializes. Internal: set
+ *                         by the processor's parser and read by the class element; the constructor taking it and
+ *                         its accessor are not part of the public API.
  * @see <a href="https://docs.python.org/3/library/ast.html#ast.Assign">Python AST Assign</a>
  * @see <a href="https://docs.python.org/3/library/ast.html#ast.AnnAssign">Python AST AnnAssign</a>
  */
@@ -54,7 +57,7 @@ public record AttributeDef(
     boolean isStatic,
     ClassDef declaringClass,
     String defaultFactoryName,
-    boolean excludedFromInit
+    @Internal boolean excludedFromInit
 ) implements ElementDef, MemberDef {
 
     public AttributeDef(String name) {
@@ -101,6 +104,11 @@ public record AttributeDef(
         this(name, annotation, typeName, value, hasDefaultValue, decorators, documentation, isStatic, declaringClass, defaultFactoryName, false);
     }
 
+    /**
+     * The canonical constructor. Internal: it takes the {@code excludedFromInit} flag the processor's parser sets;
+     * use one of the other constructors.
+     */
+    @Internal
     public AttributeDef {
         Objects.requireNonNull(name, "Attribute name cannot be null");
         value = PythonValues.toJava(value);
@@ -108,6 +116,18 @@ public record AttributeDef(
             decorators = List.of();
         }
         // declaringClass can be null
+    }
+
+    /**
+     * Whether the attribute is a dataclass field declared {@code field(init=False)}. Internal: read by the class
+     * element of the processor.
+     *
+     * @return Whether the generated {@code __init__} of the dataclass does not take the field
+     */
+    @Internal
+    @Override
+    public boolean excludedFromInit() {
+        return excludedFromInit;
     }
 
     /**

@@ -764,7 +764,7 @@ public abstract sealed class AbstractPythonClassElement extends AbstractPythonEl
                     owningType,
                     environment.metadataFactory()
                 );
-                if (isDataclassFieldExcludedFromInit(declaringClassDef, field) && !declaresSerdeAccess(propertyElement)) {
+                if (isDataclassFieldExcludedFromInit(declaringClassDef, field, owningType) && !declaresSerdeAccess(propertyElement)) {
                     // field(init=False) is not an input of the dataclass: Python initializes it, so a
                     // deserializer does not read it from a document, as it cannot pass it to __init__.
                     // The other members of the annotation (a renamed property) are kept.
@@ -783,11 +783,13 @@ public abstract sealed class AbstractPythonClassElement extends AbstractPythonEl
 
     /**
      * Whether an attribute is a field of a dataclass declared {@code field(init=False)}, as the parser records it,
-     * that the constructor of the class does not take: Python code ({@code __init__}, generated or written by hand,
-     * or {@code __post_init__}) initializes it. A handwritten {@code __init__} that does take an argument of that
-     * name lets a deserializer pass it.
+     * that the constructor instantiating the owning type does not take: Python code ({@code __init__}, generated or
+     * written by hand, or {@code __post_init__}) initializes it. That constructor is the {@code __init__} Python calls
+     * for the owning type, the nearest one in its method resolution order, which for an inherited field may be the
+     * {@code __init__} of a subclass rather than that of the class declaring the field. A handwritten
+     * {@code __init__} that does take an argument of that name lets a deserializer pass it.
      */
-    private static boolean isDataclassFieldExcludedFromInit(ClassDef classDef, AttributeDef attribute) {
+    private static boolean isDataclassFieldExcludedFromInit(ClassDef classDef, AttributeDef attribute, ClassElement owningType) {
         if (!attribute.excludedFromInit() || attribute.annotation() == null || attribute.isStatic()) {
             return false;
         }
@@ -796,9 +798,23 @@ public abstract sealed class AbstractPythonClassElement extends AbstractPythonEl
         if (!dataclass) {
             return false;
         }
-        FunctionDef constructor = classDef.constructor();
+        FunctionDef constructor = instantiatingConstructor(classDef, owningType);
         return constructor == null || constructor.arguments().arguments().stream()
             .noneMatch(argument -> argument.name().equals(attribute.name()));
+    }
+
+    /**
+     * The function that instantiates the owning type: its primary constructor (a {@code @Creator} function, or
+     * the {@code __init__} it declares or inherits), otherwise the {@code __init__} of the declaring class.
+     */
+    private static @Nullable FunctionDef instantiatingConstructor(ClassDef declaringClassDef, ClassElement owningType) {
+        if (owningType instanceof PythonClassElement pythonOwningType) {
+            return pythonOwningType.getPrimaryConstructor()
+                .filter(PythonMethodElement.class::isInstance)
+                .map(constructor -> ((PythonMethodElement) constructor).getNativeType())
+                .orElse(null);
+        }
+        return declaringClassDef.constructor();
     }
 
     /**
