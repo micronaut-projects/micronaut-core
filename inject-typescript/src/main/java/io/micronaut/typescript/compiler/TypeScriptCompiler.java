@@ -107,7 +107,7 @@ public final class TypeScriptCompiler implements AutoCloseable {
     // What the build writes into the JavaScript it emits, beside what the compiler emits: a number that goes up when
     // that changes, so that what was emitted before is emitted again. 2: the functions that wait keep their context.
     // 3: a module imports the console of its own logger. 5: the declarations keep the
-    // types of the functions that wait
+    // types of the functions that wait, and the catch clauses are found in the syntax tree of the source
     private static final int EMITTED_FORM = 5;
     // The errors of a name that has no value where it is used: one that only refers to a type (TS2693), and a
     // variable, a class or an enum used before its declaration (TS2448, TS2449, TS2450)
@@ -122,6 +122,7 @@ public final class TypeScriptCompiler implements AutoCloseable {
         + "declare function " + ContextAwaits.CONTEXT + "(): unknown;\n"
         + "declare function " + ContextAwaits.RESUME + "(context: unknown): (() => undefined) | undefined;\n"
         + "declare function " + SinglePublisherAwaits.FUNCTION + "<T>(value: T): T;\n"
+        + "declare function " + CatchClauses.FUNCTION + "<T>(caught: T): T;\n"
         + "declare module \"" + ModuleConsoles.SCHEME + "*\" {\n"
         + "    const console: typeof globalThis.console;\n"
         + "    export default console;\n"
@@ -527,6 +528,14 @@ public final class TypeScriptCompiler implements AutoCloseable {
                 wraps.computeIfAbsent(file.fileName(), ignored -> new ArrayList<>()).addAll(deferral.wraps());
             }
         }
+        CatchClauses.changes(parsed, files).forEach((file, change) -> {
+            String text = removed.get(file);
+            if (text == null) {
+                text = parsed.stream().filter(source -> source.fileName().equals(file)).findFirst().orElseThrow().text();
+            }
+            removed.put(file, change.blank(text));
+            wraps.computeIfAbsent(file, ignored -> new ArrayList<>()).addAll(change.wraps());
+        });
         SinglePublisherAwaits.marked(client, checked.params(), parsed, files).forEach((file, marks) -> wraps.computeIfAbsent(file, ignored -> new ArrayList<>()).addAll(marks));
         if (keepsContext()) {
             ContextAwaits.wraps(parsed, files).forEach((file, kept) -> wraps.computeIfAbsent(file, ignored -> new ArrayList<>()).addAll(kept));

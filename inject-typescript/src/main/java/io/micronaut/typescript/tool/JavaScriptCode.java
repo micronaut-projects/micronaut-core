@@ -22,8 +22,7 @@ import java.util.Set;
 
 /**
  * The JavaScript of a file of an npm package, read as tokens far enough to tell code from strings, templates, comments
- * and regular expressions, the way {@link io.micronaut.typescript.compiler.JavaScriptCatchBlocks} reads what the
- * compiler emitted. It gives the source without its comments, says what of it is text and no code, and says of each
+ * and regular expressions. It gives the source without its comments, says what of it is text and no code, and says of each
  * call of {@code require} whether the file may never make it.
  *
  * <p>A file is read to its end whatever it holds. Where a quote, a backtick or a slash does not start something that
