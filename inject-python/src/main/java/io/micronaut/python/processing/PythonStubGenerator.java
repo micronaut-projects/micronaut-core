@@ -2027,7 +2027,11 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             // A dataclass takes the fields of its dataclass base first; an introspected base is constructed from
             // them. Any other Python base only wraps the Python object, which then has to exist up front.
             final int[] superConstructorParameterIndexes = extendsPythonClass ? pythonSuperConstructorParameterIndexes(superType, parameters) : null;
-            final boolean requiresPythonInstance = extendsPythonClass && superConstructorParameterIndexes == null;
+            // A handwritten __init__, the class's own or one of a base the generated constructor chains to, has to
+            // run: it may compute an attribute or call super().__init__ with other arguments, which assigning the
+            // arguments to the fields would skip.
+            final boolean requiresPythonInstance = (extendsPythonClass && superConstructorParameterIndexes == null)
+                || !assignsConstructorArgumentsToFields(element, parameters);
                 builder.addMethod(
                 constructor.addModifiers(Modifier.PUBLIC).build(((aThis, methodParameters) -> {
                     if (constructsJavaBaseFirst(model, isAbstractIntroCtor)) {
@@ -3068,6 +3072,38 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             }
         }
         return indexes;
+    }
+
+    /**
+     * Whether constructing the class from the arguments of its {@code __init__} amounts to assigning them to its
+     * fields, so that the generated constructor may do that without creating the Python object: the constructor
+     * is the {@code __init__} a dataclass generates (no {@code __init__} written by hand, declared or inherited),
+     * and the same holds for the introspected Python base whose generated constructor it calls with some of the
+     * arguments. A {@code @Creator} function is not a constructor, and a base constructed without arguments is
+     * constructed as before.
+     */
+    private static boolean assignsConstructorArgumentsToFields(ClassElement type, ParameterElement[] parameters) {
+        MethodElement constructor = type.getPrimaryConstructor().orElse(null);
+        if (constructor instanceof ConstructorElement
+            && constructor.getParameters().length > 0
+            && constructor.getNativeType() instanceof FunctionDef function
+            && function.decorators().stream().noneMatch(decorator -> "dataclass".equals(decorator.name()) || "dataclasses.dataclass".equals(decorator.name()))) {
+            return false;
+        }
+        ClassElement superType = type.getSuperType().orElse(null);
+        if (!(superType instanceof AbstractPythonClassElement)) {
+            return true;
+        }
+        int[] superIndexes = pythonSuperConstructorParameterIndexes(superType, parameters);
+        if (superIndexes == null) {
+            // the generated constructor of the base creates the Python object
+            return false;
+        }
+        ParameterElement[] superParameters = new ParameterElement[superIndexes.length];
+        for (int i = 0; i < superIndexes.length; i++) {
+            superParameters[i] = parameters[superIndexes[i]];
+        }
+        return assignsConstructorArgumentsToFields(superType, superParameters);
     }
 
     private static int indexOfParameter(ParameterElement[] parameters, String name) {

@@ -16,6 +16,7 @@
 package io.micronaut.python.annotation.processing.test
 
 import io.micronaut.core.reflect.InstantiationUtils
+import io.micronaut.json.JsonMapper
 
 /**
  * A Python class whose attributes all have defaults gets a Java no-arg constructor that applies them.
@@ -184,6 +185,96 @@ class Settings:
 
         then:
         introspected.count == 5
+
+        cleanup:
+        context?.close()
+    }
+
+    void "test a class three levels down a chain of handwritten __init__ methods keeps the field its __init__ computes"() {
+        given:
+        def pythonCode = """
+from dataclasses import dataclass, field
+from micronaut.serde.annotation import Serdeable
+
+
+@Serdeable
+@dataclass
+class Order:
+    product: str
+    summary: str = ${summaryField}
+
+    def __init__(self, product: str, summary: str = ""):
+        self.product = product
+        self.summary = summary
+
+
+@Serdeable
+class ComputedOrder(Order):
+    def __init__(self, product: str):
+        super().__init__(product)
+        self.summary = f"order of {product}"
+
+
+@Serdeable
+class LabelledOrder(ComputedOrder):
+    def __init__(self, product: str, summary: str | None = None):
+        super().__init__(product)
+        if summary is not None:
+            self.summary = summary
+"""
+
+        when:
+        def context = buildContext(pythonCode, true)
+        def mapper = context.getBean(JsonMapper)
+        def labelledClass = context.classLoader.loadClass("python.LabelledOrder")
+        def computed = mapper.readValue('{"product":"pen"}', labelledClass)
+        def given = mapper.readValue('{"product":"pen","summary":"x"}', labelledClass)
+
+        then: "the __init__ of LabelledOrder runs the __init__ of ComputedOrder, which computes summary"
+        computed.summary == "order of pen"
+        computed.asPolyglotValue().getMember("summary").asString() == "order of pen"
+
+        and: "a summary in the document is passed to the __init__ of LabelledOrder"
+        given.summary == "x"
+        given.asPolyglotValue().getMember("summary").asString() == "x"
+
+        cleanup:
+        context?.close()
+
+        where:
+        summaryField << ['field(init=False, default="")', '""']
+    }
+
+    void "test an introspected class with a handwritten __init__ is constructed through it"() {
+        given:
+        def pythonCode = '''
+from micronaut.serde.annotation import Serdeable
+
+
+@Serdeable
+class Greeting:
+    name: str
+    text: str
+
+    def __init__(self, name: str, text: str | None = None):
+        self.name = name
+        self.text = text if text is not None else f"hello {name}"
+'''
+
+        when:
+        def context = buildContext(pythonCode, true)
+        def mapper = context.getBean(JsonMapper)
+        def greetingClass = context.classLoader.loadClass("python.Greeting")
+        def computed = mapper.readValue('{"name":"pen"}', greetingClass)
+        def given = mapper.readValue('{"name":"pen","text":"hi"}', greetingClass)
+
+        then: "__init__ computes the attribute the document omits"
+        computed.text == "hello pen"
+        computed.asPolyglotValue().getMember("text").asString() == "hello pen"
+
+        and:
+        given.text == "hi"
+        given.asPolyglotValue().getMember("text").asString() == "hi"
 
         cleanup:
         context?.close()
