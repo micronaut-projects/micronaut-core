@@ -124,6 +124,56 @@ class TypeScriptAffectedTestsTest {
     }
 
     @Test
+    void whatVitestIsToldToMockOrToImportAsItIsIsImported() throws IOException {
+        write(tests, "shop/mocked.test.ts", """
+            import { it, vi } from "vitest";
+            vi.mock("./prices");
+            it("mocks", async () => {
+                await vi.importActual<typeof import("./stock")>("./stock");
+            });
+            """);
+        assertEquals(Set.of("shop.mocked_test", "shop.orders_test", "http.routes_test"), affected(Set.of(application.resolve("shop/prices.ts")), Set.of()));
+        assertEquals(Set.of("shop.mocked_test", "shop.orders_test", "shop.StockTest", "http.routes_test"), affected(Set.of(application.resolve("shop/stock.ts")), Set.of()));
+    }
+
+    @Test
+    void theDirectoryOfTheRootsIsItsIndex() throws IOException {
+        write(application, "index.ts", "export const name = \"shop\";\n");
+        write(tests, "root.test.ts", "import { it } from \"vitest\";\nimport { name } from \".\";\nit(\"names\", () => name);\n");
+        assertEquals(Set.of("root_test", "http.routes_test"), affected(Set.of(application.resolve("index.ts")), Set.of()));
+    }
+
+    @Test
+    void whatACommentOrAStringSaysIsNoCode() throws IOException {
+        write(tests, "shop/commented.test.ts", """
+            import { it } from "vitest";
+            // import { priceOf } from "./prices";
+            /* fetch(url) */
+            it("says", () => "import { Stock } from './stock'; fetch(");
+            """);
+        // a source among the tests that a comment calls a @MicronautTest is still no test
+        write(tests, "shop/helper.ts", "// unlike a @MicronautTest, a class @Test does not mark\nexport class Helper {\n}\n");
+        assertEquals(Set.of("shop.orders_test", "http.routes_test"), affected(Set.of(application.resolve("shop/prices.ts")), Set.of()));
+        assertEquals(Set.of("shop.orders_test", "shop.greeter_test", "billing_spec", "http.routes_test", "shop.StockTest", "shop.commented_test"),
+            affected(Set.of(), Set.of(tests.resolve("shop/helper.ts"))));
+    }
+
+    @Test
+    void aTestThatWasDeletedAffectsNoOtherTest() {
+        // a test of JUnit that is gone, by its name, and a test file
+        assertEquals(Set.of(), affected(Set.of(), Set.of(tests.resolve("shop/GoneTest.ts"), tests.resolve("shop/gone.test.ts"))));
+        // a source among the tests that is gone and was named as no test may have been part of the application of each
+        assertEquals(Set.of("shop.orders_test", "shop.greeter_test", "billing_spec", "http.routes_test", "shop.StockTest"),
+            affected(Set.of(), Set.of(tests.resolve("shop/fixed-prices.ts"))));
+    }
+
+    @Test
+    void theClassOfATestNamedAfterAKeywordIsNamedAsTheBuildNamesIt() throws IOException {
+        write(tests, "shop/new.ts", "import { Test } from \"java:org.junit.jupiter.api\";\nimport { Stock } from \"./stock\";\nexport class NewStock {\n    @Test\n    adds(): void {\n    }\n}\n");
+        assertEquals(Set.of("shop.orders_test", "shop.StockTest", "shop.new_", "shop.NewStock", "http.routes_test"), affected(Set.of(application.resolve("shop/stock.ts")), Set.of()));
+    }
+
+    @Test
     void aModuleOfAnOutputThatChangedIsItsSource() {
         // what another process compiled into the output of the application
         assertEquals(Set.of("shop.greeter_test", "http.routes_test"), TypeScriptAffectedTests.of(List.of(application), List.of(tests), Set.of(), Set.of(),

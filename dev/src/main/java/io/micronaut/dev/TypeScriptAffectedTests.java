@@ -17,6 +17,7 @@ package io.micronaut.dev;
 
 import org.jspecify.annotations.Nullable;
 
+import javax.lang.model.SourceVersion;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -51,16 +52,21 @@ final class TypeScriptAffectedTests {
 
     private static final List<String> EXTENSIONS = List.of(".ts", ".mts", ".tsx");
     private static final List<String> TEST_SUFFIXES = List.of(".test.ts", ".spec.ts");
-    // a specifier a source imports from: after from, import, import( and require(
-    private static final Pattern IMPORT = Pattern.compile("(?:\\bfrom|\\bimport|\\brequire\\s*\\()\\s*\\(?\\s*[\"']([^\"'\\n]+)[\"']");
+    // a specifier a source imports from: after from, import, import( and require(, and what Vitest is told to mock or
+    // to import as it is: vi.mock(, vi.importActual( and their companions, with type arguments or without
+    private static final Pattern IMPORT = Pattern.compile("(?:\\bfrom|\\bimport|\\brequire\\s*\\("
+        + "|\\bvi\\s*\\.\\s*(?:mock|doMock|unmock|doUnmock|importActual|importMock)\\s*(?:<[^\\n]*?>)?\\s*\\()\\s*\\(?\\s*[\"']([^\"'\\n]+)[\"']");
     private static final Pattern CLASS = Pattern.compile("\\bclass\\s+([A-Za-z_$][\\w$]*)");
     // what calls the application from outside: its server, an HTTP client and fetch, and its context
-    private static final Pattern OUTSIDE = Pattern.compile("[\"']java:io\\.micronaut\\.(?:http\\.client|runtime\\.server)[.\\w]*[\"']|\\bfetch\\s*\\(");
+    private static final Pattern OUTSIDE = Pattern.compile("[\"']java:io\\.micronaut\\.(?:http\\.client|runtime\\.server)[.\\w]*[\"']");
+    private static final Pattern FETCH = Pattern.compile("\\bfetch\\s*\\(");
     private static final Pattern CONTEXT_PACKAGE = Pattern.compile("[\"']java:io\\.micronaut\\.context[\"']");
     private static final Pattern CONTEXT = Pattern.compile("\\b(?:ApplicationContext|BeanContext|BeanLocator)\\b");
     // where the build keeps the module of a source, in a class output
     private static final String MODULES = "META-INF/micronaut/typescript/modules/";
     private static final Pattern JUNIT_TEST = Pattern.compile("@(?:Test|ParameterizedTest|RepeatedTest|TestFactory|MicronautTest)\\b");
+    // the names a class of tests written with the annotations of JUnit is given, as a build finds the classes of tests
+    private static final Pattern TEST_CLASS_NAME = Pattern.compile("(?:^Test.*|.*(?:Test|Tests|TestCase|Spec))\\.(?:ts|mts|tsx)$");
 
     private final List<Path> applicationRoots;
     private final List<Path> testRoots;
@@ -109,8 +115,10 @@ final class TypeScriptAffectedTests {
         boolean everything = otherChanged;
         for (Path file : changedTests) {
             String key = graph.key(graph.testRoots, file, changed);
-            // a source among the tests that is no test is part of the application of each of them
-            everything |= key != null && !graph.isTest(key);
+            // a source among the tests that is no test is part of the application of each of them. One that was
+            // deleted is read no more: it was a test where its name is one of a test, and has no class to run any more,
+            // and the tests that imported it are affected by what they import
+            everything |= key != null && !graph.isTest(key) && !(graph.source(key) == null && graph.isNamedAsTest(key));
         }
         try {
             for (Path root : graph.testRoots) {
@@ -165,6 +173,11 @@ final class TypeScriptAffectedTests {
         return source != null && source.junit;
     }
 
+    // Whether a source that is read no more had the name of a class of tests
+    private boolean isNamedAsTest(String key) {
+        return !exists(key) && TEST_CLASS_NAME.matcher(key.substring(key.lastIndexOf('/') + 1)).matches();
+    }
+
     // Whether a test reaches a source that changed, or reaches the application from outside while the application changed
     private boolean affected(String test, Set<String> changed, boolean application) {
         Set<String> reached = new LinkedHashSet<>(List.of(test));
@@ -206,7 +219,8 @@ final class TypeScriptAffectedTests {
             char c = base.charAt(i);
             identifier.append(i == 0 ? Character.isJavaIdentifierStart(c) ? c : '_' : Character.isJavaIdentifierPart(c) ? c : '_');
         }
-        names.add(packageName + identifier);
+        // and a keyword followed by an underscore, as the build names it: a file do.test is do_test, one named for is for_
+        names.add(packageName + identifier + (SourceVersion.isKeyword(identifier) ? "_" : ""));
         Source source = source(key);
         if (source != null) {
             source.classes.forEach(name -> names.add(packageName + name));
@@ -239,13 +253,19 @@ final class TypeScriptAffectedTests {
             // a source that cannot be read is one that reaches everything
             return new Source(Set.of(), Set.of(), true, false);
         }
+        // what the patterns find is code: a comment that names an annotation or an import says nothing, and neither does
+        // a string, except one an import names
+        String code = code(text, true);
+        String bare = code(text, false);
         Set<String> imports = new LinkedHashSet<>();
-        Matcher imported = IMPORT.matcher(text);
+        Matcher imported = IMPORT.matcher(code);
         int slash = key.lastIndexOf('/');
         Path directory = Path.of(slash < 0 ? "" : key.substring(0, slash));
         while (imported.find()) {
             String specifier = imported.group(1);
-            if (!specifier.startsWith(".")) {
+            // what a string says is no import: the word that imports, and the quote the specifier starts with, are code
+            int quote = imported.start(1) - 1;
+            if (bare.charAt(imported.start()) != code.charAt(imported.start()) || bare.charAt(quote) != code.charAt(quote) || !specifier.startsWith(".")) {
                 continue;
             }
             Path named = directory.resolve(specifier).normalize();
@@ -253,7 +273,10 @@ final class TypeScriptAffectedTests {
                 continue;
             }
             String path = slashed(named).replaceFirst("\\.(?:js|mjs)$", "");
-            for (String candidate : List.of(path + ".ts", path + ".mts", path + ".tsx", path + "/index.ts", path)) {
+            // the directory of the roots themselves, as "." names it from a source directly below them, has its index
+            String index = path.isEmpty() ? "index.ts" : path + "/index.ts";
+            List<String> candidates = path.isEmpty() ? List.of(index) : List.of(path + ".ts", path + ".mts", path + ".tsx", index, path);
+            for (String candidate : candidates) {
                 if (exists(candidate)) {
                     imports.add(candidate);
                     break;
@@ -265,12 +288,74 @@ final class TypeScriptAffectedTests {
             }
         }
         Set<String> classes = new LinkedHashSet<>();
-        Matcher declared = CLASS.matcher(text);
+        Matcher declared = CLASS.matcher(bare);
         while (declared.find()) {
             classes.add(declared.group(1));
         }
-        boolean outside = OUTSIDE.matcher(text).find() || CONTEXT_PACKAGE.matcher(text).find() && CONTEXT.matcher(text).find();
-        return new Source(imports, classes, outside, JUNIT_TEST.matcher(text).find());
+        boolean outside = isString(OUTSIDE, code, bare) || FETCH.matcher(bare).find() || isString(CONTEXT_PACKAGE, code, bare) && CONTEXT.matcher(bare).find();
+        return new Source(imports, classes, outside, JUNIT_TEST.matcher(bare).find());
+    }
+
+    // Whether the code has a string a pattern finds that starts with its quote: a quote inside another string is none
+    private static boolean isString(Pattern pattern, String code, String bare) {
+        Matcher matcher = pattern.matcher(code);
+        while (matcher.find()) {
+            if (bare.charAt(matcher.start()) == code.charAt(matcher.start())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The text of a source with its comments blanked out, and the contents of its strings and templates too unless
+     * they are kept: what is left keeps the lines and columns of the text. A regular expression literal is not told
+     * from a division, so one with a quote in it may hide what follows it on its line.
+     *
+     * @param text The text of a source
+     * @param strings Whether the contents of the strings are kept
+     * @return The code of the source
+     */
+    static String code(String text, boolean strings) {
+        StringBuilder code = new StringBuilder(text);
+        int length = text.length();
+        int i = 0;
+        while (i < length) {
+            char c = text.charAt(i);
+            char next = i + 1 < length ? text.charAt(i + 1) : 0;
+            if (c == '/' && next == '/') {
+                int end = text.indexOf('\n', i);
+                end = end < 0 ? length : end;
+                blank(code, i, end);
+                i = end;
+            } else if (c == '/' && next == '*') {
+                int end = text.indexOf("*/", i + 2);
+                end = end < 0 ? length : end + 2;
+                blank(code, i, end);
+                i = end;
+            } else if (c == '"' || c == '\'' || c == '`') {
+                int end = i + 1;
+                while (end < length && text.charAt(end) != c && (c == '`' || text.charAt(end) != '\n')) {
+                    end += text.charAt(end) == '\\' ? 2 : 1;
+                }
+                end = Math.min(end, length);
+                if (!strings) {
+                    blank(code, i + 1, end);
+                }
+                i = end + 1;
+            } else {
+                i++;
+            }
+        }
+        return code.toString();
+    }
+
+    private static void blank(StringBuilder code, int from, int to) {
+        for (int i = from; i < to; i++) {
+            if (code.charAt(i) != '\n') {
+                code.setCharAt(i, ' ');
+            }
+        }
     }
 
     private boolean exists(String key) {
