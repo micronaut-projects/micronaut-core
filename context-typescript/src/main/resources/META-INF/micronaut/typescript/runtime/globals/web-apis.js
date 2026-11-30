@@ -10,10 +10,19 @@
 // object with handleEvent.
 //
 // A function that defines the APIs on the global object. It takes what returns the milliseconds since the context was
-// created, with fractions, what gives the bytes of a text in UTF-8, what reads such bytes, what tells whether a value
-// is an object of the host, which has no structured clone, and what gives a number of bytes from a generator of
-// random numbers fit for cryptography.
+// created, with fractions, what gives the bytes of a text in UTF-8, what reads such bytes, and gives null where they
+// are no UTF-8 and the second argument says to, what tells whether a value is an object of the host, which has no
+// structured clone, and what gives a number of bytes from a generator of random numbers fit for cryptography. The
+// bytes of Java come as a buffer of Java, which an ArrayBuffer is made over.
 (function (elapsed, encode, decode, foreign, random) {
+    // the bytes of Java in a buffer of their own, copied in one piece: an array of Java is read a byte at a time
+    const fromJava = (bytes) => {
+        const view = new Uint8Array(new ArrayBuffer(bytes));
+        const copy = new Uint8Array(view.length);
+        copy.set(view);
+        return copy;
+    };
+
     if (typeof globalThis.DOMException === "undefined") {
         globalThis.DOMException = class DOMException extends Error {
             constructor(message = "", name = "Error") {
@@ -174,7 +183,7 @@
             }
 
             encode(text = "") {
-                return Uint8Array.from(encode(String(text)));
+                return fromJava(encode(String(text).toWellFormed()));
             }
         };
     }
@@ -218,22 +227,29 @@
             }
 
             decode(input, options = {}) {
-                // a buffer or a view of one is read as bytes; the bytes of Java are taken as they are
+                // a buffer or a view of one is read as bytes; the bytes of Java are taken as they are, but where they are
+                // looked at here, which wants them unsigned
                 let bytes = input === undefined ? new Uint8Array(0) : input instanceof ArrayBuffer ? new Uint8Array(input)
                     : ArrayBuffer.isView(input) ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength) : input;
                 const stream = Boolean(options?.stream);
-                if (this.#held.length > 0 || stream || this.#fatal) {
-                    bytes = Uint8Array.from([...this.#held, ...bytes]);
+                if ((stream || this.#held.length > 0) && !(bytes instanceof Uint8Array)) {
+                    bytes = Uint8Array.from(bytes);
+                }
+                if (this.#held.length > 0) {
+                    const joined = new Uint8Array(this.#held.length + bytes.length);
+                    joined.set(this.#held);
+                    joined.set(bytes, this.#held.length);
+                    bytes = joined;
                 }
                 const left = stream ? incomplete(bytes) : 0;
                 this.#held = left > 0 ? bytes.slice(bytes.length - left) : new Uint8Array(0);
                 const whole = left > 0 ? bytes.subarray(0, bytes.length - left) : bytes;
-                let text = decode(whole);
-                if (this.#fatal) {
-                    const again = encode(text);
-                    if (again.length !== whole.length || whole.some((byte, i) => (again[i] & 0xff) !== byte)) {
-                        throw new TypeError("The bytes are no UTF-8");
-                    }
+                // Java tells where the bytes are no UTF-8 as it decodes them
+                let text = decode(whole, this.#fatal);
+                if (text === null) {
+                    this.#held = new Uint8Array(0);
+                    this.#started = false;
+                    throw new TypeError("The bytes are no UTF-8");
                 }
                 // a mark of the order of bytes at the start says nothing in UTF-8
                 if (!this.#started && !this.#ignoreBOM && text.charCodeAt(0) === 0xfeff) {
@@ -532,7 +548,7 @@
     // The random values of the Web Crypto API, as a browser has them; JsCrypto adds crypto.subtle, which signs and encrypts
     if (typeof globalThis.crypto === "undefined") {
         const INTEGERS = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, BigInt64Array, BigUint64Array];
-        const fill = (length) => Uint8Array.from(random(length));
+        const fill = (length) => fromJava(random(length));
         globalThis.crypto = {
             getRandomValues(array) {
                 if (!INTEGERS.some((type) => array instanceof type)) {

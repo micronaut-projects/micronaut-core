@@ -7,11 +7,23 @@
 // observes it apply to the request. Everything else is there without one.
 //
 // A function that defines the APIs on the global object. It takes what tells whether there is an HTTP client, what
-// sends a request, what gives the bytes of a text in UTF-8, and what reads such bytes.
+// sends a request, what gives the bytes of a text in UTF-8, and what reads such bytes. The bytes of Java come as a
+// buffer of Java, which an ArrayBuffer is made over.
 (function (available, send, encode, decode) {
     const BYTES = (value) => value instanceof ArrayBuffer ? new Uint8Array(value.slice(0))
         : ArrayBuffer.isView(value) ? new Uint8Array(value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength)) : null;
-    const utf8 = (text) => Uint8Array.from(encode(String(text).toWellFormed()));
+    // the bytes of Java in a buffer of their own: a buffer of Java is copied in one piece, and an array of Java, which
+    // an ArrayBuffer cannot be made over, an element at a time
+    const fromJava = (bytes) => {
+        const view = new Uint8Array(new ArrayBuffer(bytes));
+        if (view.length === 0 && bytes.length > 0) {
+            return Uint8Array.from(bytes);
+        }
+        const copy = new Uint8Array(view.length);
+        copy.set(view);
+        return copy;
+    };
+    const utf8 = (text) => fromJava(encode(String(text).toWellFormed()));
     const text = (bytes) => {
         const decoded = decode(bytes);
         return decoded.charCodeAt(0) === 0xfeff ? decoded.slice(1) : decoded;
@@ -960,7 +972,7 @@
                     if (over) {
                         return;
                     }
-                    controller.enqueue(Uint8Array.from(bytes));
+                    controller.enqueue(fromJava(bytes));
                     pulled?.resolve(undefined);
                     pulled = null;
                 },
