@@ -51,7 +51,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
@@ -168,7 +167,6 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
     private boolean loopbackHostCheck = DEFAULT_LOOPBACK_HOST_CHECK;
     private List<String> allowedHostsOnLoopback = List.of();
     private volatile @Nullable Set<String> loopbackHostNames;
-    private volatile Supplier<Set<String>> addedLoopbackHostNames = Set::of;
     @Nullable
     private Integer readTimeout;
     private long maxRequestSize = DEFAULT_MAX_REQUEST_SIZE;
@@ -552,7 +550,7 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
      * the loopback addresses, see {@link #setLoopbackHostCheck(boolean)}: host names or addresses, without a port,
      * compared without case, for example a name in {@code /etc/hosts} that points to this machine. Unlike
      * {@code micronaut.server.host-resolution.allowed-hosts}, these are names, not patterns. In development mode the
-     * hosts of {@code micronaut.dev.allowed-hosts} are added.
+     * development pages answer these hosts too.
      *
      * @param allowedHostsOnLoopback The hosts
      * @since 5.3.0
@@ -589,32 +587,6 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
             loopbackHostNames = names;
         }
         return names;
-    }
-
-    /**
-     * Whether a listener bound to a loopback address answers a host name besides the loopback names: one of
-     * {@link #getLoopbackHostNames()} or of the {@link #addLoopbackHostNames(Supplier) added names}.
-     *
-     * @param name The name, as {@link LoopbackHosts#hostName(String)} gives it
-     * @return Whether it is answered
-     * @since 5.3.0
-     */
-    @Internal
-    public boolean answersOnLoopback(String name) {
-        return getLoopbackHostNames().contains(name) || addedLoopbackHostNames.get().contains(name);
-    }
-
-    /**
-     * Adds the names, as {@link LoopbackHosts#hostName(String)} gives them, that a source such as development mode
-     * keeps current, to the names a listener bound to a loopback address answers. They are asked for on every
-     * check, and stay when the configuration is bound again.
-     *
-     * @param names The names
-     * @since 5.3.0
-     */
-    @Internal
-    public void addLoopbackHostNames(Supplier<Set<String>> names) {
-        addedLoopbackHostNames = Objects.requireNonNull(names, "names");
     }
 
     /**

@@ -136,7 +136,7 @@ class DevEndpointTest {
         assertNull(DevEndpoint.refusal(reload().header(HttpHeaders.ORIGIN, "http://127.0.0.1:8080"), ACCESS));
         assertNull(DevEndpoint.refusal(reload().header(HttpHeaders.ORIGIN, "http://[::1]:8080"), ACCESS));
         assertNull(DevEndpoint.refusal(reload().header(HttpHeaders.ORIGIN, "http://app.localhost:8080"), ACCESS));
-        // a name of micronaut.dev.allowed-hosts
+        // a name of micronaut.server.allowed-hosts-on-loopback
         assertNull(DevEndpoint.refusal(reload().header(HttpHeaders.ORIGIN, "http://workspace.example.test:8080"), ACCESS));
         // a default port written or left out
         assertNull(DevEndpoint.refusal(reload("http://localhost/dev/reload").header(HttpHeaders.ORIGIN, "http://localhost"), ACCESS));

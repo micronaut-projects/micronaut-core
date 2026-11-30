@@ -124,7 +124,7 @@ public final class LoopbackHostCheck {
         if (name == null) {
             return false;
         }
-        return LoopbackHosts.isLoopbackName(name) || configuration.answersOnLoopback(name);
+        return LoopbackHosts.isLoopbackName(name) || configuration.getLoopbackHostNames().contains(name);
     }
 
     /**

@@ -106,7 +106,6 @@ class DevAccessTest {
             micronaut.dev.sources.java=src/main/java
             micronaut.dev.compile.java.output=build/classes
             micronaut.dev.patch-in-place=false
-            micronaut.dev.allowed-hosts=dev-listed.test
             """);
 
         DevRuntime runtime = new MicronautDevMain().launch(DevManifest.load(manifestFile), new String[] {String.valueOf(port)});
@@ -127,10 +126,9 @@ class DevAccessTest {
             // the server, bound to the loopback address, refuses a rebound host on the application's own routes too
             String misdirected = get("/hello", "rebind.attacker.example:" + port, "");
             assertTrue(misdirected.startsWith("HTTP/1.1 421 "), misdirected);
-            // one list of hosts: the development hosts are answered by the server, the server's by the development pages
-            assertEquals("200 hello", status(get("/hello", "dev-listed.test:" + port, "")));
+            // one list of hosts: the server's, answered by the application's routes and the development pages
+            assertEquals("200 hello", status(get("/hello", "server-listed.test:" + port, "")));
             assertEquals("200 panel", status(get("/admin", "server-listed.test:" + port, header(token))));
-            assertEquals("200 panel", status(get("/admin", "dev-listed.test:" + port, header(token))));
 
             // a page of a site whose name was made to resolve to this machine, even with the token
             assertTrue(get("/admin", "rebind.attacker.example:" + port, header(token)).startsWith("HTTP/1.1 421 "));

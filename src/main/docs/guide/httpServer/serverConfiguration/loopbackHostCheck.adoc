@@ -22,7 +22,7 @@ micronaut:
       - myapp.test
 ----
 
-The entries are host names or IP addresses without a port, compared ignoring case. They are not patterns. They are also unrelated to `micronaut.server.host-resolution.allowed-hosts`, which holds patterns for the host that <<hostResolution, host resolution>> resolves. In <<devMode, development mode>>, the hosts of `micronaut.dev.allowed-hosts` are added to this list, and the development pages answer the hosts of this list too.
+The entries are host names or IP addresses without a port, compared ignoring case. They are not patterns. They are also unrelated to `micronaut.server.host-resolution.allowed-hosts`, which holds patterns for the host that <<hostResolution, host resolution>> resolves. In <<devMode, development mode>>, the development pages answer the hosts of this list too.
 
 To turn the check off, for example behind a reverse proxy on the same machine that forwards requests to the loopback address without rewriting `Host`, set `micronaut.server.loopback-host-check` to `false`:
 

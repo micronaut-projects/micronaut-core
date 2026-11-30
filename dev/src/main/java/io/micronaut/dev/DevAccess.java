@@ -41,9 +41,9 @@ import java.util.Set;
  * compiler's diagnostics. Two checks, both in the development runtime only:
  *
  * <ul>
- *     <li>the {@code Host} of a request must be {@code localhost}, a subdomain of it, a loopback address or a name
- *     of {@value DevManifest#ALLOWED_HOSTS}, so that a page of another site whose name is made to resolve to this
- *     machine cannot read them;</li>
+ *     <li>the {@code Host} of a request must be {@code localhost}, a subdomain of it, a loopback address, a name
+ *     of {@value #SERVER_ALLOWED_HOSTS} or the host of {@value #SERVER_HOST}, so that a page of another site whose
+ *     name is made to resolve to this machine cannot read them;</li>
  *     <li>the request must carry the access token generated once per launch, which the launcher logs as a link at
  *     startup: in a cookie the link sets, or in the {@value #TOKEN_HEADER} header for a client that is not a browser.
  *     {@value DevManifest#ACCESS_TOKEN_ENABLED} turns this check off.</li>
@@ -116,7 +116,7 @@ public final class DevAccess {
      * @return The access, with a new token
      */
     static DevAccess of(DevManifest manifest) {
-        return new DevAccess(manifest, manifest.allowedHosts(), manifest.accessTokenEnabled());
+        return new DevAccess(manifest, List.of(), manifest.accessTokenEnabled());
     }
 
     /**
@@ -144,31 +144,17 @@ public final class DevAccess {
 
     /**
      * The host names a generation's configuration allows besides the loopback ones: those of
-     * {@value DevManifest#ALLOWED_HOSTS}, from the manifest if it sets them, else from the configuration; those of the
-     * server-wide {@value #SERVER_ALLOWED_HOSTS}; and the name the server is bound to. The development pages and the
-     * host check of a server bound to a loopback address answer the same names: development mode adds these to the
-     * server's list.
+     * {@value #SERVER_ALLOWED_HOSTS}, which a server bound to a loopback address answers too, and the name the server
+     * is bound to.
      *
      * @param configuration The configuration of a generation
      * @return The names, as configured
      */
-    public Set<String> allowedHosts(PropertyResolver configuration) {
-        Set<String> hosts = new LinkedHashSet<>(manifest == null
-            ? allowedHosts
-            : manifest.sets(DevManifest.ALLOWED_HOSTS)
-            ? manifest.allowedHosts()
-            : configuration.getProperty(DevManifest.ALLOWED_HOSTS, String[].class).map(List::of).orElse(List.of()));
+    static Set<String> allowedHosts(PropertyResolver configuration) {
+        Set<String> hosts = new LinkedHashSet<>();
         configuration.getProperty(SERVER_ALLOWED_HOSTS, String[].class).ifPresent(names -> hosts.addAll(List.of(names)));
         configuration.getProperty(SERVER_HOST, String.class).ifPresent(hosts::add);
         return hosts;
-    }
-
-    /**
-     * @return The host names the development pages answer besides the loopback ones, lower case, IPv6 addresses in
-     * brackets, as the last configuration gave them
-     */
-    public Set<String> allowedHostNames() {
-        return allowedHosts;
     }
 
     /**
@@ -210,39 +196,17 @@ public final class DevAccess {
      * @return True when it is answered
      */
     public boolean allowsHost(@Nullable String host) {
-        String name = hostName(host);
+        String name = LoopbackHosts.hostName(host);
         if (name == null) {
             return false;
         }
-        return isLoopback(name) || allowedHosts.contains(name);
-    }
-
-    /**
-     * Whether a host name is one of this machine's loopback names, which every browser resolves to this machine.
-     *
-     * @param name A host name, lower case, IPv6 addresses in brackets
-     * @return True for {@code localhost}, its subdomains, {@code 127.0.0.0/8}, {@code [::1]} and the IPv4-mapped
-     * loopback addresses
-     */
-    public static boolean isLoopback(String name) {
-        return LoopbackHosts.isLoopbackName(name);
-    }
-
-    /**
-     * The host name of a {@code Host} value, without its port: lower case, without a trailing dot, an IPv6 address in
-     * brackets.
-     *
-     * @param host The value
-     * @return The name, or null when the value is not a host
-     */
-    public static @Nullable String hostName(@Nullable String host) {
-        return LoopbackHosts.hostName(host);
+        return LoopbackHosts.isLoopbackName(name) || allowedHosts.contains(name);
     }
 
     private static Set<String> normalized(Collection<String> hosts) {
         Set<String> names = new LinkedHashSet<>();
         for (String host : hosts) {
-            String name = hostName(host);
+            String name = LoopbackHosts.hostName(host);
             if (name != null && !name.equals("0.0.0.0") && !name.equals("[::]")) {
                 names.add(name);
             } else if (name == null) {

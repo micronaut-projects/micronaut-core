@@ -142,9 +142,9 @@ class LoopbackHostCheckSpec extends Specification {
         configuration.allowedHostsOnLoopback = ['other.test', 'http://not-a-host']
 
         expect:
-        configuration.answersOnLoopback('devbox.test')
-        configuration.answersOnLoopback('other.test')
-        !configuration.answersOnLoopback('0.0.0.0')
+        configuration.loopbackHostNames.contains('devbox.test')
+        configuration.loopbackHostNames.contains('other.test')
+        !configuration.loopbackHostNames.contains('0.0.0.0')
     }
 
     def 'two Host headers are refused'() {

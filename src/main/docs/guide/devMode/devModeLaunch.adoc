@@ -171,13 +171,13 @@ A compilation failure answered to the application's own routes shows the compile
 
 A development page, and a compilation failure, answer only a request whose `Host` is `localhost`, a name under `.localhost`, a loopback address such as `127.0.0.1` or `[::1]`, on any port. Any other host is refused, with a 403 when the server is not bound to the loopback address, or else with the server's own 421 described below: a page of another site whose name was made to resolve to the machine, as DNS rebinding does, cannot read them. The same holds for the 503 the launcher answers while no generation runs, which says only that the application is not running; why is in the console. The responder answers a few connections at a time and closes the others.
 
-To open the application through another name, such as a LAN host or a development container whose ports are forwarded, list it in `micronaut.dev.allowed-hosts`, comma-separated, in the manifest, as a system property of the launcher or in the application's configuration. The host the server is bound to with `micronaut.server.host` is allowed too.
+While the server is bound to the loopback address, as it is in run mode by default, the server itself also refuses requests for other hosts with a 421, on every route, see <<loopbackHostCheck, Host Check on Loopback Listeners>>.
 
-While the server is bound to the loopback address, as it is in run mode by default, the server itself also refuses requests for other hosts with a 421, on every route, see <<loopbackHostCheck, Host Check on Loopback Listeners>>. Development mode adds the hosts of `micronaut.dev.allowed-hosts` to the server's `micronaut.server.allowed-hosts-on-loopback`, and the development pages answer the hosts of `micronaut.server.allowed-hosts-on-loopback` too, so a host listed in either setting is allowed by both.
+To open the application through another name, such as a LAN host or a development container whose ports are forwarded, list it in `micronaut.server.allowed-hosts-on-loopback`, in the application's configuration or as a system property of the launcher. The server and the development pages both answer the hosts of that list, and the host the server is bound to with `micronaut.server.host`.
 
 [source,bash]
 ----
--Dmicronaut.dev.allowed-hosts=devbox.lan,app-container
+-Dmicronaut.server.allowed-hosts-on-loopback=devbox.lan,app-container
 ----
 
 === Binding to the loopback address
@@ -187,7 +187,7 @@ In run mode, the launcher binds the HTTP server to `localhost`, so that other ma
 === Opting out
 
 * `micronaut.dev.access-token.enabled=false` turns the token off: the development pages answer an allowed host without it, and the compilation failures show their diagnostics. Set it in the manifest, as a system property of the launcher or in the application's configuration.
-* `micronaut.dev.allowed-hosts` adds the hosts to answer. There is no wildcard: the loopback names stay allowed and every other name is listed. `micronaut.server.loopback-host-check=false` turns off the server's own host check, but not the one of the development pages.
+* `micronaut.server.allowed-hosts-on-loopback` adds the hosts to answer. There is no wildcard: the loopback names stay allowed and every other name is listed. `micronaut.server.loopback-host-check=false` turns off the server's own host check, but not the one of the development pages.
 * `micronaut.dev.bind-loopback=false`, or setting `micronaut.server.host` to `0.0.0.0` for instance, makes the server reachable from other machines; the token still guards the development pages.
 
 == Compilers
