@@ -1004,38 +1004,6 @@ final class IncrementalCompilation {
         return false;
     }
 
-    private static boolean isBlockHeader(String statement) {
-        return PYTHON_BLOCK_KEYWORD.matcher(statement).lookingAt() || PYTHON_SOFT_BLOCK_KEYWORD.matcher(statement).lookingAt();
-    }
-
-    private static boolean isFunctionHeader(String header) {
-        return header.startsWith("def") || (header.startsWith("async") && header.substring("async".length()).strip().startsWith("def"));
-    }
-
-    /**
-     * The index of the colon ending the header of a compound statement: the first colon outside brackets that is
-     * not the walrus operator, or {@code -1}.
-     *
-     * @param header The header, with string literals blanked
-     * @return The index of the colon
-     */
-    private static int headerEnd(String header) {
-        int depth = 0;
-        for (int i = 0; i < header.length(); i++) {
-            char c = header.charAt(i);
-            depth += switch (c) {
-                case '(', '[', '{' -> 1;
-                case ')', ']', '}' -> -1;
-                default -> 0;
-            };
-            boolean walrus = i + 1 < header.length() && header.charAt(i + 1) == '=';
-            if (c == ':' && depth == 0 && !walrus) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
     private static String pythonPackage(String relativePath) {
         int separator = relativePath.lastIndexOf('/');
         if (separator == -1) {
@@ -1755,6 +1723,38 @@ final class IncrementalCompilation {
             boolean functionBody = !moduleBody && blocks.stream().allMatch(PythonScope::function);
             return ((moduleBody || functionBody) && PYTHON_PUBLIC_DECLARATION.matcher(statement).lookingAt())
                 || (moduleBody && PYTHON_CALL_STATEMENT.matcher(statement).lookingAt());
+        }
+
+        private static boolean isBlockHeader(String statement) {
+            return PYTHON_BLOCK_KEYWORD.matcher(statement).lookingAt() || PYTHON_SOFT_BLOCK_KEYWORD.matcher(statement).lookingAt();
+        }
+
+        private static boolean isFunctionHeader(String header) {
+            return header.startsWith("def") || (header.startsWith("async") && header.substring("async".length()).strip().startsWith("def"));
+        }
+
+        /**
+         * The index of the colon ending the header of a compound statement: the first colon outside brackets that is
+         * not the walrus operator, or {@code -1}.
+         *
+         * @param header The header, with string literals blanked
+         * @return The index of the colon
+         */
+        private static int headerEnd(String header) {
+            int depth = 0;
+            for (int i = 0; i < header.length(); i++) {
+                char c = header.charAt(i);
+                depth += switch (c) {
+                    case '(', '[', '{' -> 1;
+                    case ')', ']', '}' -> -1;
+                    default -> 0;
+                };
+                boolean walrus = i + 1 < header.length() && header.charAt(i + 1) == '=';
+                if (c == ':' && depth == 0 && !walrus) {
+                    return i;
+                }
+            }
+            return -1;
         }
     }
 
