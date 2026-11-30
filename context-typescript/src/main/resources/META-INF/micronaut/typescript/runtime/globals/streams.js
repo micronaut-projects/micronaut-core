@@ -589,9 +589,11 @@
         const destination = writer.closed.then(() => tagged("destination")(new TypeError("The stream that is piped to is closed")), tagged("destination"));
         destination.catch(() => undefined);
         const racers = [destination];
+        // what the signal is listened to with, let go of once the pipe ends, since a signal may outlive many pipes
+        let stop = null;
         if (signal !== undefined) {
             const stopped = new Promise((ignored, reject) => {
-                const stop = () => reject({ piped: "signal", reason: signal.reason });
+                stop = () => reject({ piped: "signal", reason: signal.reason });
                 if (signal.aborted) {
                     stop();
                 } else {
@@ -633,6 +635,9 @@
             await Promise.allSettled(actions);
             throw failure.reason;
         } finally {
+            if (stop !== null) {
+                signal.removeEventListener("abort", stop);
+            }
             reader.releaseLock();
             writer.releaseLock();
         }
