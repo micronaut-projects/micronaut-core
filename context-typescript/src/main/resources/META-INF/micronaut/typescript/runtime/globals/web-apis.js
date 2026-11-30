@@ -73,12 +73,16 @@
                 if (!listener) {
                     return;
                 }
+                const signal = typeof options === "object" && options !== null ? options.signal : undefined;
+                // as the standard has it, a signal that is aborted already lets no listener be added
+                if (signal?.aborted) {
+                    return;
+                }
                 const registered = this.#listeners.get(type) || [];
                 if (!registered.some((entry) => entry.listener === listener)) {
                     const once = typeof options === "object" && options !== null && Boolean(options.once);
                     registered.push({ listener, once });
                     this.#listeners.set(type, registered);
-                    const signal = typeof options === "object" && options !== null ? options.signal : undefined;
                     if (signal) {
                         signal.addEventListener("abort", () => this.removeEventListener(type, listener), { once: true });
                     }
