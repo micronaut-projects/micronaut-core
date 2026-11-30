@@ -187,17 +187,23 @@ final class TypeScriptNativeImage {
             }
             for (TypeElement declaring : hierarchy(type)) {
                 if (isPublic(declaring)) {
-                    register(declaring);
+                    register(declaring, elements.getBinaryName(declaring).toString(), false);
+                } else if (isPublic(type) && declaring.getKind() == ElementKind.CLASS) {
+                    // A class that is not public, as AbstractNettyHttpRequest, whose public methods the public class
+                    // has: Java writes a bridge of each into the public class, which is where the engine finds it.
+                    // Java bridges no field.
+                    register(declaring, name, true);
                 }
             }
         }
     }
 
-    // The members of one type that the JavaScript may name
-    private void register(TypeElement declaring) {
-        String name = elements.getBinaryName(declaring).toString();
+    // The members of one type that the JavaScript may name, registered on the type of that name: its instance
+    // methods alone where that is a public class that has them through bridges
+    private void register(TypeElement declaring, String name, boolean bridged) {
         for (Element member : declaring.getEnclosedElements()) {
-            if (!member.getModifiers().contains(Modifier.PUBLIC) || !names.contains(member.getSimpleName().toString())) {
+            if (!member.getModifiers().contains(Modifier.PUBLIC) || !names.contains(member.getSimpleName().toString())
+                || bridged && (member.getKind() != ElementKind.METHOD || member.getModifiers().contains(Modifier.STATIC))) {
                 continue;
             }
             if (member.getKind() == ElementKind.METHOD) {
@@ -367,7 +373,9 @@ final class TypeScriptNativeImage {
             separator = ",\n";
         }
         for (String function : functions) {
-            if (describesType(function)) {
+            // only one that a type JavaScript reaches has a method of: a proxy class of every functional interface of
+            // the class path is a class each in the image, of which a small application uses a few
+            if (describesType(function) || !seen.contains(function) && !registered.containsKey(function)) {
                 continue;
             }
             // the engine implements the interface with a proxy class, and reads its method to do so

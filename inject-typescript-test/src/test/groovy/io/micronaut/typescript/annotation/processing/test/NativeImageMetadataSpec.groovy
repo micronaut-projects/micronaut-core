@@ -38,6 +38,7 @@ export class NativeController {
     @Get
     index(request: HttpRequest<unknown>): HttpResponse<Answer> {
         const agent = request.getHeaders().get("User-Agent") ?? "nobody";
+        request.getHeaders().forEach((name: string, values: unknown) => console.log(name, values));
         return HttpResponse.status<Answer>(HttpStatus.ACCEPTED).contentType(new MediaType("text/plain")).body(new Answer(agent));
     }
 }
@@ -65,12 +66,51 @@ export class NativeController {
         entry(reflection, "io.micronaut.http.annotation.Controller") == [type: "io.micronaut.http.annotation.Controller"]
         !entry(reflection, "io.micronaut.context.typescript.JsBean")
 
-        and: "a functional interface is implemented by a proxy"
-        reflection.any { it.type == [proxy: ["io.micronaut.http.filter.FilterChain"]] }
+        and: "a functional interface that a method the JavaScript names takes is implemented by a proxy"
+        reflection.any { it.type == [proxy: ["java.util.function.BiConsumer"]] }
 
-        and: "but not one that describes a type, which the engine reads in the code it compiles as the application runs"
-        reflection.any { it.type == [proxy: ["java.lang.Iterable"]] }
+        and: "one that nothing the JavaScript reaches takes is not, nor one that describes a type, which the engine reads in the code it compiles as the application runs"
+        !reflection.any { it.type == [proxy: ["io.micronaut.http.filter.FilterChain"]] }
         !reflection.any { it.type == [proxy: ["java.lang.reflect.GenericArrayType"]] }
+    }
+
+    void "a public method a public class has from a class that is not public is registered on the public class"() {
+        given:
+        java('''
+package nativebase;
+
+abstract class Base {
+    public String greet() {
+        return "hello";
+    }
+
+    public static String hidden() {
+        return "static";
+    }
+}
+''', '''
+package nativebase;
+
+public class Greeter extends Base {
+}
+''')
+
+        when:
+        List<Map> reflection = metadata("nativebridged", '''
+import { Greeter } from "java:nativebase";
+import { Singleton } from "java:jakarta.inject";
+
+@Singleton
+export class Greeting {
+    text(greeter: Greeter): string {
+        return greeter.greet();
+    }
+}
+''')
+
+        then: "Java writes a bridge of the method into the public class, which is where the engine finds it"
+        methods(reflection, "nativebase.Greeter").contains("greet()")
+        !entry(reflection, "nativebase.Base")
     }
 
     void "the metadata of a build that names its group and module is kept under those names"() {
