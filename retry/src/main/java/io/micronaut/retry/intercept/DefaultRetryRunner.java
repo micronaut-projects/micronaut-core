@@ -215,7 +215,8 @@ public final class DefaultRetryRunner {
      * @param retryEventEmitter The retry event emitter
      * @return A publisher that emits once the next attempt may start, or that fails with the
      * exception when there is no next attempt, or with what the retry state, the event emitter or
-     * the delay threw, the exception of the attempt then being suppressed by it
+     * the delay threw, the exception of the attempt then being suppressed by it. That exception is
+     * mutated, as by try-with-resources: one shared by several calls collects their exceptions
      */
     private Mono<?> onAttemptFailure(Throwable exception,
                                      MutableRetryState retryState,

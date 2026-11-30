@@ -15,6 +15,7 @@
  */
 package io.micronaut.retry.intercept
 
+import groovy.transform.CompileStatic
 import org.jspecify.annotations.Nullable
 import org.reactivestreams.Publisher
 import reactor.core.Disposable
@@ -28,6 +29,7 @@ import spock.lang.Specification
 import spock.util.concurrent.PollingConditions
 
 import java.time.Duration
+import java.util.concurrent.Callable
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -63,7 +65,18 @@ class DefaultRetryRunnerPublisherSpec extends Specification {
     PollingConditions conditions = new PollingConditions(timeout: 10)
 
     void "a publisher retried #retries times on a 256 KB stack ends with the outcome of its last attempt"() {
-        given: "a runner whose delays and attempts all run on one thread with a small stack"
+        given: "control: the JVM honours the small stack, which a platform may ignore"
+        int smallDepth = 0
+        int referenceDepth = 0
+        // twice, so that both are measured with the recursion compiled alike
+        2.times {
+            smallDepth = smallStack.submit({ StackDepth.measure() } as Callable<Integer>).get()
+            referenceDepth = StackDepth.measureOnThread(1024 * 1024)
+        }
+        // about 6 when 256 KB is honoured, about 1 or less on a default stack of 1 MB or more
+        assert smallDepth * 2 < referenceDepth
+
+        and: "a runner whose delays and attempts all run on one thread with a small stack"
         DefaultRetryRunner runner = new DefaultRetryRunner(smallStack, SLEEPER, Schedulers.fromExecutorService(smallStack))
         RecordingRetry state = new RecordingRetry(retries, Duration.ZERO)
         AtomicInteger calls = new AtomicInteger()
@@ -449,6 +462,38 @@ class DefaultRetryRunnerPublisherSpec extends Specification {
             return Exceptions.unwrap(e)
         }
         throw new AssertionError("the publisher did not fail")
+    }
+
+    /**
+     * Measures how many frames a thread's stack holds.
+     */
+    @CompileStatic
+    static class StackDepth {
+
+        private int depth
+
+        static int measure() {
+            StackDepth counter = new StackDepth()
+            try {
+                counter.recurse()
+            } catch (StackOverflowError ignored) {
+                // the depth is reached
+            }
+            counter.depth
+        }
+
+        static int measureOnThread(long stackSize) {
+            int depth = 0
+            Thread thread = new Thread(null, { depth = measure() }, "retry-reference-stack", stackSize)
+            thread.start()
+            thread.join()
+            depth
+        }
+
+        private void recurse() {
+            depth++
+            recurse()
+        }
     }
 
     /**
