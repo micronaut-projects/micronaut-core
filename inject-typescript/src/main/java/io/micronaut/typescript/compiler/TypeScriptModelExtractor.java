@@ -633,10 +633,11 @@ final class TypeScriptModelExtractor {
             if (file.is(node, "NumericLiteral") && text != null) {
                 return new SuperArgument(SuperArgument.Kind.NUMBER, text);
             }
-            if (file.is(node, "PrefixUnaryExpression") && "-".equals(file.operatorName(node))) {
+            String operator = file.is(node, "PrefixUnaryExpression") ? file.operatorName(node) : null;
+            if ("MinusToken".equals(operator) || "PlusToken".equals(operator)) {
                 int operand = file.child(node, "operand");
                 if (file.is(operand, "NumericLiteral") && file.text(operand) != null) {
-                    return new SuperArgument(SuperArgument.Kind.NUMBER, "-" + file.text(operand));
+                    return new SuperArgument(SuperArgument.Kind.NUMBER, ("MinusToken".equals(operator) ? "-" : "") + file.text(operand));
                 }
             }
             if (file.is(node, "TrueKeyword") || file.is(node, "FalseKeyword")) {
@@ -956,7 +957,7 @@ final class TypeScriptModelExtractor {
                 }
                 classes.put(type.name(), new Type(merges.packageName(), merges.name(), isAbstract ? TypeKind.ABSTRACT_CLASS : TypeKind.CLASS, merges.typeParameters(),
                     merges.superclass(), interfaces, merges.annotations(), merges.constructor(), methods, merges.enumConstants(), merges.memberDefaults(),
-                    merges.exportName(), merges.fields()));
+                    merges.exportName(), merges.fields(), merges.otherConstructors()));
             }
             if (!changed) {
                 return types;
@@ -1702,11 +1703,19 @@ final class TypeScriptModelExtractor {
                 }
                 case "PrefixUnaryExpression" -> {
                     Object operand = value(file.child(node, "operand"));
-                    if (operand instanceof Long integer) {
+                    String operator = String.valueOf(file.operatorName(node));
+                    if (operator.equals("MinusToken") && operand instanceof Long integer) {
                         return -integer;
                     }
-                    if (operand instanceof Double fraction) {
+                    if (operator.equals("MinusToken") && operand instanceof Double fraction) {
                         return -fraction;
+                    }
+                    if (operator.equals("PlusToken") && operand instanceof Number) {
+                        return operand;
+                    }
+                    // JavaScript complements the 32 bits of an integer
+                    if (operator.equals("TildeToken") && operand instanceof Long integer && integer == integer.intValue()) {
+                        return (long) ~integer.intValue();
                     }
                 }
                 case "ArrayLiteralExpression" -> {
