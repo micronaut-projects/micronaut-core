@@ -58,7 +58,7 @@ final class TypeScriptConstructorElement extends TypeScriptMethodElement impleme
 
     @Override
     public ExecutableElement element() {
-        return environment.stubs().constructor(member.owner(), member.method().parameters().size());
+        return environment.stubs().constructor(member.owner(), member.method());
     }
 
     @Override

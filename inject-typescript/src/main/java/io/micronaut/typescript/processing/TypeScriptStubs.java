@@ -64,6 +64,8 @@ final class TypeScriptStubs {
     private final Predicate<Type> hasJavaType;
     private final Map<Element, List<Annotation>> decorators = new HashMap<>();
     private final Set<Element> nullable = new HashSet<>();
+    // the Java constructor of each constructor of TypeScript, by the name of the class
+    private final Map<String, Map<Method, ExecutableElement>> constructors = new HashMap<>();
 
     private boolean indexed;
 
@@ -114,10 +116,24 @@ final class TypeScriptStubs {
         if ((type.isClass() || data.test(type)) && stub.getKind() != javax.lang.model.element.ElementKind.INTERFACE) {
             Method constructor = TypeScriptModel.constructor(type, types);
             List<Parameter> parameters = constructor == null ? List.of() : constructor.parameters();
-            index(constructor(type, parameters.size()), parameters, constructor == null ? List.of() : constructor.annotations());
+            // each declaration of TypeScript has a Java constructor of its own, overloads of as many parameters too
+            Set<ExecutableElement> claimed = new HashSet<>();
+            ExecutableElement primary = constructor(type, parameters, claimed);
+            primary = primary != null ? primary : constructor(type);
+            Map<Method, ExecutableElement> ofType = constructors.computeIfAbsent(type.qualifiedName(), ignored -> new HashMap<>());
+            if (constructor != null) {
+                ofType.put(constructor, primary);
+            }
+            index(primary, parameters, constructor == null ? List.of() : constructor.annotations());
             if (type.constructor() != null) {
                 for (Method other : type.otherConstructors()) {
-                    index(constructor(type, other.parameters().size()), other.parameters(), other.annotations());
+                    // an overload that Java has no other constructor for, as one with the parameters of the body, has
+                    // the decorators of the constructor that stands for both
+                    ExecutableElement overload = constructor(type, other.parameters(), claimed);
+                    if (overload != null) {
+                        ofType.putIfAbsent(other, overload);
+                        index(overload, other.parameters(), other.annotations());
+                    }
                 }
             }
         }
@@ -233,7 +249,9 @@ final class TypeScriptStubs {
     private void index(ExecutableElement executable, List<Parameter> parameters, List<Annotation> annotations) {
         decorators.put(executable, annotations);
         List<? extends VariableElement> variables = executable.getParameters();
-        for (int i = 0; i < parameters.size(); i++) {
+        // a constructor of another number of parameters, as the one of a test that takes the run time as well, has
+        // the decorators of those it has
+        for (int i = 0; i < parameters.size() && i < variables.size(); i++) {
             Parameter parameter = parameters.get(i);
             decorators.put(variables.get(i), checked(parameter.annotations()));
             if (parameter.type().nullable()) {
@@ -277,14 +295,42 @@ final class TypeScriptStubs {
         return element;
     }
 
-    // the public constructor with that number of parameters, or the first one: a test's takes the run time as well
-    ExecutableElement constructor(Type type, int parameters) {
-        for (ExecutableElement constructor : ElementFilter.constructorsIn(type(type).getEnclosedElements())) {
-            if (constructor.getModifiers().contains(Modifier.PUBLIC) && constructor.getParameters().size() == parameters) {
-                return constructor;
-            }
+    /**
+     * @param type A class of the sources
+     * @param declared One of its constructors, as TypeScript declares it
+     * @return The Java constructor that stands for it: an overload that Java has no constructor of its own for is
+     *     the one of the same parameters
+     */
+    ExecutableElement constructor(Type type, Method declared) {
+        index();
+        ExecutableElement indexed = constructors.getOrDefault(type.qualifiedName(), Map.of()).get(declared);
+        if (indexed != null) {
+            return indexed;
         }
-        return constructor(type);
+        ExecutableElement same = constructor(type, declared.parameters(), new HashSet<>());
+        return same != null ? same : constructor(type);
+    }
+
+    // The public constructor that stands for a constructor of TypeScript: one of that number of parameters that no
+    // other declaration has, the one whose parameters have the names first, or none. The Java constructors are
+    // written in the order TypeScript declares them.
+    private @Nullable ExecutableElement constructor(Type type, List<Parameter> parameters, Set<ExecutableElement> claimed) {
+        List<String> names = parameters.stream().map(Parameter::name).toList();
+        ExecutableElement found = null;
+        for (ExecutableElement constructor : ElementFilter.constructorsIn(type(type).getEnclosedElements())) {
+            if (!constructor.getModifiers().contains(Modifier.PUBLIC) || constructor.getParameters().size() != parameters.size() || claimed.contains(constructor)) {
+                continue;
+            }
+            if (constructor.getParameters().stream().map(parameter -> parameter.getSimpleName().toString()).toList().equals(names)) {
+                found = constructor;
+                break;
+            }
+            found = found == null ? constructor : found;
+        }
+        if (found != null) {
+            claimed.add(found);
+        }
+        return found;
     }
 
     ExecutableElement constructor(Type type) {
