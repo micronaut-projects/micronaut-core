@@ -331,23 +331,27 @@ public class ServerBodyAnnotationBinder<T> extends DefaultBodyAnnotationBinder<T
                         field.close();
                     }
                 });
+            PropagatedContext propagatedContext = PropagatedContext.getOrEmpty();
             var immediate = collected.tryComplete();
             if (immediate != null) {
                 Throwable error = immediate.getError();
                 if (error != null) {
                     return ExecutionFlow.error(error);
                 }
-                Optional<T> converted = conversionService.convert(values, context);
-                cacheDecodedBody(request, server, converted.orElse(null));
-                return ExecutionFlow.just(converted);
+                // the caller may not run with the request bound either, e.g. the binder of a
+                // CompletableFuture body, whose body is buffered on the event loop
+                return ExecutionFlow.just(convertForm(propagatedContext, request, server, values, context));
             }
-            PropagatedContext propagatedContext = PropagatedContext.getOrEmpty();
-            return collected.map(ignored ->
-                ServerHttpRequestContext.withRequest(propagatedContext, request).propagate(() -> {
-                    Optional<T> converted = conversionService.convert(values, context);
-                    cacheDecodedBody(request, server, converted.orElse(null));
-                    return converted;
-                }));
+            return collected.map(ignored -> convertForm(propagatedContext, request, server, values, context));
+    }
+
+    private Optional<T> convertForm(PropagatedContext propagatedContext, HttpRequest<?> request, ServerHttpRequest<?> server,
+                                    Map<@Nullable String, Object> values, ArgumentConversionContext<T> context) {
+        return ServerHttpRequestContext.withRequest(propagatedContext, request).propagate(() -> {
+            Optional<T> converted = conversionService.convert(values, context);
+            cacheDecodedBody(request, server, converted.orElse(null));
+            return converted;
+        });
     }
 
     @SuppressWarnings("unchecked")
