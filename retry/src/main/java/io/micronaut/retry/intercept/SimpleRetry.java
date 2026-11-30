@@ -114,7 +114,7 @@ class SimpleRetry implements RetryState, MutableRetryState {
         if (!predicate.test(exception)) {
             return false;
         } else {
-            return this.attemptNumber.incrementAndGet() < (maxAttempts + 1) && ((maxDelay == null) || overallDelay.get() < maxDelay.toMillis());
+            return this.attemptNumber.incrementAndGet() <= maxAttempts && ((maxDelay == null) || overallDelay.get() < maxDelay.toMillis());
         }
     }
 

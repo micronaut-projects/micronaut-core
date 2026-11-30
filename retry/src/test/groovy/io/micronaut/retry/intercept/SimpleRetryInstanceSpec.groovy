@@ -239,4 +239,26 @@ class SimpleRetryInstanceSpec extends Specification {
         long delay3 = retryContext.nextDelay()
         delay3 >= 3000 && delay3 <= 5000
     }
+
+    void "a retry with Integer.MAX_VALUE attempts retries"() {
+        given:
+        SimpleRetry retryContext = new SimpleRetry(Integer.MAX_VALUE, 1, Duration.ZERO, 0)
+        RuntimeException r = new RuntimeException("bad")
+
+        expect:
+        (1..3).every { retryContext.canRetry(r) }
+        retryContext.currentAttempt() == 3
+        retryContext.nextDelay() == 0
+    }
+
+    void "a retry stops after its last attempt"() {
+        given:
+        SimpleRetry retryContext = new SimpleRetry(2, 1, Duration.ZERO, 0)
+        RuntimeException r = new RuntimeException("bad")
+
+        expect:
+        retryContext.canRetry(r)
+        retryContext.canRetry(r)
+        !retryContext.canRetry(r)
+    }
 }

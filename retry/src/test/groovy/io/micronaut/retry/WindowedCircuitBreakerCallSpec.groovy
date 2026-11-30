@@ -23,6 +23,7 @@ import io.micronaut.retry.event.CircuitOpenEvent
 import io.micronaut.retry.exception.CircuitOpenException
 import jakarta.inject.Singleton
 import org.reactivestreams.Publisher
+import reactor.core.Disposable
 import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
 import spock.lang.Specification
@@ -315,6 +316,43 @@ class WindowedCircuitBreakerCallSpec extends Specification {
         registry.findState("cancelled-retry").get() == CircuitState.CLOSED
 
         when: "the time of the scheduled retries passes"
+        Thread.sleep(1000)
+
+        then: "no further attempt ran"
+        attempts.get() == 1
+    }
+
+    void "a publisher cancelled while its retry is pending attempts no more, and returns its trial permit"() {
+        given:
+        CircuitBreakerWindow window = CircuitBreakerWindow.builder().requestVolumeThreshold(1).failureRatio(1).successThreshold(1).build()
+        CircuitBreakerOperations fast = registry.circuitBreaker("cancelled-publisher-retry", CircuitBreakerPolicy.builder()
+            .resetTimeout(Duration.ofSeconds(2)).maxAttempts(1).delay(Duration.ofMillis(1)).build(), window)
+        CircuitBreakerOperations slow = registry.circuitBreaker("cancelled-publisher-retry", CircuitBreakerPolicy.builder()
+            .resetTimeout(Duration.ofSeconds(2)).maxAttempts(3).delay(Duration.ofMillis(300)).build(), window)
+        AtomicInteger attempts = new AtomicInteger()
+
+        when: "a failure opens the circuit, and it half-opens"
+        try {
+            fast.execute { throw new IllegalStateException("down") }
+        } catch (IllegalStateException ignored) {
+        }
+        conditions.eventually {
+            assert registry.findState("cancelled-publisher-retry").get() == CircuitState.HALF_OPEN
+        }
+
+        and: "the trial call fails, its retry is pending, and its subscriber cancels it"
+        Disposable subscription = Flux.from(slow.executePublisher {
+            attempts.incrementAndGet()
+            Mono.<String>error(new IllegalStateException("still down"))
+        }).subscribe({}, {})
+        subscription.dispose()
+
+        then: "the trial permit is taken again at once"
+        attempts.get() == 1
+        fast.execute { "ok" } == "ok"
+        registry.findState("cancelled-publisher-retry").get() == CircuitState.CLOSED
+
+        when: "the time of the pending retries passes"
         Thread.sleep(1000)
 
         then: "no further attempt ran"
