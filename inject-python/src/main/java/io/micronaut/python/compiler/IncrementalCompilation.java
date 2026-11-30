@@ -84,11 +84,18 @@ final class IncrementalCompilation {
     // a public name declared with a type annotation: the processor keeps only typed script attributes
     private static final Pattern PYTHON_PUBLIC_DECLARATION = Pattern.compile("(?!_)" + PYTHON_IDENTIFIER + "\\s*:");
     // a call statement, which may be a module annotation (Controller("/x"))
-    private static final Pattern PYTHON_CALL_STATEMENT = Pattern.compile(PYTHON_IDENTIFIER + "(?:\\s*\\.\\s*" + PYTHON_IDENTIFIER + ")*\\s*\\(");
-    // the header of a compound statement; match and case are soft keywords, so "match = ..." is an assignment
-    private static final Pattern PYTHON_BLOCK_KEYWORD = Pattern.compile(
-        "(?:async\\s+)?(?:def|class|if|elif|else|for|while|with|try|except|finally)\\b|(?:match|case)\\b(?!\\s*[=:.,)\\]])(?=.*:$)"
+    // possessive: an identifier never gives characters back to the dots and spaces that follow it, and this
+    // keeps the repetition from backtracking (and from growing the stack) on a long dotted name
+    private static final String PYTHON_IDENTIFIER_POSSESSIVE = "[\\p{L}\\p{Nl}_][" + PYTHON_IDENTIFIER_PART + "]*+";
+    private static final Pattern PYTHON_CALL_STATEMENT = Pattern.compile(
+        PYTHON_IDENTIFIER_POSSESSIVE + "(?:\\s*+\\.\\s*+" + PYTHON_IDENTIFIER_POSSESSIVE + ")*+\\s*+\\("
     );
+    // the header of a compound statement
+    private static final Pattern PYTHON_BLOCK_KEYWORD = Pattern.compile(
+        "(?:async\\s+)?(?:def|class|if|elif|else|for|while|with|try|except|finally)\\b"
+    );
+    // match and case are soft keywords, so "match = ..." is an assignment, not the header of a block
+    private static final Pattern PYTHON_SOFT_BLOCK_KEYWORD = Pattern.compile("(?:match|case)\\b(?!\\s*[=:.,)\\]])(?=.*:$)");
     private static final Pattern IDENTIFIER = Pattern.compile(JAVA_IDENTIFIER);
     private static final Pattern IMPORT_ALIAS = Pattern.compile("\\s+as\\s+");
     private static final Pattern PYTHON_STAR_IMPORT = Pattern.compile("(?m)^\\s*from\\s+\\S+\\s+import\\s+\\*");
@@ -941,23 +948,25 @@ final class IncrementalCompilation {
             boolean functionBody = !blocks.isEmpty() && blocks.stream().allMatch(PythonScope::function);
             if (stripped.startsWith("@")) {
                 decorated = moduleBody;
-                continue;
-            }
-            Matcher block = PYTHON_BLOCK_KEYWORD.matcher(stripped);
-            if (block.lookingAt()) {
+            } else if (isBlockHeader(stripped)) {
                 boolean function = stripped.startsWith("def") || stripped.startsWith("async") && stripped.substring(5).strip().startsWith("def");
                 if (function && moduleBody && decorated) {
                     return true;
                 }
                 blocks.addFirst(new PythonScope(indentation, function));
-            } else if ((moduleBody || functionBody) && PYTHON_PUBLIC_DECLARATION.matcher(stripped).lookingAt()) {
+                decorated = false;
+            } else if ((moduleBody || functionBody) && PYTHON_PUBLIC_DECLARATION.matcher(stripped).lookingAt()
+                || moduleBody && PYTHON_CALL_STATEMENT.matcher(stripped).lookingAt()) {
                 return true;
-            } else if (moduleBody && PYTHON_CALL_STATEMENT.matcher(stripped).lookingAt()) {
-                return true;
+            } else {
+                decorated = false;
             }
-            decorated = false;
         }
         return false;
+    }
+
+    private static boolean isBlockHeader(String statement) {
+        return PYTHON_BLOCK_KEYWORD.matcher(statement).lookingAt() || PYTHON_SOFT_BLOCK_KEYWORD.matcher(statement).lookingAt();
     }
 
     private static String pythonPackage(String relativePath) {

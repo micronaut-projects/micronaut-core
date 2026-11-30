@@ -803,7 +803,7 @@ def show() -> str:
     private static Set<String> recordedOutputs(File cacheDir, String relativePath) {
         def properties = new Properties()
         File stateFile = null
-        cacheDir.eachFileRecurse { if (it.name == "state.properties") stateFile = it }
+        cacheDir.eachFileRecurse { if (it.name == "state.properties") { stateFile = it } }
         assert stateFile : "no incremental state in ${cacheDir}"
         stateFile.withInputStream { properties.load(it) }
         def decode = { String value -> new String(Base64.urlDecoder.decode(value), "UTF-8") }
