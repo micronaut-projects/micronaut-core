@@ -39,6 +39,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.Set;
 import java.util.function.Function;
@@ -376,11 +377,11 @@ public final class TypeScriptCompiler implements AutoCloseable {
     private Result compileOnce(Map<String, String> sources, Map<String, String> library, Map<String, TypeScriptModel.Module> compiledBefore) {
         Map<String, String> files = new LinkedHashMap<>();
         Map<String, String> all = new LinkedHashMap<>();
-        library.forEach((path, source) -> all.put(project.resolve(SOURCE_DIRECTORY).resolve(path).toString(), source));
-        sources.forEach((path, source) -> files.put(project.resolve(SOURCE_DIRECTORY).resolve(path).toString(), source));
+        library.forEach((path, source) -> all.put(compilerPath(project.resolve(SOURCE_DIRECTORY).resolve(path)), source));
+        sources.forEach((path, source) -> files.put(compilerPath(project.resolve(SOURCE_DIRECTORY).resolve(path)), source));
         all.putAll(files);
         Map<String, Object> request = new LinkedHashMap<>();
-        request.put("openProjects", List.of(project.resolve("tsconfig.json").toString()));
+        request.put("openProjects", List.of(compilerPath(project.resolve("tsconfig.json"))));
         request.put("fileSystem", Map.of("kind", "layer", "files", all));
         JsonNode snapshot = client.request("createSnapshot", request);
         long snapshotId = TscResponse.member(snapshot, "snapshot").getLongValue();
@@ -418,7 +419,7 @@ public final class TypeScriptCompiler implements AutoCloseable {
         // a second time: the compiler has checked the sources against them, and that is all they are needed for.
         // Unless they declare an alias, which the model does not keep: an alias is another way to write a type, and
         // a signature that names it is read with the declaration of the alias at hand.
-        String sourceRoot = project.resolve(SOURCE_DIRECTORY).toString();
+        String sourceRoot = compilerPath(project.resolve(SOURCE_DIRECTORY));
         List<String> libraryFiles = new ArrayList<>(all.keySet());
         libraryFiles.removeAll(files.keySet());
         Map<String, TypeScriptModel.Module> keptModules = new HashMap<>();
@@ -426,7 +427,7 @@ public final class TypeScriptCompiler implements AutoCloseable {
         for (String file : libraryFiles) {
             TypeScriptModel.Module kept = compiledBefore.get(Path.of(sourceRoot).relativize(Path.of(file)).toString().replace(File.separatorChar, '/'));
             if (kept != null) {
-                keptModules.put(file, new TypeScriptModel.Module(Path.of(sourceRoot).resolve(kept.fileName()).toString(), kept.packageName(), kept.types(),
+                keptModules.put(file, new TypeScriptModel.Module(compilerPath(Path.of(sourceRoot).resolve(kept.fileName())), kept.packageName(), kept.types(),
                     kept.reassignedVariables(), kept.javaImports(), kept.lines(), kept.superArguments(), kept.documentation()));
             }
             if (kept == null || ALIAS.matcher(all.get(file)).find()) {
@@ -552,7 +553,7 @@ public final class TypeScriptCompiler implements AutoCloseable {
         }
         Map<String, String> copy = new LinkedHashMap<>(all);
         copy.putAll(removed);
-        copy.put(project.resolve(TYPES_DIRECTORY).resolve(EMITTED_HELPERS_FILE).toString(), EMITTED_HELPERS);
+        copy.put(compilerPath(project.resolve(TYPES_DIRECTORY).resolve(EMITTED_HELPERS_FILE)), EMITTED_HELPERS);
         for (TscSourceFile file : parsed) {
             List<SourceWraps.Wrap> around = wraps.get(file.fileName());
             if (around != null) {
@@ -578,7 +579,7 @@ public final class TypeScriptCompiler implements AutoCloseable {
 
     private @Nullable Snapshot open(Map<String, String> files) {
         Map<String, Object> request = new LinkedHashMap<>();
-        request.put("openProjects", List.of(project.resolve("tsconfig.json").toString()));
+        request.put("openProjects", List.of(compilerPath(project.resolve("tsconfig.json"))));
         request.put("fileSystem", Map.of("kind", "layer", "files", files));
         JsonNode snapshot = client.request("createSnapshot", request);
         JsonNode opened = TscResponse.element(TscResponse.member(snapshot, "projects"), 0);
@@ -605,7 +606,7 @@ public final class TypeScriptCompiler implements AutoCloseable {
         for (TscSourceFile source : parsed) {
             sources.put(source.path(), source);
         }
-        String types = project.resolve(TYPES_DIRECTORY).toString().toLowerCase(Locale.ROOT) + File.separator;
+        String types = compilerPath(project.resolve(TYPES_DIRECTORY)).toLowerCase(Locale.ROOT) + "/";
         // nor are the sources compiled before that the model stands for, until one of them declares what is asked for
         Set<String> known = new HashSet<>();
         for (String file : all.keySet()) {
@@ -710,11 +711,46 @@ public final class TypeScriptCompiler implements AutoCloseable {
         JsonNode start = TscResponse.optional(diagnostic, "startPosition");
         String position = start == null ? "" : "(" + (TscResponse.member(start, "line").getIntValue() + 1) + ","
             + (TscResponse.member(start, "character").getIntValue() + 1) + ")";
-        String name = file == null ? "" : project.relativize(Path.of(file.getStringValue())) + position + ": ";
+        String name = file == null ? "" : relativeName(project, file.getStringValue()) + position + ": ";
         StringBuilder text = new StringBuilder(name).append("TS").append(TscResponse.member(diagnostic, "code").getIntValue()).append(": ")
             .append(TscResponse.member(diagnostic, "text").getStringValue());
         chain(diagnostic, 1, text);
         return text.toString();
+    }
+
+    /**
+     * @param path A path of this file system
+     * @return The path as the compiler writes and reads paths, with a slash between names on every system
+     */
+    static String compilerPath(Path path) {
+        return slashed(path.toString(), File.separatorChar);
+    }
+
+    /**
+     * @param path A path
+     * @param separator What the path separates names with
+     * @return The path with a slash between names
+     */
+    static String slashed(String path, char separator) {
+        return separator == '/' ? path : path.replace(separator, '/');
+    }
+
+    /**
+     * @param project The project directory
+     * @param file The path of a file as the compiler names it
+     * @return The path of the file in the project, with slashes, or the path as it is where the file is not on the
+     *     root of the project, as on another drive
+     */
+    static String relativeName(Path project, String file) {
+        try {
+            Path path = Path.of(file);
+            if (path.isAbsolute() == project.isAbsolute() && Objects.equals(path.getRoot(), project.getRoot())) {
+                return compilerPath(project.relativize(path));
+            }
+        } catch (IllegalArgumentException e) {
+            // no path of this file system, which InvalidPathException is as well
+        }
+        return file;
     }
 
     // What the compiler says below the first line of an error, each line further in than the one it explains: the

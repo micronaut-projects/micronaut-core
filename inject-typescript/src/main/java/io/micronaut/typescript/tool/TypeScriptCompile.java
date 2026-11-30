@@ -1129,7 +1129,9 @@ public final class TypeScriptCompile {
      */
     static String located(String message, Path project, List<Path> sourceDirectories) {
         Path sourceRoot = project.resolve(TypeScriptCompiler.SOURCE_DIRECTORY);
-        for (String prefix : List.of(sourceRoot + File.separator, TypeScriptCompiler.SOURCE_DIRECTORY + "/")) {
+        // the compiler names a file with slashes, and a message of the build with the separator of the system
+        String slashed = sourceRoot.toString().replace(File.separatorChar, '/') + "/";
+        for (String prefix : List.of(sourceRoot + File.separator, slashed, TypeScriptCompiler.SOURCE_DIRECTORY + "/")) {
             if (!message.startsWith(prefix)) {
                 continue;
             }

@@ -38,6 +38,7 @@ import io.micronaut.typescript.compiler.api.TscSourceFile;
 import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.SourceVersion;
+import java.io.File;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -157,7 +158,8 @@ final class TypeScriptModelExtractor {
         this.client = client;
         this.snapshot = snapshot;
         this.project = project;
-        this.sourceRoot = sourceRoot.endsWith("/") ? sourceRoot : sourceRoot + "/";
+        String root = TypeScriptCompiler.slashed(sourceRoot, File.separatorChar);
+        this.sourceRoot = root.endsWith("/") ? root : root + "/";
     }
 
     /**
@@ -422,12 +424,23 @@ final class TypeScriptModelExtractor {
     }
 
     private String packageOf(String fileName) {
-        String lower = fileName.toLowerCase(Locale.ROOT);
+        return packageOf(fileName, sourceRoot);
+    }
+
+    /**
+     * @param fileName The path of a source, as the compiler names it
+     * @param sourceRoot The directory Java packages start in, with a slash between names and at its end
+     * @return The Java package of the types of the source: its directory below the source directory
+     */
+    static String packageOf(String fileName, String sourceRoot) {
+        // the compiler names a file with slashes, also where the system separates names otherwise
+        String name = fileName.replace('\\', '/');
+        String lower = name.toLowerCase(Locale.ROOT);
         String root = sourceRoot.toLowerCase(Locale.ROOT);
         if (!lower.startsWith(root)) {
             return "";
         }
-        String relative = fileName.substring(sourceRoot.length());
+        String relative = name.substring(sourceRoot.length());
         int directory = relative.lastIndexOf('/');
         return directory < 0 ? "" : relative.substring(0, directory).replace('/', '.');
     }
