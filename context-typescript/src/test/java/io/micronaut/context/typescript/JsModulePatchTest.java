@@ -438,6 +438,9 @@ class JsModulePatchTest {
         assertRefused("declares other classes or functions", SHELF + "function more() {\n    return 1;\n}\n");
         assertRefused("declares other classes or functions", SHELF.replace("function decorate(text)", "function adorn(text)").replace("decorate(label", "adorn(label"));
         assertRefused("could not be read", SHELF.replace("return ++this.count;", "return ++this.count; }"));
+        // what a module exports is read as it is linked
+        assertRefused("how /app/shelf.js exports the function decorate changed", SHELF.replace("function decorate(text)", "export function decorate(text)"));
+        assertRefused("how /app/shelf.js exports the function decorate changed", SHELF.replace("function decorate(text)", "export default function decorate(text)"));
     }
 
     @Test

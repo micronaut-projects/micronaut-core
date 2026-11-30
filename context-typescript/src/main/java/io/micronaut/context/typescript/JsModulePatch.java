@@ -100,6 +100,11 @@ final class JsModulePatch {
                 check(path, was, old, now, item);
                 patchClass(script, now, item);
             } else {
+                // what exports the function is read once, as the module is linked: export added or taken away, or
+                // export default, is another module
+                if (!JsModuleScan.tokens(was, old.start(), old.body()).equals(JsModuleScan.tokens(now, item.start(), item.body()))) {
+                    throw new Refused("how " + path + " exports the function " + item.name() + " changed");
+                }
                 // the function is assigned to the name the module declares it by, which whoever calls it reads
                 blank(script, now, item.start(), item.body());
                 script.append(item.name()).append(" = ").append(now, item.body(), item.end()).append(';');
