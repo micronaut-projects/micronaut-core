@@ -10,6 +10,7 @@ import io.micronaut.core.type.Argument
 import io.micronaut.http.body.MessageBodyHandlerRegistry
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.HttpResponse
+import io.micronaut.http.MediaType
 import io.micronaut.http.annotation.Controller
 import io.micronaut.http.annotation.Get
 import io.micronaut.http.client.BlockingHttpClient
@@ -157,6 +158,29 @@ class FullNettyClientHttpResponseSpec extends Specification {
         captured.get().charset == iso
     }
 
+    void "text fallback is limited to textual media types"() {
+        given:
+        var conversions = new DefaultMutableConversionService()
+        conversions.addConverter(String, CapturedText, new TypeConverter<String, CapturedText>() {
+            @Override
+            Optional<CapturedText> convert(String object, Class<CapturedText> targetType, ConversionContext context) {
+                Optional.of(new CapturedText(object, context.getCharset()))
+            }
+        })
+        FullHttpResponse source = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK,
+                Unpooled.copiedBuffer(new byte[]{0, 1, 2, (byte) 0xff}))
+        source.headers().set(HttpHeaderNames.CONTENT_TYPE, MediaType.APPLICATION_OCTET_STREAM)
+        def registry = Stub(MessageBodyHandlerRegistry)
+        registry.findReader(_, _) >> Optional.empty()
+        var response = new FullNettyClientHttpResponse(source, registry, null, false, conversions)
+
+        when:
+        def captured = response.getBody(CapturedText)
+
+        then:
+        !captured.isPresent()
+    }
+
     static class CapturedText {
         final String text
         final Charset charset
@@ -164,6 +188,39 @@ class FullNettyClientHttpResponseSpec extends Specification {
         CapturedText(String text, Charset charset) {
             this.text = text
             this.charset = charset
+        }
+    }
+
+    void "a declarative client reads an HTML body through a String type converter"() {
+        given:
+        EmbeddedServer server = ApplicationContext.run(EmbeddedServer, ['spec.name': FullNettyClientHttpResponseSpec.simpleName])
+        BlockingHttpClient client = server.applicationContext.createBean(HttpClient, server.URL).toBlocking()
+
+        when:
+        CustomHtml result = client.retrieve(HttpRequest.GET('/html'), CustomHtml)
+
+        then:
+        result.text == '<h1>hello</h1>'
+
+        cleanup:
+        client?.close()
+        server?.close()
+    }
+
+    @Requires(property = "spec.name", value = "FullNettyClientHttpResponseSpec")
+    @Singleton
+    static class HtmlStringConverter implements TypeConverter<String, CustomHtml> {
+        @Override
+        Optional<CustomHtml> convert(String object, Class<CustomHtml> targetType, ConversionContext context) {
+            Optional.of(new CustomHtml(object))
+        }
+    }
+
+    static class CustomHtml {
+        final String text
+
+        CustomHtml(String text) {
+            this.text = text
         }
     }
 
@@ -234,6 +291,11 @@ class FullNettyClientHttpResponseSpec extends Specification {
     @Controller
     @Singleton
     static class ExampleController {
+
+        @Get(value = "/html", produces = MediaType.TEXT_HTML)
+        HttpResponse<String> html() {
+            HttpResponse.ok('<h1>hello</h1>').contentType(MediaType.TEXT_HTML)
+        }
 
         @Get("/someGet")
         HttpResponse<String> exampleGet() {

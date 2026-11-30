@@ -280,9 +280,30 @@ public class FullNettyClientHttpResponse<B> implements HttpResponse<B>, NettyHtt
         // Fall back to text only after the existing conversions had their chance: a global
         // ByteBuf -> Object converter would win over Object -> List and turn a list of buffers
         // into a list of their text. Use the response charset, not the context default.
-        Charset charset = getContentType().flatMap(MediaType::getCharset).orElse(StandardCharsets.UTF_8);
+        // Limit the fallback to textual media types: decoding arbitrary binary with a charset
+        // and offering it as a String would let String converters claim octet-stream bodies.
+        if (!isTextual(contentType)) {
+            return Optional.empty();
+        }
+        Charset charset = contentType.flatMap(MediaType::getCharset).orElse(StandardCharsets.UTF_8);
         return conversionService.convert(
                 unpooledContent.slice().toString(charset), type, ConversionContext.of(type, null, charset));
+    }
+
+    private static boolean isTextual(Optional<MediaType> contentType) {
+        if (contentType.isEmpty()) {
+            return false;
+        }
+        MediaType mediaType = contentType.get();
+        if ("text".equals(mediaType.getType())) {
+            return true;
+        }
+        if (!"application".equals(mediaType.getType())) {
+            return false;
+        }
+        String subtype = mediaType.getSubtype();
+        return "json".equals(subtype) || "xml".equals(subtype)
+                || subtype.endsWith("+json") || subtype.endsWith("+xml");
     }
 
     /**
