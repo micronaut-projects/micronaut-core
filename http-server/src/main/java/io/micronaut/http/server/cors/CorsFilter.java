@@ -107,9 +107,8 @@ public class CorsFilter implements Ordered, ConditionalFilter {
     private static final String SEC_FETCH_SITE = "Sec-Fetch-Site";
     private static final String SAME_ORIGIN = "same-origin";
     private static final String NULL_ORIGIN = "null";
-    /**
-     * The host the default {@link HttpHostResolver} answers when it rejects the host of a request.
-     */
+    private static final String CROSS_SITE = "cross-site";
+    private static final String SAME_SITE = "same-site";
     private static final ArgumentConversionContext<HttpMethod> CONVERSION_CONTEXT_HTTP_METHOD = ImmutableArgumentConversionContext.of(HttpMethod.class);
 
     protected final HttpServerConfiguration.CorsConfiguration corsConfiguration;
@@ -212,16 +211,17 @@ public class CorsFilter implements Ordered, ConditionalFilter {
             LOG.trace("Http Header {} not present. Proceeding with the request.", HttpHeaders.ORIGIN);
             return null; // proceed
         }
-        if (NULL_ORIGIN.equals(origin) && SAME_ORIGIN.equalsIgnoreCase(request.getHeaders().get(SEC_FETCH_SITE))) {
-            // a same-origin request of a page that sends no referrer has the opaque origin null. It is no cross-origin
-            // request; Sec-Fetch-Site is set by the browser, a page cannot send it
-            return null; // proceed
-        }
+        // a same-origin request of a page that sends no referrer has the opaque origin null. It is no cross-origin
+        // request, so the guards against those leave it alone; Sec-Fetch-Site is set by the browser, a page cannot send it
+        boolean sameOriginNull = NULL_ORIGIN.equals(origin) && SAME_ORIGIN.equalsIgnoreCase(request.getHeaders().get(SEC_FETCH_SITE));
         CorsOriginConfiguration corsOriginConfiguration = getConfiguration(request).orElse(null);
         if (corsOriginConfiguration != null) {
             // These validation might be configured on the actual route
             if (validateMethodToMatch(request, corsOriginConfiguration).isEmpty()) {
                 return forbidden();
+            }
+            if (sameOriginNull) {
+                return null; // proceed
             }
             if (shouldDenyToPreventDriveByLocalhostAttack(corsOriginConfiguration, request)) {
                 LOG.trace("The resolved configuration allows any origin. To prevent drive-by-localhost attacks the request is forbidden");
@@ -230,6 +230,8 @@ public class CorsFilter implements Ordered, ConditionalFilter {
             if (isAnyOrigin(corsOriginConfiguration) && shouldRejectCrossOrigin(request, origin)) {
                 return crossOriginForbidden();
             }
+            return null; // proceed
+        } else if (sameOriginNull) {
             return null; // proceed
         } else if (shouldDenyToPreventDriveByLocalhostAttack(origin, request)) {
             LOG.trace("The request specifies an origin different than localhost. To prevent drive-by-localhost attacks the request is forbidden");
@@ -346,12 +348,14 @@ public class CorsFilter implements Ordered, ConditionalFilter {
 
     /**
      * Whether a checked request is accepted from its origin: the origin names the host and the port of the request,
-     * or a CORS configuration that applies to the request allows it by name or pattern.
+     * or a CORS configuration that applies to the request allows it by name or pattern. The host match compares no
+     * schemes, so a request that the browser marks as cross-site or same-site with {@code Sec-Fetch-Site}, such as one
+     * from a page on {@code http://} to the same host on {@code https://}, is not accepted by it.
      */
     private boolean isOriginAccepted(HttpRequest<?> request, String origin, List<RouteMatch<?>> routeMatches) {
         HttpOrigin parsed = HttpOrigin.of(request);
         String host = hostOf(request);
-        if (parsed != null && (parsed.isHostOf(host) || allowsByName(origin, routeMatches))) {
+        if (parsed != null && ((parsed.isHostOf(host) && !isMarkedCrossOrigin(request)) || allowsByName(request, origin, routeMatches))) {
             return true;
         }
         if (refusalLogged.compareAndSet(false, true)) {
@@ -364,6 +368,15 @@ public class CorsFilter implements Ordered, ConditionalFilter {
             LOG.debug("The origin {} is not the host {} of the request, and no CORS configuration allows it by name. The request is forbidden", origin, host);
         }
         return false;
+    }
+
+    /**
+     * Whether the browser marks the request as sent from another origin. Browsers send {@code Sec-Fetch-Site} with
+     * every request, and compare the scheme and the port, which the host resolution may not tell.
+     */
+    private static boolean isMarkedCrossOrigin(HttpRequest<?> request) {
+        String site = request.getHeaders().get(SEC_FETCH_SITE);
+        return CROSS_SITE.equalsIgnoreCase(site) || SAME_SITE.equalsIgnoreCase(site);
     }
 
     /**
@@ -422,12 +435,13 @@ public class CorsFilter implements Ordered, ConditionalFilter {
 
     /**
      * Whether a CORS configuration that applies to the request allows the origin by name or pattern, not as any
-     * origin.
+     * origin, and allows the method of the request. The configuration the request is then handled with may be another
+     * one, of any origin, that comes first, so the method the named configuration allows is checked here.
      */
-    private boolean allowsByName(String origin, List<RouteMatch<?>> routeMatches) {
+    private boolean allowsByName(HttpRequest<?> request, String origin, List<RouteMatch<?>> routeMatches) {
         for (RouteMatch<?> routeMatch : routeMatches) {
             CorsOriginConfiguration routeConfiguration = getCorsOriginConfiguration(routeMatch).orElse(null);
-            if (routeConfiguration != null && !isAnyOrigin(routeConfiguration) && matchesOrigin(routeConfiguration, origin)) {
+            if (routeConfiguration != null && allowsByName(request, routeConfiguration, origin)) {
                 return true;
             }
         }
@@ -435,11 +449,15 @@ public class CorsFilter implements Ordered, ConditionalFilter {
             return false;
         }
         for (CorsOriginConfiguration configuration : corsConfiguration.getConfigurations().values()) {
-            if (!isAnyOrigin(configuration) && matchesOrigin(configuration, origin)) {
+            if (allowsByName(request, configuration, origin)) {
                 return true;
             }
         }
         return false;
+    }
+
+    private boolean allowsByName(HttpRequest<?> request, CorsOriginConfiguration configuration, String origin) {
+        return !isAnyOrigin(configuration) && matchesOrigin(configuration, origin) && validateMethodToMatch(request, configuration).isPresent();
     }
 
     private static boolean isAnyOrigin(CorsOriginConfiguration configuration) {

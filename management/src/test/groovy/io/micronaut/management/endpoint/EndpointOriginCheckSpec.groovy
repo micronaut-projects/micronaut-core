@@ -119,6 +119,38 @@ class EndpointOriginCheckSpec extends Specification {
         status(refresh().header('Host', 'example.com').header('Origin', 'https://evil.example')) == 403
     }
 
+    void "the browser's Sec-Fetch-Site overrules a host match that compares no schemes"() {
+        given:
+        start()
+
+        expect:
+        status(refresh().header('Host', 'example.com').header('Origin', 'https://example.com').header('Sec-Fetch-Site', 'same-origin')) == 200
+        status(refresh().header('Host', 'example.com').header('Origin', 'http://example.com').header('Sec-Fetch-Site', 'same-site')) == 403
+        status(refresh().header('Host', 'example.com').header('Origin', 'http://example.com').header('Sec-Fetch-Site', 'cross-site')) == 403
+    }
+
+    void "an origin allowed by name is accepted only for the methods its configuration allows"() {
+        given: 'a configuration of any origin, and one that names the origin for GET only'
+        start(['micronaut.server.cors.enabled': true,
+               'micronaut.server.cors.configurations.any.allowed-origins': ['*'],
+               'micronaut.server.cors.configurations.partner.allowed-origins': ['https://partner.example.com'],
+               'micronaut.server.cors.configurations.partner.allowed-methods': ['GET']])
+
+        expect:
+        status(HttpRequest.GET('/health').header('Host', 'example.com').header('Origin', 'https://partner.example.com')) == 200
+        status(refresh().header('Host', 'example.com').header('Origin', 'https://partner.example.com')) == 403
+    }
+
+    void "a same-origin request with the opaque origin still follows the methods of a CORS configuration"() {
+        given:
+        start(['micronaut.server.cors.enabled': true,
+               'micronaut.server.cors.configurations.web.allowed-methods': ['GET']])
+
+        expect:
+        status(HttpRequest.GET('/health').header('Origin', 'null').header('Sec-Fetch-Site', 'same-origin')) == 200
+        status(refresh().header('Origin', 'null').header('Sec-Fetch-Site', 'same-origin')) == 403
+    }
+
     void "the origin check can be turned off"() {
         given:
         start(['micronaut.server.cors.origin-check': 'none'])
