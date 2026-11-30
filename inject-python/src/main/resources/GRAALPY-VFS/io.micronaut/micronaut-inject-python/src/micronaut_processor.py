@@ -25,6 +25,7 @@ ArgumentsDef = java.type("io.micronaut.python.processing.model.ArgumentsDef")
 ArgumentDef = java.type("io.micronaut.python.processing.model.ArgumentDef")
 DefaultFactoryDef = java.type("io.micronaut.python.processing.model.DefaultFactoryDef")
 UnevaluatedDefaultDef = java.type("io.micronaut.python.processing.model.UnevaluatedDefaultDef")
+ExcludedFromInitDef = java.type("io.micronaut.python.processing.model.ExcludedFromInitDef")
 ReturnDef = java.type("io.micronaut.python.processing.model.ReturnDef")
 TypeRef = java.type("io.micronaut.python.processing.model.TypeRef")
 ScriptDef = java.type("io.micronaut.python.processing.model.ScriptDef")
@@ -951,12 +952,14 @@ class MicronautAstVisitor(ast.NodeVisitor):
                     and self._dataclass_field_keyword_is_false(node.value, "init")
                 if excluded_from_init:
                     self.current_class_non_init_fields.add(attr_name)
+                    # the value of a field(...) call is not a literal: record that the field is not an __init__
+                    # argument, which tells the class element that only Python initializes the field, whatever the
+                    # signature of __init__ (generated or written by hand)
+                    value = ExcludedFromInitDef(ast.unparse(node.value))
                 if has_default and default_factory_name is None and not self._literal_constant_value(node.value)[0]:
                     self.current_class_unevaluated_defaults[attr_name] = ast.unparse(node.value)
-                # the field(init=False) flag tells the class element that only Python initializes the field,
-                # whatever the signature of __init__ (generated or written by hand)
                 attr_def = JavaAttributeDef(attr_name, annotation, type_name, value, has_default, decorators, None, is_static, None,
-                                            default_factory_name, excluded_from_init)
+                                            default_factory_name)
                 self.current_class_attributes.append(attr_def)
                 self.last_attribute = attr_def
 
@@ -1128,8 +1131,7 @@ class MicronautAstVisitor(ast.NodeVisitor):
                     inspect.cleandoc(docstring),
                     self.last_attribute.isStatic(),
                     None,
-                    self.last_attribute.defaultFactoryName(),
-                    self.last_attribute.excludedFromInit()
+                    self.last_attribute.defaultFactoryName()
                 )
                 # Replace the last attribute in the list
                 if self.current_class_attributes and self.current_class_attributes[-1] == self.last_attribute:

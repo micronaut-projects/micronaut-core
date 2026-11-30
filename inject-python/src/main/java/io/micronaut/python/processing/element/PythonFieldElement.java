@@ -26,6 +26,7 @@ import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.inject.annotation.MutableAnnotationMetadata;
 import io.micronaut.python.processing.model.AttributeDef;
 import io.micronaut.python.processing.model.ClassDef;
+import io.micronaut.python.processing.model.ExcludedFromInitDef;
 import io.micronaut.python.processing.util.PythonDocstrings;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.FieldElement;
@@ -83,8 +84,8 @@ public final class PythonFieldElement extends AbstractPythonElement implements F
     @Override
     public Object getConstantValue() {
         AttributeDef attr = getNativeType();
-        if (attr.value() != null) {
-            // Try to convert Python literals to Java types
+        if (attr.value() != null && !(attr.value() instanceof ExcludedFromInitDef)) {
+            // Try to convert Python literals to Java types; a field(init=False) call has no constant value
             return attr.value();
         }
         return null;

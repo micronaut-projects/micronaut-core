@@ -49,6 +49,7 @@ import io.micronaut.python.processing.model.AttributeDef;
 import io.micronaut.python.processing.model.ClassDef;
 import io.micronaut.python.processing.model.DecoratorDef;
 import io.micronaut.python.processing.model.ElementDef;
+import io.micronaut.python.processing.model.ExcludedFromInitDef;
 import io.micronaut.python.processing.model.FunctionDef;
 import io.micronaut.python.processing.model.MemberDef;
 import io.micronaut.python.processing.model.PropertyDef;
@@ -782,7 +783,8 @@ public abstract sealed class AbstractPythonClassElement extends AbstractPythonEl
     }
 
     /**
-     * Whether an attribute is a field of a dataclass declared {@code field(init=False)}, as the parser records it,
+     * Whether an attribute is a field of a dataclass declared {@code field(init=False)}, as the parser records it
+     * (an {@link ExcludedFromInitDef} value),
      * that the constructor instantiating the owning type does not take: Python code ({@code __init__}, generated or
      * written by hand, or {@code __post_init__}) initializes it. That constructor is the {@code __init__} Python calls
      * for the owning type, the nearest one in its method resolution order, which for an inherited field may be the
@@ -790,7 +792,7 @@ public abstract sealed class AbstractPythonClassElement extends AbstractPythonEl
      * {@code __init__} that does take an argument of that name lets a deserializer pass it.
      */
     private static boolean isDataclassFieldExcludedFromInit(ClassDef classDef, AttributeDef attribute, ClassElement owningType) {
-        if (!attribute.excludedFromInit() || attribute.annotation() == null || attribute.isStatic()) {
+        if (!(attribute.value() instanceof ExcludedFromInitDef) || attribute.annotation() == null || attribute.isStatic()) {
             return false;
         }
         boolean dataclass = classDef.decorators().stream()

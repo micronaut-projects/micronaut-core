@@ -460,20 +460,28 @@ class Order:
     product: str
     quantity: int = 1
     summary: str = field(init=False, default="")
+    label: str = field(init=False)
+    """Set by __post_init__: field(init=False) without a default, documented."""
 
     def __post_init__(self):
         self.summary = f"{self.quantity} x {self.product}"
+        self.label = self.product.upper()
 '''
 
         when:
         def context = buildContext(pythonCode, true)
         def mapper = context.getBean(JsonMapper)
         def orderClass = context.classLoader.loadClass("python.Order")
-        def order = mapper.readValue('{"product":"pen","quantity":2,"summary":"forged"}', orderClass)
+        def order = mapper.readValue('{"product":"pen","quantity":2,"summary":"forged","label":"forged"}', orderClass)
 
         then: "the document cannot set it: __post_init__ does"
         order.summary == "2 x pen"
         order.asPolyglotValue().getMember("summary").asString() == "2 x pen"
+
+        and: "nor an init=False field without a default, documented"
+        order.label == "PEN"
+        getBeanIntrospection(context, "python.Order").getRequiredProperty("label", String)
+            .booleanValue("io.micronaut.serde.config.annotation.SerdeConfig", "readOnly").orElse(false)
 
         and: "Micronaut Serde reads the introspected property as read-only, Jackson the generated setter"
         getBeanIntrospection(context, "python.Order").getRequiredProperty("summary", String)
