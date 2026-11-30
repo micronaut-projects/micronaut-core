@@ -16,6 +16,7 @@
 package io.micronaut.python.processing.model;
 
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.Internal;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -37,8 +38,8 @@ import java.util.Objects;
  * @param documentation The script documentation string.
  * @param decorators The annotations invoked at module level.
  * @param moduleClassNames The names of the top-level classes defined in the same source, which decide
- *                         whether the Java class of the module needs the {@value #MODULE_SUFFIX} suffix
- *                         (see {@link #toJavaClassName(String, Collection)}).
+ *                         whether the Java class of the module needs the {@code Module} suffix
+ *                         (see {@link #toJavaClassName(String, Collection)}). Internal to the Python processing.
  */
 @Experimental
 public record ScriptDef(
@@ -48,13 +49,14 @@ public record ScriptDef(
     List<AttributeDef> attributes,
     String documentation,
     List<DecoratorDef> decorators,
+    @Internal
     List<String> moduleClassNames
 ) implements ElementDef {
 
     /**
      * The suffix of the Java class of a module that defines a top-level class named like the module.
      */
-    public static final String MODULE_SUFFIX = "Module";
+    private static final String MODULE_SUFFIX = "Module";
 
     public ScriptDef {
         Objects.requireNonNull(name, "Script name cannot be null");
@@ -120,6 +122,7 @@ public record ScriptDef(
      * @param classNames The class names
      * @return The script
      */
+    @Internal
     public ScriptDef withModuleClassNames(Collection<String> classNames) {
         return new ScriptDef(name, packageName, functions, attributes, documentation, decorators, List.copyOf(classNames));
     }
@@ -170,6 +173,7 @@ public record ScriptDef(
      *
      * @return The class name, or {@code null} when the module keeps its plain Java name
      */
+    @Internal
     public String clashingClassName() {
         if (!name.endsWith(".py")) {
             return null;
@@ -182,13 +186,14 @@ public record ScriptDef(
      * The Java simple name of the class generated for a Python module. It is the module name in upper camel
      * case ({@link #toJavaClassName(String)}), unless the module itself defines a top-level class of that
      * name ({@code widget.py} defining {@code Widget}): the class keeps its name and the module's Java class
-     * gets the {@value #MODULE_SUFFIX} suffix ({@code WidgetModule}). The name depends on the classes of the
+     * gets the {@code Module} suffix ({@code WidgetModule}). The name depends on the classes of the
      * module only, so processing, incremental compilation and the generated stubs all agree on it.
      *
      * @param moduleName The Python module name without the {@code .py} suffix
      * @param moduleClassNames The names of the top-level classes the module defines
      * @return A valid Java class name
      */
+    @Internal
     public static String toJavaClassName(String moduleName, Collection<String> moduleClassNames) {
         String plainName = toJavaClassName(moduleName);
         return moduleClassNames.contains(plainName) ? plainName + MODULE_SUFFIX : plainName;
