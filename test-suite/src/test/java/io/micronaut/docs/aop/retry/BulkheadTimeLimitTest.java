@@ -25,6 +25,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -70,7 +71,8 @@ class BulkheadTimeLimitTest {
 
             service.finish("stored");
             assertEquals("stored done", stored.get(5, TimeUnit.SECONDS));
-            assertTrue(service.isStarted("loaded"));
+            // the second goes on with a thread of the blocking executor
+            await().atMost(5, TimeUnit.SECONDS).until(() -> service.isStarted("loaded"));
             service.finish("loaded");
             assertEquals("loaded done", loaded.get(5, TimeUnit.SECONDS));
         }

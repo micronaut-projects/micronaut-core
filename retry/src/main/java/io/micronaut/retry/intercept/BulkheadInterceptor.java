@@ -23,7 +23,6 @@ import io.micronaut.context.BeanContext;
 import io.micronaut.context.WatchableBeanContext;
 import io.micronaut.context.watch.BeanExecutableMethod;
 import io.micronaut.context.watch.BeanWatch;
-import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.propagation.PropagatedContext;
@@ -39,19 +38,22 @@ import org.reactivestreams.Publisher;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
-import java.time.Duration;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 /**
@@ -72,6 +74,7 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
 
     private final ConversionService conversionService;
     private final ScheduledExecutorService scheduler;
+    private final Executor resumes;
     private final @Nullable BeanWatch watch;
     private final NamedBulkheads named;
     /**
@@ -79,22 +82,25 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
      * different beans can share an {@link ExecutableMethod} that is equal, e.g. an inherited one.
      */
     private final Map<Key, BulkheadPermits> unnamed = new ConcurrentHashMap<>();
-    private final Function<ExecutableMethod<?, ?>, Plan> planOf;
+    private final Function<ExecutableMethod<?, ?>, BulkheadPlan> planOf;
 
     /**
      * @param conversionService The conversion service
      * @param executorService The executor that ends the wait of a call that waits without a thread
+     * @param blockingExecutor The executor a call that waited without a thread goes on with
      * @param named The bulkheads that have a name
      * @param beanContext The bean context
      */
     public BulkheadInterceptor(ConversionService conversionService,
                                @Named(TaskExecutors.SCHEDULED) ExecutorService executorService,
+                               @Named(TaskExecutors.BLOCKING) ExecutorService blockingExecutor,
                                NamedBulkheads named,
                                @Nullable BeanContext beanContext) {
         this.conversionService = conversionService;
         this.scheduler = (ScheduledExecutorService) executorService;
+        this.resumes = blockingExecutor;
         this.named = named;
-        this.planOf = method -> Plan.of(method, conversionService);
+        this.planOf = method -> BulkheadPlan.of(method, conversionService);
         this.watch = beanContext instanceof WatchableBeanContext watchable ? watchable.methods(Bulkhead.class).watch(change -> {
             // a bulkhead without a name belongs to its method, and goes with it
             for (BeanExecutableMethod<Bulkhead> gone : change.removed()) {
@@ -121,14 +127,14 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
     @Nullable
     @Override
     public Object intercept(MethodInvocationContext<Object, Object> context) {
-        Plan plan;
+        BulkheadPlan plan;
         try {
             // the plan of a method is never null: the function that makes it answers one for every method
-            plan = Objects.requireNonNull(context.getCachedValue(Plan.class, planOf), "plan");
+            plan = Objects.requireNonNull(context.getCachedValue(BulkheadPlan.class, planOf), "plan");
         } catch (IllegalStateException e) {
             return InterceptedMethod.of(context, conversionService).handleException(e);
         }
-        if (plan.maxConcurrent() == Plan.NONE) {
+        if (plan.maxConcurrent() == BulkheadPlan.NONE) {
             return context.proceed();
         }
         InterceptedMethod interceptedMethod = InterceptedMethod.of(context, conversionService);
@@ -153,7 +159,7 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
         }
     }
 
-    private BulkheadPermits permits(Plan plan, MethodInvocationContext<Object, Object> context) {
+    private BulkheadPermits permits(BulkheadPlan plan, MethodInvocationContext<Object, Object> context) {
         if (plan.name().isEmpty()) {
             return unnamed.computeIfAbsent(
                 new Key(context.getTarget().getClass(), context.getExecutableMethod()),
@@ -168,7 +174,7 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
     }
 
     @Nullable
-    private Object synchronous(BulkheadPermits permits, Plan plan, InterceptedMethod interceptedMethod) {
+    private Object synchronous(BulkheadPermits permits, BulkheadPlan plan, InterceptedMethod interceptedMethod) {
         CompletableFuture<Boolean> place = permits.enter();
         if (!place.isDone() && !waited(permits, place, plan.maxWaitNanos())) {
             throw full(permits);
@@ -182,6 +188,9 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
 
     /**
      * Waits for a place on the thread of the call.
+     *
+     * @return Whether the call has a place
+     * @throws CancellationException where the thread was interrupted while it waited
      */
     private static boolean waited(BulkheadPermits permits, CompletableFuture<Boolean> place, long maxWaitNanos) {
         if (maxWaitNanos > 0) {
@@ -190,7 +199,15 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
             } catch (TimeoutException | ExecutionException e) {
                 // gives up below
             } catch (InterruptedException e) {
+                // an interrupted call does not go on, with a place or without, and is not one that found the bulkhead full
                 Thread.currentThread().interrupt();
+                if (!permits.giveUp(place)) {
+                    permits.leave();
+                }
+                CancellationException cancelled = new CancellationException("The call was interrupted while it waited for a place in the bulkhead ["
+                    + permits.name() + "]");
+                cancelled.initCause(e);
+                throw cancelled;
             }
         }
         return !permits.giveUp(place);
@@ -201,7 +218,7 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
      *
      * @return A future that says whether the call has a place, at the latest when its wait is over
      */
-    private CompletableFuture<Boolean> place(BulkheadPermits permits, Plan plan) {
+    private CompletableFuture<Boolean> place(BulkheadPermits permits, BulkheadPlan plan) {
         CompletableFuture<Boolean> place = permits.enter();
         if (!place.isDone()) {
             if (plan.maxWaitNanos() <= 0) {
@@ -216,59 +233,133 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
         return place;
     }
 
-    private CompletionStage<Object> completionStage(BulkheadPermits permits, Plan plan, InterceptedMethod interceptedMethod) {
+    private CompletionStage<Object> completionStage(BulkheadPermits permits, BulkheadPlan plan, InterceptedMethod interceptedMethod) {
         CompletableFuture<Boolean> place = place(permits, plan);
         CompletableFuture<Object> result = new CompletableFuture<>();
-        // a call that waited goes on when another leaves, on the thread of that one, with the context of its own
-        PropagatedContext propagated = place.isDone() ? null : PropagatedContext.getOrEmpty();
-        if (propagated != null) {
-            // a caller that no longer waits for the result, e.g. one whose time limit ended, no longer waits for a place
-            result.whenComplete((value, failure) -> permits.giveUp(place));
+        AtomicReference<@Nullable CompletionStage<?>> returned = new AtomicReference<>();
+        // a place that was handed to the call is used by its method or given back, by whichever of the two is first
+        AtomicBoolean taken = new AtomicBoolean();
+        // a caller that no longer waits for the result, e.g. one whose time limit ended, no longer waits for a place,
+        // gives back one its method has not been called with yet, and what it cancels is cancelled for the method too
+        result.whenComplete((value, failure) -> {
+            if (!permits.giveUp(place) && taken.compareAndSet(false, true)) {
+                permits.leave();
+            }
+            if (result.isCancelled()) {
+                cancel(returned.get());
+            }
+        });
+        if (place.isDone()) {
+            // there was a place, or none and no time to wait for one: the method is called on the thread of the call
+            if (Boolean.TRUE.equals(place.join())) {
+                call(permits, interceptedMethod, result, returned, taken, null);
+            } else {
+                result.completeExceptionally(full(permits));
+            }
+            return result;
         }
+        // a call that waited goes on when another leaves, with the context of its own and on a thread of the
+        // executor: the thread of the call that left is not one for this call to run on
+        PropagatedContext propagated = PropagatedContext.getOrEmpty();
         place.whenComplete((admitted, error) -> {
             if (!Boolean.TRUE.equals(admitted)) {
                 result.completeExceptionally(full(permits));
                 return;
             }
-            if (result.isDone()) {
-                permits.leave();
-                return;
-            }
-            CompletionStage<?> stage;
             try {
-                if (propagated == null) {
-                    stage = interceptedMethod.interceptResultAsCompletionStage(this);
-                } else {
-                    stage = propagated.propagate(() -> interceptedMethod.interceptResultAsCompletionStage(this));
+                resumes.execute(() -> call(permits, interceptedMethod, result, returned, taken, propagated));
+            } catch (RejectedExecutionException e) {
+                if (taken.compareAndSet(false, true)) {
+                    permits.leave();
                 }
-            } catch (Throwable e) {
-                permits.leave();
                 result.completeExceptionally(e);
-                return;
             }
-            stage.whenComplete((value, failure) -> {
-                permits.leave();
-                if (failure == null) {
-                    result.complete(value);
-                } else {
-                    result.completeExceptionally(failure);
-                }
-            });
         });
         return result;
     }
 
-    private Publisher<Object> publisher(BulkheadPermits permits, Plan plan, InterceptedMethod interceptedMethod) {
+    /**
+     * Calls the method of a call that has a place, and gives the place back when the stage it returns is complete.
+     */
+    private void call(BulkheadPermits permits,
+                      InterceptedMethod interceptedMethod,
+                      CompletableFuture<Object> result,
+                      AtomicReference<@Nullable CompletionStage<?>> returned,
+                      AtomicBoolean taken,
+                      @Nullable PropagatedContext propagated) {
+        if (!taken.compareAndSet(false, true)) {
+            // the caller gave the place back while the call was queued
+            return;
+        }
+        if (result.isDone()) {
+            permits.leave();
+            return;
+        }
+        CompletionStage<?> stage;
+        try {
+            if (propagated == null) {
+                stage = interceptedMethod.interceptResultAsCompletionStage(this);
+            } else {
+                stage = propagated.propagate(() -> interceptedMethod.interceptResultAsCompletionStage(this));
+            }
+        } catch (Throwable e) {
+            permits.leave();
+            result.completeExceptionally(e);
+            return;
+        }
+        returned.set(stage);
+        if (result.isCancelled()) {
+            // the caller cancelled while the method was being called
+            cancel(stage);
+        }
+        stage.whenComplete((value, failure) -> {
+            permits.leave();
+            if (failure == null) {
+                result.complete(value);
+            } else {
+                result.completeExceptionally(failure);
+            }
+        });
+    }
+
+    /**
+     * Cancels what a method returned, where that can be cancelled. A stage that cannot goes on, and holds its
+     * place until it is complete.
+     */
+    private static void cancel(@Nullable CompletionStage<?> stage) {
+        if (stage instanceof CompletableFuture<?> future) {
+            future.cancel(false);
+        }
+    }
+
+    private Publisher<Object> publisher(BulkheadPermits permits, BulkheadPlan plan, InterceptedMethod interceptedMethod) {
         return Flux.defer(() -> {
             CompletableFuture<Boolean> place = place(permits, plan);
+            // a subscriber that waited goes on with the context of its own and on a thread of the executor, as a
+            // call that returns a stage does
             PropagatedContext propagated = place.isDone() ? null : PropagatedContext.getOrEmpty();
             // a place handed to a subscriber that cancelled meanwhile is used by nobody: one of the two takes it
             AtomicBoolean taken = new AtomicBoolean();
-            return Mono.fromFuture(place, true)
-                .doOnCancel(() -> {
-                    if (!permits.giveUp(place) && taken.compareAndSet(false, true)) {
-                        permits.leave();
-                    }
+            return Mono.<Boolean>create(sink -> {
+                    sink.onCancel(() -> {
+                        if (!permits.giveUp(place) && taken.compareAndSet(false, true)) {
+                            permits.leave();
+                        }
+                    });
+                    place.whenComplete((admitted, error) -> {
+                        if (propagated == null || !Boolean.TRUE.equals(admitted)) {
+                            sink.success(Boolean.TRUE.equals(admitted));
+                            return;
+                        }
+                        try {
+                            resumes.execute(() -> sink.success(Boolean.TRUE));
+                        } catch (RejectedExecutionException e) {
+                            if (taken.compareAndSet(false, true)) {
+                                permits.leave();
+                            }
+                            sink.error(e);
+                        }
+                    });
                 })
                 // a subscriber that was not admitted is told that the bulkhead is full
                 .filter(Boolean::booleanValue)
@@ -296,40 +387,6 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
     private static BulkheadFullException full(BulkheadPermits permits) {
         return new BulkheadFullException("The bulkhead [" + permits.name() + "] is full: "
             + permits.maxConcurrent() + " calls are running");
-    }
-
-    /**
-     * What the annotation of a method says, kept by the method.
-     *
-     * @param name The name of the bulkhead, empty where the method has its own
-     * @param maxConcurrent How many calls run at the same time, or {@link #NONE} without the annotation
-     * @param maxWaitNanos How long a call waits for a place
-     */
-    private record Plan(String name, int maxConcurrent, long maxWaitNanos) {
-        static final int NONE = -1;
-        private static final String MAX_CONCURRENT = "maxConcurrent";
-        private static final String MAX_WAIT = "maxWait";
-
-        static Plan of(ExecutableMethod<?, ?> method, ConversionService conversionService) {
-            AnnotationValue<Bulkhead> bulkhead = method.getAnnotation(Bulkhead.class);
-            if (bulkhead == null) {
-                return new Plan("", NONE, 0);
-            }
-            String user = "@Bulkhead of " + method.getDeclaringType().getName() + "#" + method.getMethodName();
-            // each value is read as it is written: one that cannot be read is an error, and never the default
-            String written = bulkhead.stringValue(MAX_CONCURRENT).orElse("10");
-            int maxConcurrent = conversionService.convert(written, Integer.class).orElse(0);
-            if (maxConcurrent < 1) {
-                throw new IllegalStateException(user + ": maxConcurrent is [" + written + "] and must be a number of at least 1");
-            }
-            written = bulkhead.stringValue(MAX_WAIT).orElse("0s");
-            Duration maxWait = conversionService.convert(written, Duration.class).orElse(null);
-            if (maxWait == null || maxWait.isNegative()) {
-                throw new IllegalStateException(user + ": maxWait is [" + written
-                    + "] and must be a time, which is written as 2s or 500ms");
-            }
-            return new Plan(bulkhead.stringValue("name").orElse(""), maxConcurrent, maxWait.toNanos());
-        }
     }
 
     /**

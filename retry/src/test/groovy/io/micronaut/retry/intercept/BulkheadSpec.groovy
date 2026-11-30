@@ -16,8 +16,13 @@
 package io.micronaut.retry.intercept
 
 import io.micronaut.context.ApplicationContext
+import io.micronaut.context.watch.BeanExecutableMethod
+import io.micronaut.context.watch.ExecutableMethodChange
+import io.micronaut.core.convert.ConversionService
 import io.micronaut.core.propagation.PropagatedContext
 import io.micronaut.core.propagation.PropagatedContextElement
+import io.micronaut.inject.BeanDefinition
+import io.micronaut.inject.qualifiers.Qualifiers
 import io.micronaut.retry.BulkheadRegistry
 import io.micronaut.retry.annotation.Bulkhead
 import io.micronaut.retry.annotation.Retryable
@@ -30,12 +35,16 @@ import spock.lang.Shared
 import spock.lang.Specification
 import spock.util.concurrent.PollingConditions
 
+import java.util.concurrent.CancellationException
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class BulkheadSpec extends Specification {
 
@@ -107,7 +116,9 @@ class BulkheadSpec extends Specification {
 
         then: "it does when the first has left"
         first.get() == "one"
-        calls.waiting.size() == 2
+        conditions.eventually {
+            calls.waiting.size() == 2
+        }
 
         when:
         calls.waiting[1].complete("two")
@@ -128,7 +139,9 @@ class BulkheadSpec extends Specification {
 
         then:
         first.get(5, TimeUnit.SECONDS) == "one"
-        calls.waiting.size() == 2
+        conditions.eventually {
+            calls.waiting.size() == 2
+        }
         calls.callers == [null, "second"]
 
         cleanup:
@@ -270,6 +283,212 @@ class BulkheadSpec extends Specification {
         calls.reactiveWaits.get() == 1
     }
 
+    void "a call that waited is not called on the thread of the call that left"() {
+        given:
+        Calls calls = context.getBean(Calls)
+        calls.mixedThreads.clear()
+        calls.mixed.clear()
+        CountDownLatch entered = new CountDownLatch(1)
+        CountDownLatch leave = new CountDownLatch(1)
+        AtomicReference<Thread> leaves = new AtomicReference<>()
+        CompletableFuture<String> running = CompletableFuture.supplyAsync {
+            leaves.set(Thread.currentThread())
+            calls.mixedBlocking(entered, leave)
+        }
+        entered.await(5, TimeUnit.SECONDS)
+
+        when: "a method that returns a stage waits for the place of one that answers on its thread"
+        CompletableFuture<String> waits = calls.mixedAsync()
+
+        then:
+        !waits.done
+        calls.mixedThreads.empty
+
+        when:
+        leave.countDown()
+
+        then: "the first returns, and a thread of the executor calls the second"
+        running.get(5, TimeUnit.SECONDS) == "done"
+        conditions.eventually {
+            calls.mixedThreads.size() == 1
+        }
+        calls.mixedThreads[0] != leaves.get()
+        calls.mixedThreads[0] != Thread.currentThread()
+
+        when:
+        calls.mixed[0].complete("waited")
+
+        then:
+        waits.get(5, TimeUnit.SECONDS) == "waited"
+    }
+
+    void "a subscriber that waited is not subscribed on the thread of the call that left"() {
+        given:
+        Calls calls = context.getBean(Calls)
+        calls.mixedThreads.clear()
+        calls.mixed.clear()
+        CountDownLatch entered = new CountDownLatch(1)
+        CountDownLatch leave = new CountDownLatch(1)
+        AtomicReference<Thread> leaves = new AtomicReference<>()
+        CompletableFuture<String> running = CompletableFuture.supplyAsync {
+            leaves.set(Thread.currentThread())
+            calls.mixedBlocking(entered, leave)
+        }
+        entered.await(5, TimeUnit.SECONDS)
+
+        when:
+        CompletableFuture<String> waits = Mono.from(calls.mixedReactive()).toFuture()
+
+        then:
+        !waits.done
+        calls.mixedThreads.empty
+
+        when:
+        leave.countDown()
+
+        then:
+        running.get(5, TimeUnit.SECONDS) == "done"
+        waits.get(5, TimeUnit.SECONDS) == "reactive"
+        calls.mixedThreads.size() == 1
+        calls.mixedThreads[0] != leaves.get()
+        calls.mixedThreads[0] != Thread.currentThread()
+    }
+
+    void "a call that is cancelled before the executor goes on with it gives its place back"() {
+        given: "an executor with one thread, which is busy"
+        ApplicationContext busy = ApplicationContext.run(
+            'bulkhead.configured': '1',
+            'micronaut.executors.blocking.type': 'fixed',
+            'micronaut.executors.blocking.n-threads': 1
+        )
+        Calls calls = busy.getBean(Calls)
+        BulkheadRegistry registry = busy.getBean(BulkheadRegistry)
+        ExecutorService blocking = busy.getBean(ExecutorService, Qualifiers.byName("blocking"))
+        CountDownLatch occupied = new CountDownLatch(1)
+        CountDownLatch release = new CountDownLatch(1)
+        blocking.execute {
+            occupied.countDown()
+            release.await(10, TimeUnit.SECONDS)
+        }
+        occupied.await(5, TimeUnit.SECONDS)
+
+        when: "a call waits for the place of another, which leaves"
+        CompletableFuture<String> first = calls.queued()
+        CompletableFuture<String> second = calls.queued()
+        calls.queued[0].complete("one")
+
+        then: "the place is the second call's, which the executor has not gone on with"
+        first.get(5, TimeUnit.SECONDS) == "one"
+        registry.findSnapshot("queued").get().active() == 1
+        registry.findSnapshot("queued").get().waiting() == 0
+        calls.queued.size() == 1
+
+        when:
+        second.cancel(false)
+
+        then: "the place is free at once"
+        registry.findSnapshot("queued").get().active() == 0
+
+        when: "the executor is free"
+        release.countDown()
+        CompletableFuture<String> third = calls.queued()
+
+        then: "the cancelled call is not made, and the next one is"
+        calls.queued.size() == 2
+        !third.done
+        registry.findSnapshot("queued").get().active() == 1
+
+        cleanup:
+        release.countDown()
+        busy.close()
+    }
+
+    void "a thread that is interrupted while it waits is not told that the bulkhead is full, and does not call the method"() {
+        given:
+        Calls calls = context.getBean(Calls)
+        CountDownLatch entered = new CountDownLatch(1)
+        CountDownLatch leave = new CountDownLatch(1)
+        CompletableFuture<String> running = CompletableFuture.supplyAsync { calls.blockingWaits(entered, leave) }
+        entered.await(5, TimeUnit.SECONDS)
+        CountDownLatch called = new CountDownLatch(1)
+        AtomicReference<Throwable> failed = new AtomicReference<>()
+        AtomicBoolean interrupted = new AtomicBoolean()
+        Thread waiter = new Thread({
+            try {
+                calls.blockingWaits(called, new CountDownLatch(0))
+            } catch (Throwable e) {
+                failed.set(e)
+                interrupted.set(Thread.currentThread().isInterrupted())
+            }
+        })
+        waiter.start()
+        conditions.eventually {
+            waiter.state == Thread.State.TIMED_WAITING
+        }
+
+        when:
+        waiter.interrupt()
+        waiter.join(5000)
+
+        then:
+        failed.get() instanceof CancellationException
+        failed.get().cause instanceof InterruptedException
+        interrupted.get()
+        called.count == 1
+
+        when: "the call that held the place leaves"
+        leave.countDown()
+
+        then: "the place is free, and was not handed to the thread that no longer waits"
+        running.get(5, TimeUnit.SECONDS) == "done"
+        calls.blockingWaits(new CountDownLatch(1), new CountDownLatch(0)) == "done"
+    }
+
+    void "the registry names the bulkheads of the application before a call reaches them"() {
+        given:
+        ApplicationContext fresh = ApplicationContext.run('bulkhead.configured': '1')
+
+        when:
+        BulkheadRegistry registry = fresh.getBean(BulkheadRegistry)
+
+        then:
+        registry.names.containsAll(["shared", "reactive-waits", "disagree", "mixed"])
+        with(registry.findSnapshot("mixed").get()) {
+            maxConcurrent() == 1
+            active() == 0
+            waiting() == 0
+        }
+
+        cleanup:
+        fresh.close()
+    }
+
+    void "a named bulkhead goes with the last method that declares its number, and the methods left declare it anew"() {
+        given:
+        NamedBulkheads named = new NamedBulkheads(ConversionService.SHARED, null)
+        BeanDefinition<Calls> definition = context.getBeanDefinition(Calls)
+        BeanExecutableMethod<Bulkhead> one = new BeanExecutableMethod<>(definition, definition.getRequiredMethod("disagreeOne"))
+        BeanExecutableMethod<Bulkhead> two = new BeanExecutableMethod<>(definition, definition.getRequiredMethod("disagreeTwo"))
+
+        when: "the first batch has both methods"
+        named.declare(new ExecutableMethodChange<Bulkhead>([one, two], [], [one, two], true))
+
+        then: "the bulkhead is the one of the first"
+        named.findSnapshot("disagree").get().maxConcurrent() == 1
+
+        when: "a reload removes the first"
+        named.declare(new ExecutableMethodChange<Bulkhead>([], [one], [two], false))
+
+        then: "the bulkhead is the one of the second"
+        named.findSnapshot("disagree").get().maxConcurrent() == 2
+
+        when: "a reload removes the second"
+        named.declare(new ExecutableMethodChange<Bulkhead>([], [two], [], false))
+
+        then:
+        !named.names.contains("disagree")
+    }
+
     void "methods of one name share the places, and the registry says how full it is"() {
         given:
         Calls calls = context.getBean(Calls)
@@ -393,6 +612,9 @@ class BulkheadSpec extends Specification {
         final List<String> callers = Collections.synchronizedList(new ArrayList<String>())
         final AtomicInteger reactive = new AtomicInteger()
         final AtomicInteger reactiveWaits = new AtomicInteger()
+        final List<CompletableFuture<String>> mixed = new CopyOnWriteArrayList<>()
+        final List<CompletableFuture<String>> queued = new CopyOnWriteArrayList<>()
+        final List<Thread> mixedThreads = new CopyOnWriteArrayList<>()
 
         private static CompletableFuture<String> pending(List<CompletableFuture<String>> calls) {
             CompletableFuture<String> future = new CompletableFuture<>()
@@ -448,6 +670,30 @@ class BulkheadSpec extends Specification {
         @Bulkhead(name = "shared", maxConcurrent = "1")
         CompletableFuture<String> sharedTwo() {
             pending(shared)
+        }
+
+        @Bulkhead(name = "mixed", maxConcurrent = "1", maxWait = "10s")
+        String mixedBlocking(CountDownLatch entered, CountDownLatch leave) {
+            entered.countDown()
+            leave.await(5, TimeUnit.SECONDS)
+            "done"
+        }
+
+        @Bulkhead(name = "mixed", maxConcurrent = "1", maxWait = "10s")
+        CompletableFuture<String> mixedAsync() {
+            mixedThreads.add(Thread.currentThread())
+            pending(mixed)
+        }
+
+        @Bulkhead(name = "mixed", maxConcurrent = "1", maxWait = "10s")
+        Publisher<String> mixedReactive() {
+            mixedThreads.add(Thread.currentThread())
+            Mono.just("reactive")
+        }
+
+        @Bulkhead(name = "queued", maxConcurrent = "1", maxWait = "10s")
+        CompletableFuture<String> queued() {
+            pending(queued)
         }
 
         @Bulkhead(name = "disagree", maxConcurrent = "1")
