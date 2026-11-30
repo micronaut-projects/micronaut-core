@@ -45,8 +45,8 @@ dependencies {
         exclude(group = "io.micronaut")
     }
     // a data class is written and read as JSON by Micronaut Serialization
-    testImplementation("io.micronaut.serde:micronaut-serde-jackson:${libs.versions.micronaut.serde.get()}")
-    testImplementation("io.micronaut.serde:micronaut-serde-support:${libs.versions.micronaut.serde.get()}")
+    testImplementation(libs.micronaut.serde.jackson)
+    testImplementation(libs.micronaut.serde.support)
     // the visitors that configure reflection for a native image, and that write a client for the browser
     testImplementation(projects.micronautGraal)
     testImplementation(projects.micronautHttpBrowserClient)
@@ -67,7 +67,7 @@ dependencies {
     // a specification reads what the run time logs
     testImplementation(libs.logback.classic)
     // a debugger attaches to the JavaScript of an application through the inspector of GraalVM
-    testRuntimeOnly("org.graalvm.polyglot:inspect:${libs.versions.managed.graal.get()}") {
+    testRuntimeOnly(libs.managed.graal.inspect) {
         artifact {
             type = "pom"
         }

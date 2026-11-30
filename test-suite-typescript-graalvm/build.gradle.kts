@@ -28,7 +28,7 @@ dependencies {
     implementation(projects.micronautRuntime)
     implementation(projects.micronautContextTypescript)
     implementation(projects.micronautHttpServerNetty)
-    implementation("io.micronaut.serde:micronaut-serde-jackson:${libs.versions.micronaut.serde.get()}")
+    implementation(libs.micronaut.serde.jackson)
     implementation(platform(libs.test.boms.micronaut.validation))
     implementation(libs.micronaut.validation) {
         exclude(group = "io.micronaut")

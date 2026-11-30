@@ -11,11 +11,11 @@ dependencies {
     implementation(projects.micronautRuntime)
     implementation(projects.micronautContextTypescript)
     implementation(projects.micronautHttpServerNetty)
-    implementation("io.micronaut.serde:micronaut-serde-jackson:${libs.versions.micronaut.serde.get()}") {
+    implementation(libs.micronaut.serde.jackson) {
         exclude(group = "io.micronaut", module = "micronaut-inject")
     }
     annotationProcessor(projects.micronautInjectJava)
-    annotationProcessor("io.micronaut.serde:micronaut-serde-processor:${libs.versions.micronaut.serde.get()}") {
+    annotationProcessor(libs.micronaut.serde.processor) {
         exclude(group = "io.micronaut")
     }
     annotationProcessor(projects.micronautJsonCore)

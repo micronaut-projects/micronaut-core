@@ -32,7 +32,7 @@ dependencies {
     api(projects.micronautJsonCore)
 
     // the JsonMapper implementation of the tests: Micronaut Serialization on Jackson
-    testRuntimeOnly("io.micronaut.serde:micronaut-serde-jackson:${libs.versions.micronaut.serde.get()}")
+    testRuntimeOnly(libs.micronaut.serde.jackson)
 
     testImplementation(libs.junit.jupiter)
     // the Java API the typings spike declares

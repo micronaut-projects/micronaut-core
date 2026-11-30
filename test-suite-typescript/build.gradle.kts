@@ -19,7 +19,7 @@ dependencies {
     compileOnly(projects.micronautCoreProcessor)
     implementation(projects.micronautHttpServerNetty)
     implementation(projects.micronautWebsocket)
-    implementation("io.micronaut.serde:micronaut-serde-jackson:${libs.versions.micronaut.serde.get()}")
+    implementation(libs.micronaut.serde.jackson)
 
     testImplementation(projects.micronautHttpClient)
     // the endpoints of the management chapter
@@ -38,7 +38,7 @@ dependencies {
     // the Java beans of the application, as the context of an evaluated expression
     annotationProcessor(projects.micronautInjectJava)
     // server-side rendering of React, whose rendering contexts a test replaces with those of the event loops
-    testImplementation("io.micronaut.views:micronaut-views-react:6.3.1") {
+    testImplementation(libs.micronaut.views.react) {
         exclude(group = "io.micronaut")
     }
     testImplementation(libs.junit.jupiter.api)

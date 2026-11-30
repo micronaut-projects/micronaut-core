@@ -9,8 +9,6 @@ micronautBuild {
     }
 }
 
-val graalVersion = libs.versions.managed.graal.get()
-
 dependencies {
     annotationProcessor(projects.micronautInjectJava)
 
@@ -26,9 +24,9 @@ dependencies {
     api(projects.micronautContextPolyglot)
     // a Java publisher is awaited and iterated from JavaScript, and an async generator is a publisher to Java
     api(projects.micronautCoreReactive)
-    api("org.graalvm.polyglot:polyglot:$graalVersion")
+    api(libs.managed.graal.polyglot)
     // GraalJS: the language, and the Truffle runtime it runs on
-    runtimeOnly("org.graalvm.polyglot:js:$graalVersion") {
+    runtimeOnly(libs.managed.graal.js) {
         artifact {
             type = "pom"
         }
@@ -42,7 +40,7 @@ dependencies {
     // a Mono is awaited and a Flux iterated
     testImplementation(libs.managed.reactor)
     // the lines an engine ran are counted by the coverage tool of GraalVM, which an application adds where it wants them
-    testRuntimeOnly("org.graalvm.tools:coverage-tool:$graalVersion")
+    testRuntimeOnly(libs.managed.graal.coverage.tool)
     // what the console of JavaScript logs is read from the logger
     testImplementation(libs.logback.classic)
     // the HTTP comparison serves the same route from Java and from TypeScript
@@ -50,7 +48,7 @@ dependencies {
     // what sends a fetch is tested with a client that answers as the test says
     testImplementation(projects.micronautHttpClientCore)
     // JSON is Micronaut Serialization, which reads introspections and needs no reflection
-    testImplementation("io.micronaut.serde:micronaut-serde-jackson:${libs.versions.micronaut.serde.get()}")
+    testImplementation(libs.micronaut.serde.jackson)
     // the declarations of the Java API are checked against what GraalJS does with the same API
     testImplementation(projects.micronautInjectTypescript)
 }
