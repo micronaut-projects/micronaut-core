@@ -607,6 +607,67 @@ class Order:
         context?.close()
     }
 
+    void "test an inherited init=False field is writable only when the constructor of the subclass takes it"() {
+        given:
+        def pythonCode = '''
+from dataclasses import dataclass, field
+from micronaut.serde.annotation import Serdeable
+
+
+@Serdeable
+@dataclass
+class Order:
+    product: str
+    summary: str = field(init=False, default="")
+
+    def __init__(self, product: str, summary: str = ""):
+        self.product = product
+        self.summary = summary or f"order of {product}"
+
+
+@Serdeable
+class ComputedOrder(Order):
+    def __init__(self, product: str):
+        super().__init__(product)
+        self.summary = f"computed order of {product}"
+
+
+@Serdeable
+class LabelledOrder(Order):
+    def __init__(self, product: str, summary: str = ""):
+        super().__init__(product)
+        if summary:
+            self.summary = summary
+'''
+
+        when:
+        def context = buildContext(pythonCode, true)
+        def mapper = context.getBean(JsonMapper)
+        def order = mapper.readValue('{"product":"pen","summary":"given"}', context.classLoader.loadClass("python.Order"))
+        def computed = mapper.readValue('{"product":"ink","summary":"forged"}', context.classLoader.loadClass("python.ComputedOrder"))
+        def labelled = mapper.readValue('{"product":"nib","summary":"given"}', context.classLoader.loadClass("python.LabelledOrder"))
+
+        then: "the __init__ of the base takes summary: it is read from a document"
+        order.summary == "given"
+        !getBeanIntrospection(context, "python.Order").getRequiredProperty("summary", String)
+            .booleanValue("io.micronaut.serde.config.annotation.SerdeConfig", "readOnly").orElse(false)
+
+        and: "the __init__ of the subclass computes it: the document does not set it"
+        computed.summary == "computed order of ink"
+        computed.asPolyglotValue().getMember("summary").asString() == "computed order of ink"
+        getBeanIntrospection(context, "python.ComputedOrder").getRequiredProperty("summary", String)
+            .booleanValue("io.micronaut.serde.config.annotation.SerdeConfig", "readOnly").orElse(false)
+        mapper.writeValueAsString(computed).contains('"summary":"computed order of ink"')
+
+        and: "a subclass whose __init__ takes summary again reads it from a document"
+        labelled.summary == "given"
+        !getBeanIntrospection(context, "python.LabelledOrder").getRequiredProperty("summary", String)
+            .booleanValue("io.micronaut.serde.config.annotation.SerdeConfig", "readOnly").orElse(false)
+
+        cleanup:
+        context?.close()
+    }
+
     void "test a field excluded from __init__ is initialized by Python"() {
         given:
         def pythonCode = '''
