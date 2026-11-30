@@ -30,6 +30,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.text.Normalizer;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -70,21 +71,35 @@ final class IncrementalCompilation {
     // io.micronaut.python.processing.PythonFunctionalInterfaceProviderGenerator)
     private static final String FUNCTIONAL_INTERFACE_PROVIDER_PREFIX = "$PythonFunctionalInterfaces$";
     private static final String PYTHON_INIT_MODULE_SUFFIX = ".__init__";
-    private static final Pattern JAVA_PACKAGE = Pattern.compile("(?m)^\\s*package\\s+([\\w.]+)\\s*;");
-    private static final Pattern JAVA_TYPE = Pattern.compile("\\b(?:class|interface|record|enum|@interface)\\s+([A-Za-z_$][\\w$]*)");
-    private static final Pattern PYTHON_TYPE = Pattern.compile("(?m)^\\s*class\\s+([A-Za-z_]\\w*)\\b");
-    private static final Pattern PYTHON_TOP_LEVEL_TYPE = Pattern.compile("(?m)^class\\s+([A-Za-z_]\\w*)\\b");
-    private static final Pattern IDENTIFIER = Pattern.compile("[A-Za-z_$][\\w$]*");
+    // a Java identifier, non-ASCII letters included (\w in a pattern is ASCII only)
+    private static final String JAVA_IDENTIFIER = "\\p{javaJavaIdentifierStart}\\p{javaJavaIdentifierPart}*";
+    // the characters of a Python identifier after the first (PEP 3131: XID_Continue, approximated by its categories)
+    private static final String PYTHON_IDENTIFIER_PART = "\\p{L}\\p{Nl}\\p{Mn}\\p{Mc}\\p{Nd}\\p{Pc}";
+    // a Python identifier (PEP 3131), so a class or module named with non-ASCII letters is seen like the processor sees it
+    private static final String PYTHON_IDENTIFIER = "[\\p{L}\\p{Nl}_][" + PYTHON_IDENTIFIER_PART + "]*";
+    private static final Pattern JAVA_PACKAGE = Pattern.compile("(?m)^\\s*package\\s+([\\p{javaJavaIdentifierPart}.]+)\\s*;");
+    private static final Pattern JAVA_TYPE = Pattern.compile("\\b(?:class|interface|record|enum|@interface)\\s+(" + JAVA_IDENTIFIER + ")");
+    private static final Pattern PYTHON_TYPE = Pattern.compile("(?m)^\\s*class\\s+(" + PYTHON_IDENTIFIER + ")");
+    private static final Pattern PYTHON_TOP_LEVEL_TYPE = Pattern.compile("(?m)^class\\s+(" + PYTHON_IDENTIFIER + ")");
+    // a public name declared with a type annotation: the processor keeps only typed script attributes
+    private static final Pattern PYTHON_PUBLIC_DECLARATION = Pattern.compile("(?!_)" + PYTHON_IDENTIFIER + "\\s*:");
+    // a call statement, which may be a module annotation (Controller("/x"))
+    private static final Pattern PYTHON_CALL_STATEMENT = Pattern.compile(PYTHON_IDENTIFIER + "(?:\\s*\\.\\s*" + PYTHON_IDENTIFIER + ")*\\s*\\(");
+    // the header of a compound statement; match and case are soft keywords, so "match = ..." is an assignment
+    private static final Pattern PYTHON_BLOCK_KEYWORD = Pattern.compile(
+        "(?:async\\s+)?(?:def|class|if|elif|else|for|while|with|try|except|finally)\\b|(?:match|case)\\b(?!\\s*[=:.,)\\]])(?=.*:$)"
+    );
+    private static final Pattern IDENTIFIER = Pattern.compile(JAVA_IDENTIFIER);
     private static final Pattern IMPORT_ALIAS = Pattern.compile("\\s+as\\s+");
     private static final Pattern PYTHON_STAR_IMPORT = Pattern.compile("(?m)^\\s*from\\s+\\S+\\s+import\\s+\\*");
-    private static final Pattern PYTHON_DECLARATION = Pattern.compile("[A-Za-z_]\\w*\\s*(?::|=(?!=))");
+    private static final Pattern PYTHON_DECLARATION = Pattern.compile(PYTHON_IDENTIFIER + "\\s*(?::|=(?!=))");
     private static final Pattern DYNAMIC_PYTHON_REFERENCE = Pattern.compile(
         "\\b(?:__import__|import_module|globals|locals)\\s*\\(|@\\s*Mixin\\b"
     );
     // getattr only reaches another source when its target is an imported module; on any other
     // object it is ordinary attribute access and must not force every Python source through the
     // processor again.
-    private static final Pattern PYTHON_GETATTR = Pattern.compile("\\bgetattr\\s*\\(\\s*([A-Za-z_]\\w*)");
+    private static final Pattern PYTHON_GETATTR = Pattern.compile("\\bgetattr\\s*\\(\\s*(" + PYTHON_IDENTIFIER + ")");
     private static final Pattern PYTHON_IMPORT_STATEMENT = Pattern.compile("(?m)^\\s*import\\s+([^\\n#]+)");
     // the imported names, on one line or spread over lines inside parentheses
     private static final Pattern PYTHON_FROM_IMPORT_MODULE_AND_NAMES = Pattern.compile("(?m)^\\s*from\\s+(\\S+)\\s+import\\s+(?:\\(([^)]*)\\)|([^\\n]+))");
@@ -519,7 +534,7 @@ final class IncrementalCompilation {
             String imported = fromImports.group(2) != null ? fromImports.group(2) : fromImports.group(3);
             for (String name : imported.replaceAll("#[^\\n]*", "").split(",")) {
                 String bound = IMPORT_ALIAS.split(name.trim())[0].trim();
-                if (!bound.isEmpty() && bound.matches("\\w+")) {
+                if (!bound.isEmpty() && bound.matches(PYTHON_IDENTIFIER)) {
                     modules.add(module.endsWith(".") ? module + bound : module + "." + bound);
                 }
             }
@@ -543,7 +558,7 @@ final class IncrementalCompilation {
             for (String clause : statement.split(",")) {
                 String[] parts = IMPORT_ALIAS.split(clause.trim());
                 String module = parts[0].trim();
-                if (module.isEmpty() || !module.matches("[\\w.]+")) {
+                if (module.isEmpty() || !module.matches("[" + PYTHON_IDENTIFIER_PART + ".]+")) {
                     continue;
                 }
                 String bound = parts.length > 1 ? parts[1].trim() : module;
@@ -860,6 +875,9 @@ final class IncrementalCompilation {
      * statements at column 0 once string literals and comments are blanked by {@link #logicalStatements}. A
      * {@code class Widget:} line inside a docstring is not a class, and a class under {@code if TYPE_CHECKING:}
      * or {@code try:} is not one the processor generates either, so neither renames the module.
+     * <p>The renamed {@code <Name>Module} type is recorded only when the module may generate a Java class of its
+     * own ({@link #mayGenerateModuleClass}): a {@code widget.py} defining just {@code class Widget} has none, and
+     * must not claim the {@code WidgetModule} class generated for a sibling {@code widget_module.py}.</p>
      *
      * @param content The source
      * @param relativePath The path of the source relative to its source root
@@ -874,14 +892,72 @@ final class IncrementalCompilation {
         }
         String fileName = Path.of(relativePath).getFileName().toString();
         String scriptName = fileName.substring(0, fileName.length() - ".py".length());
+        String statements = logicalStatements(content);
         Set<String> topLevelTypes = new LinkedHashSet<>();
-        Matcher topLevelMatcher = PYTHON_TOP_LEVEL_TYPE.matcher(logicalStatements(content));
+        Matcher topLevelMatcher = PYTHON_TOP_LEVEL_TYPE.matcher(statements);
         while (topLevelMatcher.find()) {
-            topLevelTypes.add(topLevelMatcher.group(1));
+            // Python reads identifiers in NFKC form, so the class name the processor reports is normalized
+            topLevelTypes.add(Normalizer.normalize(topLevelMatcher.group(1), Normalizer.Form.NFKC));
         }
         // named like the processor names it: widget.py defining Widget is generated as WidgetModule
-        types.add(packageName + '.' + ScriptDef.toJavaClassName(scriptName, topLevelTypes));
+        String moduleType = ScriptDef.toJavaClassName(scriptName, topLevelTypes);
+        if (moduleType.equals(ScriptDef.toJavaClassName(scriptName)) || mayGenerateModuleClass(statements)) {
+            types.add(packageName + '.' + moduleType);
+        }
         return Set.copyOf(types);
+    }
+
+    /**
+     * Whether the processor may generate a Java class for the module, which it does when the module has
+     * script attributes, script functions or module annotations (see {@code micronaut_processor.py}). A text
+     * scan cannot resolve decorators, so it errs towards {@code true}: any decorated top-level function, any
+     * public name declared with a type annotation ({@code LIMIT: int = 10}) in the module body or directly in
+     * the body of a top-level function (the processor takes those as script attributes too), and any call
+     * statement in the module body. An assignment without an annotation ({@code LIMIT = 10}) does not count,
+     * as the processor drops untyped script attributes, and neither do names declared under {@code if},
+     * {@code try}, {@code for} or {@code with}, in a class body, or in a method.
+     *
+     * @param statements The source with string literals and comments blanked ({@link #logicalStatements})
+     * @return {@code false} when the module certainly has no Java class of its own
+     */
+    static boolean mayGenerateModuleClass(String statements) {
+        // the open blocks: their indentation and whether each is a function
+        ArrayDeque<PythonScope> blocks = new ArrayDeque<>();
+        boolean decorated = false;
+        int depth = 0;
+        for (String line : statements.lines().toList()) {
+            int lineDepth = depth;
+            depth = Math.max(0, depth + bracketDelta(line));
+            String stripped = line.strip();
+            // continuation lines of a bracket, and the quotes left of a blanked string literal
+            if (lineDepth > 0 || stripped.isEmpty() || stripped.chars().allMatch(c -> c == '"' || c == '\'')) {
+                continue;
+            }
+            int indentation = line.length() - line.stripLeading().length();
+            while (!blocks.isEmpty() && indentation <= blocks.peek().indentation()) {
+                blocks.removeFirst();
+            }
+            boolean moduleBody = blocks.isEmpty();
+            boolean functionBody = !blocks.isEmpty() && blocks.stream().allMatch(PythonScope::function);
+            if (stripped.startsWith("@")) {
+                decorated = moduleBody;
+                continue;
+            }
+            Matcher block = PYTHON_BLOCK_KEYWORD.matcher(stripped);
+            if (block.lookingAt()) {
+                boolean function = stripped.startsWith("def") || stripped.startsWith("async") && stripped.substring(5).strip().startsWith("def");
+                if (function && moduleBody && decorated) {
+                    return true;
+                }
+                blocks.addFirst(new PythonScope(indentation, function));
+            } else if ((moduleBody || functionBody) && PYTHON_PUBLIC_DECLARATION.matcher(stripped).lookingAt()) {
+                return true;
+            } else if (moduleBody && PYTHON_CALL_STATEMENT.matcher(stripped).lookingAt()) {
+                return true;
+            }
+            decorated = false;
+        }
+        return false;
     }
 
     private static String pythonPackage(String relativePath) {
