@@ -255,8 +255,15 @@ export class Builder {
     @PostConstruct
     async later(): Promise<void> {
     }
+
+    @PostConstruct
+    async counted(): Promise<number> {
+        return 1;
+    }
 }
-''')*.replaceAll(" is called.*", "").toSet() == ["app/source.ts:11: The method [withContext] of the class [app.Builder]", "app/source.ts:17: The method [start] of the class [app.Builder]"] as Set
+''')*.replaceAll(" is called.*", "").toSet() == ["app/source.ts:11: The method [withContext] of the class [app.Builder]", "app/source.ts:17: The method [start] of the class [app.Builder]",
+            // a promise of something has something to return too
+            "app/source.ts:26: The method [counted] of the class [app.Builder]"] as Set
     }
 
     void "a constructor takes what the superclass takes, a Java type of the framework and an annotated parameter"() {

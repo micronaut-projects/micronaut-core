@@ -51,6 +51,20 @@ class EmittedJavaImportsTest {
     }
 
     @Test
+    void whatACommentOrAStringSaysIsNoImport() {
+        String javaScript = """
+            // import { Hidden } from "java:io.micronaut.hidden";
+            /* export { Duration } from "java:java.time"; */
+            const text = 'import { Quoted } from "java:io.micronaut.quoted"';
+            const pattern = /from "java:io.micronaut.matched"/;
+            const specifier = "java:io.micronaut.named";
+            import { Optional } from "java:java.util";
+            const later = await import("java:java.time");
+            """;
+        assertEquals(Set.of("java.util Optional", "java.time *"), TypeScriptBeanDefinitionProcessor.emittedJavaImports(javaScript));
+    }
+
+    @Test
     void aModuleThatImportsNothingFromJavaKeepsNothing() {
         assertEquals(Set.of(), TypeScriptBeanDefinitionProcessor.emittedJavaImports("export const answer = 42;\n"));
     }

@@ -140,10 +140,11 @@ export class MyBean {
 ''').any { it.contains("Method annotated as executable but is declared private") }
     }
 
-    @PendingFeature(reason = "A protected method is no method of the Java type unless it overrides one of a Java class, so advice does not run around it")
-    void "advice on a protected method runs, as in Java"() {
-        given:
-        ApplicationContext context = contextOf(TX + '''
+    // Java runs advice around a protected method, which the Java type of a class of TypeScript has only where it
+    // overrides one of a Java class: the build says so, where the advice would otherwise silently not run
+    void "advice on a protected method that Java has no method for is refused, as is a route"() {
+        expect:
+        buildErrors("test", TX + '''
 @Singleton
 export class MyBean {
     @Tx
@@ -155,13 +156,20 @@ export class MyBean {
         return this.hidden();
     }
 }
-''')
+''').any { it.contains("The method [hidden] of the class [test.MyBean] is protected, and Java has no method for it") && it.contains("Declare the method public") }
 
-        expect:
-        getBean(context, "app.MyBean").call() == "tx(hidden)"
+        and:
+        buildErrors("test", '''
+import { Controller, Get } from "java:io.micronaut.http.annotation";
 
-        cleanup:
-        context.close()
+@Controller("/hidden")
+export class HiddenController {
+    @Get
+    protected index(): string {
+        return "hidden";
+    }
+}
+''').any { it.contains("The method [index] of the class [test.HiddenController] is protected") }
     }
 
     void "the protected methods of a class with advice are left alone"() {
