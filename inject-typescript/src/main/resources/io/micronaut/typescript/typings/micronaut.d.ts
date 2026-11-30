@@ -30,6 +30,8 @@ declare module "micronaut" {
     // Names what a class is the class of. It is never there when the application runs: it lets the compiler work
     // out the type argument where a class is given, so that find("name", String) is an optional of string.
     const classOf: unique symbol;
+    // Tells a set from a collection that is no set, which have the same methods. It is never there either.
+    const setOf: unique symbol;
 
     /** java.lang.Class */
     export interface JavaClass<T = any> {
@@ -50,43 +52,72 @@ declare module "micronaut" {
      */
     export type ThrownError = Error;
 
+    /**
+     * An exception of Java, as a Java method throws one or returns one: what java.lang.Throwable declares of it,
+     * which tells it from the fields of a line of a log.
+     */
+    export interface JavaThrowable {
+        getMessage(): string | null;
+        getLocalizedMessage(): string | null;
+    }
+
     /** A class where an annotation takes one: a class of the application, or the declaration of a Java type. */
     export type JavaClassLiteral = JavaClass<any> | Function;
 
     /** java.lang.Iterable */
     export interface JavaIterable<T = any> extends Iterable<T> {
+        forEach(action: (value: T) => void): void;
     }
 
-    /** java.util.Collection */
+    /** java.util.Collection. Where it takes a collection, an array of JavaScript is one. */
     export interface JavaCollection<T = any> extends JavaIterable<T> {
         size(): int;
         isEmpty(): boolean;
         contains(value: any): boolean;
+        containsAll(values: JavaCollection<any> | readonly any[]): boolean;
         add(value: T): boolean;
+        addAll(values: JavaCollection<T> | readonly T[]): boolean;
         remove(value: any): boolean;
+        removeAll(values: JavaCollection<any> | readonly any[]): boolean;
+        removeIf(filter: (value: T) => boolean): boolean;
+        retainAll(values: JavaCollection<any> | readonly any[]): boolean;
+        clear(): void;
         stream(): import("java:java.util.stream").Stream<T>;
     }
 
     /** java.util.List: indexed and iterable like an array, with the methods of the Java list. */
-    export interface JavaList<T = any> extends JavaCollection<T> {
+    export interface JavaList<T = any> extends JavaCollection<T>, ArrayLike<T> {
         readonly length: int;
         [index: number]: T;
         get(index: int): T;
+        set(index: int, value: T): T;
+        // the overload of the collection last, which the compiler infers the type of an element from
+        add(index: int, value: T): void;
+        add(value: T): boolean;
+        indexOf(value: any): int;
+        lastIndexOf(value: any): int;
+        subList(from: int, to: int): JavaList<T>;
     }
 
     /** java.util.Set */
     export interface JavaSet<T = any> extends JavaCollection<T> {
+        readonly [setOf]: T;
     }
 
-    /** java.util.Map */
+    /** java.util.Map. Where it takes a map, a Map of JavaScript is one. */
     export interface JavaMap<K = any, V = any> {
         size(): int;
         isEmpty(): boolean;
         get(key: K): V | null;
+        getOrDefault(key: any, defaultValue: V): V;
         put(key: K, value: V): V | null;
+        putIfAbsent(key: K, value: V): V | null;
+        putAll(values: JavaMap<K, V> | ReadonlyMap<K, V>): void;
         containsKey(key: any): boolean;
         containsValue(value: any): boolean;
         remove(key: any): V | null;
+        clear(): void;
+        forEach(action: (key: K, value: V) => void): void;
         keySet(): JavaSet<K>;
         values(): JavaCollection<V>;
         entrySet(): JavaSet<JavaMapEntry<K, V>>;
@@ -103,9 +134,13 @@ declare module "micronaut" {
         isPresent(): boolean;
         isEmpty(): boolean;
         get(): T;
+        /** What it holds, or the other value: of the type it holds where that is one. */
+        orElse(other: T): T;
         orElse(other: T | null): T | null;
         orElseGet(supplier: () => T): T;
         orElseThrow(): T;
+        /** What it holds, or throws what the function returns, an error of JavaScript or an exception of Java. */
+        orElseThrow(supplier: () => ThrownError | JavaThrowable): T;
         ifPresent(action: (value: T) => void): void;
         ifPresentOrElse(action: (value: T) => void, otherwise: () => void): void;
         or(supplier: () => JavaOptional<T>): JavaOptional<T>;
@@ -350,10 +385,17 @@ declare module "micronaut" {
         /** A logger of the same name whose lines have these fields too. */
         with(fields: LogFields): Logger;
         isEnabled(level: LogLevel): boolean;
-        error(message: string | (() => string), fields?: LogFields | Error | null, error?: unknown): void;
-        warn(message: string | (() => string), fields?: LogFields | Error | null, error?: unknown): void;
-        info(message: string | (() => string), fields?: LogFields | Error | null, error?: unknown): void;
-        debug(message: string | (() => string), fields?: LogFields | Error | null, error?: unknown): void;
-        trace(message: string | (() => string), fields?: LogFields | Error | null, error?: unknown): void;
+        /** Logs a line with fields, and the error it is about. */
+        error(message: string | (() => string), fields?: LogFields | null, error?: unknown): void;
+        /** Logs a line about an error of JavaScript or an exception of Java. */
+        error(message: string | (() => string), error: Error | JavaThrowable): void;
+        warn(message: string | (() => string), fields?: LogFields | null, error?: unknown): void;
+        warn(message: string | (() => string), error: Error | JavaThrowable): void;
+        info(message: string | (() => string), fields?: LogFields | null, error?: unknown): void;
+        info(message: string | (() => string), error: Error | JavaThrowable): void;
+        debug(message: string | (() => string), fields?: LogFields | null, error?: unknown): void;
+        debug(message: string | (() => string), error: Error | JavaThrowable): void;
+        trace(message: string | (() => string), fields?: LogFields | null, error?: unknown): void;
+        trace(message: string | (() => string), error: Error | JavaThrowable): void;
     }
 }

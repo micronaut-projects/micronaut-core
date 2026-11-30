@@ -88,11 +88,6 @@ final class NodeBuiltIns {
     }
 
     /**
-     * @param specifier What a file imports or requires, where no package of that name is installed
-     * @return Whether it names a module of Node.js that the run time does not have: by the {@code node:} scheme, which
-     *     names nothing else, or by the bare name of one
-     */
-    /**
      * @param specifier What a file imports or requires
      * @return The name of the module of Node.js it means: without the scheme and without what is below the module
      */
@@ -110,6 +105,11 @@ final class NodeBuiltIns {
         return INSTEAD.getOrDefault(module, JAVA_API);
     }
 
+    /**
+     * @param specifier What a file imports or requires, where no package of that name is installed
+     * @return Whether it names a module of Node.js that the run time does not have: by the {@code node:} scheme, which
+     *     names nothing else, or by the bare name of one
+     */
     static boolean isAbsent(String specifier) {
         if (NodeTypings.module(specifier) != null) {
             return false;

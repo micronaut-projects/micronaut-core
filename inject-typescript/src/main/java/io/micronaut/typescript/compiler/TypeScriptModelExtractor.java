@@ -38,6 +38,7 @@ import io.micronaut.typescript.compiler.api.TscSourceFile;
 import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.SourceVersion;
+import java.io.File;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -157,7 +158,8 @@ final class TypeScriptModelExtractor {
         this.client = client;
         this.snapshot = snapshot;
         this.project = project;
-        this.sourceRoot = sourceRoot.endsWith("/") ? sourceRoot : sourceRoot + "/";
+        String root = TypeScriptCompiler.slashed(sourceRoot, File.separatorChar);
+        this.sourceRoot = root.endsWith("/") ? root : root + "/";
     }
 
     /**
@@ -379,7 +381,6 @@ final class TypeScriptModelExtractor {
         return params;
     }
 
-    /** The Java package of a file, from the directory it is in below the source root. */
     /**
      * @param value The value of a member of a union of string literals
      * @return The name of the constant of a Java enum that stands for it, or null if it has none
@@ -421,13 +422,25 @@ final class TypeScriptModelExtractor {
         return new TypeReference(type.name(), arguments, false, type.nullable(), type.keyed());
     }
 
+    // the Java package of a file, from the directory it is in below the source root
     private String packageOf(String fileName) {
-        String lower = fileName.toLowerCase(Locale.ROOT);
+        return packageOf(fileName, sourceRoot);
+    }
+
+    /**
+     * @param fileName The path of a source, as the compiler names it
+     * @param sourceRoot The directory Java packages start in, with a slash between names and at its end
+     * @return The Java package of the types of the source: its directory below the source directory
+     */
+    static String packageOf(String fileName, String sourceRoot) {
+        // the compiler names a file with slashes, also where the system separates names otherwise
+        String name = fileName.replace('\\', '/');
+        String lower = name.toLowerCase(Locale.ROOT);
         String root = sourceRoot.toLowerCase(Locale.ROOT);
         if (!lower.startsWith(root)) {
             return "";
         }
-        String relative = fileName.substring(sourceRoot.length());
+        String relative = name.substring(sourceRoot.length());
         int directory = relative.lastIndexOf('/');
         return directory < 0 ? "" : relative.substring(0, directory).replace('/', '.');
     }
@@ -620,10 +633,11 @@ final class TypeScriptModelExtractor {
             if (file.is(node, "NumericLiteral") && text != null) {
                 return new SuperArgument(SuperArgument.Kind.NUMBER, text);
             }
-            if (file.is(node, "PrefixUnaryExpression") && "-".equals(file.operatorName(node))) {
+            String operator = file.is(node, "PrefixUnaryExpression") ? file.operatorName(node) : null;
+            if ("MinusToken".equals(operator) || "PlusToken".equals(operator)) {
                 int operand = file.child(node, "operand");
                 if (file.is(operand, "NumericLiteral") && file.text(operand) != null) {
-                    return new SuperArgument(SuperArgument.Kind.NUMBER, "-" + file.text(operand));
+                    return new SuperArgument(SuperArgument.Kind.NUMBER, ("MinusToken".equals(operator) ? "-" : "") + file.text(operand));
                 }
             }
             if (file.is(node, "TrueKeyword") || file.is(node, "FalseKeyword")) {
@@ -943,7 +957,7 @@ final class TypeScriptModelExtractor {
                 }
                 classes.put(type.name(), new Type(merges.packageName(), merges.name(), isAbstract ? TypeKind.ABSTRACT_CLASS : TypeKind.CLASS, merges.typeParameters(),
                     merges.superclass(), interfaces, merges.annotations(), merges.constructor(), methods, merges.enumConstants(), merges.memberDefaults(),
-                    merges.exportName(), merges.fields()));
+                    merges.exportName(), merges.fields(), merges.otherConstructors()));
             }
             if (!changed) {
                 return types;
@@ -1273,8 +1287,7 @@ final class TypeScriptModelExtractor {
 
         // an import clause or an import specifier that starts with the type keyword
         private boolean isTypeOnly(int node) {
-            String text = file.sourceText(node).strip();
-            return text.startsWith("type ") && !text.startsWith("type as ") && !text.startsWith("type,") && !text.startsWith("type from");
+            return ModuleMocks.isTypeOnly(file, node);
         }
 
         /** The variables of the module that a function assigns, other than the ones a function declares again. */
@@ -1532,6 +1545,10 @@ final class TypeScriptModelExtractor {
             String declared;
             if (qualified.startsWith("\"")) {
                 int end = qualified.lastIndexOf("\".");
+                if (end < 1) {
+                    // a module, and no type of one
+                    return null;
+                }
                 String declaringPackage = packageOf(qualified.substring(1, end));
                 declared = (declaringPackage.isEmpty() ? "" : declaringPackage + ".") + qualified.substring(end + 2);
             } else {
@@ -1689,11 +1706,19 @@ final class TypeScriptModelExtractor {
                 }
                 case "PrefixUnaryExpression" -> {
                     Object operand = value(file.child(node, "operand"));
-                    if (operand instanceof Long integer) {
+                    String operator = String.valueOf(file.operatorName(node));
+                    if (operator.equals("MinusToken") && operand instanceof Long integer) {
                         return -integer;
                     }
-                    if (operand instanceof Double fraction) {
+                    if (operator.equals("MinusToken") && operand instanceof Double fraction) {
                         return -fraction;
+                    }
+                    if (operator.equals("PlusToken") && operand instanceof Number) {
+                        return operand;
+                    }
+                    // JavaScript complements the 32 bits of an integer
+                    if (operator.equals("TildeToken") && operand instanceof Long integer && integer == integer.intValue()) {
+                        return (long) ~integer.intValue();
                     }
                 }
                 case "ArrayLiteralExpression" -> {
@@ -1826,7 +1851,7 @@ final class TypeScriptModelExtractor {
             } else if (qualified.startsWith("\"")) {
                 // a type of the application, exported by the module of another file or of this one
                 int end = qualified.lastIndexOf("\".");
-                if (isOfPackage(qualified.substring(1, end))) {
+                if (end < 1 || isOfPackage(qualified.substring(1, end))) {
                     // a type of an npm package, which Java has no type for
                     return null;
                 }
@@ -1959,7 +1984,7 @@ final class TypeScriptModelExtractor {
         private static String javaName(String qualified) {
             // "java:jakarta.inject".Singleton is jakarta.inject.Singleton
             int end = qualified.indexOf('"', JAVA_MODULE.length());
-            return qualified.substring(JAVA_MODULE.length(), end) + qualified.substring(end + 1);
+            return end < 0 ? qualified.substring(JAVA_MODULE.length()) : qualified.substring(JAVA_MODULE.length(), end) + qualified.substring(end + 1);
         }
     }
 }

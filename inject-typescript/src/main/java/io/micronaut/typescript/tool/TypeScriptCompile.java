@@ -67,6 +67,7 @@ import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -128,6 +129,9 @@ public final class TypeScriptCompile {
     private static final String TRIGGER = "Sources";
     // the version of Vitest whose internals the run time uses (BL33), and where a package says its own
     private static final String VITEST_MAJOR = "5";
+    // what cmd.exe reads as its own in an argument Java does not quote, one without a space, or in quotes as well
+    private static final String CMD_CHARACTERS = "\"%!^&|<>";
+    private static final int JUNCTION_TIMEOUT_SECONDS = 30;
     private static final Pattern PACKAGE_NAME = Pattern.compile("(?:@[a-z0-9][\\w.-]*/)?[a-z0-9][\\w.-]*");
     private static final Pattern VERSION = Pattern.compile("\"version\"\\s*:\\s*\"([^\"]+)\"");
 
@@ -416,10 +420,10 @@ public final class TypeScriptCompile {
             }
             Path project = Files.createDirectories(work).toRealPath();
             Session kept = session;
-            // the configuration of the project is the one this release writes, which a compiler that is kept has read
-            if (kept == null || !kept.serves(tsc, project, before.names())) {
-                Files.deleteIfExists(project.resolve("tsconfig.json"));
-            }
+            // the configuration of the project is the one this release writes, which a compiler that is kept has read.
+            // It is written again as the compiler starts, and not before: a run that finds nothing to compile starts none
+            // and leaves the configuration there
+            boolean configured = kept != null && kept.serves(tsc, project, before.names());
             // the compiler looks for a package in the node_modules directory of the project it compiles
             link(project.resolve("node_modules"), packages == null ? null : packages.toRealPath());
             Path declarations = project.resolve(".micronaut/types");
@@ -449,6 +453,13 @@ public final class TypeScriptCompile {
             TypeScriptCompiler[] started = new TypeScriptCompiler[1];
             Supplier<TypeScriptCompiler> compiler = () -> {
                 if (started[0] == null) {
+                    if (!configured) {
+                        try {
+                            Files.deleteIfExists(project.resolve("tsconfig.json"));
+                        } catch (IOException e) {
+                            throw new UncheckedIOException(e);
+                        }
+                    }
                     started[0] = kept == null ? TypeScriptCompiler.start(tsc, project, before.names()) : kept.compiler(tsc, project, before.names());
                     // a compiler that is kept for a session serves a compilation that asks otherwise as well
                     started[0].sourceMaps(sourceMaps ? this::sourceAddress : null);
@@ -554,13 +565,19 @@ public final class TypeScriptCompile {
     }
 
     private static void junction(Path link, Path target, Exception refused) throws IOException {
-        Process process = new ProcessBuilder("cmd", "/c", "mklink", "/J", link.toString(), target.toString()).redirectErrorStream(true).start();
+        Process process = new ProcessBuilder(junctionCommand(link, target)).redirectErrorStream(true).start();
         String said;
-        try (InputStream output = process.getInputStream()) {
-            said = new String(output.readAllBytes(), StandardCharsets.UTF_8).strip();
-        }
         try {
-            if (process.waitFor() != 0) {
+            // what mklink says is a line, which the pipe holds until the process has ended
+            if (!process.waitFor(JUNCTION_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                throw new IOException("The npm packages of " + target + " could not be linked into the project the TypeScript compiler compiles: mklink did not end within "
+                    + JUNCTION_TIMEOUT_SECONDS + " seconds", refused);
+            }
+            try (InputStream output = process.getInputStream()) {
+                said = new String(output.readAllBytes(), StandardCharsets.UTF_8).strip();
+            }
+            if (process.exitValue() != 0) {
                 throw new IOException("The npm packages of " + target + " could not be linked into the project the TypeScript compiler compiles, as a symbolic link ("
                     + refused.getMessage() + ") or as a junction (" + said + ")", refused);
             }
@@ -568,6 +585,28 @@ public final class TypeScriptCompile {
             Thread.currentThread().interrupt();
             throw new IOException("Interrupted while linking the npm packages of " + target, e);
         }
+    }
+
+    /**
+     * @param link Where the junction is made
+     * @param target The directory it leads to
+     * @return The command that makes it. The command line is read by cmd.exe, which takes some characters as its own
+     *     where Java does not quote the argument they are in, and others in quotes too: a path with one of those is
+     *     refused, and not run.
+     * @throws IOException If a path has such a character
+     */
+    static List<String> junctionCommand(Path link, Path target) throws IOException {
+        for (Path path : List.of(link, target)) {
+            String text = path.toString();
+            for (int i = 0; i < text.length(); i++) {
+                char c = text.charAt(i);
+                if (c < ' ' || CMD_CHARACTERS.indexOf(c) >= 0) {
+                    throw new IOException("The npm packages cannot be linked by a junction at " + text + ": cmd.exe, which makes one, takes the character '" + c
+                        + "' of the path as its own. Name a directory whose path does not have it, or let this user create symbolic links");
+                }
+            }
+        }
+        return List.of("cmd", "/c", "mklink", "/J", link.toString(), target.toString());
     }
 
     /**
@@ -918,7 +957,8 @@ public final class TypeScriptCompile {
             }
             try (Stream<Path> files = Files.walk(directory)) {
                 for (Path file : files.filter(candidate -> candidate.toString().endsWith(".ts")).sorted().toList()) {
-                    sources.put(directory.relativize(file).toString().replace(File.separatorChar, '/'), Files.readString(file));
+                    // of two directories with a source of the same path, the first has it, as a message names it
+                    sources.putIfAbsent(directory.relativize(file).toString().replace(File.separatorChar, '/'), Files.readString(file));
                 }
             }
         }
@@ -1016,7 +1056,11 @@ public final class TypeScriptCompile {
         return functions;
     }
 
-    private static String digest(String text) {
+    /**
+     * @param text A text
+     * @return Its SHA-256 digest, in hexadecimal: what tells the text from another
+     */
+    static String digest(String text) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));
         } catch (NoSuchAlgorithmException e) {
@@ -1053,7 +1097,14 @@ public final class TypeScriptCompile {
             if (Files.isRegularFile(sources)) {
                 digest.update((sources + " " + Files.size(sources) + " " + Files.getLastModifiedTime(sources).toMillis() + "\n").getBytes(StandardCharsets.UTF_8));
             } else if (Files.isDirectory(sources)) {
+                // each source of the directory, by its size and time: an edit of the documentation is another declaration
                 digest.update((sources + "\n").getBytes(StandardCharsets.UTF_8));
+                try (Stream<Path> files = Files.walk(sources)) {
+                    for (Path file : files.filter(candidate -> candidate.toString().endsWith(".java")).sorted().toList()) {
+                        digest.update((sources.relativize(file) + " " + Files.size(file) + " " + Files.getLastModifiedTime(file).toMillis() + "\n")
+                            .getBytes(StandardCharsets.UTF_8));
+                    }
+                }
             }
         }
         return HexFormat.of().formatHex(digest.digest());
@@ -1129,7 +1180,9 @@ public final class TypeScriptCompile {
      */
     static String located(String message, Path project, List<Path> sourceDirectories) {
         Path sourceRoot = project.resolve(TypeScriptCompiler.SOURCE_DIRECTORY);
-        for (String prefix : List.of(sourceRoot + File.separator, TypeScriptCompiler.SOURCE_DIRECTORY + "/")) {
+        // the compiler names a file with slashes, and a message of the build with the separator of the system
+        String slashed = sourceRoot.toString().replace(File.separatorChar, '/') + "/";
+        for (String prefix : List.of(sourceRoot + File.separator, slashed, TypeScriptCompiler.SOURCE_DIRECTORY + "/")) {
             if (!message.startsWith(prefix)) {
                 continue;
             }

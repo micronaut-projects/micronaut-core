@@ -100,6 +100,17 @@ class JavaScriptCodeTest {
         assertEquals(expected.toString(), JavaScriptCode.read(source.toString()).text());
     }
 
+    @Test
+    void aLineThatEndsAStatementWithoutASemicolonEndsWhatMayNotRun() {
+        assertGuarded(false, "if (x) y()\nvar a = require('a');");
+        assertGuarded(false, "x && y()\nvar a = require('a');");
+        assertGuarded(false, "if (x) y(); else z()\nvar a = require('a');");
+        assertGuarded(true, "if (x)\n  require('a');");
+        assertGuarded(true, "x &&\n  require('a');");
+        assertGuarded(true, "if (x) y()\n  .then(() => require('a'));");
+        assertGuarded(true, "var b = x\n  ? require('a') : null;");
+    }
+
     private static void assertGuarded(boolean guarded, String source) {
         assertEquals(guarded, JavaScriptCode.read(source).isGuarded(source.indexOf("require(")), source);
     }

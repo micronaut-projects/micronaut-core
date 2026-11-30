@@ -22,8 +22,7 @@ import java.util.Set;
 
 /**
  * The JavaScript of a file of an npm package, read as tokens far enough to tell code from strings, templates, comments
- * and regular expressions, the way {@link io.micronaut.typescript.compiler.JavaScriptCatchBlocks} reads what the
- * compiler emitted. It gives the source without its comments, says what of it is text and no code, and says of each
+ * and regular expressions. It gives the source without its comments, says what of it is text and no code, and says of each
  * call of {@code require} whether the file may never make it.
  *
  * <p>A file is read to its end whatever it holds. Where a quote, a backtick or a slash does not start something that
@@ -102,6 +101,9 @@ final class JavaScriptCode {
         // whether what follows in the statement may not run, and the parentheses of a condition that say so once
         // they close
         boolean conditional = false;
+        // where what may not run began, and where the last token of code is
+        int conditionalAt = -1;
+        int lastAt = -1;
         int condition = -1;
         boolean conditionWord = false;
         boolean arrow = false;
@@ -112,6 +114,11 @@ final class JavaScriptCode {
         while (i < length) {
             char c = source.charAt(i);
             if (Character.isWhitespace(c)) {
+                // A line that ends a statement without a semicolon ends what may not run, where code was read after
+                // the condition and the next line starts a statement of its own: if (x) y()\nrequire("z")
+                if (c == '\n' && conditional && parentheses == 0 && lastAt > conditionalAt && endsStatement(last, lastWord) && startsStatement(source, i + 1)) {
+                    conditional = false;
+                }
                 i++;
                 continue;
             }
@@ -126,6 +133,7 @@ final class JavaScriptCode {
                 i = end;
                 continue;
             }
+            boolean wasConditional = conditional;
             boolean afterConditionWord = conditionWord;
             boolean afterArrow = arrow;
             conditionWord = false;
@@ -137,6 +145,7 @@ final class JavaScriptCode {
                     i = end;
                     last = c;
                     lastWord = "";
+                    lastAt = i - 1;
                     continue;
                 }
             } else if (c == '`' || (c == '}' && !braces.isEmpty() && braces.peek() >= TEMPLATE)) {
@@ -156,6 +165,7 @@ final class JavaScriptCode {
                     }
                     lastWord = "";
                     i = end;
+                    lastAt = i - 1;
                     continue;
                 }
             } else if (c == '/' && startsExpression(last, lastWord)) {
@@ -165,6 +175,7 @@ final class JavaScriptCode {
                     i = end;
                     last = '/';
                     lastWord = "";
+                    lastAt = i - 1;
                     continue;
                 }
             } else if (Character.isJavaIdentifierStart(c)) {
@@ -180,12 +191,14 @@ final class JavaScriptCode {
                     }
                 } else if (word.equals(ELSE)) {
                     conditional = true;
+                    conditionalAt = end - 1;
                 } else {
                     conditionWord = CONDITIONS.contains(word);
                 }
                 last = OPERAND;
                 lastWord = word;
                 i = end;
+                lastAt = conditionalAt == end - 1 ? lastAt : end - 1;
                 continue;
             } else if ((c == '+' || c == '-') && next == c) {
                 // after a name or a closing bracket it counts the name up or down, and a slash after it divides
@@ -194,6 +207,7 @@ final class JavaScriptCode {
                     lastWord = "";
                 }
                 i += 2;
+                lastAt = i - 1;
                 continue;
             }
             char read = c;
@@ -246,9 +260,33 @@ final class JavaScriptCode {
             }
             last = Character.isDigit(read) ? OPERAND : read;
             lastWord = "";
+            if (conditional && !wasConditional) {
+                conditionalAt = i;
+            } else {
+                lastAt = i;
+            }
             i++;
         }
         return new JavaScriptCode(new String(text), quoted, guarded);
+    }
+
+    // Whether the last token can end a statement where the line ends: a name, a literal or a closing bracket
+    private static boolean endsStatement(char last, String lastWord) {
+        if (last == OPERAND) {
+            return !BEFORE_EXPRESSION.contains(lastWord) || lastWord.equals("return");
+        }
+        return last == ')' || last == ']' || last == '}' || last == '\'' || last == '"' || last == '`' || last == '/';
+    }
+
+    // Whether what follows a place, past white space, starts a statement and goes on with none: a name or a string
+    private static boolean startsStatement(String source, int from) {
+        for (int i = from; i < source.length(); i++) {
+            char c = source.charAt(i);
+            if (!Character.isWhitespace(c)) {
+                return Character.isJavaIdentifierStart(c) || c == '\'' || c == '"';
+            }
+        }
+        return false;
     }
 
     // Whether a brace opens a block and not an object: after the parentheses of a function or a condition, after a
@@ -272,7 +310,7 @@ final class JavaScriptCode {
     private static int endOfLine(String source, int from) {
         for (int i = from; i < source.length(); i++) {
             char c = source.charAt(i);
-            if (c == '\n' || c == '\r' || c == ' ' || c == ' ') {
+            if (c == '\n' || c == '\r' || c == '\u2028' || c == '\u2029') {
                 return i;
             }
         }

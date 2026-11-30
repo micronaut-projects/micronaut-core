@@ -104,7 +104,7 @@ final class ModuleMocks {
             if (imported == null || KEPT.contains(imported) || KEPT_PREFIXES.stream().anyMatch(imported::startsWith)) {
                 continue;
             }
-            String waiting = waiting(file, statement, file.sourceText(specifier).strip(), count);
+            String waiting = waiting(file, statement, tokenText(file, specifier), count);
             if (waiting == null) {
                 continue;
             }
@@ -171,7 +171,7 @@ final class ModuleMocks {
                 if (local == null) {
                     continue;
                 }
-                named.add(property == 0 ? local : file.sourceText(property).strip() + ": " + local);
+                named.add(property == 0 ? local : tokenText(file, property) + ": " + local);
             }
             if (!named.isEmpty()) {
                 names.append(" const { ").append(String.join(", ", named)).append(" } = ").append(module).append(';');
@@ -183,10 +183,38 @@ final class ModuleMocks {
         return "const " + module + " = await import(" + specifier + ");" + names;
     }
 
-    // an import clause or an import specifier that starts with the type keyword
-    private static boolean isTypeOnly(TscSourceFile file, int node) {
-        String text = file.sourceText(node).strip();
-        return text.startsWith("type ") && !text.startsWith("type as ") && !text.startsWith("type,") && !text.startsWith("type from");
+    // The text of a node from its first token: without the comments before it, which would end a line where the text
+    // is put on one, and without white space
+    private static String tokenText(TscSourceFile file, int node) {
+        String text = file.text();
+        return text.substring(JavaAnnotationDecorators.tokenStart(text, file.pos(node), file.end(node)), file.end(node)).strip();
+    }
+
+    /**
+     * @param file A source as the compiler parsed it
+     * @param node An import clause or an import specifier
+     * @return Whether it imports types alone: it starts with the keyword type, which is no name it imports, as it is
+     *     in {@code import type from}, {@code import type, { a } from} and {@code import { type as other }}
+     */
+    static boolean isTypeOnly(TscSourceFile file, int node) {
+        String text = tokenText(file, node);
+        if (!text.startsWith("type") || text.length() == "type".length() || Character.isJavaIdentifierPart(text.charAt("type".length()))) {
+            return false;
+        }
+        String rest = text.substring(JavaAnnotationDecorators.tokenStart(text, "type".length(), text.length()));
+        if (rest.isEmpty() || rest.startsWith(",")) {
+            return false;
+        }
+        if (isWord(rest, "as")) {
+            // type as other renames what is named type, and type as as other imports the type named as
+            String renamed = rest.substring(JavaAnnotationDecorators.tokenStart(rest, 2, rest.length()));
+            return renamed.isEmpty() || isWord(renamed, "as");
+        }
+        return true;
+    }
+
+    private static boolean isWord(String text, String word) {
+        return text.startsWith(word) && (text.length() == word.length() || !Character.isJavaIdentifierPart(text.charAt(word.length())));
     }
 
     /**

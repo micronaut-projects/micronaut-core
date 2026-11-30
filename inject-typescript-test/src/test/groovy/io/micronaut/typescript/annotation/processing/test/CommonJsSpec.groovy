@@ -126,7 +126,7 @@ export class Main {
     }
 }
 ''') == '{"seen":["tick 1","b.txt","6869",true,"MODULE_NOT_FOUND Cannot find module \'fs\', required by /node_modules/tools/index.js: it is no package the build was ' +
-            'given, and of the modules of Node.js only events, buffer, path, util and assert are there","' + (System.getenv("NODE_ENV") ?: "production") +
+            'given, and of the modules of Node.js only assert, assert/strict, async_hooks, buffer, events, path, path/posix, util are there","' + (System.getenv("NODE_ENV") ?: "production") +
             '","function"],"same":true,"old":"the package"}'
 
         and: "the build is told of the module of Node.js that is not there"

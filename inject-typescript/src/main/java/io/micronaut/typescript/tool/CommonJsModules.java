@@ -58,7 +58,8 @@ final class CommonJsModules {
     private static final Pattern DEFINED = Pattern.compile("Object\\s*\\.\\s*defineProperty\\s*\\(\\s*(?:module\\s*\\.\\s*)?exports\\s*,\\s*[\"']([A-Za-z_$][\\w$]*)[\"']");
     // what the TypeScript compiler writes for export * from, and a file that hands on another
     private static final Pattern HANDED_ON = Pattern.compile("(?:__exportStar\\s*\\(\\s*|__export\\s*\\(\\s*|(?<![\\w$.])module\\s*\\.\\s*exports\\s*=\\s*)require\\s*\\(\\s*[\"']([^\"'\\n]+)[\"']\\s*\\)");
-    private static final Pattern LITERAL = Pattern.compile("(?<![\\w$.])module\\s*\\.\\s*exports\\s*=\\s*\\{([^{}]*)}");
+    // where the object a file exports is written out, module.exports = { ... }, which may hold braces of its own
+    private static final Pattern LITERAL = Pattern.compile("(?<![\\w$.])module\\s*\\.\\s*exports\\s*=\\s*\\{");
     private static final Pattern LITERAL_NAME = Pattern.compile("^\\s*(?:get\\s+)?[\"']?([A-Za-z_$][\\w$]*)[\"']?\\s*(?::|\\(|$)");
     private static final List<String> ENDINGS = List.of("", ".js", ".cjs", ".json", "/index.js", "/index.cjs", "/index.json");
     // the module an ECMAScript module imports, beside the one that holds the source
@@ -78,7 +79,8 @@ final class CommonJsModules {
      */
     CommonJsModules(String name, Path directory, String base) {
         this.packageName = name;
-        this.directory = directory;
+        // what is below the directory is told by its normalized path
+        this.directory = directory.normalize();
         this.base = base;
     }
 
@@ -226,12 +228,15 @@ final class CommonJsModules {
             """);
         module.append(cases);
         module.append("        default: throw Object.assign(new Error(\"Cannot find module '\" + name + \"', required by ").append(path)
-            .append(": it is no package the build was given, and of the modules of Node.js only events, buffer, path, util and assert are there\"), ")
+            .append(": it is no package the build was given, and of the modules of Node.js only ").append(String.join(", ", new TreeSet<>(NodeTypings.MODULES)))
+            .append(" are there\"), ")
             .append("{ code: \"MODULE_NOT_FOUND\" });\n    }\n}\n");
         return module.append("export function __require() {\n    if (__module === undefined) {\n        __module = { exports: {}, id: ").append(literal(path)).append(", filename: ").append(literal(path))
-            .append(", loaded: false };\n        new Function(\"exports\", \"module\", \"require\", \"__filename\", \"__dirname\", \"global\", \"process\", ")
-            .append(literal(source(file) + "\n//# sourceURL=" + path)).append(")\n            .call(__module.exports, __module.exports, __module, __load, ").append(literal(path)).append(", ")
+            .append(", loaded: false };\n        try {\n            new Function(\"exports\", \"module\", \"require\", \"__filename\", \"__dirname\", \"global\", \"process\", ")
+            .append(literal(source(file) + "\n//# sourceURL=" + path)).append(")\n                .call(__module.exports, __module.exports, __module, __load, ").append(literal(path)).append(", ")
             .append(literal(path.substring(0, path.lastIndexOf('/')))).append(", globalThis, __process());\n")
+            // a file that throws as it runs is run again by the next that requires it, as Node.js forgets it
+            .append("        } catch (error) {\n            __module = undefined;\n            throw error;\n        }\n")
             .append("        __module.loaded = true;\n    }\n    return __module.exports;\n}\n").toString();
     }
 
@@ -265,9 +270,13 @@ final class CommonJsModules {
                 names.add(exported.group(1));
             }
         }
+        JavaScriptCode read = code(file);
         Matcher object = LITERAL.matcher(code);
         while (object.find()) {
-            for (String member : object.group(1).split(",", -1)) {
+            if (read.isQuoted(object.start())) {
+                continue;
+            }
+            for (String member : members(code, object.end(), read)) {
                 Matcher name = LITERAL_NAME.matcher(member);
                 if (name.find()) {
                     names.add(name.group(1));
@@ -283,6 +292,33 @@ final class CommonJsModules {
         }
         names.removeAll(NOT_EXPORTED);
         return names;
+    }
+
+    // The members of the object that starts before a place of the code, each as it is written: at the commas that are
+    // in the object itself and not in what a member is given
+    static List<String> members(String code, int from, JavaScriptCode read) {
+        List<String> members = new ArrayList<>();
+        int depth = 0;
+        int start = from;
+        for (int i = from; i < code.length(); i++) {
+            if (read.isQuoted(i)) {
+                continue;
+            }
+            char c = code.charAt(i);
+            if (c == '{' || c == '(' || c == '[') {
+                depth++;
+            } else if ((c == '}' || c == ')' || c == ']') && depth > 0) {
+                depth--;
+            } else if (c == '}' || c == ',' && depth == 0) {
+                members.add(code.substring(start, i));
+                start = i + 1;
+                if (c == '}') {
+                    return members;
+                }
+            }
+        }
+        // an object that is not closed says nothing
+        return List.of();
     }
 
     private @Nullable Path resolve(Path named) {

@@ -98,7 +98,6 @@ public final class JavaApiTypings {
      */
     public static final String REQUIRED_RENAMED = REQUIRED + "$";
 
-    private static final String NULLABLE = "Nullable;";
     private static final String DEPRECATED = "Ljava/lang/Deprecated;";
     private static final String INTERNAL = "Lio/micronaut/core/annotation/Internal;";
     private static final String TARGET = "Ljava/lang/annotation/Target;";
@@ -369,7 +368,7 @@ public final class JavaApiTypings {
             if (elsewhere.containsKey(outer)) {
                 byEntry.computeIfAbsent(elsewhere.get(outer), ignored -> new TreeSet<>()).add(outer);
                 // a nested type is a class file of its own, which a directory keeps apart
-                elsewhere.subMap(outer + "$", outer + "$￿")
+                elsewhere.subMap(outer + "$", outer + "$\uffff")
                     .forEach((nested, entry) -> byEntry.computeIfAbsent(entry, ignored -> new TreeSet<>()).add(nested));
             }
         }
@@ -559,13 +558,15 @@ public final class JavaApiTypings {
         if (Files.isDirectory(entry)) {
             try (Stream<Path> files = Files.walk(entry)) {
                 for (Path file : (Iterable<Path>) files.filter(f -> f.toString().endsWith(".class"))::iterator) {
-                    accept(Files.readAllBytes(file), file, false);
+                    if (!elsewhere(entry.relativize(file).toString().replace(java.io.File.separatorChar, '/'), file)) {
+                        accept(Files.readAllBytes(file), file, false);
+                    }
                 }
             }
         } else if (entry.toString().endsWith(".jar") && Files.isRegularFile(entry)) {
             try (JarFile jar = new JarFile(entry.toFile())) {
                 for (JarEntry jarEntry : (Iterable<JarEntry>) jar.stream()::iterator) {
-                    if (jarEntry.getName().endsWith(".class") && !jarEntry.getName().startsWith("META-INF/")) {
+                    if (jarEntry.getName().endsWith(".class") && !jarEntry.getName().startsWith("META-INF/") && !elsewhere(jarEntry.getName(), entry)) {
                         try (InputStream stream = jar.getInputStream(jarEntry)) {
                             accept(stream.readAllBytes(), entry, false);
                         }
@@ -573,6 +574,23 @@ public final class JavaApiTypings {
                 }
             }
         }
+    }
+
+    // Remembers a class of a package that is not selected where it was read from, by the path of its class file, which
+    // is that of its package: it is parsed if a member of the declared API names it, and not before
+    private boolean elsewhere(String path, Path location) {
+        String name = path.substring(0, path.length() - ".class".length()).replace('/', '.');
+        String packageName = packageOf(name);
+        if (packages.test(packageName)) {
+            return false;
+        }
+        present.add(name);
+        String simpleName = name.substring(name.lastIndexOf('.') + 1);
+        if (!simpleName.equals("package-info") && !simpleName.equals("module-info") && !(packageName + ".").contains(".internal.")
+            && !(packageName + ".").contains(".impl.")) {
+            elsewhere.putIfAbsent(name, location);
+        }
+        return true;
     }
 
     private void accept(byte[] bytes) {
@@ -674,31 +692,10 @@ public final class JavaApiTypings {
         if (known == null) {
             ClassModel model = classes.get(name);
             known = model != null && model.flags().has(AccessFlag.INTERFACE) && !isAnnotation(model)
-                && (hasAnnotation(model, FUNCTIONAL_INTERFACE) || abstractMethods(model, new TreeSet<>()) == 1);
+                && (hasAnnotation(model, FUNCTIONAL_INTERFACE) || FunctionalInterfaces.abstractCount(model, classes) == 1);
             functional.put(name, known);
         }
         return known;
-    }
-
-    private int abstractMethods(ClassModel model, Set<String> visited) {
-        int count = 0;
-        for (MethodModel method : model.methods()) {
-            if (method.flags().has(AccessFlag.ABSTRACT) && !method.flags().has(AccessFlag.STATIC)) {
-                count++;
-            }
-        }
-        for (ClassEntry superinterface : model.interfaces()) {
-            String name = superinterface.asInternalName().replace('/', '.');
-            ClassModel next = classes.get(name);
-            if (next == null) {
-                // an interface that is not declared here may add abstract methods: assume it does
-                return 2;
-            }
-            if (visited.add(name)) {
-                count += abstractMethods(next, visited);
-            }
-        }
-        return count;
     }
 
     // Whether generated Java code can name a type: it and the types it is nested in are public
@@ -728,19 +725,6 @@ public final class JavaApiTypings {
         }
         String descriptor = type.descriptorString();
         return type.isArray() ? descriptor.replace('/', '.') : descriptor.substring(1, descriptor.length() - 1).replace('/', '.');
-    }
-
-    private static @Nullable MethodModel singleAbstractMethod(ClassModel model) {
-        MethodModel found = null;
-        for (MethodModel method : model.methods()) {
-            if (method.flags().has(AccessFlag.ABSTRACT) && !method.flags().has(AccessFlag.STATIC)) {
-                if (found != null) {
-                    return null;
-                }
-                found = method;
-            }
-        }
-        return found;
     }
 
     private ParameterKind kind(Signature signature) {
@@ -898,7 +882,7 @@ public final class JavaApiTypings {
         }
 
         String key() {
-            return (isStatic ? "static " : "") + name + "(" + parameters + ")";
+            return (isStatic ? "static " : "") + name + "(" + JavaOverloads.types(parameters) + ")";
         }
 
         String render() {
@@ -941,7 +925,7 @@ public final class JavaApiTypings {
             this.packageName = packageName;
             for (String name : classes.keySet()) {
                 if (packageOf(name).equals(packageName)) {
-                    String simpleName = name.substring(packageName.length() + 1);
+                    String simpleName = packageName.isEmpty() ? name : name.substring(packageName.length() + 1);
                     if (simpleName.indexOf('$') < 0) {
                         localNames.add(simpleName);
                     }
@@ -1150,7 +1134,8 @@ public final class JavaApiTypings {
                 Signature signature = field.findAttribute(Attributes.signature())
                     .map(attribute -> attribute.asTypeSignature())
                     .orElseGet(() -> Signature.of(field.fieldTypeSymbol()));
-                body.append(inner).append(prefix).append("readonly ").append(fieldName).append(": ").append(type(signature, Scope.EMPTY)).append(";\n");
+                body.append(inner).append(prefix).append("readonly ").append(fieldName).append(": ").append(type(signature, Scope.EMPTY))
+                    .append(JavaNullability.isNullable(field) ? OR_NULL : "").append(";\n");
                 members++;
             }
             for (Member member : methods) {
@@ -1265,7 +1250,7 @@ public final class JavaApiTypings {
                 Signature signature = field.findAttribute(Attributes.signature())
                     .map(attribute -> attribute.asTypeSignature())
                     .orElseGet(() -> Signature.of(field.fieldTypeSymbol()));
-                String fieldType = type(signature, isStatic ? Scope.EMPTY : scope);
+                String fieldType = type(signature, isStatic ? Scope.EMPTY : scope) + (JavaNullability.isNullable(field) ? OR_NULL : "");
                 body.append(inner).append(isStatic ? "static " : "").append(field.flags().has(AccessFlag.FINAL) ? "readonly " : "")
                     .append(fieldName).append(": ").append(fieldType).append(";\n");
                 members++;
@@ -1543,7 +1528,7 @@ public final class JavaApiTypings {
                 MethodSignature signature = signature(method);
                 Scope methodScope = (isStatic ? Scope.EMPTY : scope).with(signature.typeParameters());
                 String returns = type(signature.result(), methodScope);
-                if (isNullable(method, TypeAnnotation.TargetType.METHOD_RETURN, -1) && !returns.equals("void") && !returns.equals(ANY)) {
+                if (JavaNullability.isNullable(method, TypeAnnotation.TargetType.METHOD_RETURN, -1) && !returns.equals("void") && !returns.equals(ANY)) {
                     returns = returns + OR_NULL;
                 }
                 String returnClass = signature.result() instanceof Signature.ClassTypeSig classType ? binaryName(classType) : null;
@@ -1660,8 +1645,9 @@ public final class JavaApiTypings {
                 return "(" + String.join(", ", parameters) + ") => " + returns;
             }
             ClassModel model = classes.get(name);
-            MethodModel method = model == null ? null : singleAbstractMethod(model);
-            if (model == null || method == null || functionDepth > 0 || hasAnnotation(model, DEPRECATED)) {
+            FunctionalInterfaces.Single single = model == null ? null : FunctionalInterfaces.single(model, classes);
+            MethodModel method = single == null ? null : single.method();
+            if (model == null || single == null || method == null || functionDepth > 0 || hasAnnotation(model, DEPRECATED)) {
                 // a deprecated interface is offered no function: the run time would name it, which a build warns of
                 return null;
             }
@@ -1674,6 +1660,17 @@ public final class JavaApiTypings {
             for (int i = 0; i < parameters.size(); i++) {
                 variables.put(parameters.get(i).identifier(), i < arguments.size() ? typeArgument(arguments.get(i), scope) : ANY);
             }
+            // an interface it extends declares the method in the type variables of its own
+            ClassModel owner = model;
+            for (Signature.ClassTypeSig extended : single.path()) {
+                Scope extending = new Scope(variables);
+                owner = classes.get(binaryName(extended));
+                List<Signature.TypeParam> declared = owner == null ? List.of() : typeParametersOf(owner);
+                variables = new LinkedHashMap<>();
+                for (int i = 0; i < declared.size(); i++) {
+                    variables.put(declared.get(i).identifier(), i < extended.typeArgs().size() ? typeArgument(extended.typeArgs().get(i), extending) : ANY);
+                }
+            }
             Scope functionScope = new Scope(variables);
             functionDepth++;
             try {
@@ -1685,7 +1682,7 @@ public final class JavaApiTypings {
                     functions.put(name, new FunctionType(method.methodTypeSymbol().parameterCount(), erasure(method.methodTypeSymbol().returnType())));
                 }
                 String returned = later(type(signature.result(), functionScope));
-                if (isNullable(method, TypeAnnotation.TargetType.METHOD_RETURN, -1) && !returned.equals("void") && !returned.equals(ANY)) {
+                if (JavaNullability.isNullable(method, TypeAnnotation.TargetType.METHOD_RETURN, -1) && !returned.equals("void") && !returned.equals(ANY)) {
                     returned = returned + OR_NULL;
                 }
                 return "(" + rendered + ") => " + returned;
@@ -1711,7 +1708,8 @@ public final class JavaApiTypings {
                 return (shape.indexOf('>') + 1) / 2;
             }
             ClassModel model = classes.get(name);
-            MethodModel method = model == null ? null : singleAbstractMethod(model);
+            FunctionalInterfaces.Single single = model == null ? null : FunctionalInterfaces.single(model, classes);
+            MethodModel method = single == null ? null : single.method();
             return method == null ? -1 : method.methodTypeSymbol().parameterCount();
         }
 
@@ -1806,7 +1804,7 @@ public final class JavaApiTypings {
                     // where Java takes a class, TypeScript may hand over one of its own, or a Java type it imports
                     parameterType = helper("JavaClassOf") + parameterType.substring(CLASS_OF.length() - 1);
                 }
-                if (!rest && isNullable(method, TypeAnnotation.TargetType.METHOD_FORMAL_PARAMETER, i) && !parameterType.equals(ANY)) {
+                if (!rest && JavaNullability.isNullable(method, TypeAnnotation.TargetType.METHOD_FORMAL_PARAMETER, i) && !parameterType.equals(ANY)) {
                     parameterType = union(parameterType) + " | null";
                 }
                 if (rest && parameterType.equals("bytes")) {
@@ -1832,16 +1830,16 @@ public final class JavaApiTypings {
                 .anyMatch(annotation -> annotation.className().stringValue().equals(descriptor));
         }
 
-        private boolean isNullable(MethodModel method, TypeAnnotation.TargetType target, int parameter) {
-            for (TypeAnnotation annotation : method.findAttribute(Attributes.runtimeVisibleTypeAnnotations()).map(a -> a.annotations()).orElse(List.of())) {
-                TypeAnnotation.TargetInfo info = annotation.targetInfo();
-                boolean matches = info.targetType() == target && annotation.targetPath().isEmpty()
-                    && (!(info instanceof TypeAnnotation.FormalParameterTarget formal) || formal.formalParameterIndex() == parameter);
-                if (matches && annotation.annotation().className().stringValue().endsWith(NULLABLE)) {
-                    return true;
-                }
+        // A bound TypeScript can use names a class or an interface: by its name, or by the name it is imported by where
+        // another type has the name, pkg_Type, as a helper type is imported as micronaut_Type. A primitive is none.
+        private static boolean isClassBound(String bound) {
+            int end = 0;
+            while (end < bound.length() && Character.isJavaIdentifierPart(bound.charAt(end))) {
+                end++;
             }
-            return false;
+            String name = bound.substring(0, end);
+            String simpleName = name.substring(name.lastIndexOf('_') + 1);
+            return !name.isEmpty() && (Character.isUpperCase(name.charAt(0)) || !simpleName.isEmpty() && Character.isUpperCase(simpleName.charAt(0)));
         }
 
         private String typeParameters(List<Signature.TypeParam> parameters, Scope scope) {
@@ -1855,7 +1853,7 @@ public final class JavaApiTypings {
                     .map(type -> type(type, scope))
                     .orElse(ANY);
                 // A bound that maps to a primitive or to anything says nothing TypeScript can use
-                boolean useful = !bound.equals(ANY) && Character.isUpperCase(bound.charAt(0));
+                boolean useful = !bound.equals(ANY) && isClassBound(bound);
                 // an error class of TypeScript is an exception to Java, so it may stand where one is asked for
                 String extended = THROWN.contains(bound) ? bound + " | " + helper("ThrownError") : bound;
                 rendered.add(parameter.identifier() + (useful ? " extends " + extended : "") + " = any");
@@ -1918,7 +1916,7 @@ public final class JavaApiTypings {
         /** The name a type is referred to by in this module, importing its top-level type if it is in another. */
         private String reference(String name) {
             String typePackage = packageOf(name);
-            String path = name.substring(typePackage.length() + 1);
+            String path = typePackage.isEmpty() ? name : name.substring(typePackage.length() + 1);
             int nested = path.indexOf('$');
             String topLevel = nested < 0 ? path : path.substring(0, nested);
             String rest = nested < 0 ? "" : path.substring(nested).replace('$', '.');
@@ -1983,9 +1981,7 @@ public final class JavaApiTypings {
         }
 
         private void line(String indent, @Nullable String documentation) {
-            if (documentation != null && !documentation.isBlank()) {
-                body.append(indent).append("/** ").append(documentation.replace("*/", "* /")).append(" */\n");
-            }
+            JavadocReader.comment(body, indent, documentation);
         }
 
         private static String arrayOf(String component) {

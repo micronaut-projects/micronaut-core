@@ -18,10 +18,13 @@ package io.micronaut.typescript.compiler;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Turns a type as the compiler prints it into the annotation that is written into a source.
+ * Turns a type as the compiler prints it into the annotation that is written into a source, and reads what else the
+ * compiler prints and writes.
  */
 class InferredTypesTest {
 
@@ -42,6 +45,35 @@ class InferredTypesTest {
         assertEquals("void", InferredTypes.annotation("(done: (error: Error) => void, ...rest: string[]) => void", true));
         assertEquals("T[]", InferredTypes.annotation("<T extends (value: string) => number>(items: T[]) => T[]", true));
         assertEquals("{ title: string; pages: number; }", InferredTypes.annotation("() => { title: string; pages: number; }", true));
+    }
+
+    @Test
+    void aLiteralTypeHoldsNoBracketAndATypeIsWrittenOnOneLine() {
+        assertEquals("\"a)b\" | \"...\"", InferredTypes.annotation("() => \"a)b\" | \"...\"", true));
+        assertEquals("{ note: \"/* not elided */\"; }", InferredTypes.annotation("{ note: \"/* not elided */\"; }", false));
+        assertEquals("{ title: string; pages: number; }", InferredTypes.annotation("{\n    title: string;\n    pages: number;\n}", false));
+        assertEquals("`a(${string}`", InferredTypes.annotation("`a(${string}`", false));
+    }
+
+    @Test
+    void aPublisherOfOneResultIsTheTypeAndNotWhatHoldsIt() {
+        assertTrue(SinglePublisherAwaits.isSingle("JavaSinglePublisher<Book>"));
+        assertTrue(SinglePublisherAwaits.isSingle("JavaSinglePublisher<Book | null> | null"));
+        assertTrue(SinglePublisherAwaits.isSingle("import(\"micronaut\").JavaSinglePublisher<Book>"));
+        assertFalse(SinglePublisherAwaits.isSingle("Promise<JavaSinglePublisher<Book>>"));
+        assertFalse(SinglePublisherAwaits.isSingle("(value: JavaSinglePublisher<Book>) => void"));
+        assertFalse(SinglePublisherAwaits.isSingle("JavaSinglePublisherOfMine"));
+    }
+
+    @Test
+    void aTableOfSourceLinesSkipsWhatIsNoSegment() {
+        assertEquals("app/books.ts\n0:1\n", SourceLines.table("{\"mappings\": \"!!,AAAA\"}", "app/books.ts"));
+    }
+
+    @Test
+    void aDirectoryBesideTheSourceDirectoryWhoseNameStartsWithItsNameHasNoLogger() {
+        assertNull(ModuleConsoles.logger("/work/srcx/app/books.ts", "/work/src"));
+        assertEquals("app.books", ModuleConsoles.logger("/work/src/app/books.ts", "/work/src"));
     }
 
     @Test

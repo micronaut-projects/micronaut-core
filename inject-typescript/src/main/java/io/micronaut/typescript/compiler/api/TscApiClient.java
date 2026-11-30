@@ -27,6 +27,8 @@ import java.io.BufferedOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.Reader;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -39,6 +41,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * A client of the TypeScript compiler's API server, the mode {@code tsc --api} starts.
@@ -84,14 +87,14 @@ public final class TscApiClient implements AutoCloseable {
     private static final int TYPE_CALL = 6;
 
     private static final int MAX_STDERR = 16 * 1024;
+    // how long the compiler may take to say which release it is
+    private static final Duration VERSION_TIMEOUT = Duration.ofSeconds(30);
 
     private final Process process;
     private final InputStream in;
     private final OutputStream out;
     private final StringBuilder stderr = new StringBuilder();
     private final Duration timeout;
-    // set by the watchdog that ended the process, where a request took longer than the timeout
-    private volatile boolean timedOut;
 
     private long requestCount;
     private long requestNanos;
@@ -155,17 +158,40 @@ public final class TscApiClient implements AutoCloseable {
      * @throws TscApiException If the executable cannot be run or does not say
      */
     public static String version(Path executable) {
+        return version(executable, VERSION_TIMEOUT);
+    }
+
+    /**
+     * Asks a compiler executable which release it is, and ends its process where it does not say within a time.
+     *
+     * @param executable The {@code tsc} executable
+     * @param limit How long it may take
+     * @return The version
+     * @throws TscApiException If the executable cannot be run, fails, or does not say in time
+     */
+    static String version(Path executable, Duration limit) {
         Process process;
         try {
             process = new ProcessBuilder(executable.toString(), "--version").redirectErrorStream(true).start();
         } catch (IOException e) {
             throw new TscApiException(null, "Cannot start the TypeScript compiler at " + executable + ": " + e.getMessage(), e);
         }
+        // the output is read to its end, which the output of a process that hangs has not: the watchdog ends it
+        AtomicBoolean timedOut = new AtomicBoolean();
+        ScheduledFuture<?> watchdog = Watchdog.INSTANCE.schedule(() -> {
+            timedOut.set(true);
+            destroy(process);
+        }, limit.toMillis(), TimeUnit.MILLISECONDS);
         try (InputStream output = process.getInputStream()) {
             process.getOutputStream().close();
             String text = new String(output.readAllBytes(), StandardCharsets.UTF_8).strip();
-            if (!process.waitFor(30, TimeUnit.SECONDS)) {
-                process.destroyForcibly();
+            if (!process.waitFor(limit.toMillis(), TimeUnit.MILLISECONDS) || timedOut.get()) {
+                throw new TscApiException(null, "The TypeScript compiler at " + executable + " did not say which version it is within "
+                    + limit.toSeconds() + " seconds", null);
+            }
+            if (process.exitValue() != 0) {
+                throw new TscApiException(null, "The TypeScript compiler at " + executable + " failed with exit code " + process.exitValue()
+                    + " when asked for its version: " + text, null);
             }
             // "Version 7.1.0-beta"
             String version = text.substring(text.lastIndexOf(' ') + 1);
@@ -179,8 +205,15 @@ public final class TscApiClient implements AutoCloseable {
             Thread.currentThread().interrupt();
             throw new TscApiException(null, "Interrupted while asking the TypeScript compiler at " + executable + " for its version", e);
         } finally {
-            process.destroyForcibly();
+            watchdog.cancel(false);
+            destroy(process);
         }
+    }
+
+    // ends a process and what it started, which may hold its output open
+    private static void destroy(Process process) {
+        process.descendants().forEach(ProcessHandle::destroyForcibly);
+        process.destroyForcibly();
     }
 
     /**
@@ -209,9 +242,12 @@ public final class TscApiClient implements AutoCloseable {
      */
     public byte[] requestBinary(String method, @Nullable Object params) {
         long start = System.nanoTime();
+        // whether the watchdog of this request ended the process: one that fires after the answer was read leaves the
+        // next request a process that is gone, which to that request is a lost connection
+        AtomicBoolean timedOut = new AtomicBoolean();
         ScheduledFuture<?> watchdog = timeout.isPositive() ? Watchdog.INSTANCE.schedule(() -> {
-            timedOut = true;
-            process.destroyForcibly();
+            timedOut.set(true);
+            destroy(process);
         }, timeout.toMillis(), TimeUnit.MILLISECONDS) : null;
         try {
             writeTuple(TYPE_REQUEST, method, new JsonWriter().value(params).toString().getBytes(StandardCharsets.UTF_8));
@@ -221,16 +257,20 @@ public final class TscApiClient implements AutoCloseable {
                 byte[] payload = readBin();
                 switch (type) {
                     case TYPE_RESPONSE -> {
+                        answers(method, responseMethod);
                         return payload;
                     }
-                    case TYPE_ERROR -> throw new TscApiException(method, new String(payload, StandardCharsets.UTF_8), null);
+                    case TYPE_ERROR -> {
+                        answers(method, responseMethod);
+                        throw new TscApiException(method, new String(payload, StandardCharsets.UTF_8), null);
+                    }
                     // The server only calls back for the file system operations a client asked to serve
                     case TYPE_CALL -> writeTuple(TYPE_CALL_ERROR, responseMethod, "The client serves no callbacks".getBytes(StandardCharsets.UTF_8));
                     default -> throw new TscApiException(method, "Unexpected message type " + type, null);
                 }
             }
         } catch (IOException e) {
-            if (timedOut) {
+            if (timedOut.get()) {
                 // not a lost connection: the same request would take as long in a new process
                 throw new TscApiException(method, "The TypeScript compiler did not answer within " + timeout.toSeconds()
                     + " seconds, so its process was ended. The limit is set in seconds by the system property " + TIMEOUT_PROPERTY + stderrSuffix(), e, false);
@@ -320,11 +360,27 @@ public final class TscApiClient implements AutoCloseable {
         }
         try {
             if (!process.waitFor(2, TimeUnit.SECONDS)) {
-                process.destroyForcibly();
+                destroy(process);
             }
         } catch (InterruptedException e) {
-            process.destroyForcibly();
+            destroy(process);
             Thread.currentThread().interrupt();
+        } finally {
+            // what the process started would outlive it, and so would the stream of its output
+            process.descendants().forEach(ProcessHandle::destroyForcibly);
+            try {
+                in.close();
+            } catch (IOException ignored) {
+                // the process is gone
+            }
+        }
+    }
+
+    // An answer names the request it answers. One that names another means that the client and the server no longer
+    // agree on where a message starts, and nothing read after it can be trusted: the connection is taken as lost.
+    private static void answers(String method, String responseMethod) throws IOException {
+        if (!method.equals(responseMethod)) {
+            throw new IOException("The compiler answered " + responseMethod + " to a request of " + method);
         }
     }
 
@@ -372,6 +428,10 @@ public final class TscApiClient implements AutoCloseable {
             case BIN32 -> readByte() << 24 | readByte() << 16 | readByte() << 8 | readByte();
             default -> throw new IOException(String.format("Expected binary data, received 0x%02x", marker));
         };
+        if (length < 0) {
+            // a length of 2 GiB or more, which no array holds
+            throw new IOException("The compiler sent binary data of " + Integer.toUnsignedString(length) + " bytes");
+        }
         byte[] data = in.readNBytes(length);
         if (data.length != length) {
             throw new EOFException("The compiler closed the stream in the middle of a message");
@@ -387,14 +447,17 @@ public final class TscApiClient implements AutoCloseable {
         return b;
     }
 
+    // Keeps the last of what the compiler wrote to its standard error, which a failure is reported with. The stream
+    // is decoded as one, so that a character is not split where a read ends.
     private void drainStderr() {
-        try (InputStream err = process.getErrorStream()) {
-            byte[] buffer = new byte[1024];
+        try (Reader err = new InputStreamReader(process.getErrorStream(), StandardCharsets.UTF_8)) {
+            char[] buffer = new char[1024];
             int read;
             while ((read = err.read(buffer)) > 0) {
                 synchronized (stderr) {
-                    if (stderr.length() < MAX_STDERR) {
-                        stderr.append(new String(buffer, 0, read, StandardCharsets.UTF_8));
+                    stderr.append(buffer, 0, read);
+                    if (stderr.length() > MAX_STDERR) {
+                        stderr.delete(0, stderr.length() - MAX_STDERR);
                     }
                 }
             }

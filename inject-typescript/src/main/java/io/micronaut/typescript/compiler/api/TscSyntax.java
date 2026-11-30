@@ -26,6 +26,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Properties;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * The syntax tables of one compiler release: the number of every syntax kind, and for the kinds with named children
@@ -36,6 +37,8 @@ import java.util.Properties;
 public final class TscSyntax {
 
     private static final String[] NO_PROPERTIES = new String[0];
+    // the tables of each release, read once: a compiler of the release is started for many compilations
+    private static final Map<String, TscSyntax> BY_VERSION = new ConcurrentHashMap<>();
 
     private final Map<String, Integer> kindsByName = new HashMap<>();
     private final Map<Integer, String> namesByKind = new HashMap<>();
@@ -62,7 +65,7 @@ public final class TscSyntax {
      * @return The syntax tables of that release
      */
     public static TscSyntax forVersion(String version) {
-        return new TscSyntax(version);
+        return BY_VERSION.computeIfAbsent(version, TscSyntax::new);
     }
 
     /**

@@ -95,6 +95,10 @@ final class SourceLines {
                     continue;
                 }
                 int[] fields = decode(segment);
+                if (fields.length == 0) {
+                    // a segment that is no base 64, which says nothing
+                    continue;
+                }
                 column += fields[0];
                 if (fields.length < 4) {
                     // a column that maps to nothing of the source

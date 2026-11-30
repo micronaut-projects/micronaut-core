@@ -56,8 +56,9 @@ final class TypeScriptConstructors {
     static Method withOthers(Method constructor, Set<Integer> counts, List<Method> others) {
         for (int count : counts) {
             if (count < constructor.parameters().size()) {
+                // what the body throws, the constructor that goes on to it throws too
                 others.add(new Method(constructor.name(), false, false, List.of(), List.copyOf(constructor.parameters().subList(0, count)),
-                    constructor.returnType(), List.of()));
+                    constructor.returnType(), List.of(), false, null, constructor.thrown()));
             }
         }
         others.sort(Comparator.comparingInt(other -> other.parameters().size()));
@@ -67,7 +68,7 @@ final class TypeScriptConstructors {
         List<Annotation> annotations = new ArrayList<>(constructor.annotations());
         annotations.add(new Annotation(CREATOR, Map.of()));
         return new Method(constructor.name(), constructor.isStatic(), constructor.isAbstract(), constructor.typeParameters(), constructor.parameters(),
-            constructor.returnType(), List.copyOf(annotations), constructor.isProtected(), constructor.property());
+            constructor.returnType(), List.copyOf(annotations), constructor.isProtected(), constructor.property(), constructor.thrown());
     }
 
     /**
@@ -96,6 +97,6 @@ final class TypeScriptConstructors {
             parameters.add(parameter.with(parameter.type(), annotations));
         }
         return new Method(constructor.name(), constructor.isStatic(), constructor.isAbstract(), constructor.typeParameters(), parameters,
-            constructor.returnType(), constructor.annotations(), constructor.isProtected(), constructor.property());
+            constructor.returnType(), constructor.annotations(), constructor.isProtected(), constructor.property(), constructor.thrown());
     }
 }

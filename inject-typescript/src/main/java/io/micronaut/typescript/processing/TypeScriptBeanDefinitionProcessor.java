@@ -40,7 +40,6 @@ import io.micronaut.polyglot.processing.GuestTypeElementVisitors;
 import io.micronaut.sourcegen.generator.SourceGenerator;
 import io.micronaut.sourcegen.generator.SourceGenerators;
 import io.micronaut.sourcegen.model.ObjectDef;
-import io.micronaut.typescript.compiler.JavaScriptCatchBlocks;
 import io.micronaut.typescript.compiler.TypeScriptCompiler;
 import io.micronaut.typescript.compiler.TypeScriptModel.Field;
 import io.micronaut.typescript.compiler.TypeScriptModel;
@@ -111,7 +110,6 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     private static final String NATIVE_IMAGE_METADATA = "/reachability-metadata.json";
     // the function of the run time that gives what a class extends in place of a Java class
     private static final String JAVA_BASE_FUNCTION = "__micronautJavaBase";
-    private static final String CAUGHT_FUNCTION = "__micronautCaught";
     private static final String REPEATABLE = "java.lang.annotation.Repeatable";
     private static final String JAVA_TYPE_FUNCTION = "__micronautJavaType";
     // what a module calls with the prototype of a class whose methods are marked @EveryLoop, and the annotation
@@ -648,16 +646,6 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             .collect(java.util.stream.Collectors.joining(", "));
     }
 
-    private String convertingCaught(String path, String source) {
-        String converted = JavaScriptCatchBlocks.convert(source, CAUGHT_FUNCTION);
-        if (converted == null) {
-            javaVisitorContext.warn("The JavaScript the compiler emitted for [" + path + "] could not be read to its end, so its catch blocks are left as they are: "
-                + "where a Java method throws the exception of an error class of TypeScript, they catch the Java exception and not an error of the class", (io.micronaut.inject.ast.Element) null);
-            return source;
-        }
-        return converted;
-    }
-
     private void writeStubs(TypeScriptProcessingEnvironment current) {
         SourceGenerator generator = SourceGenerators.findByLanguage(VisitorContext.Language.JAVA)
             .orElseThrow(() -> new IllegalStateException("The Java source generator of Micronaut Sourcegen is not on the processor path"));
@@ -751,7 +739,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         }
         javaScript.forEach((path, source) -> {
             List<Type> types = typesOf.getOrDefault(path, List.of());
-            String written = everyLoopMethods(path, namingAnnotations(convertingCaught(path, extendingJavaBases(path, source, javaBasesOf.getOrDefault(path, List.of()), current)), types, current), types);
+            String written = everyLoopMethods(path, namingAnnotations(extendingJavaBases(path, source, javaBasesOf.getOrDefault(path, List.of()), current), types, current), types);
             Set<String> imports = emittedJavaImports(written);
             Set<String> members = TypeScriptNativeImage.memberNames(written);
             emittedImportsOf.put(path, imports);

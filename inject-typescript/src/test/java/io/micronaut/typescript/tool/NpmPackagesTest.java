@@ -372,6 +372,121 @@ class NpmPackagesTest {
         assertTrue(Files.isRegularFile(output.resolve("META-INF/micronaut/typescript/modules/node_modules/words/lib/count.js")));
     }
 
+    @Test
+    void aDirectoryWithAPackageJsonOfItsOwnSaysTheFormatOfItsFiles() throws IOException {
+        Path nodeModules = directory.resolve("node_modules");
+        // a package of both formats, in the CommonJS format but for a directory of modules
+        write(nodeModules, "dual/package.json", """
+            {"name": "dual", "main": "./dist/cjs/index.js",
+             "exports": {".": {"import": "./dist/esm/index.js", "require": "./dist/cjs/index.js"}}}""");
+        write(nodeModules, "dual/dist/esm/package.json", "{\"type\": \"module\"}");
+        write(nodeModules, "dual/dist/esm/index.js", "export const format = 'esm';");
+        write(nodeModules, "dual/dist/cjs/index.js", "exports.format = 'cjs';");
+        // a package of modules, but for a directory in the CommonJS format
+        write(nodeModules, "modules/package.json", "{\"name\": \"modules\", \"type\": \"module\", \"exports\": {\".\": \"./index.js\", \"./*\": \"./*\"}}");
+        write(nodeModules, "modules/index.js", "export {};");
+        write(nodeModules, "modules/legacy/package.json", "{}");
+        write(nodeModules, "modules/legacy/old.js", "exports.old = true;");
+
+        NpmPackages packages = NpmPackages.read(nodeModules, List.of("dual", "modules"));
+
+        assertEquals("/node_modules/dual/dist/esm/index.js", packages.imports().get("dual"));
+        assertTrue(packages.files().containsKey("/node_modules/dual/dist/esm/index.js"), packages.files().toString());
+        assertFalse(packages.files().containsKey("/node_modules/dual/dist/cjs/index.js"), packages.files().toString());
+        assertFalse(packages.files().containsKey("/node_modules/modules/legacy/old.js"), packages.files().toString());
+        assertFalse(packages.imports().containsKey("modules/legacy/old.js"), packages.imports().toString());
+    }
+
+    @Test
+    void theMainOfAPackageOfModulesMayLeaveOutItsEnding() throws IOException {
+        Path nodeModules = directory.resolve("node_modules");
+        write(nodeModules, "ending/package.json", "{\"name\": \"ending\", \"type\": \"module\", \"main\": \"dist/index\"}");
+        write(nodeModules, "ending/dist/index.js", "export {};");
+        write(nodeModules, "folder/package.json", "{\"name\": \"folder\", \"type\": \"module\", \"main\": \"./lib\"}");
+        write(nodeModules, "folder/lib/index.js", "export {};");
+
+        NpmPackages packages = NpmPackages.read(nodeModules, List.of("ending", "folder"));
+
+        assertEquals("/node_modules/ending/dist/index.js", packages.imports().get("ending"));
+        assertEquals("/node_modules/folder/lib/index.js", packages.imports().get("folder"));
+        assertTrue(packages.converted().isEmpty(), packages.converted().keySet().toString());
+    }
+
+    @Test
+    void aDirectoryThatIsNotNormalizedHoldsThePackages() throws IOException {
+        Path nodeModules = directory.resolve("node_modules");
+        write(nodeModules, "esm/package.json", "{\"name\": \"esm\", \"type\": \"module\", \"exports\": \"./index.js\"}");
+        write(nodeModules, "esm/index.js", "export {};");
+        write(nodeModules, "cjs/package.json", "{\"name\": \"cjs\", \"main\": \"index.js\"}");
+        write(nodeModules, "cjs/index.js", "exports.value = require('./other').value;");
+        write(nodeModules, "cjs/other.js", "exports.value = 1;");
+
+        NpmPackages packages = NpmPackages.read(directory.resolve("elsewhere/../node_modules"), List.of("esm", "cjs"));
+
+        assertEquals(List.of(), packages.leftOut());
+        assertEquals("/node_modules/esm/index.js", packages.imports().get("esm"));
+        assertEquals("/node_modules/cjs/index.js.module.js", packages.imports().get("cjs"));
+        assertTrue(packages.converted().containsKey("/node_modules/cjs/other.js"), packages.converted().keySet().toString());
+    }
+
+    @Test
+    void theNameOfAnExportIsWhatItNamesWhereverANullPatternIsWritten() throws IOException {
+        Path nodeModules = directory.resolve("node_modules");
+        write(nodeModules, "kit/package.json", """
+            {"name": "kit", "type": "module",
+             "exports": {"./*": null, "./open": "./dist/open.js", "./lib/*": "./dist/lib/*.js", "./lib/private/*": null}}""");
+        write(nodeModules, "kit/dist/open.js", "export {};");
+        write(nodeModules, "kit/dist/lib/tool.js", "export {};");
+        write(nodeModules, "kit/dist/lib/private/secret.js", "export {};");
+
+        NpmPackages packages = NpmPackages.read(nodeModules, List.of("kit"));
+
+        // a pattern that says more before its * than a null one is matched first, as Node.js matches it
+        assertEquals(Map.of("kit/open", "/node_modules/kit/dist/open.js", "kit/lib/tool", "/node_modules/kit/dist/lib/tool.js"), packages.imports());
+    }
+
+    @Test
+    void aPathIsWrittenWhereAModuleImportsAndNotWhereAStringOrACommentSaysIt() {
+        String source = """
+            import first from "dep";
+            const text = "import other from 'dep'";
+            // import "dep";
+            /* from "dep" */
+            const later = await import('dep');
+            """;
+
+        assertEquals("""
+            import first from "/node_modules/a/node_modules/dep/index.js";
+            const text = "import other from 'dep'";
+            // import "dep";
+            /* from "dep" */
+            const later = await import('/node_modules/a/node_modules/dep/index.js');
+            """, NpmPackages.withPaths(source, Map.of("dep", "/node_modules/a/node_modules/dep/index.js")));
+    }
+
+    @Test
+    void aFileThatThrowsAsItRunsIsRunAgainAndAnObjectWithBracesInItHasItsNames() throws IOException {
+        Path nodeModules = directory.resolve("node_modules");
+        write(nodeModules, "nested/package.json", "{\"name\": \"nested\", \"main\": \"index.js\"}");
+        write(nodeModules, "nested/index.js", """
+            module.exports = {
+                plain: 1,
+                options: { deep: { deeper: true }, list: [1, 2] },
+                call: wrap({ a: 1 }, "}"),
+                last() { return "{"; }
+            };
+            function wrap(value) { return value; }
+            """);
+
+        NpmPackages packages = NpmPackages.read(nodeModules, List.of("nested"));
+
+        String facade = packages.converted().get("/node_modules/nested/index.js.module.js");
+        assertTrue(facade.contains("as call, __export1 as last, __export2 as options, __export3 as plain }"), facade);
+        assertFalse(facade.contains("as deep") || facade.contains("as a,"), facade);
+        String module = packages.converted().get("/node_modules/nested/index.js");
+        assertTrue(module.contains("} catch (error) {\n            __module = undefined;\n            throw error;\n        }"), module);
+    }
+
     private static void write(Path nodeModules, String path, String content) throws IOException {
         Path file = nodeModules.resolve(path);
         Files.createDirectories(file.getParent());

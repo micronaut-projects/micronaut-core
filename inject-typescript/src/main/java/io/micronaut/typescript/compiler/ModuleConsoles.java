@@ -41,8 +41,8 @@ import java.util.Set;
  * test file keeps the console of the global object: a test replaces a method of that one to see what was logged, and
  * the console of a module calls whatever is there.</p>
  *
- * <p>The change is made to the copy of the sources the JavaScript is emitted from, on the first line, so every line
- * stays the line it was.</p>
+ * <p>The change is made to the copy of the sources the JavaScript is emitted from, where the first statement starts
+ * and on its line, so every line stays the line it was.</p>
  */
 @Internal
 final class ModuleConsoles {
@@ -55,6 +55,9 @@ final class ModuleConsoles {
     private static final Set<String> DECLARATIONS = Set.of("VariableDeclaration", "Parameter", "BindingElement", "FunctionDeclaration", "FunctionExpression",
         "ClassDeclaration", "ClassExpression", "ImportClause", "ImportSpecifier", "NamespaceImport", "ImportEqualsDeclaration", "EnumDeclaration",
         "ModuleDeclaration");
+    // what an identifier is the name of, where it names a property or a member and not the variable
+    private static final Set<String> MEMBERS = Set.of("PropertyAccessExpression", "PropertyAssignment", "PropertyDeclaration", "PropertySignature",
+        "MethodDeclaration", "MethodSignature", "GetAccessor", "SetAccessor", "EnumMember", "JsxAttribute");
     private static final String TEST_PACKAGE = "vitest";
     // before everything else that is put where the source starts
     private static final int RANK = -2;
@@ -74,7 +77,8 @@ final class ModuleConsoles {
             if (files.contains(file.fileName())) {
                 String logger = logger(file.fileName(), sourceRoot);
                 if (logger != null && namesConsole(file)) {
-                    all.put(file.fileName(), List.of(new Wrap(0, 0, "import " + CONSOLE + " from \"" + SCHEME + logger + "\";", "", RANK)));
+                    int at = importPlace(file);
+                    all.put(file.fileName(), List.of(new Wrap(at, at, "import " + CONSOLE + " from \"" + SCHEME + logger + "\";", "", RANK)));
                 }
             }
         }
@@ -91,6 +95,8 @@ final class ModuleConsoles {
     static @Nullable String logger(String fileName, String sourceRoot) {
         String name = fileName.replace('\\', '/');
         String root = sourceRoot.replace('\\', '/');
+        // a directory beside it whose name starts with that of the source directory is no part of it
+        root = root.endsWith("/") ? root : root + "/";
         if (!name.toLowerCase(Locale.ROOT).startsWith(root.toLowerCase(Locale.ROOT)) || name.endsWith(".d.ts")) {
             return null;
         }
@@ -115,6 +121,25 @@ final class ModuleConsoles {
         return logger.toString();
     }
 
+    // Where the import is put: where the first statement starts, after the mark of the order of the bytes and the
+    // comments of the compiler before it, /// <reference types="node" />, which are read only before any statement.
+    // The first statement is on its line as before.
+    private static int importPlace(TscSourceFile file) {
+        List<Integer> statements = file.list(file.root(), "statements");
+        String text = file.text();
+        int start = text.startsWith("\uFEFF") ? 1 : 0;
+        return statements.isEmpty() ? start : Math.max(start, JavaAnnotationDecorators.tokenStart(text, file.pos(statements.get(0)), file.end(statements.get(0))));
+    }
+
+    // Whether an identifier is the name of a property or a member, as in obj.console and { console: 1 }, which is no
+    // use of the variable
+    private static boolean isMemberName(TscSourceFile file, int node, int parent) {
+        if (parent == 0 || file.child(parent, "name") != node) {
+            return false;
+        }
+        return MEMBERS.contains(file.kindName(parent));
+    }
+
     // Whether a file names the console of the global object: it uses the name, declares nothing of the name, and
     // is no test file, which imports from Vitest
     private static boolean namesConsole(TscSourceFile file) {
@@ -128,7 +153,7 @@ final class ModuleConsoles {
                 if (parent != 0 && DECLARATIONS.contains(file.kindName(parent)) && file.child(parent, "name") == node) {
                     return false;
                 }
-                named = true;
+                named = named || !isMemberName(file, node, parent) && !(file.is(parent, "QualifiedName") && file.child(parent, "right") == node);
             }
         }
         if (!named) {
