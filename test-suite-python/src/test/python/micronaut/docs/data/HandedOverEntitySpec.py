@@ -63,6 +63,16 @@ class HandedOverEntitySpec:
         kept = self.client.toBlocking().retrieve(f"{path}/kept")
         assert kept == "True|True", kept
 
+    def _check_unchanged(self, path):
+        self._seed()
+        unchanged = self.client.toBlocking().retrieve(f"{path}/unchanged")
+        assert unchanged == 'True|{"id": %d, "pages": 10, "title": "A"}|True|True' % self.books.findByTitle("A").id, unchanged
+
+    def _check_collected(self, path):
+        self._seed()
+        collected = self.client.toBlocking().retrieve(f"{path}/collected")
+        assert collected == "True|17", collected
+
     def _check_write_back(self, path):
         self._seed()
         written = self.client.toBlocking().retrieve(f"{path}/write-back")
@@ -144,6 +154,22 @@ class HandedOverEntitySpec:
     @Test
     def handedOverObjectsDoNotKeepAnUnusedResultInAPooledContext(self) -> None:
         self._check_kept("/handed-over-pooled")
+
+    @Test
+    def handedOverObjectsKeepTheirOwnAttributesOnly(self) -> None:
+        self._check_unchanged("/handed-over")
+
+    @Test
+    def handedOverObjectsKeepTheirOwnAttributesOnlyInAPooledContext(self) -> None:
+        self._check_unchanged("/handed-over-pooled")
+
+    @Test
+    def anObjectWhoseWrapperWasCollectedIsWrappedAnew(self) -> None:
+        self._check_collected("/handed-over")
+
+    @Test
+    def anObjectWhoseWrapperWasCollectedIsWrappedAnewInAPooledContext(self) -> None:
+        self._check_collected("/handed-over-pooled")
 
     @Test
     def aJavaWriteAfterAPythonWriteIsRead(self) -> None:

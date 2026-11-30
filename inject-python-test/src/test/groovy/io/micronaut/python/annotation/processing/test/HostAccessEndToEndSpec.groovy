@@ -688,7 +688,9 @@ class Editor:
         copied.title = "copy"
         deep = copy.deepcopy(note)
         deep.title = "deep copy"
-        return ":".join((type(note).__name__, note.remembered, note.getTitle(), copied.title, deep.title))
+        # the back-reference is kept outside the object
+        hidden = "__micronaut_value_coercible_host__" in vars(note)
+        return ":".join((type(note).__name__, note.remembered, note.getTitle(), copied.title, deep.title, str(hidden)))
 
 
 '''
@@ -711,7 +713,7 @@ class Editor:
         String edited = editor.edit([note])
 
         then:
-        edited == 'Note:write-only:one!:copy:deep copy'
+        edited == 'Note:write-only:one!:copy:deep copy:False'
         note.getTitle() == 'one!'
 
         cleanup:

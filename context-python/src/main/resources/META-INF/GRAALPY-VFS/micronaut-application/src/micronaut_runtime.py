@@ -15,6 +15,7 @@ import pkgutil
 import sys
 import threading
 import uuid
+import weakref
 
 
 class _MicronautJavaWrites(threading.local):
@@ -136,28 +137,41 @@ _MICRONAUT_HOST_MEMBER = "__micronaut_value_coercible_host__"
 _micronaut_host_members = None
 
 
-class _MicronautOwner:
-    """The back-reference a handed-over object keeps to its wrapper, in its __dict__, with the identity of the
-    object: a copy of the object (copy.copy) carries the holder of the original, which it is not taken for,
-    and copy.deepcopy drops it. An object whose member was set otherwise (the owner of a pooled instance) is
-    associated with its wrapper when it is handed over too."""
-    __slots__ = ("identity", "reference")
+# The back-references of the handed-over objects of this context, by the id of the object: the weak reference
+# to the object and the back-reference to its wrapper (PythonHostMembers.HandedOverOwner, which refers to the
+# wrapper weakly). They are kept outside the object, which a user may compare, serialize or copy, and a copy
+# of an object (copy.copy, copy.deepcopy, pickle) is another object, which is not taken for the original.
+_micronaut_owners = {}
 
-    def __init__(self, identity, reference):
-        self.identity = identity
-        self.reference = reference
 
-    def __deepcopy__(self, memo):
-        return None
+def _micronaut_forget_owner(key):
+    def forget(reference):
+        entry = _micronaut_owners.get(key)
+        if entry is not None and entry[0] is reference:
+            del _micronaut_owners[key]
+    return forget
 
 
 def _micronaut_owner(value):
     """The back-reference to the wrapper of a handed-over object, or None."""
-    attributes = getattr(value, "__dict__", None)
-    holder = attributes.get(_MICRONAUT_HOST_MEMBER) if attributes is not None else None
-    if type(holder) is _MicronautOwner and holder.identity == id(value):
-        return holder.reference
+    entry = _micronaut_owners.get(id(value))
+    if entry is not None and entry[0]() is value:
+        return entry[1]
     return None
+
+
+def _micronaut_associate(value, reference):
+    """Associates an object with the back-reference to its wrapper; False for one without weak references."""
+    key = id(value)
+    entry = _micronaut_owners.get(key)
+    if entry is not None and entry[0]() is value:
+        _micronaut_owners[key] = (entry[0], reference)
+        return True
+    try:
+        _micronaut_owners[key] = (weakref.ref(value, _micronaut_forget_owner(key)), reference)
+    except TypeError:
+        return False
+    return True
 
 
 def _micronaut_track_writes(cls, value, reference):
@@ -188,15 +202,11 @@ def _micronaut_track_writes(cls, value, reference):
                 host_members.written(reference, name, value)
 
     def get_owner(self):
-        holder = self.__dict__.get(_MICRONAUT_HOST_MEMBER)
-        if type(holder) is not _MicronautOwner:
-            return holder  # set otherwise, or None
-        if holder.identity != id(self):
-            return None  # a copy of a handed-over object
-        reference = holder.reference
-        # the weak back-reference of a copy of a wrapper of another context, or the wrapper itself
-        resolve = getattr(reference, "hostObjectReference", None)
-        return resolve() if resolve is not None else reference
+        reference = _micronaut_owner(self)
+        if reference is None:
+            return self.__dict__.get(_MICRONAUT_HOST_MEMBER)  # set otherwise (a pooled instance), or None
+        # None once the wrapper is collected: Java then wraps the object anew
+        return host_members.hostObjectReference(reference)
 
     def set_owner(self, reference):
         self.__dict__[_MICRONAUT_HOST_MEMBER] = reference
@@ -258,22 +268,18 @@ def __micronaut_hand_over(size, *arguments):
     """The list handed to Python for the elements of a Java collection.
 
     The first size arguments are the elements, the rest triples of the index of an element that is the object
-    of a generated wrapper, the back-reference to the wrapper and the wrapper. An object that is not
-    associated with its wrapper yet is associated, and its class reports attribute writes to the wrapper, so
-    that Java reads what Python wrote; an object that cannot be (a class with __slots__ and no __dict__) is
-    replaced by the wrapper.
+    of a generated wrapper, the back-reference to the wrapper and the wrapper. The object is associated with
+    its wrapper, and its class reports attribute writes to the wrapper, so that Java reads what Python wrote;
+    an object that cannot be (a class with __slots__ and no __dict__ or weak references) is replaced by the
+    wrapper.
     """
     result = list(arguments[:size])
     for i in range(size, len(arguments), 3):
         index, reference = arguments[i], arguments[i + 1]
         value = result[index]
-        if _micronaut_owner(value) is not None:
-            continue
-        attributes = getattr(value, "__dict__", None)
-        if attributes is None:
+        if getattr(value, "__dict__", None) is None or not _micronaut_associate(value, reference):
             result[index] = arguments[i + 2]
         else:
-            attributes[_MICRONAUT_HOST_MEMBER] = _MicronautOwner(id(value), reference)
             _micronaut_track_writes(type(value), value, reference)
     return result
 

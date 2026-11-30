@@ -304,8 +304,10 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
                     else:
                         empty_action()
 
-            # A wrapper a method of an AOP bean returns (a repository's save(...) or findByTitle(...), a
-            # declarative client's call) is handed over too: the view wraps the bound Java methods of the bean
+            # A wrapper a method of an introduction bean returns (a repository's save(...) or findByTitle(...), a
+            # declarative client's call) is handed over too: the view wraps the bound Java methods of the bean.
+            # It is not registered for other AOP beans (@Transactional services), whose attribute reads it would
+            # all go through
             foreign_executable = type(host_members.pythonObject)
 
             def handing_over(method):
@@ -313,7 +315,7 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
                     return handed_over(method(*arguments))
                 return call
 
-            class HandingOverIntercepted:
+            class HandingOverIntroduced:
                 __slots__ = ()
 
                 def __getattribute__(self, name):
@@ -324,7 +326,7 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
 
             for java_type, view in (('java.lang.Iterable', UnwrappingJavaIterable), ('java.util.List', UnwrappingJavaList),
                                     ('java.util.Optional', HandingOverJavaOptional),
-                                    ('io.micronaut.aop.Intercepted', HandingOverIntercepted)):
+                                    ('io.micronaut.aop.Introduced', HandingOverIntroduced)):
                 try:
                     polyglot.register_interop_type(java.type(java_type), view)
                 except KeyError:

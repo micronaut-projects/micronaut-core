@@ -627,14 +627,13 @@ public final class PythonCoercion {
      * The Python object a wrapper is handed over as ({@link PythonHostMembers}), and the back-reference
      * the object keeps to the wrapper.
      * <p>
-     * The wrapper's own object, when it belongs to the entered context, keeps a strong back-reference: the
-     * wrapper holds the object, so the two form a cycle that goes away with both. A wrapper of another
-     * context is handed over as a copy reconstructed in the entered context. The copy is kept, so that a
+     * The back-reference is weak ({@link PythonHostMembers.HandedOverOwner}): the context keeps it outside
+     * the object, and a strong one would keep the wrapper, and the object it holds, reachable for the
+     * lifetime of the context. The wrapper's own object is handed over when it belongs to the entered
+     * context. A wrapper of another context is handed over as a copy reconstructed in the entered context. The copy is kept, so that a
      * loop over the same collection reads the same objects, while the property values of the wrapper are
      * those it was made from ({@link #wrapperState(ValueCoercible)}), and Python wrote nothing on it: a value
-     * Java set on the wrapper since is read from a new copy. The copy keeps a weak back-reference
-     * ({@link PythonHostMembers.HandedOverOwner}): the kept copy would otherwise keep the wrapper, and the
-     * object it holds, which is the key of the copy, reachable for the lifetime of the context.
+     * Java set on the wrapper since is read from a new copy.
      *
      * @param coercible The generated wrapper
      * @return The Python object of the entered context and its back-reference
@@ -643,7 +642,7 @@ public final class PythonCoercion {
         Value value = coercible.asPolyglotValue();
         Context current = enteredContext();
         if (!(coercible instanceof PooledValueCoercible pooled) || current == null || isValueInContext(value, current)) {
-            return new HandedOver(value, new ValueCoercible.HostObjectReference(coercible));
+            return new HandedOver(value, new PythonHostMembers.HandedOverOwner(coercible, null));
         }
         Object[] state = wrapperState(coercible);
         Map<Value, HandedOverCopy> copies = PythonContextRegistry.state(current).handedOverCopies;
@@ -1481,10 +1480,9 @@ public final class PythonCoercion {
      * The object a wrapper is handed over as, and the back-reference it keeps.
      *
      * @param object The Python object
-     * @param reference The back-reference: a {@link ValueCoercible.HostObjectReference} or a
-     *                  {@link PythonHostMembers.HandedOverOwner}
+     * @param owner The back-reference
      */
-    record HandedOver(Value object, Object reference) {
+    record HandedOver(Value object, PythonHostMembers.HandedOverOwner owner) {
     }
 
     /**

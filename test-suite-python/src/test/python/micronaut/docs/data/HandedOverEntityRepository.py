@@ -183,6 +183,44 @@ def _kept(repository) -> str:
     return f"{same}|{wrapper.get() is None}"
 
 
+def _unchanged(repository) -> str:
+    import copy
+    import json
+    import pickle
+    book = repository.findAll()[0]
+    equal = ShelvedBook(book.id, book.title, book.pages, book.status)
+    # the object keeps its own attributes only: it compares, serializes and copies as one Python made
+    return "|".join([
+        str(vars(book) == vars(equal)),
+        json.dumps({k: v for k, v in vars(book).items() if k != "status"}, sort_keys=True),
+        str(pickle.loads(pickle.dumps(book)) == equal),
+        str(vars(copy.copy(book)) == vars(equal)),
+    ])
+
+
+def _collected(repository) -> str:
+    import gc
+    import time
+    import java
+    references = java.type("java.lang.ref.WeakReference")
+    system = java.type("java.lang.System")
+    books = repository.findAll()
+    book = books[0]
+    wrapper = references(books.get(0))
+    del books
+    for _ in range(100):
+        gc.collect()
+        system.gc()
+        if wrapper.get() is None:
+            break
+        time.sleep(0.02)
+    # Python still holds the object, which does not keep its wrapper: a write reaches no wrapper, and Java wraps
+    # the object anew to save it
+    book.pages += 7
+    repository.update(book)
+    return f"{wrapper.get() is None}|{repository.findById(book.id).orElse(None).pages}"
+
+
 # A route that runs in the context the entities' Python objects were created in, and one that runs in a
 # pooled context, which is handed copies of those objects
 @Requires(property="spec.name", value="HandedOverEntitySpec")
@@ -236,6 +274,14 @@ class HandedOverController:
     def kept(self) -> str:
         return _kept(self.books)
 
+    @Get("/unchanged")
+    def unchanged(self) -> str:
+        return _unchanged(self.books)
+
+    @Get("/collected")
+    def collected(self) -> str:
+        return _collected(self.books)
+
 
 @Requires(property="spec.name", value="HandedOverEntitySpec")
 @Controller("/handed-over-pooled")
@@ -288,3 +334,11 @@ class PooledHandedOverController:
     @Get("/kept")
     def kept(self) -> str:
         return _kept(self.books)
+
+    @Get("/unchanged")
+    def unchanged(self) -> str:
+        return _unchanged(self.books)
+
+    @Get("/collected")
+    def collected(self) -> str:
+        return _collected(self.books)
