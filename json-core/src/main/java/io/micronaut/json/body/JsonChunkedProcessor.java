@@ -82,6 +82,15 @@ final class JsonChunkedProcessor {
      */
     private byte @Nullable [] scratch;
     /**
+     * The copy of the bytes of the batch of values the piece being fed completes, taken while
+     * its array may be read, or {@code null}.
+     */
+    private byte @Nullable [] batchBytes;
+    /**
+     * Whether the values of {@link #batchBytes} are array elements, separated by commas.
+     */
+    private boolean batchOfArrayElements;
+    /**
      * The failure of the scan of a piece, thrown once the values before it were handed over.
      */
     @Nullable
@@ -110,6 +119,10 @@ final class JsonChunkedProcessor {
      * @throws IOException If the input is malformed
      */
     void feed(ReadBuffer piece, Consumer<? super ReadBuffer> out) throws IOException {
+        feed(piece, out, null);
+    }
+
+    void feed(ReadBuffer piece, Consumer<? super ReadBuffer> out, @Nullable BatchConsumer batchOut) throws IOException {
         try {
             if (piece.readable() == 0) {
                 return;
@@ -117,10 +130,11 @@ final class JsonChunkedProcessor {
             regionCount = 0;
             bufferingFrom = -1;
             firstRegionContinues = false;
+            batchBytes = null;
             failure = null;
             ReadBuffer view = piece.duplicate();
-            if (view.useFastHeapBuffer(this::scan) != null) {
-                emit(piece, out);
+            if (view.useFastHeapBuffer(heap -> scan(heap, batchOut != null)) != null) {
+                emit(piece, out, batchOut);
             } else {
                 // no array to scan in place
                 view.close();
@@ -132,9 +146,10 @@ final class JsonChunkedProcessor {
                 }
                 piece.duplicate().toArray(bytes, 0);
                 scan(bytes, 0, length);
-                emitCopying(piece, bytes, out);
+                emitCopying(piece, bytes, out, batchOut);
             }
         } finally {
+            batchBytes = null;
             piece.close();
         }
         Throwable f = failure;
@@ -174,9 +189,31 @@ final class JsonChunkedProcessor {
         }
     }
 
-    private Boolean scan(java.nio.ByteBuffer heap) {
-        scan(heap.array(), heap.arrayOffset() + heap.position(), heap.remaining());
+    private Boolean scan(java.nio.ByteBuffer heap, boolean batching) {
+        byte[] array = heap.array();
+        int offset = heap.arrayOffset() + heap.position();
+        scan(array, offset, heap.remaining());
+        if (batching) {
+            copyBatch(array, offset);
+        }
         return Boolean.TRUE;
+    }
+
+    /**
+     * Copy the bytes of the values the piece completes, after a value that earlier pieces
+     * started, if they are two or more and framed alike: the array of the piece may only be read
+     * in the callback of useFastHeapBuffer, and a batch is read later.
+     */
+    private void copyBatch(byte[] bytes, int offset) {
+        int[] r = regions;
+        int k = firstRegionContinues ? 2 : 0;
+        if (regionCount - k >= 4) {
+            int framing = detectBatchFraming(bytes, offset, r, k, regionCount);
+            if (framing >= 0) {
+                batchBytes = Arrays.copyOfRange(bytes, offset + r[k], offset + r[regionCount - 1]);
+                batchOfArrayElements = framing == 1;
+            }
+        }
     }
 
     /**
@@ -224,10 +261,29 @@ final class JsonChunkedProcessor {
     /**
      * Split the values the scan found off the piece.
      */
-    private void emit(ReadBuffer piece, Consumer<? super ReadBuffer> out) {
+    private void emit(ReadBuffer piece, Consumer<? super ReadBuffer> out, @Nullable BatchConsumer batchOut) {
         int consumed = 0;
         int[] r = regions;
-        for (int k = 0; k < regionCount; k += 2) {
+        int k = 0;
+        byte[] batch = batchBytes;
+        if (batchOut != null && batch != null) {
+            batchBytes = null;
+            if (firstRegionContinues) {
+                int start = r[0];
+                int end = r[1];
+                skip(piece, start);
+                buffer(piece.split(end - start));
+                consumed = end;
+                flush(out);
+                k = 2;
+            }
+            int lastEnd = r[regionCount - 1];
+            skip(piece, lastEnd - consumed);
+            consumed = lastEnd;
+            batchOut.accept(batch, 0, batch.length, (regionCount - k) / 2, batchOfArrayElements);
+            k = regionCount;
+        }
+        for (; k < regionCount; k += 2) {
             int start = r[k];
             int end = r[k + 1];
             skip(piece, start - consumed);
@@ -246,10 +302,33 @@ final class JsonChunkedProcessor {
      * are views of the copy, only the parts of the values that span pieces are split off the
      * piece.
      */
-    private void emitCopying(ReadBuffer piece, byte[] bytes, Consumer<? super ReadBuffer> out) {
+    private void emitCopying(ReadBuffer piece, byte[] bytes, Consumer<? super ReadBuffer> out, @Nullable BatchConsumer batchOut) {
         int consumed = 0;
         int[] r = regions;
-        for (int k = 0; k < regionCount; k += 2) {
+        int k = 0;
+        if (batchOut != null && regionCount >= 4) {
+            if (firstRegionContinues) {
+                int end = r[1];
+                buffer(piece.split(end));
+                consumed = end;
+                flush(out);
+                k = 2;
+            }
+            int batchCount = (regionCount - k) / 2;
+            if (batchCount >= 2) {
+                int framing = detectBatchFraming(bytes, 0, r, k, regionCount);
+                if (framing >= 0) {
+                    if (bytes == scratch) {
+                        scratch = null;
+                    }
+                    int firstStart = r[k];
+                    int lastEnd = r[regionCount - 1];
+                    batchOut.accept(bytes, firstStart, lastEnd - firstStart, batchCount, framing == 1);
+                    k = regionCount;
+                }
+            }
+        }
+        for (; k < regionCount; k += 2) {
             int start = r[k];
             int end = r[k + 1];
             if (k == 0 && firstRegionContinues) {
@@ -268,6 +347,39 @@ final class JsonChunkedProcessor {
             skip(piece, bufferingFrom - consumed);
             buffer(piece.move());
         }
+    }
+
+    /**
+     * Determine how adjacent regions in {@code r[from..to)} are separated:
+     * {@code 1} if every gap contains a single comma (JSON array elements),
+     * {@code 0} if every gap contains only whitespace (JSON stream),
+     * or {@code -1} if mixed or unexpected (fall back to per-value slicing).
+     */
+    private static int detectBatchFraming(byte[] bytes, int baseOffset, int[] r, int from, int to) {
+        int mode = -1;
+        for (int k = from + 1; k < to - 1; k += 2) {
+            int gapStart = baseOffset + r[k];
+            int gapEnd = baseOffset + r[k + 1];
+            int commas = 0;
+            for (int p = gapStart; p < gapEnd; p++) {
+                byte b = bytes[p];
+                if (b == ',') {
+                    commas++;
+                } else if (b != ' ' && b != '\t' && b != '\r' && b != '\n') {
+                    return -1;
+                }
+            }
+            if (commas > 1) {
+                return -1;
+            }
+            int pairMode = commas == 1 ? 1 : 0;
+            if (mode == -1) {
+                mode = pairMode;
+            } else if (mode != pairMode) {
+                return -1;
+            }
+        }
+        return mode;
     }
 
     private static void skip(ReadBuffer piece, int n) {
@@ -354,5 +466,17 @@ final class JsonChunkedProcessor {
         for (ReadBuffer buffer : buffers) {
             buffer.close();
         }
+    }
+
+    @FunctionalInterface
+    interface BatchConsumer {
+        /**
+         * @param bytes         The bytes of the batch, which the consumer takes over
+         * @param offset        The offset of the batch
+         * @param length        The length of the batch
+         * @param count         The number of values
+         * @param arrayElements Whether the values are elements of an array, separated by commas
+         */
+        void accept(byte[] bytes, int offset, int length, int count, boolean arrayElements);
     }
 }

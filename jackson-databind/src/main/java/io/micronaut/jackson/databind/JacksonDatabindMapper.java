@@ -38,6 +38,7 @@ import io.micronaut.json.JsonMapper;
 import io.micronaut.json.JsonStreamConfig;
 import io.micronaut.json.JsonStreamWriter;
 import io.micronaut.json.JsonSyntaxException;
+import io.micronaut.json.JsonValueBatchReader;
 import io.micronaut.json.tree.JsonNode;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
@@ -46,9 +47,14 @@ import org.reactivestreams.Processor;
 import org.reactivestreams.Subscriber;
 import tools.jackson.core.JsonGenerator;
 import tools.jackson.core.JsonParser;
+import tools.jackson.core.JsonToken;
+import tools.jackson.core.StreamReadConstraints;
+import tools.jackson.core.TokenStreamFactory;
 import tools.jackson.core.exc.StreamReadException;
 import tools.jackson.core.json.JsonFactory;
+import tools.jackson.core.json.JsonReadFeature;
 import tools.jackson.databind.DeserializationContext;
+import tools.jackson.databind.DeserializationConfig;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JacksonModule;
 import tools.jackson.databind.ObjectMapper;
@@ -91,9 +97,31 @@ public final class JacksonDatabindMapper implements JsonMapper {
     private final JsonNodeTreeCodec treeCodec;
     @Nullable
     private final ObjectReader specializedReader;
+    /**
+     * The cache entry of {@link #specializedReader}, which holds its batch reader once created,
+     * shared with the general mapper and the other mappers specialized for the type; or
+     * {@code null} for a reader that is not cached.
+     */
+    @Nullable
+    private final Readers specializedReaders;
+    /**
+     * The reader of the values of a batch for a {@link #specializedReader} that has no cache
+     * entry, created on first use.
+     */
+    @Nullable
+    private BatchObjectReader specializedBatchReader;
     @Nullable
     private final ObjectWriter specializedWriter;
     private final boolean allowViews;
+    /**
+     * The factory of the parsers of a batch of array elements, which allows the outer array one
+     * level of nesting more than the factory of the mapper, so that each element has the nesting
+     * depth it has on its own; or {@code null} when the values of a batch are not read as they are
+     * read one by one.
+     *
+     * @see #batchElementsFactory(ObjectMapper)
+     */
+    private final @Nullable JsonFactory batchElementsFactory;
 
     /**
      * Per-type caches, only allocated for a general mapper. A specialized mapper (one with a
@@ -104,7 +132,7 @@ public final class JacksonDatabindMapper implements JsonMapper {
      * reference write is atomic, and a reader that sees a stale or missing entry only recomputes
      * a value that is equal to the cached one.
      */
-    private final TypeCache<ObjectReader> @Nullable [] cachedReaders;
+    private final TypeCache<Readers> @Nullable [] cachedReaders;
     private final TypeCache<ObjectWriter> @Nullable [] cachedWriters;
 
     @Internal
@@ -122,7 +150,9 @@ public final class JacksonDatabindMapper implements JsonMapper {
             .withUseBigIntegerForInts(objectMapper.deserializationConfig().isEnabled(DeserializationFeature.USE_BIG_INTEGER_FOR_INTS));
         this.treeCodec = JsonNodeTreeCodec.getInstance().withConfig(config);
         this.specializedReader = null;
+        this.specializedReaders = null;
         this.specializedWriter = null;
+        this.batchElementsFactory = batchElementsFactory(objectMapper);
         this.cachedReaders = newCache();
         this.cachedWriters = newCache();
     }
@@ -136,7 +166,17 @@ public final class JacksonDatabindMapper implements JsonMapper {
         this.objectMapper = from.objectMapper;
         this.config = from.config;
         this.treeCodec = from.treeCodec;
-        this.specializedReader = from.createReader(type);
+        this.batchElementsFactory = from.batchElementsFactory;
+        if (from.specializedReader != null) {
+            // a mapper specialized again keeps its reader, as createReader answers with it
+            this.specializedReader = from.specializedReader;
+            this.specializedReaders = from.specializedReaders;
+            this.specializedBatchReader = from.specializedBatchReader;
+        } else {
+            Readers readers = from.readers(type);
+            this.specializedReader = readers.reader;
+            this.specializedReaders = readers;
+        }
         this.specializedWriter = from.createWriter(type);
         this.allowViews = allowViews;
         this.cachedReaders = null;
@@ -147,7 +187,9 @@ public final class JacksonDatabindMapper implements JsonMapper {
         this.objectMapper = from.objectMapper;
         this.config = from.config;
         this.treeCodec = from.treeCodec;
+        this.batchElementsFactory = from.batchElementsFactory;
         this.specializedReader = reader;
+        this.specializedReaders = null;
         this.specializedWriter = writer;
         this.allowViews = from.allowViews;
         this.cachedReaders = null;
@@ -190,10 +232,39 @@ public final class JacksonDatabindMapper implements JsonMapper {
         if (specializedReader != null) {
             return specializedReader;
         }
-        TypeCache<ObjectReader>[] readers = Objects.requireNonNull(this.cachedReaders);
+        return readers(type).reader;
+    }
+
+    /**
+     * Get the {@link ObjectReader} of the values of a batch of the given type: the reader of the
+     * type without {@link DeserializationFeature#FAIL_ON_TRAILING_TOKENS}, since the values of a
+     * batch follow each other in one parser. Cached like {@link #createReader(Argument)}.
+     *
+     * @param type The type to read
+     * @return The reader
+     */
+    BatchObjectReader createBatchObjectReader(Argument<?> type) {
+        ObjectReader specialized = specializedReader;
+        if (specialized != null) {
+            Readers readers = specializedReaders;
+            if (readers != null) {
+                return readers.batchReader();
+            }
+            BatchObjectReader batch = specializedBatchReader;
+            if (batch == null) {
+                batch = new BatchObjectReader(specialized);
+                specializedBatchReader = batch;
+            }
+            return batch;
+        }
+        return readers(type).batchReader();
+    }
+
+    private Readers readers(Argument<?> type) {
+        TypeCache<Readers>[] readers = Objects.requireNonNull(this.cachedReaders);
         int typeHash = type.typeHashCode();
         int slot = slot(typeHash, null);
-        TypeCache<ObjectReader> cached = readers[slot];
+        TypeCache<Readers> cached = readers[slot];
         if (cached != null && cached.type == type) {
             return cached.cachedValue;
         }
@@ -209,8 +280,9 @@ public final class JacksonDatabindMapper implements JsonMapper {
         if (view != null) {
             reader = reader.withView(view);
         }
-        readers[slot] = new TypeCache<>(type, view, reader);
-        return reader;
+        Readers created = new Readers(reader);
+        readers[slot] = new TypeCache<>(type, view, created);
+        return created;
     }
 
     /**
@@ -349,6 +421,85 @@ public final class JacksonDatabindMapper implements JsonMapper {
     }
 
     @Override
+    public boolean supportsBatchReading() {
+        return batchElementsFactory != null;
+    }
+
+    /**
+     * The factory of the parsers of a batch of array elements, if one parser over the values of a
+     * batch reads them as a parser per value does. A limit of the tokens or of the length of a
+     * document would count all the values of a batch together. The readers check the first bytes
+     * of each value separately for a 0x00 byte (JsonCounter), which a parser of a whole batch
+     * only refuses at the start of a later value as long as a string may not hold it unescaped.
+     * The readers split the input into values by standard JSON: a read feature that extends the
+     * syntax, e.g. single quoted strings or comments, could have a parser of a whole batch join
+     * or split the values otherwise. An input decorator would see one stream of the whole batch
+     * instead of each value. And the array around the elements of a batch is one more level of
+     * nesting.
+     *
+     * @param objectMapper The object mapper
+     * @return The factory, or {@code null} if batch reading would read the values otherwise
+     */
+    private static @Nullable JsonFactory batchElementsFactory(ObjectMapper objectMapper) {
+        TokenStreamFactory factory = objectMapper.tokenStreamFactory();
+        if (factory.getClass() != JsonFactory.class) {
+            // a subclass may create other parsers than the factory rebuilt below
+            return null;
+        }
+        JsonFactory jsonFactory = (JsonFactory) factory;
+        StreamReadConstraints constraints = jsonFactory.streamReadConstraints();
+        if (constraints.hasMaxTokenCount()
+            || constraints.hasMaxDocumentLength()
+            || constraints.getMaxNestingDepth() == Integer.MAX_VALUE
+            || jsonFactory.getInputDecorator() != null) {
+            return null;
+        }
+        // every read feature is off by default
+        DeserializationConfig deserializationConfig = objectMapper.deserializationConfig();
+        for (JsonReadFeature feature : JsonReadFeature.values()) {
+            if (jsonFactory.isEnabled(feature) || deserializationConfig.hasFormatFeature(feature)) {
+                return null;
+            }
+        }
+        return jsonFactory.rebuild()
+            .streamReadConstraints(constraints.rebuild().maxNestingDepth(constraints.getMaxNestingDepth() + 1).build())
+            .build();
+    }
+
+    @Override
+    public <T> JsonValueBatchReader<T> createBatchReader(byte[] bytes, int offset, int length, boolean arrayElements, Argument<T> type) throws IOException {
+        JsonFactory elementsFactory = batchElementsFactory;
+        if (elementsFactory == null) {
+            throw new UnsupportedOperationException("Batch reading is not supported by the settings of this mapper");
+        }
+        BatchObjectReader reader = createBatchObjectReader(type);
+        // the parser is created here rather than by ObjectReader.readValues: a parser that
+        // Jackson manages has a leading array taken as a wrapper of the values, so a JSON stream
+        // whose first value is an array would be read as the elements of that array
+        BatchObjectReader.ElementContext context = reader.newElementContext();
+        JsonParser parser;
+        try {
+            parser = arrayElements
+                ? elementsFactory.createParser(context, new ArrayWrappedInputStream(bytes, offset, length))
+                : reader.createParser(context, bytes, offset, length);
+        } catch (StreamReadException pe) {
+            throw new JsonSyntaxException(pe);
+        }
+        try {
+            if (arrayElements && parser.nextToken() != JsonToken.START_ARRAY) {
+                throw new IOException("Expected START_ARRAY token");
+            }
+            return new ParserBatchReader<>(reader, context, parser, arrayElements);
+        } catch (StreamReadException pe) {
+            parser.close();
+            throw new JsonSyntaxException(pe);
+        } catch (IOException | RuntimeException | Error e) {
+            parser.close();
+            throw e;
+        }
+    }
+
+    @Override
     public void writeValue(OutputStream outputStream, @Nullable Object object) throws IOException {
         if (specializedWriter != null) {
             specializedWriter.writeValue(outputStream, object);
@@ -438,6 +589,30 @@ public final class JacksonDatabindMapper implements JsonMapper {
     }
 
     /**
+     * The reader of a type, and the reader of the values of a batch of it, created on first use.
+     * Written without synchronization: the readers are immutable, and a thread that sees no batch
+     * reader yet creates one that is equal.
+     */
+    private static final class Readers {
+        final ObjectReader reader;
+        @Nullable
+        private BatchObjectReader batchReader;
+
+        Readers(ObjectReader reader) {
+            this.reader = reader;
+        }
+
+        BatchObjectReader batchReader() {
+            BatchObjectReader batch = batchReader;
+            if (batch == null) {
+                batch = new BatchObjectReader(reader);
+                batchReader = batch;
+            }
+            return batch;
+        }
+    }
+
+    /**
      * One entry of the per-type reader or writer cache. The reader or writer for a type depends
      * on the type (including its type arguments) and on the {@link JsonView} class on the
      * argument, so an entry matches an argument that has the same type and the same view; the
@@ -492,6 +667,172 @@ public final class JacksonDatabindMapper implements JsonMapper {
             } finally {
                 outputStream.close();
             }
+        }
+    }
+
+    /**
+     * Reads the values of a batch from one parser. Each value is decoded as a value that is read
+     * on its own ({@link BatchObjectReader#readElement}): with its own deserialization context,
+     * which the parser delegates to, so object ids don't carry over from one value to the next,
+     * and with the handling of the root value, e.g.
+     * {@link DeserializationFeature#UNWRAP_ROOT_VALUE}.
+     *
+     * @param <T> The value type
+     */
+    private static final class ParserBatchReader<T> implements JsonValueBatchReader<T> {
+        private final BatchObjectReader reader;
+        private final BatchObjectReader.ElementContext context;
+        private final JsonParser parser;
+        private final boolean arrayElements;
+        /**
+         * Whether the parser points at the first token of the next value.
+         */
+        private boolean atValue;
+        private boolean done;
+
+        ParserBatchReader(BatchObjectReader reader, BatchObjectReader.ElementContext context, JsonParser parser, boolean arrayElements) {
+            this.reader = reader;
+            this.context = context;
+            this.parser = parser;
+            this.arrayElements = arrayElements;
+        }
+
+        /**
+         * Move the parser to the first token of the next value.
+         *
+         * @return Whether there is a next value
+         */
+        private boolean advance() {
+            if (atValue) {
+                return true;
+            }
+            if (done) {
+                return false;
+            }
+            JsonToken token = parser.nextToken();
+            if (token == null || arrayElements && token == JsonToken.END_ARRAY) {
+                done = true;
+                return false;
+            }
+            atValue = true;
+            return true;
+        }
+
+        @Override
+        public boolean hasNext() throws IOException {
+            try {
+                return advance();
+            } catch (StreamReadException pe) {
+                throw new JsonSyntaxException(pe);
+            }
+        }
+
+        @Override
+        public @Nullable T next() throws IOException {
+            try {
+                if (!advance()) {
+                    return null;
+                }
+                atValue = false;
+                return reader.readElement(parser, context);
+            } catch (StreamReadException pe) {
+                throw new JsonSyntaxException(pe);
+            }
+        }
+
+        @Override
+        public void skip() throws IOException {
+            try {
+                if (advance()) {
+                    atValue = false;
+                    // a parser decodes a string when it is asked for, and skipChildren only skips
+                    // the tokens of an object or an array
+                    parser.finishToken();
+                    parser.skipChildren();
+                }
+            } catch (StreamReadException pe) {
+                throw new JsonSyntaxException(pe);
+            }
+        }
+
+        @Override
+        public void close() {
+            parser.close();
+        }
+    }
+
+    /**
+     * Lightweight {@link InputStream} that presents {@code '[' + bytes[offset..offset+length] + ']'}
+     * without copying the underlying slice, allowing a single Jackson parser to decode a batch of
+     * comma-separated JSON array elements.
+     */
+    private static final class ArrayWrappedInputStream extends InputStream {
+        private final byte[] bytes;
+        private int pos;
+        private final int end;
+        private int stage; // 0 = '[', 1 = bytes, 2 = ']', 3 = EOF
+
+        ArrayWrappedInputStream(byte[] bytes, int offset, int length) {
+            this.bytes = bytes;
+            this.pos = offset;
+            this.end = offset + length;
+        }
+
+        @Override
+        public int read() {
+            if (stage == 0) {
+                stage = 1;
+                return '[';
+            }
+            if (stage == 1) {
+                if (pos < end) {
+                    return bytes[pos++] & 0xFF;
+                }
+                stage = 3;
+                return ']';
+            }
+            if (stage == 2) {
+                stage = 3;
+                return ']';
+            }
+            return -1;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) {
+            if (len == 0) {
+                return 0;
+            }
+            if (stage == 3) {
+                return -1;
+            }
+            int written = 0;
+            if (stage == 0) {
+                b[off++] = '[';
+                len--;
+                written++;
+                stage = 1;
+            }
+            if (stage == 1 && len > 0) {
+                int remaining = end - pos;
+                if (remaining > 0) {
+                    int n = Math.min(remaining, len);
+                    System.arraycopy(bytes, pos, b, off, n);
+                    pos += n;
+                    off += n;
+                    len -= n;
+                    written += n;
+                }
+                if (pos >= end) {
+                    stage = 2;
+                }
+            }
+            if (stage == 2 && len > 0) {
+                b[off] = ']';
+                written++;
+                stage = 3;
+            }
+            return written;
         }
     }
 }
