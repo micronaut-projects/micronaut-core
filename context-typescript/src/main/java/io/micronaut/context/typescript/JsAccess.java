@@ -20,7 +20,6 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.Collection;
 import java.util.List;
-import java.util.Set;
 import java.util.function.Predicate;
 
 /**
@@ -38,9 +37,6 @@ final class JsAccess {
      * Every class and every variable of the environment.
      */
     static final JsAccess ALL = new JsAccess(null, null);
-
-    // What the run time itself looks up by name, in the JavaScript the build writes: the copies of data make lists
-    private static final Set<String> RUN_TIME_CLASSES = Set.of("java.util.ArrayList");
 
     private final @Nullable Predicate<String> declared;
     private final @Nullable List<String> variables;
@@ -68,7 +64,8 @@ final class JsAccess {
      */
     boolean allowsHostClass(String className) {
         Predicate<String> listed = declared;
-        return listed == null || RUN_TIME_CLASSES.contains(className) || listed.test(className);
+        // the run time looks up no class by name: the copies of data have their lists from JsDataCopy
+        return listed == null || listed.test(className);
     }
 
     /**

@@ -63,6 +63,9 @@ class JsAccessTest {
             annotation() { return tried(() => Named.__micronautJavaType.class.getName()); }
             other() { return tried(() => Java.type("java.lang.Runtime").getRuntime().availableProcessors() > 0); }
             runTime() { return tried(() => new (Java.type("java.util.ArrayList"))().size()); }
+            // a class that is looked up has its Class, whose static forName an object of it is not given
+            forName() { return tried(() => Java.type("java.util.ArrayList").class.forName("java.lang.Runtime").getName()); }
+            declaredForName() { return tried(() => Java.type("java.util.UUID").class.forName("java.lang.Runtime").getName()); }
             // the host access is unrestricted: a Java object gives its class, and reflection gives every other
             reflected() {
                 return tried(() => {
@@ -91,8 +94,9 @@ class JsAccessTest {
     void byDefaultEveryClassIsLookedUpAndEveryVariableRead() throws Exception {
         Map<String, String> reached = reach(new JsConfiguration());
 
-        assertEquals("{declared=0, byName=4, annotation=jakarta.inject.Named, other=true, runTime=0, reflected=java.lang.Runtime, "
-            + "named=java.util.concurrent.TimeUnit, packaged=java.lang.ProcessBuilder}", withoutVariables(reached).toString());
+        // a Class is an object of its own to JavaScript, which has its methods and not the static forName
+        assertEquals("{declared=0, byName=4, annotation=jakarta.inject.Named, other=true, runTime=0, reflected=java.lang.Runtime, forName=TypeError, "
+            + "declaredForName=TypeError, named=java.util.concurrent.TimeUnit, packaged=java.lang.ProcessBuilder}", withoutVariables(reached).toString());
         assertEquals(String.join(",", System.getenv().keySet().stream().sorted().toList()), reached.get("variables"));
     }
 
@@ -103,11 +107,12 @@ class JsAccessTest {
 
         Map<String, String> reached = reach(configuration);
 
-        // A class the modules import, an annotation among them, and what the run time looks up itself are found,
-        // and so is the Java type a module of the application names for an annotation it declares. Another class
-        // is not found by its name, nor one that a package names so. It is no sandbox: reflection finds the class.
-        assertEquals("{declared=0, byName=4, annotation=jakarta.inject.Named, other=TypeError, runTime=0, reflected=java.lang.Runtime, "
-            + "named=java.util.concurrent.TimeUnit, packaged=TypeError}", withoutVariables(reached).toString());
+        // A class the modules import, an annotation among them, is found, and so is the Java type a module of the
+        // application names for an annotation it declares. Another class is not found by its name, nor one that a
+        // package names so, nor ArrayList, which the run time looks up no more. The Class of one that is found does
+        // not give JavaScript forName. It is no sandbox: reflection finds the class.
+        assertEquals("{declared=0, byName=4, annotation=jakarta.inject.Named, other=TypeError, runTime=TypeError, reflected=java.lang.Runtime, "
+            + "forName=TypeError, declaredForName=TypeError, named=java.util.concurrent.TimeUnit, packaged=TypeError}", withoutVariables(reached).toString());
     }
 
     @Test
@@ -195,7 +200,8 @@ class JsAccessTest {
                  "micronaut.typescript.process-env", List.of(one))).start()) {
             Map<String, String> reached = reach(new JsBean(context.getBean(JsRuntime.class).group(), "/app/reach.js", "Reach"));
 
-            assertEquals("{declared=0, byName=4, annotation=jakarta.inject.Named, other=TypeError, runTime=0, reflected=java.lang.Runtime, variables=" + one
+            assertEquals("{declared=0, byName=4, annotation=jakarta.inject.Named, other=TypeError, runTime=TypeError, reflected=java.lang.Runtime, "
+                + "forName=TypeError, declaredForName=TypeError, variables=" + one
                 + ", named=java.util.concurrent.TimeUnit, packaged=TypeError}", reached.toString());
         }
     }
@@ -219,7 +225,7 @@ class JsAccessTest {
 
     private static Map<String, String> reach(JsBean bean) {
         Map<String, String> reached = new LinkedHashMap<>();
-        for (String method : List.of("declared", "byName", "annotation", "other", "runTime", "reflected", "variables", "named", "packaged")) {
+        for (String method : List.of("declared", "byName", "annotation", "other", "runTime", "reflected", "forName", "declaredForName", "variables", "named", "packaged")) {
             reached.put(method, bean.call(method, Value::asString));
         }
         return reached;
