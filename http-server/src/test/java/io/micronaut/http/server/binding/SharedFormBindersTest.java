@@ -258,6 +258,29 @@ class SharedFormBindersTest {
         }
     }
 
+    @Test
+    void immediateConversionRunsWithTheBoundRequestContext() {
+        try (ApplicationContext context = ApplicationContext.run();
+             FormRequest request = new FormRequest("message", null, "hello")) {
+            HttpRequest<?> wrapped = new HttpRequestWrapper<>(request);
+            AtomicBoolean converted = new AtomicBoolean();
+            var binder = new ServerBodyAnnotationBinder<Map>(ConversionService.SHARED,
+                context.getBean(MessageBodyHandlerRegistry.class), () -> context.getBean(FormFactory.class)) {
+                @Override
+                protected void cacheDecodedBody(HttpRequest<?> bound, ServerHttpRequest<?> server, @Nullable Object value) {
+                    assertSame(wrapped, ServerRequestContext.currentRequest().orElseThrow());
+                    converted.set(true);
+                }
+            };
+            // called without the request bound, as the binder of a CompletableFuture body calls it
+            var result = binder.transform(wrapped, request, ConversionContext.of(Map.class),
+                BODIES.copyOf("form", StandardCharsets.UTF_8));
+            assertEquals(Map.of("message", "hello"), result.tryCompleteValue().orElseThrow());
+            assertTrue(converted.get());
+            assertTrue(ServerRequestContext.currentRequest().isEmpty());
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     @SuppressWarnings({"rawtypes", "unchecked"})
