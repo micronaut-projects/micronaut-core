@@ -98,6 +98,11 @@ public final class PythonConstructorElement extends PythonMethodElement implemen
             for (int i = 0; i < parameters.length && i < arguments.size(); i++) {
                 ArgumentDef argument = arguments.get(i);
                 if (argument.hasDefaultValue()) {
+                    if (parameters[i] instanceof PythonParameterElement pythonParameter && pythonParameter.getType().isPrimitive()) {
+                        // null stands for an argument that is not given, which gets the default: a primitive
+                        // (count: int = 5) is taken as its wrapper, so that a deserializer can leave it out
+                        parameters[i] = pythonParameter.withBoxedPrimitiveType();
+                    }
                     if (!parameters[i].hasDeclaredAnnotation(AnnotationUtil.NULLABLE)) {
                         parameters[i].annotate(AnnotationUtil.NULLABLE);
                     }

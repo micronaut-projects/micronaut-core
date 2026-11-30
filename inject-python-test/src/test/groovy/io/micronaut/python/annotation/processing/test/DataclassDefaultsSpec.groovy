@@ -16,6 +16,7 @@
 package io.micronaut.python.annotation.processing.test
 
 import io.micronaut.core.reflect.InstantiationUtils
+import io.micronaut.json.JsonMapper
 
 /**
  * A Python class whose attributes all have defaults gets a Java no-arg constructor that applies them.
@@ -111,8 +112,8 @@ class Data:
         data.getCustomers().isEmpty()
         data.asPolyglotValue().getMember("count").asInt() == 5
 
-        when: "the all-arguments constructor is still available"
-        def explicit = dataClass.getConstructor(Map, int).newInstance([a: "b"], 9)
+        when: "the all-arguments constructor is still available, a defaulted int taken as an Integer"
+        def explicit = dataClass.getConstructor(Map, Integer).newInstance([a: "b"], 9)
 
         then:
         explicit.getCount() == 9
@@ -304,8 +305,10 @@ class Plain:
     void "test a dataclass field(...) without a default is required and an init=False field is not a constructor argument"() {
         given:
         def pythonCode = '''
+import dataclasses as dc
 import enum
 from dataclasses import dataclass, field
+from dataclasses import field as dc_field
 from micronaut.core.annotation import Introspected
 
 
@@ -318,6 +321,8 @@ class Status(enum.Enum):
 @dataclass
 class Item:
     code: int = field(metadata={"doc": "the code"})
+    alias_code: int = dc_field(metadata={"doc": "imported under an alias"})
+    module_code: int = dc.field(metadata={"doc": "through a module alias"})
     status: Status = Status.A
     size: str = field(default="m", metadata={"doc": "the size"})
     tags: list[str] = field(default_factory=list, metadata={"doc": "the tags"})
@@ -334,17 +339,148 @@ class Item:
             [it.name, it.annotationMetadata.booleanValue("io.micronaut.serde.config.annotation.SerdeConfig", "required").orElse(false)]
         }
 
-        then: "a field(...) is defaulted only with default= or default_factory=, and an init=False field is left out of the constructor"
-        required == [code: true, status: false, size: false, tags: false]
+        then: "a field(...) is defaulted only with default= or default_factory=, whatever name imports it, and an init=False field is left out of the constructor"
+        required == [code: true, alias_code: true, module_code: true, status: false, size: false, tags: false]
 
         when:
-        def item = introspection.instantiate(7, null, null, null)
+        def item = introspection.instantiate(7, 8, 9, null, null, null)
 
         then: "the defaults apply and __post_init__ sets the init=False field"
         item.status.name() == "A"
         item.size == "m"
         item.tags == []
         item.summary == "7:A:m:[]"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "test an omitted primitive with a default factory gets the default and an explicit zero stays zero"() {
+        given:
+        def pythonCode = '''
+from dataclasses import dataclass, field
+from micronaut.core.annotation import Introspected
+from micronaut.serde.annotation import Serdeable
+
+
+@Serdeable
+@dataclass
+class Counter:
+    name: str
+    count: int = field(default_factory=lambda: 7)
+    size: int = 5
+
+
+@Serdeable
+@dataclass
+class Sized:
+    name: str
+    size: int = 5
+    enabled: bool = True
+'''
+
+        when:
+        def context = buildContext(pythonCode, true)
+        def mapper = context.getBean(JsonMapper)
+        def counterClass = context.classLoader.loadClass("python.Counter")
+        def sizedClass = context.classLoader.loadClass("python.Sized")
+        def omitted = mapper.readValue('{"name":"a"}', counterClass)
+        def zero = mapper.readValue('{"name":"b","count":0,"size":0}', counterClass)
+
+        then: "a defaulted int is an Integer argument, so an omitted count reaches Python as no argument"
+        omitted.count == 7
+        omitted.size == 5
+        zero.count == 0
+        zero.size == 0
+        counterClass.constructors.find { it.parameterCount == 3 }.parameterTypes as List == [String, Integer, Integer]
+
+        when: "a class constructed from its fields gets its literal defaults for null arguments"
+        def sizedIntrospection = getBeanIntrospection(context, "python.Sized")
+        def sized = sizedIntrospection.instantiate("c", null, null)
+        def sizedZero = mapper.readValue('{"name":"d","size":0,"enabled":false}', sizedClass)
+        def sizedOmitted = mapper.readValue('{"name":"e"}', sizedClass)
+
+        then:
+        sized.size == 5
+        sized.enabled
+        sizedZero.size == 0
+        !sizedZero.enabled
+        sizedOmitted.size == 5
+        sizedOmitted.enabled
+
+        cleanup:
+        context?.close()
+    }
+
+    void "test a field excluded from __init__ is initialized by Python"() {
+        given:
+        def pythonCode = '''
+from dataclasses import dataclass, field
+from micronaut.core.annotation import Introspected
+
+
+@Introspected
+@dataclass
+class Tagged:
+    name: str
+    tags: list[str] = field(init=False, default_factory=list)
+
+    def add(self, tag: str) -> None:
+        self.tags.append(tag)
+
+    def tag_count(self) -> int:
+        return len(self.tags)
+'''
+
+        when:
+        def context = buildContext(pythonCode)
+        def introspection = getBeanIntrospection(context, "python.Tagged")
+        def first = introspection.instantiate("a")
+        def second = introspection.instantiate("b")
+
+        then: "__init__ runs the default factory of the init=False field"
+        first.tags == []
+        second.tags == []
+
+        when:
+        first.add("x")
+
+        then: "each instance has its own list"
+        first.tag_count() == 1
+        second.tag_count() == 0
+
+        cleanup:
+        context?.close()
+    }
+
+    void "test an omitted Optional with a declared default gets the default"() {
+        given:
+        def pythonCode = '''
+from dataclasses import dataclass
+from typing import Optional
+from micronaut.serde.annotation import Serdeable
+
+
+@Serdeable
+@dataclass
+class Note:
+    title: str
+    text: Optional[str] = "none given"
+'''
+
+        when:
+        def context = buildContext(pythonCode, true)
+        def mapper = context.getBean(JsonMapper)
+        def noteClass = context.classLoader.loadClass("python.Note")
+        def introspection = getBeanIntrospection(context, "python.Note")
+        def omitted = mapper.readValue('{"title":"a"}', noteClass)
+        def given = mapper.readValue('{"title":"b","text":"mine"}', noteClass)
+        def empty = introspection.instantiate("c", Optional.empty())
+
+        then: "an empty Optional is no value, so the default of the class applies"
+        omitted.text == Optional.of("none given")
+        empty.text == Optional.of("none given")
+        given.text == Optional.of("mine")
 
         cleanup:
         context?.close()

@@ -15,7 +15,7 @@
  */
 package io.micronaut.python.processing.model;
 
-import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.Internal;
 
 import java.util.Objects;
 
@@ -27,7 +27,7 @@ import java.util.Objects;
  * @param expression The source of the default expression
  * @since 5.2.27
  */
-@Experimental
+@Internal
 public record UnevaluatedDefaultDef(String expression) {
 
     public UnevaluatedDefaultDef {

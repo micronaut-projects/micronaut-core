@@ -1126,7 +1126,9 @@ public final class PythonContextRuntime {
      *
      * <p>A {@code null} argument means that there is no value: as a deserializer passes {@code null} both
      * for a property the document omits and for an explicit {@code null}, a defaulted argument that is
-     * {@code null} gets the default, even where the default is not {@code None}.</p>
+     * {@code null} gets the default, even where the default is not {@code None}. An empty
+     * {@link Optional}, which a deserializer passes for an {@code Optional[T]} property that is omitted or
+     * {@code null}, is no value either.</p>
      *
      * @param classReference The Python class reference
      * @param parameterNames The names of the constructor parameters, in the order of the arguments
@@ -1135,17 +1137,19 @@ public final class PythonContextRuntime {
      * @return The new instance
      * @since 5.2.27
      */
+    @Internal
     @UsedByGeneratedCode
     public static Value newInstanceOmittingDefaultedNulls(PythonClassReference classReference,
                                                           String[] parameterNames,
                                                           boolean[] defaulted,
                                                           Object... args) {
         Context context = getContext();
+        Object[] givenArgs = withoutEmptyDefaultedOptionals(defaulted, args);
         return PythonContextRegistry.withExecutionFrame(context, () -> {
             Value pythonClass = findClass(classReference, context);
             Object[] constructorArguments = PythonCoercion.coerceArgumentsToContext(
                 context,
-                constructorArguments(context, classReference, pythonClass, args)
+                constructorArguments(context, classReference, pythonClass, givenArgs)
             );
             return withContextClassLoader(() -> {
                 Object[] helperArguments = new Object[constructorArguments.length + 3];
@@ -1156,6 +1160,23 @@ public final class PythonContextRuntime {
                 return helper(context, NEW_INSTANCE_OMITTING_DEFAULTS).execute(helperArguments);
             });
         });
+    }
+
+    /**
+     * The arguments with every empty {@link Optional} of a defaulted parameter replaced by {@code null}, so
+     * that it gets the default of the class rather than overriding it.
+     */
+    private static Object[] withoutEmptyDefaultedOptionals(boolean[] defaulted, Object[] args) {
+        Object[] result = args;
+        for (int i = 0; i < args.length && i < defaulted.length; i++) {
+            if (defaulted[i] && args[i] instanceof Optional<?> optional && optional.isEmpty()) {
+                if (result == args) {
+                    result = args.clone();
+                }
+                result[i] = null;
+            }
+        }
+        return result;
     }
 
     /**

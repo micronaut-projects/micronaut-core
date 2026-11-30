@@ -983,7 +983,21 @@ class MicronautAstVisitor(ast.NodeVisitor):
         return TypeRef("object")
 
     def _is_dataclass_field_call(self, value_node):
-        return isinstance(value_node, ast.Call) and self._callable_name(value_node.func) in ("field", "dataclasses.field")
+        """
+        Whether an initializer calls dataclasses.field, under whatever name the module imports it:
+        field, dataclasses.field, an alias (from dataclasses import field as dc_field) or a module
+        alias (import dataclasses as dc; dc.field).
+        """
+        if not isinstance(value_node, ast.Call):
+            return False
+        name = self._callable_name(value_node.func)
+        if name is None:
+            return False
+        root, _, tail = name.partition(".")
+        bound = self.imported_types.get(root)
+        if bound is not None:
+            name = f"{bound}.{tail}" if tail else bound
+        return name in ("field", "dataclasses.field")
 
     def _dataclass_field_has_default(self, value_node):
         """
