@@ -1,18 +1,31 @@
-TypeScript is compiled to JavaScript when the application is built, and the JavaScript runs on GraalJS, a Truffle language, in the same JVM as the rest of the application.
+TypeScript sources are compiled to JavaScript at build time. At runtime, that JavaScript runs on GraalJS—a Truffle language—inside the same JVM as the rest of your Micronaut application.
 
 == Choosing a JDK
 
-Truffle compiles JavaScript to native code at run time only when the JVM provides a Graal compiler that matches the GraalJS artifacts on the classpath. On any other JVM the application still works, but every function is interpreted. In a measurement of a trivial route, a route written in TypeScript reached about 89% of the throughput of the same route written in Java with the Graal compiler, and about half without it. Use a GraalVM JDK of the matching release line. A native image built with GraalVM compiles JavaScript too: see <<tsNativeImage, Native Images>>.
+Truffle JIT-compiles JavaScript to native machine code only when the JVM includes a Graal compiler matching the GraalJS version on the classpath. On a standard JDK without a matching Graal compiler, your application still runs, but every JavaScript function executes in interpreted mode.
 
-== There is no Node.js
+In a benchmark of a trivial HTTP route, TypeScript reached roughly 89% of Java's throughput on a GraalVM JDK, versus roughly half without the Graal compiler. Always use a **GraalVM JDK** from the matching release line in production. GraalVM Native Image compiles JavaScript ahead of time as well—see <<tsNativeImage, Native Images>>.
 
-GraalJS is the language and nothing else. There is no `require`, and the modules of Node.js that read files, open sockets or start processes (`node:fs`, `node:http`, `node:net` and the others) do not exist: an import of one fails with a message that names what an application uses in its place, and an npm package that needs one does not load. Six modules that need nothing but the language are written for the run time, each as a subset: `node:async_hooks`, `node:events`, `node:buffer`, `node:path`, `node:util` and `node:assert`; see <<tsModules, Modules, Packages and npm>>. A package that is written as ECMAScript modules and uses only the language, those modules and the web APIs below can be loaded.
+== No Node.js runtime
 
-== What JavaScript may reach
+GraalJS implements the ECMAScript language, not the Node.js runtime:
 
-The JavaScript of an application runs with the access to Java that the application has, and so does the JavaScript of every npm package the application loads: all of it runs in the same contexts. That there is no `node:fs` and no `node:child_process` is no sandbox. A module looks up any Java class the application can load by its name, with `Java.type`, and calls every public method of a Java object it holds. It can therefore read and write files, open sockets, start processes and use reflection, and `process.env` has every variable of the environment of the JVM. Take an npm package into an application as you would take a Java library: only one you trust.
+* There is no global `require()`.
+* I/O and OS modules such as `node:fs`, `node:http`, and `node:net` do not exist. Importing one fails with an error message pointing to the Micronaut or JDK replacement, and npm packages that rely on them will not run.
+* Six pure-language Node.js built-in modules are provided as subsets: `node:async_hooks`, `node:events`, `node:buffer`, `node:path`, `node:util`, and `node:assert` (see <<tsModules, Modules, Packages and npm>>).
 
-Two options narrow what a package reaches. Neither is set by default:
+Any npm package that relies only on standard JavaScript, those six built-in modules, and the Web APIs below can run in Micronaut.
+
+== Java access and restrictions
+
+Your application's JavaScript and all loaded npm packages share the same JavaScript contexts and have the same access to the JVM as Java code. The absence of `node:fs` or `node:child_process` is **not** a security sandbox:
+
+* Any module can look up classes on the classpath via `Java.type` and invoke any public method on Java objects it holds—allowing it to read files, open sockets, launch processes, or use reflection.
+* `process.env` exposes all JVM environment variables by default.
+
+WARNING: Treat npm packages with the same trust standards as Java libraries on your classpath—only install packages you trust.
+
+Two configuration options narrow what JavaScript can access directly. Neither is enabled by default:
 
 [configuration]
 ----
@@ -24,84 +37,89 @@ micronaut:
       - LANG
 ----
 
-* `host-class-lookup` is `all` by default. With `declared`, `Java.type` gives only the Java types the build listed for the application: the classes and annotations its sources import with the `java:` scheme and use as a value, which each entry of the class path names in `META-INF/micronaut/typescript/java.imports`, the Java types the build wrote for the annotations and interfaces the sources declare, and the few classes the run time looks up itself. To look up another class is a `TypeError`. A type that a source names only as a type is not looked up, and needs no entry.
-* `process-env` names the variables that `process.env` has. Without it `process.env` has every variable, and with an empty list, `process-env: []`, it has none. The configuration of the application is read from the environment as before: the option changes what JavaScript is shown, and nothing else.
+* `host-class-lookup` (default: `all`) — Setting this to `declared` restricts `Java.type` to Java types explicitly declared at build time: classes and annotations imported via the `java:` scheme and used as values (recorded per classpath entry in `META-INF/micronaut/typescript/java.imports`), Java types generated for TypeScript-declared annotations and interfaces, and a small set of runtime-internal classes. Looking up any other class throws a `TypeError`. Type-only imports are not looked up at runtime and need no entry.
+* `process-env` — Restricts `process.env` to the listed variable names. Setting `process-env: []` exposes an empty object. Micronaut's own configuration system still reads all environment variables as usual; this option only controls what JavaScript sees.
 
-`declared` is no sandbox either. It stops a package from asking for `java.lang.Runtime` by its name. It does not stop code that holds a Java object, or a class the application imports, from calling its public methods, `getClass()` among them, and reflection reaches every class from there. What a source of the application imports from Java, every module of the application and of its packages can import.
+NOTE: `host-class-lookup: declared` is defense-in-depth, not a sandbox. It prevents a package from looking up `java.lang.Runtime` by name, but it cannot stop code that already holds a Java object (or an application-imported class) from calling its public methods—including `getClass()` and reflection. Any Java class imported by your application is also accessible to all modules and npm packages in the same context.
 
 == Web APIs
 
-An event loop defines these web APIs:
+Each event loop exposes the following standard Web APIs:
 
-* `setTimeout`, `setInterval`, `clearTimeout`, `clearInterval`, `setImmediate` and `queueMicrotask`, on the timers of the event loop
-* `Event` and `EventTarget`
-* `AbortController` and `AbortSignal`
-* `performance.now()` and `performance.timeOrigin`
-* `TextEncoder` and `TextDecoder`, for UTF-8, a stream of it included
-* `btoa` and `atob`, for Base64 of a string whose characters are bytes
-* `structuredClone`, without `transfer`; a function, a symbol or an object of Java cannot be cloned
-* `URL` and `URLSearchParams`, as the URL standard has them; a host of another script is made ASCII by `java.net.IDN`, whose mapping is that of IDNA2003
-* `fetch`, where the application has an HTTP client of Micronaut, which sends the request, with its filters and its configuration. What it does where it is redirected is configured for the client. The body of a response arrives as it is read, and its connection is held until the body is read to its end or cancelled with `response.body.cancel()`. A body of which nothing was read is given up as well once nothing holds it, which is when the garbage collector finds it
-* `Request`, `Response` and `Headers`, as the Fetch standard has them, and `Blob`, `File` and `FormData`, which bodies are made of. A form is read from a body that is URL encoded
-* `ReadableStream`, `WritableStream` and `TransformStream`, with their readers, writers and controllers, `pipeTo` and `pipeThrough`, `CountQueuingStrategy` and `ByteLengthQueuingStrategy`. A stream of the type `bytes`, and a reader that fills a buffer of the caller, are not written
-* `TextEncoderStream` and `TextDecoderStream`, for UTF-8
-* `crypto.getRandomValues` and `crypto.randomUUID`, from Java's `SecureRandom`
-* `crypto.subtle`, computed by the providers of the JDK: `digest` with SHA-1, SHA-256, SHA-384 and SHA-512; HMAC with `generateKey`, `importKey`, `exportKey`, `sign` and `verify`; AES-GCM and AES-CBC with `generateKey`, `importKey`, `exportKey`, `encrypt` and `decrypt`; PBKDF2 and HKDF with `importKey`, `deriveBits` and `deriveKey`. Keys are imported and exported in the `raw` and `jwk` formats. Keys of RSA and of elliptic curves, AES-CTR, AES-KW, `wrapKey` and `unwrapKey` are not written, and a tag of AES-GCM has 96 bits or more: asking for what is not written is a `NotSupportedError` that names it. A key is derived with PBKDF2 off the event loop, which serves its requests in the meantime; every other operation is computed on the loop
-* `self`, the global object; `navigator.userAgent`, which is `Micronaut (GraalJS)`; and `reportError`, which hands an error to the handler of uncaught errors of the event loop
-* `console` and `process`, described below
+* **Timers & microtasks**: `setTimeout`, `setInterval`, `clearTimeout`, `clearInterval`, `setImmediate`, and `queueMicrotask` (backed by the event loop's timers).
+* **Events & cancellation**: `Event`, `EventTarget`, `AbortController`, and `AbortSignal`.
+* **Performance**: `performance.now()` and `performance.timeOrigin`.
+* **Encoding & cloning**:
+  ** `TextEncoder`, `TextDecoder`, `TextEncoderStream`, and `TextDecoderStream` (UTF-8, including streaming).
+  ** `btoa` and `atob` for Base64 on byte-range strings.
+  ** `structuredClone` (without `transfer`; functions, symbols, and Java objects cannot be cloned).
+* **URLs**: `URL` and `URLSearchParams` per the WHATWG URL standard. Non-ASCII hostnames are converted via `java.net.IDN` (IDNA2003 mapping).
+* **Fetch & HTTP primitives**:
+  ** `fetch` (available when a Micronaut HTTP client is on the classpath). Requests go through the Micronaut client, inheriting its filters, configuration, and redirect behavior. Response bodies stream on demand and hold the underlying connection until fully read or cancelled via `response.body.cancel()`. Unread bodies are released once garbage-collected.
+  ** `Request`, `Response`, `Headers`, `Blob`, `File`, and `FormData` (supporting URL-encoded form parsing).
+* **Streams**: `ReadableStream`, `WritableStream`, `TransformStream`, their default readers, writers, and controllers, `pipeTo`, `pipeThrough`, `CountQueuingStrategy`, and `ByteLengthQueuingStrategy`. Byte streams (`type: "bytes"`) and BYOB readers are not implemented.
+* **Web Crypto**:
+  ** `crypto.getRandomValues` and `crypto.randomUUID` (backed by `java.security.SecureRandom`).
+  ** `crypto.subtle` (backed by JDK JCA providers), supporting `raw` and `jwk` key formats:
+     *** `digest`: `SHA-1`, `SHA-256`, `SHA-384`, `SHA-512`
+     *** `HMAC`: `generateKey`, `importKey`, `exportKey`, `sign`, `verify`
+     *** `AES-GCM` (tag length ≥ 96 bits) and `AES-CBC`: `generateKey`, `importKey`, `exportKey`, `encrypt`, `decrypt`
+     *** `PBKDF2` and `HKDF`: `importKey`, `deriveBits`, `deriveKey` (`PBKDF2` runs off the event loop so it does not block requests; all other SubtleCrypto operations run on the event loop)
+     *** RSA, elliptic curve algorithms, `AES-CTR`, `AES-KW`, `wrapKey`, and `unwrapKey` are not implemented and throw a `NotSupportedError` naming the missing feature.
+* **Globals**: `self` (global object), `navigator.userAgent` (`"Micronaut (GraalJS)"`), `reportError` (forwards errors to the event loop's uncaught error handler), `console`, and `process`.
 
-Assume that a web API that is not in this list is absent.
+Assume any Web API not listed above is unavailable.
 
-=== The minimum common API
+=== WinterTC Minimum Common API
 
-The https://min-common-api.proposal.wintertc.org/[Minimum Common Web Platform API] of WinterTC names what a server-side run time of JavaScript should have. Of its names the run time has:
+The https://min-common-api.proposal.wintertc.org/[Minimum Common Web Platform API] defines a baseline for server-side JavaScript runtimes. Micronaut's runtime verifies this coverage with automated tests.
 
-* `AbortController`, `AbortSignal`, `Blob`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `Crypto`, `CryptoKey`, `DOMException`, `Event`, `EventTarget`, `File`, `FormData`, `Headers`, `ReadableStream`, `ReadableStreamDefaultController`, `ReadableStreamDefaultReader`, `Request`, `Response`, `SubtleCrypto`, `TextDecoder`, `TextDecoderStream`, `TextEncoder`, `TextEncoderStream`, `TransformStream`, `TransformStreamDefaultController`, `URL`, `URLSearchParams`, `WritableStream`, `WritableStreamDefaultController` and `WritableStreamDefaultWriter`
-* `globalThis`, `self`, `atob`, `btoa`, `console`, `crypto`, `fetch` (with an HTTP client), `navigator.userAgent`, `performance.now()`, `performance.timeOrigin`, `queueMicrotask`, `reportError`, `setTimeout`, `clearTimeout`, `setInterval`, `clearInterval` and `structuredClone`
+**Supported:**
 
-and it does not have:
+* Constructors & classes: `AbortController`, `AbortSignal`, `Blob`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `Crypto`, `CryptoKey`, `DOMException`, `Event`, `EventTarget`, `File`, `FormData`, `Headers`, `ReadableStream`, `ReadableStreamDefaultController`, `ReadableStreamDefaultReader`, `Request`, `Response`, `SubtleCrypto`, `TextDecoder`, `TextDecoderStream`, `TextEncoder`, `TextEncoderStream`, `TransformStream`, `TransformStreamDefaultController`, `URL`, `URLSearchParams`, `WritableStream`, `WritableStreamDefaultController`, `WritableStreamDefaultWriter`
+* Globals & functions: `globalThis`, `self`, `atob`, `btoa`, `console`, `crypto`, `fetch` (when an HTTP client is present), `navigator.userAgent`, `performance.now()`, `performance.timeOrigin`, `queueMicrotask`, `reportError`, `setTimeout`, `clearTimeout`, `setInterval`, `clearInterval`, `structuredClone`
 
-* `CompressionStream` and `DecompressionStream`; use `java.util.zip`
-* `ReadableByteStreamController`, `ReadableStreamBYOBReader` and `ReadableStreamBYOBRequest`
+**Not supported:**
+
+* `CompressionStream` and `DecompressionStream` (use `java.util.zip` instead)
+* `ReadableByteStreamController`, `ReadableStreamBYOBReader`, and `ReadableStreamBYOBRequest`
 * `URLPattern`
 * `WebAssembly`
-* `ErrorEvent`, `PromiseRejectionEvent`, and the `error`, `unhandledrejection` and `rejectionhandled` events of the global object. An error that nothing catches goes to the handler of uncaught errors of the event loop, and so does what `reportError` is given
-* the class `Performance`: `performance` is an object with `now()` and `timeOrigin`
+* `ErrorEvent`, `PromiseRejectionEvent`, and global `error`, `unhandledrejection`, or `rejectionhandled` events (uncaught errors and `reportError` calls go to the event loop's uncaught error handler)
+* The `Performance` class (`performance` is a plain object exposing `now()` and `timeOrigin`)
 
-A test of the run time checks each of these names, so the two lists are what the run time has.
+=== Console logging
 
-=== The console
-
-`console` logs with SLF4J, so that what an application writes to its console goes where the rest of its log goes, with the time and the thread the logging of the application gives each line:
+`console` delegates to SLF4J so JavaScript log messages flow through your application's logging configuration with standard timestamps and thread names:
 
 |===
-|Method |Level
+|Method |SLF4J Level
 
-|`console.error`, and `console.assert` where the assertion fails
+|`console.error`, failed `console.assert`
 |`ERROR`
 
 |`console.warn`
 |`WARN`
 
-|`console.log`, `console.info`, `console.dir`, `console.table`, `console.count`, `console.group`, `console.timeLog` and `console.timeEnd`
+|`console.log`, `console.info`, `console.dir`, `console.table`, `console.count`, `console.group`, `console.timeLog`, `console.timeEnd`
 |`INFO`
 
 |`console.debug`
 |`DEBUG`
 
-|`console.trace`, with the stack
+|`console.trace` (includes stack trace)
 |`TRACE`
 |===
 
-The arguments are written as Node.js writes them: a format string with `%s`, `%d`, `%i`, `%f`, `%j`, `%o` and `%O` is filled in, and an object is inspected as `util.inspect` of `node:util` inspects it. An object of Java is what its `toString()` gives. Nothing is formatted for a level that is off. `console.table` writes no table, and `console.group` indents what is logged until `console.groupEnd`.
+Formatting follows Node.js conventions: format specifiers (`%s`, `%d`, `%i`, `%f`, `%j`, `%o`, `%O`) are interpolated, JS objects are formatted via `util.inspect` from `node:util`, and Java objects use `toString()`. Formatting is skipped entirely when the target log level is disabled. `console.table` logs values without ASCII table formatting, and `console.group` indents subsequent messages until `console.groupEnd`.
 
-A module of the application logs with a logger of its own, which is named after the module as a logger of Java is named after its class: the path of the source under the source directory, with a dot for each slash. What `shop/orders.ts` writes to its console is logged by `shop.orders`.
+Each application module automatically receives its own logger named after its source path below the source directory, with `/` replaced by `.` (for example, `shop/orders.ts` logs under `shop.orders`):
 
 snippet::docs.logging[tags="console", indent=0, source="main", language="typescript"]
 
-<1> Logged by `docs.logging`, at `DEBUG`.
+<1> Logged under `docs.logging` at `DEBUG` level.
 
-So a level is set for a module or for a directory of modules, in the configuration of the application or in that of the logging system:
+You can configure log levels per module or directory just like Java packages:
 
 [configuration]
 ----
@@ -111,48 +129,52 @@ logger:
     shop.prices: WARN
 ----
 
-The build gives a module its console: a module that names `console` imports it, before everything else it imports, from an address the run time answers. Three kinds of module keep the console of the global object, whose logger is `micronaut.typescript.console`: one that declares something named `console`, the modules of an npm package, and a test file.
+At compile time, any application module that references `console` automatically imports a module-scoped console before its other imports. Three categories of modules keep the global `console` (logged under `micronaut.typescript.console`):
 
-A console of a module calls the method that the console of the global object has by then. A test that puts a function in the place of `console.warn` therefore sees what every module of the application warns of:
+* Modules that declare their own `console` identifier.
+* Modules inside npm packages.
+* Test files.
+
+Because every module-scoped console delegates to the current methods on the global `console`, tests can still spy on or replace `console.warn` globally to capture warnings from any module:
 
 snippet::docs.logging[tags="spy", indent=0, source="test", language="typescript"]
 
-Where SLF4J has nothing to log with, the console of GraalJS stays, which writes to standard output.
+If no SLF4J logging backend is configured, GraalJS's default console remains active and writes to standard output.
 
-=== A logger with fields
+=== Structured logging with `Logger`
 
-`Logger` of the module `micronaut` is a logger with a name of its choice, whose lines have fields beside their message:
+For structured logs with key-value fields or custom logger names, import `Logger` from `micronaut`:
 
 snippet::docs.logging[tags="logger", indent=0, source="main", language="typescript"]
 
 snippet::docs.logging[tags="fields", indent=4, source="main", language="typescript"]
 
-<1> The name is what a level is set by. A dot separates its parts.
-<2> A logger of the same name, whose lines all have the field.
-<3> The fields are no part of the message. Each is a key and a value of the logging event: an encoder that writes JSON writes it as a property, and a pattern of Logback writes the fields of a line with `%kvp`.
-<4> An error is the last argument, or the second where the line has no fields. It is logged as an exception is, with its stack.
-<5> A message that is a function is called only if the level is on. `log.isEnabled("debug")` says whether it is.
+<1> Logger name used to configure levels, using dots to separate hierarchy segments.
+<2> Creates a child logger with the same name and bound fields attached to every log entry.
+<3> Fields are stored as SLF4J key-value pairs rather than interpolated into the message text—JSON encoders emit them as properties, and Logback patterns can print them with `%kvp`.
+<4> Pass an error as the final argument (or the second argument when there are no fields) to log it with its stack trace.
+<5> Passing a lazy message supplier avoids computing the message unless the level is enabled. You can also check `log.isEnabled("debug")` directly.
 
-A whole number is a field of Java that is a `Long`, another number a `Double`, a `Date` an `Instant`, an array a `List` and an object a `Map`, with objects inside them to a depth of six. The methods are `error`, `warn`, `info`, `debug` and `trace`. The message is logged as it is given: a logger fills in no format string, which a template literal does.
+`Logger` supports `error`, `warn`, `info`, `debug`, and `trace`. Messages are logged verbatim without printf-style placeholder substitution (use template literals instead). Field values are converted to Java types up to a nesting depth of 6: integers to `Long`, floating-point numbers to `Double`, `Date` to `Instant`, arrays to `List`, and objects to `Map`.
 
-Neither the console nor a logger adds what the diagnostic context of the logging system holds; a pattern or an encoder that writes it does so for these lines as for any other.
+Neither `console` nor `Logger` modifies the SLF4J MDC; if your pattern or encoder outputs MDC values, they appear on TypeScript log lines just as they do on Java log lines.
 
-=== The process
+=== The `process` object
 
-`process` tells where the code runs, and is no process of Node.js:
+A minimal `process` global is provided for compatibility with libraries that inspect runtime metadata (it is not a full Node.js process):
 
-* `process.env` has the variables of the environment of the JVM, or those that `micronaut.typescript.process-env` names, as said above under what JavaScript may reach. What is assigned to it is seen on the event loop that assigned it, and changes nothing of the JVM
-* `process.platform` and `process.arch` name the operating system and the processor as Node.js names them, such as `linux` and `x64`
-* `process.pid` is the identifier of the process of the JVM, and `process.cwd()` its working directory
-* `process.versions.graalvm` is the version of GraalVM. There is no `process.versions.node`, so that a package which asks whether it runs on Node.js is told that it does not
+* `process.env` — Exposes JVM environment variables (or only those listed in `micronaut.typescript.process-env`). Assigning properties updates only the current event loop and does not modify the JVM environment.
+* `process.platform` and `process.arch` — Node.js-compatible OS and CPU names (such as `linux` and `x64`).
+* `process.pid` and `process.cwd()` — The JVM's process ID and working directory.
+* `process.versions.graalvm` — The running GraalVM version. `process.versions.node` is intentionally omitted so packages probing for Node.js detect that they are not running on Node.
 
-There is no `process.argv`, `process.exit`, `process.nextTick`, `process.stdout` or `process.on`. An application reads its configuration from the environment of Micronaut, which has the variables as well, with <<valueAnnotation, `@Value`>> or a configuration class; `process.env` is there for packages that read it.
+`process.argv`, `process.exit`, `process.nextTick`, `process.stdout`, and `process.on` are not provided. Read application configuration through Micronaut's environment using <<valueAnnotation, `@Value`>> or `@ConfigurationProperties`; `process.env` is intended primarily for third-party packages.
 
 == Starting an application
 
-Beans written in TypeScript have no `main` method. The run time has the main class `io.micronaut.context.typescript.TypeScriptApplication`, which starts the application as `Micronaut.run(args)` does.
+TypeScript beans do not have a `main` method. Instead, the runtime provides `io.micronaut.context.typescript.TypeScriptApplication` as the JVM main class, which starts the application like `Micronaut.run(args)`.
 
-An application that says how it is started has a `main.ts` at the top of its sources, beside the directories of its modules. The main class of the run time evaluates it and calls its default export with the arguments of the command line, as the `main` method of a Java application is called. The builder is the one a Java application has, with the same options:
+To customize startup, place a `main.ts` file at the root of your TypeScript source directory and export a default `main` function. `TypeScriptApplication` evaluates `main.ts` and invokes its default export with the command-line arguments:
 
 [source,typescript]
 ----
@@ -166,7 +188,7 @@ export default function main(args: string[]): void {
 }
 ----
 
-A script or a command-line tool starts a context without a server, calls a bean, closes the context and returns the status the process ends with:
+For CLI tools or batch scripts, you can start an `ApplicationContext` without an HTTP server, invoke a bean, close the context, and return an exit code:
 
 [source,typescript]
 ----
@@ -182,16 +204,15 @@ export default async function main(args: string[]): Promise<number> {
     }
 }
 ----
-<1> `Tool` is a Java interface that a bean written in TypeScript implements.
+<1> `Tool` is a Java interface implemented by a TypeScript bean.
 
-`main.ts` runs before the application does, on the thread that started the JVM, in a context of JavaScript of its own. There is no event loop yet, and the event loops of the application are other contexts once it has started. So:
+`main.ts` executes before the application starts, on the JVM's main thread, inside its own standalone JavaScript context (before any event loops exist). Keep these rules in mind:
 
-* It imports the Java API, and none of the modules of the application. It asks the context for a bean by a Java type: an interface the bean implements.
-* A call of a bean is carried to an event loop, and the thread waits for it. An `await` of what such a call returns waits in the same way.
-* There are no timers, and a promise that only a timer would settle is reported as one that nothing settles.
-* A number that the function returns, or that a promise it returns settles with, ends the process with that status. A function that returns nothing leaves the process running for as long as the application does.
-
-The tests of an application do not go through `main.ts`: they start contexts of their own.
+* **Import Java APIs only**: `main.ts` cannot import application TypeScript modules. Look up beans from the `ApplicationContext` using a Java interface they implement.
+* **Bean calls block the main thread**: Invoking a TypeScript bean (or `await`-ing its result) dispatches the call to an event loop and waits for completion.
+* **No timers**: Event loop timers do not exist in `main.ts`. A promise that can only settle via a timer is reported as permanently unsettled.
+* **Exit codes**: Returning a number (or a `Promise<number>`) exits the JVM with that status code. Returning `void` leaves the process running while the application stays active.
+* **Bypassed in tests**: Tests start their own application contexts and do not execute `main.ts`.
 
 == Configuration
 
@@ -204,22 +225,25 @@ micronaut:
     workers: 4
 ----
 
-`event-loops` is the number of event loops, and of JavaScript contexts, when the application has no Netty server; with the server, TypeScript runs on the event loops of the server's worker group. `warm-up` creates the JavaScript object of every bean on every loop when the application starts, and not when a loop first calls the bean. `workers` is how many worker contexts each executor may have that a method is marked to run on with `@ExecuteOn`; see <<tsAsync, Promises and Blocking Calls>>.
+* `event-loops` sets the number of event loops (and GraalJS contexts) when running without a Netty server. With Netty, TypeScript runs directly on the server's worker event loops.
+* `warm-up` eagerly creates every bean's JavaScript instance on every event loop at startup rather than lazily on first call.
+* `workers` limits how many worker contexts each `@ExecuteOn` executor can create (see <<tsAsync, Promises and Blocking Calls>>).
 
-The properties of the run time:
+All available runtime configuration properties:
 
 include::{includedir}configurationProperties/io.micronaut.context.typescript.JsConfiguration.adoc[]
 
-== A loop that is held up
+== Detecting blocked event loops
 
-JavaScript that does not return, or a Java call it makes that blocks, holds up every request of its event loop. In the `dev` environment the run time watches the loops, and logs a warning with what the thread of a loop is doing when the loop has not come back for two seconds, and another when it is back. `micronaut.typescript.blocked-loop-warning` sets the limit in any environment, as `500ms`, and `0s` switches the watch off. A watched loop is handed a task that does nothing twice in that time, and a call costs what it cost.
+Long-running JavaScript or blocking Java calls freeze the event loop and stall every other request assigned to it.
+
+In the `dev` environment, Micronaut automatically monitors event loops and logs a warning—including the thread's stack trace—if a loop fails to respond within 2 seconds, followed by another log when it recovers. Configure `micronaut.typescript.blocked-loop-warning` (for example, `500ms`) to enable monitoring in any environment, or set it to `0s` to disable it. Monitoring schedules a lightweight no-op probe twice per interval and adds no overhead to individual calls.
 
 == Debugging
 
-A debugger that speaks the protocol of Chrome DevTools attaches to the JavaScript of an application where the configuration names a port and the inspector of GraalVM is on the class path:
+You can attach any Chrome DevTools Protocol debugger (such as Chrome DevTools, VS Code, or IntelliJ IDEA) to your running TypeScript code by adding the GraalVM inspector to the runtime classpath and setting a port:
 
 dependency:inspect[groupId="org.graalvm.polyglot", scope="runtimeOnly"]
-
 
 [configuration]
 ----
@@ -229,10 +253,12 @@ micronaut:
     inspect-suspend: false
 ----
 
-The application prints the address to open, and runs whether or not a debugger is attached; with `inspect-suspend` the JavaScript waits for one before its first statement. A debugger stops every event loop that reaches a breakpoint. Whoever reaches the port runs code in the application, so it is for development and not for production.
+At startup, the application prints the DevTools URL. Setting `inspect-suspend: true` pauses execution before the first statement until a debugger attaches. Hitting a breakpoint pauses every event loop that reaches it.
 
-The debugger shows the JavaScript the compiler emitted, which is the TypeScript source without its types, unless the sources were compiled with their source maps: the compile tool takes `--source-maps true`, and `TypeScriptCompile.sourceMaps(true)` says the same. Each module then ends with its source map, which names the file the source was compiled from. A debugger shows that file, and stops where a breakpoint is set in it. The modules are larger by their maps, and the maps name files of the machine that compiled them, so it is an option for a run that is debugged and not for what is shipped.
+WARNING: Never enable `micronaut.typescript.inspect` in production—anyone who can connect to the debug port can execute arbitrary code inside the application.
 
-== The compiler
+By default, the debugger displays the emitted JavaScript (your TypeScript source with types stripped). To debug original TypeScript sources with line-accurate breakpoints, compile with `--source-maps true` (or `TypeScriptCompile.sourceMaps(true)`), which appends inline source maps to each emitted module. Because source maps increase module size and embed local build-machine file paths, enable them only during debugging and omit them from production builds.
 
-A version of Micronaut works with one release of the TypeScript compiler, since it drives the compiler through an interface that changes with each release. A compiler of another release is refused when a build starts it, with its version.
+== Compiler compatibility
+
+Each Micronaut release targets one specific release of the TypeScript compiler because it communicates with the compiler over an internal API that evolves between versions. If you supply a different compiler version, the build fails immediately and reports the detected version.

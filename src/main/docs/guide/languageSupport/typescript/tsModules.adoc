@@ -1,103 +1,164 @@
-== Sources and packages
+== Source layout and packages
 
-Every source set has its TypeScript sources in `src/<name>/typescript`. The directory of a source file below it is the Java package of the types the file declares.
+Each source set places its TypeScript sources under `src/<name>/typescript` (for example, `src/main/typescript` and `src/test/typescript`). A file's directory path relative to the source root becomes the Java package of the types it declares.
 
-A class has to be exported for Micronaut to see it as a bean: the run time creates the object of a bean by importing its class from the module.
+To be discovered as a Micronaut bean, a class must be `export`ed—at runtime, Micronaut instantiates beans by importing their classes from the compiled ES modules.
 
-A source imports another by its path without an extension, as TypeScript writes it, and the tests of an application import its sources the same way:
+Modules import each other using standard extensionless relative paths, and test sources import main sources the same way:
 
 snippet::docs.ModulesTest[tags="import", indent=0, source="test", language="typescript"]
 
-== Types of another source set
+== Sharing types across source sets and libraries
 
-A source set that imports from another one, as the tests do from the application, uses its types as its own. A data class of the application can be named in a signature of the tests, extended by a data class of the tests, and held by one. The same goes for an error, a class, an interface, an enum and an annotation the application declares:
+Downstream source sets—such as tests compiling against main sources, or an application depending on a TypeScript library JAR—can use upstream types seamlessly. You can reference upstream data classes in signatures, extend them, compose them, and inherit upstream error classes, interfaces, enums, and annotations:
 
 snippet::docs.modules[tags="types", indent=0, source="test", language="typescript"]
 
-<1> `books.ts` is a source of the application.
-<2> A data class of the tests that extends one of the application. Its Java bean extends the Java bean of `Book`.
-<3> An error of the tests that Java catches as a `BookNotFound` too.
-<4> Java hands the method a list of the beans, and is given a bean.
+<1> `books.ts` lives in the main application source set.
+<2> A test data class extending an application data class; its generated Java bean extends `Book`'s Java bean.
+<3> A test error class that Java can also catch as `BookNotFound`.
+<4> Java passes a list of beans to the method and receives a bean back.
 
-The Java types of the application are written when the application is compiled. The build of the tests writes nothing for them a second time. It has to know what each type of the application is all the same: what is data, what is a bean, what a method returns.
+=== How type metadata is packaged
 
-It finds that on its class path. A build keeps two things beside the classes it writes for a source set, and so they are part of a jar as well:
+Upstream Java types are generated once when the upstream source set compiles; downstream builds never regenerate them. Instead, each compilation embeds two metadata artifacts alongside its compiled `.class` files (and therefore inside its JAR):
 
-* The declarations of every source, under `META-INF/micronaut/typescript/declarations`: for `pricing/prices.ts` the file `pricing/prices.d.ts`, as the TypeScript compiler writes it. They say what a source exports, with every type written out, and nothing of how. What a method does is not in them, and of a private member no more than its name.
-* The model of the sources, in `META-INF/micronaut/typescript/model.json`: what the build took each type to be when it wrote the Java type, decorators included.
+* `META-INF/micronaut/typescript/declarations/<path>.d.ts` — TypeScript declaration files emitted by the compiler (for example, `pricing/prices.d.ts` for `pricing/prices.ts`), exposing exported signatures without method bodies or private member details.
+* `META-INF/micronaut/typescript/model.json` — The compile-time type model describing how Micronaut classified each type (bean, data class, decorators, etc.).
 
-An application that is compiled against the jar of a library written in TypeScript imports from the library as the tests import from the application, by the path a source has below its source directory:
+Because libraries ship declarations and `model.json` rather than raw `.ts` sources, downstream builds type-check against the declarations and reuse the recorded model directly. Any inferred type in a library stays exactly as the library's compiler inferred it, regardless of which compiler version compiles the application. Test files are excluded from both artifacts.
+
+=== Importing from a TypeScript library
+
+An application depending on a TypeScript library JAR can import modules by their relative source path:
 
 [source,typescript]
 ----
 import { Price } from "../pricing/prices"; // <1>
 ----
-<1> The library declares `Price` in `pricing/prices.ts`, and the application imports it from a source in another directory.
+<1> Imports `Price` declared in `pricing/prices.ts` from a file in another directory.
 
-A library may have the name of a package: compiled with `--name @example/shop`, its source `shop/items.ts` is imported from `@example/shop/shop/items`, and `index.ts` from `@example/shop`.
+Alternatively, compile the library with `--name @example/shop` to expose a package specifier: `shop/items.ts` can then be imported as `@example/shop/shop/items`, and `index.ts` as `@example/shop`.
 
-A library does not ship its TypeScript sources, then. The compiler checks the application against the declarations, and the build reads the model instead of working it out again. A type the library leaves to the compiler is therefore what the compiler of the library made of it, whichever release compiles the application. Test files are left out of both.
+=== Cross-source-set edge cases
 
-Two entries of the class path can have declarations of the same path. The first one counts, as it does for a class, and the build warns where the two are not the same.
-
-An interface that has only properties gets its Java type from the first source set that names it in a signature. Two libraries that both name such an interface of a third each write the Java type, and an application that uses both runs with the one that is first on its class path. The two are the same type while one release of Micronaut wrote both. Where they are not, the build of the application warns.
-
-A method that declares `Book` and returns a `SignedBook` gives Java a `SignedBook`, as it does where both classes are of one source set. The application was compiled before that class existed, so the class tells the run time which classes it extends.
-
-The classes of the application have to be on the class path the tests are compiled against. Where they are not, the build says so and names the types it misses.
+* **Duplicate declarations on the classpath:** Like Java classes, the first classpath entry wins; the build logs a warning if two entries contain differing declarations for the same path.
+* **Property-only interfaces:** The first source set to use a property-only interface in a signature generates its Java bean class. If two separate libraries both generate the class for an interface from a third library, the first one on the application's classpath is used at runtime. Both are identical if built with the same Micronaut version; if they differ, the application build warns.
+* **Polymorphic return values:** A method in an upstream source set declared to return `Book` can return a downstream subclass like `SignedBook`—the subclass registers its hierarchy with the runtime so Java receives a `SignedBook`.
+* **Missing upstream classes:** Compiling tests requires the main application's compiled classes on `--classpath`; if they are missing, the build fails and lists the missing types.
 
 == The `micronaut` module
 
-The module `micronaut` belongs to the framework. It exports `annotation`, with which an application declares annotations, `provided`, the body of a method the framework implements, `Checked`, with which a schema checks a parameter (<<tsSchemas, Schemas and Web Responses>>), `Logger`, a logger whose lines have fields (<<tsRuntime, A logger with fields>>), and the number types `int` and `long`.
+The built-in `micronaut` module provides Micronaut-specific helpers and Java interop types:
 
-== Modules of Node.js
+[cols="2,1,4"]
+|===
+|Export |Kind |Purpose
 
-There is no Node.js. Six of its modules, which need nothing but the language and the run time, are written for it: `node:async_hooks`, `node:events`, `node:buffer`, `node:path`, `node:util` and `node:assert`, with `node:assert/strict`. An application imports them, and so does an npm package:
+|`annotation`
+|Function
+|Declares a custom Java annotation from stereotypes and a type argument or member class (see <<tsDecorators, Annotations as Decorators>>).
+
+|`javaInterface`
+|Function
+|Declares a methodless Java marker interface usable as a class value, such as a validation group (see <<tsDecorators, Annotations as Decorators>>).
+
+|`provided`
+|Function
+|Placeholder body for methods implemented by Micronaut at compile time, such as `@Client` or repository methods (see <<tsProvided, Methods the Framework Implements>>).
+
+|`annotated`
+|Function
+|Attaches Java annotations to an interface or object type alias and its properties (see <<tsShapes, Interfaces and Type Aliases>>).
+
+|`Checked`
+|Decorator
+|Validates a method parameter using a Standard Schema library such as Zod, Valibot, or ArkType (see <<tsSchemas, Schemas and Web Responses>>).
+
+|`Logger`
+|Class
+|Named SLF4J logger supporting structured key-value fields, child loggers via `with()`, and lazy messages (see <<tsRuntime, Structured logging with `Logger`>>).
+
+|`int`, `long`, `bytes`
+|Types
+|Select Java `int`/`short`/`byte`, `long`, and `byte[]` in signatures (see <<tsTypes, Type Mapping>>).
+
+|`JavaClass`, `JavaClassOf`, `JavaClassLiteral`
+|Types
+|Type-safe wrappers for `java.lang.Class` and class references passed to Java methods or annotations.
+
+|`JavaIterable`, `JavaCollection`, `JavaList`, `JavaSet`, `JavaMap`, `JavaMapEntry`, `JavaOptional`
+|Types
+|Typed views of Java collections and `java.util.Optional` returned from or passed to Java APIs.
+
+|`JavaFuture`, `JavaPublisher`, `JavaSinglePublisher`
+|Types
+|Awaitable and async-iterable wrappers for `CompletionStage`, Reactive Streams `Publisher`/`Flux`, and single-result `Publisher`/`Mono`.
+
+|`JavaThrowable`, `ThrownError`
+|Types
+|Interop types for Java `Throwable` instances and JavaScript `Error` values passed to Java methods.
+
+|`StandardSchema`, `StandardSchemaResult`, `CheckedParameter`
+|Types
+|Standard Schema v1 interfaces and the parameter decorator type returned by `Checked`.
+
+|`LogLevel`, `LogFields`
+|Types
+|Log level union (`"error" \| "warn" \| "info" \| "debug" \| "trace"`) and key-value record type for `Logger`.
+
+|`JavaClassDecorator`, `JavaMethodDecorator`, `JavaPropertyDecorator`, `JavaParameterDecorator`, `JavaFieldDecorator`, `JavaDecoratorTarget`, `JavaPropertyDescriptor`, `Annotation`, `AnnotationDecorator`, `AppliedAnnotation`, `DeclaredAnnotation`
+|Types
+|Type definitions used by generated Java annotation declarations and custom `annotation()` helpers.
+|===
+
+== Built-in Node.js modules
+
+Micronaut runs on GraalJS without Node.js, but provides pure-language subsets of six commonly used Node.js built-in modules: `node:async_hooks`, `node:events`, `node:buffer`, `node:path`, `node:util`, and `node:assert` (including `node:assert/strict`). Both your application and npm packages can import them:
 
 snippet::docs.platform[tags="node", indent=0, source="main", language="typescript"]
 
-<1> A module is imported with the `node:` scheme or by its bare name, `events`. Both are one module.
-<2> `process.env` has the environment of the JVM; see <<tsRuntime, Runtime Requirements>>.
-<3> The paths are those of POSIX, with a forward slash, on every system.
-<4> A `Buffer` is imported: there is no global `Buffer`. It is a `Uint8Array`, so a web API takes it, and what a web API returns is made one with `Buffer.from`.
+<1> Import with either the `node:` prefix or the bare name (`events`); both resolve to the same module.
+<2> `process.env` reads from the JVM environment (see <<tsRuntime, Runtime Requirements>>).
+<3> `node:path` always uses POSIX forward-slash semantics on every operating system.
+<4> `Buffer` must be imported—there is no global `Buffer`. Because it extends `Uint8Array`, you can pass it directly to Web APIs and wrap Web API results with `Buffer.from()`.
 
-Each module is a subset of the module of Node.js:
-
+[cols="1,3,2"]
 |===
-|Module |What it has |What it has not
+|Module |Supported |Not supported
 
 |`node:async_hooks`
-|`AsyncLocalStorage` with `run`, `exit`, `getStore`, a name and a default value, `AsyncLocalStorage.bind` and `snapshot`, and `AsyncResource` with `runInAsyncScope` and `bind`. A store is kept in the propagated context of Micronaut, so it is there after each `await` of a function the build compiled; see <<tsAsync, Promises and Blocking Calls>>. A storage and its stores are those of one event loop
-|`enterWith`, `disable`, `createHook`, `executionAsyncResource`; the identifiers of asynchronous resources are always 0
+|`AsyncLocalStorage` (`run`, `exit`, `getStore`, name, default value, `AsyncLocalStorage.bind`, `snapshot`) and `AsyncResource` (`runInAsyncScope`, `bind`). Stores are backed by Micronaut's propagated context and survive `await` in compiled functions (see <<tsAsync, Promises and Blocking Calls>>). Each event loop maintains its own stores.
+|`enterWith`, `disable`, `createHook`, `executionAsyncResource`; async resource IDs always return `0`
 
 |`node:events`
-|`EventEmitter` with its methods, the `error` event, `newListener` and `removeListener`, `errorMonitor`, the limit of listeners, and `once(emitter, name)`
-|`on(emitter, name)`, the iterator of events; `captureRejections`; `addAbortListener`
+|`EventEmitter` and its methods, `error` events, `newListener`, `removeListener`, `errorMonitor`, max listener limits, and `once(emitter, name)`
+|`on(emitter, name)` async iterator, `captureRejections`, `addAbortListener`
 
 |`node:buffer`
-|`Buffer`, a `Uint8Array`: `from`, `alloc`, `concat`, `compare`, `byteLength`, `isBuffer`, `toString`, `write`, `fill`, `copy`, `slice`, `equals`, `indexOf`, `includes`, `toJSON`, `swap16` to `swap64`, and the numbers of 8 to 64 bits, read and written in either order. The encodings are `utf8`, `hex`, `base64`, `base64url`, `latin1`, `ascii` and `utf16le`
+|`Buffer` (extending `Uint8Array`): `from`, `alloc`, `concat`, `compare`, `byteLength`, `isBuffer`, `toString`, `write`, `fill`, `copy`, `slice`, `equals`, `indexOf`, `includes`, `toJSON`, `swap16`–`swap64`, and 8–64-bit integer/float read/write methods (BE/LE). Encodings: `utf8`, `hex`, `base64`, `base64url`, `latin1`, `ascii`, `utf16le`.
 |`new Buffer(text)`, `transcode`, `SlowBuffer`, `resolveObjectURL`
 
 |`node:path`
-|The paths of POSIX: `join`, `normalize`, `resolve`, `relative`, `dirname`, `basename`, `extname`, `parse`, `format`, `isAbsolute`, `sep` and `delimiter`. `resolve` starts from the working directory of the JVM
+|POSIX path helpers: `join`, `normalize`, `resolve` (relative to JVM working directory), `relative`, `dirname`, `basename`, `extname`, `parse`, `format`, `isAbsolute`, `sep`, `delimiter`
 |`path.win32`, `matchesGlob`
 
 |`node:util`
-|`inspect` with `inspect.custom`, `format`, `formatWithOptions`, `promisify`, `callbackify`, `inherits`, `deprecate`, `debuglog`, `isDeepStrictEqual`, `stripVTControlCharacters` and `types`. `inspect` writes the common values as Node.js does; it has no colours, writes the elements of an array that does not fit a line one to a line where Node.js writes them in columns, and does not know what a promise settled with
+|`inspect` (including `inspect.custom`), `format`, `formatWithOptions`, `promisify`, `callbackify`, `inherits`, `deprecate`, `debuglog`, `isDeepStrictEqual`, `stripVTControlCharacters`, `types`. `inspect` matches Node.js for common types, without ANSI colors, listing multi-line arrays one item per line, and without inspecting settled promise states.
 |`parseArgs`, `styleText`, `getSystemErrorName`, `types.isProxy`, `MIMEType`
 
 |`node:assert`
-|`assert`, `ok`, `equal`, `strictEqual`, `deepEqual`, `deepStrictEqual` and their negations, `throws`, `doesNotThrow`, `rejects`, `doesNotReject`, `match`, `doesNotMatch`, `fail`, `ifError`, `AssertionError` and `assert.strict`. The message of a failure names both values, without the comparison line by line that Node.js writes
+|`assert`, `ok`, `equal`, `strictEqual`, `deepEqual`, `deepStrictEqual` and their negations, `throws`, `doesNotThrow`, `rejects`, `doesNotReject`, `match`, `doesNotMatch`, `fail`, `ifError`, `AssertionError`, `assert.strict`. Failure messages include both values without line-by-line diffs.
 |`CallTracker`, `partialDeepStrictEqual`
 |===
 
-What a module does not have throws an error that names it, as `node:util has no parseArgs in Micronaut`, or is no export of the module, which the compiler reports.
+Calling an unsupported member either fails at compile time (not exported) or throws a descriptive runtime error (such as `node:util has no parseArgs in Micronaut`).
 
-A bare name means a package where one of that name is installed: a project that depends on the npm package `events` or `buffer` is given the package. `node:events` is always the module of the run time.
+=== Module resolution and `@types/node`
 
-The build declares the modules and `process` to the compiler. A project that has `@types/node` in its `node_modules` is not given these declarations, since the two declare the same names. A source of such a project names the package with `/// <reference types="node" />`, and is then checked against all of Node.js, most of which is not there when it runs.
-
-An import of any other module of Node.js fails where the module that imports it is loaded, and the message names what to use in its place:
+* **Bare names vs. `node:` prefix:** If an npm package with the same name (such as `events` or `buffer`) is installed in `node_modules`, importing the bare name resolves to the npm package. Using the `node:` prefix (such as `node:events`) always resolves to Micronaut's built-in module.
+* **`@types/node`:** By default, the build supplies declarations for the six built-in modules and `process`. If `@types/node` is present in `node_modules`, Micronaut omits its own declarations to avoid duplicate-identifier conflicts. Sources using `/// <reference types="node" />` will then type-check against the full Node.js API—most of which is unavailable at runtime.
+* **Unsupported Node.js modules:** Importing any other Node.js module fails when the importing module loads, with an error suggesting Micronaut or JDK replacements:
 
 ----
 The module node:fs of Node.js is not supported: Micronaut runs TypeScript on GraalJS, without Node.js, and has only node:async_hooks, node:events, node:buffer, node:path, node:util and node:assert, each as a subset. Use the ResourceLoader of Micronaut, imported from java:io.micronaut.core.io, or java.nio.file.Files, imported from java:java.nio.file instead
@@ -105,45 +166,68 @@ The module node:fs of Node.js is not supported: Micronaut runs TypeScript on Gra
 
 == npm packages
 
-A package from npm can be loaded when it needs no more of Node.js than the modules above. The build reads the packages from the `node_modules` directory of the project and decides which module each name stands for, from the `exports` of the package, a pattern such as `"./utils/*"` included; the run time resolves nothing itself. A name a package is imported by always means the package, even where a module of the application has that name as its path.
+WARNING: Loading npm packages is at an early stage.
 
-The build warns of a file of a package that imports or requires a module of Node.js the run time does not have, and names the package, the file and the module. It is a warning and no error: a package may ask for such a module in code that never runs, or catch that the module is not there. The warning changes nothing of what happens: where the file does ask for the module, that fails.
+You can use npm packages that rely only on standard JavaScript, the six built-in Node.js modules above, and the supported Web APIs.
 
-It also says of each such package once what it needs, in how many of its files, and what Micronaut has in the place of each module, which is what the message of the run time says of an import:
+At build time, Micronaut reads packages from `--node-modules` and resolves all module specifiers—including `package.json` `exports` maps and wildcard patterns like `"./utils/*"`. No module resolution happens at runtime. Installed npm package names always take precedence over application module paths with the same name.
+
+=== Unsupported Node.js dependency warnings
+
+If a file inside an npm package imports or requires an unsupported Node.js module, the build emits a warning naming the package, file, and module. This is a warning rather than a build error because packages often import Node.js modules inside dead branches or guard them with `try`/`catch`. If the code path actually executes at runtime, it fails as expected.
+
+The build also prints a concise per-package summary listing the missing Node.js modules, affected file count, and Micronaut/JDK alternatives:
 
 ----
 needs: hashes: needs modules of Node.js the run time does not have (crypto, stream) in 1 file. What of the package uses them fails. In their place Micronaut has for crypto: the global crypto of the Web Crypto API, crypto.subtle included, or java.security, imported with the java: scheme; for stream: the streams of the web: the global ReadableStream, WritableStream and TransformStream
 ----
 
-A build tool can say that line and keep the lines of the files for whoever asks: it is the one a developer who installed the package can act on, by using what is named or another package.
+Build tools can surface this summary line directly while keeping per-file warnings available on demand, making it easy to decide whether to switch to a Micronaut/Web API or choose another package.
 
-The JavaScript of a package runs in the contexts of the application, with the access to Java that the application has: it can look up a Java class by its name and call it, and it reads `process.env`. Nothing isolates a package, and one that is installed below another is no different. A package is trusted as a Java library on the class path is. <<tsRuntime, What JavaScript may reach>> has the two options that narrow what a package reaches, and says why neither is a sandbox.
+=== Security model
 
-A package that has no ECMAScript modules is loaded in the CommonJS format: the build writes each of its files that something requires as a module. `import` gives what the package exports as its default export, and by the names its source exports, as Node.js finds them. A file that requires one of the modules of Node.js above is given it. To require another, as `fs`, fails where it is done, with the code `MODULE_NOT_FOUND`, which a package may catch. A package that is run this way sees `process.env.NODE_ENV` as `production` where the environment sets none. A package installed below another one, which is how npm installs a version that differs from the one at the top, is given to that package alone.
+npm packages execute inside the same GraalJS contexts as your application, with full access to `Java.type`, Java objects, and `process.env`—including transitive dependencies. Treat npm packages with the same trust level as Java libraries. See <<tsRuntime, Java access and restrictions>> for `host-class-lookup` and `process-env` options and why they are not a sandbox.
 
-A file in the CommonJS format may require a package of ECMAScript modules, and is given what the package exports. Node.js loads such a package when the `require` is called. The run time cannot: a function loads an ECMAScript module with `import()` alone, which gives a promise where `require` gives the module. So the package is imported when the file that requires it is loaded. Where the `require` is in an `if`, in a `try` or in a function, the package is loaded all the same, also where the file would never have required it, and an error the package throws as it loads fails the file and is not caught by the `try` around the `require`. The build warns of such a `require`, and names the package, the file and what it requires. A `require` of a file or of a package in the CommonJS format runs it where it is called, as on Node.js.
+=== CommonJS packages
 
-WARNING: Loading npm packages is at an early stage.
+Packages without ES module entry points are loaded via Micronaut's CommonJS translation at build time:
 
-== Compiling the sources that changed
+* Each required CommonJS file is emitted as an ES module. Importing it provides both the default export and statically detected named exports (matching Node.js's named-export analysis).
+* `require()` calls to the six supported Node.js built-ins resolve normally; requiring unsupported modules such as `fs` throws a `MODULE_NOT_FOUND` error at the call site, which packages can catch.
+* `process.env.NODE_ENV` defaults to `"production"` for CommonJS packages when unset in the environment.
+* Nested `node_modules` directories (used by npm for conflicting dependency versions) remain isolated to the owning package.
 
-The compile tool compiles every source each time it runs, unless it is told to keep its output: `--incremental true` on the command line, or `incremental(true)` where it is used as a class. It then leaves a record in its work directory of what each file of the output was written for, and the next run compiles what changed since:
+NOTE: **CommonJS requiring ES modules:** While `require()` of another CommonJS file executes lazily at the call site (just like Node.js), `require()` of an ES module cannot execute synchronously inside a function because ESM loading via `import()` is asynchronous. Micronaut therefore hoists ESM `require()` calls to module load time. If a CommonJS file calls `require("some-esm-pkg")` inside an `if`, `try`, or function body, the ESM package still loads unconditionally when the CommonJS file loads, and any load error bypasses the surrounding `try`. The build emits a warning naming the package, file, and target whenever this occurs.
 
-* the sources that were added or edited;
-* the sources that import one of those, where what that one declares changed: its declarations, as the TypeScript compiler writes them, or what the build took its types to be. An edit of what a method does changes neither, so its source is compiled alone, and its module is written and no class;
-* the sources that import a source whose declarations are written with those of a changed one: a module that exports the changed one again (`export * from "./money"`), or one that declares a function returning a type of it. Its own declarations read as they did and mean something else, so what imports it is compiled as if it had changed;
-* the sources whose Java types name a type of a changed source without importing it, as a method does that returns what another source's function returns.
+== Incremental compilation
 
-The files written for a source that is compiled again or deleted are replaced or removed. What the build writes from every source is written from all of them: the list of what the modules import from Java, the metadata of a native image, and what a visitor that aggregates writes, such as the client for the browser. Such a visitor sees the classes of every source whenever a source changed what it declares.
+By default, `TypeScriptCompile` compiles all sources from scratch. Pass `--incremental true` (or call `incremental(true)` programmatically) to store build state in the `--work` directory and recompile only what changed.
 
-The output is then the tool's alone, since it removes from it what it no longer writes. The tool compiles every source where the record is missing, where the compiler, an option, the installed npm packages or the tool itself is not what the record was written with, where a class of the class path declares something else than it did, where the class path keeps other declarations of TypeScript sources compiled before, where a source changed that declares globals or adds to another module, and where a processor wrote a file from some of the sources that the tool cannot attribute to one of them.
+=== What gets recompiled
 
-The installed npm packages are told apart by the description of each package of the `node_modules` directory, its `package.json`, and by the file npm, pnpm or Yarn keeps there: another version of a package is another installation, whichever of them installed it. The tool itself is the jars of the class path it runs with and what the annotation processors and the visitors are loaded from, a directory of classes included.
+On an incremental run, Micronaut recompiles:
 
-An edit that changes nothing of them leaves the files an editor reads as they are: the configuration `tsconfig.editor.json`, the declarations of the sources compiled before, and the link to the npm packages are written only where they are others.
+* Added or edited source files.
+* Files importing a changed file **if its public API changed** (either its emitted `.d.ts` declarations or its Micronaut `model.json`). Editing a method body without changing declarations recompiles only that file's JavaScript module and rewrites no `.class` files.
+* Files importing a module whose declarations transitively expose a changed file—for example, re-export modules (`export * from "./money"`) or modules declaring functions that return types from the changed file.
+* Files whose generated Java signatures reference a type from a changed file indirectly (for instance, returning the inferred return type of another module's function).
 
-An edit of what a Java method of the project does changes its class file and nothing the TypeScript sources are compiled against: the class path counts by what its classes declare, their members, annotations and supertypes, and such an edit compiles no TypeScript source.
+Outputs for recompiled or deleted sources are updated or removed automatically. Whole-compilation artifacts—`java.imports`, native image metadata, and outputs of aggregating visitors (such as the browser client generator)—are regenerated across all sources whenever any source's declarations change.
 
-The Java type of an interface of a library that this source set was the first to name in a signature is removed when no source names the interface any more. So is a file that a visitor wrote beside a class and that is named after no source, such as the definition of a bean it registered: where a visitor wrote one, the visitors see the classes of every source after each edit of a declaration.
+=== What triggers a full rebuild
 
-The build runs the TypeScript compiler as a process of its own. Where that process dies, the next compilation starts another and compiles once more. A request the compiler does not answer within ten minutes ends the process and fails the compilation; the system property `micronaut.typescript.compiler.timeout` of the JVM that compiles sets the limit in seconds, and zero sets none.
+Because incremental mode manages the output directory exclusively (deleting stale artifacts), the tool falls back to a full compilation whenever:
+
+* The incremental record in `--work` is missing.
+* The compiler version, compile options, installed npm packages, or the compile tool/processor classpath changed.
+  ** npm packages are fingerprinted via each package's `package.json` and the lock/metadata files written by npm, pnpm, or Yarn.
+  ** The tool itself is fingerprinted via its classpath JARs and annotation processor/visitor JARs and class directories.
+* Any class on `--classpath` changed its public API (members, annotations, or supertypes) or upstream TypeScript `.d.ts` declarations on the classpath changed. Note that editing only a **Java method body** in the project changes no declarations and triggers **zero** TypeScript recompilation.
+* A changed source declares globals or augments another module.
+* An annotation processor emitted a file that cannot be attributed to a single source file.
+
+=== Other incremental guarantees
+
+* **Stable editor files:** `tsconfig.editor.json`, upstream declarations, and `node_modules` links are rewritten only when their contents actually change, avoiding unnecessary IDE reloads.
+* **Cleanup of generated types:** Java classes generated for upstream library interfaces are deleted once no source references them. Similarly, auxiliary files written by visitors (such as programmatically registered bean definitions) are tracked and cleaned up; when a visitor writes unattributed files, visitors re-run across all classes after any declaration edit.
+* **Compiler daemon resilience:** The build runs the native TypeScript compiler as a child process. If the process crashes, the next compilation starts a fresh process and retries. Requests timing out after 10 minutes terminate the compiler process and fail the build; adjust the limit in seconds via `-Dmicronaut.typescript.compiler.timeout=<seconds>` (set to `0` for no timeout).

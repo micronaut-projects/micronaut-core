@@ -1,88 +1,110 @@
-Tests of a TypeScript application are written against https://vitest.dev[Vitest]. They run inside the JVM, in the application, on the `vitest` package the project installs: its own runner, its own `expect` and its own `vi`.
+Micronaut TypeScript tests are written with https://vitest.dev[Vitest] and execute inside the JVM against your project's installed `vitest` package—using Vitest's own runner, `expect`, and `vi`:
 
 snippet::docs.books[tags="test", indent=0, language="typescript"]
 
-<1> The module `micronaut/test` is what a test asks the application through.
-<2> `inject` returns a bean by its class. For a class written in TypeScript it is the JavaScript object the bean has on the event loop of the test, so it is an object of the class and a spy can be put on it.
-<3> A test may be `async`. This one calls the application over HTTP, through a declarative client.
+<1> Import test helpers from `micronaut/test` to interact with the running Micronaut application.
+<2> `inject` looks up a bean by class. For a TypeScript bean, it returns the JavaScript instance on the test's event loop, so `instanceof` checks and spies work directly on it.
+<3> Tests may be `async`—here invoking the application over HTTP through a declarative client.
 
-A file is a test file by its name, as in Vitest: `.test.ts` or `.spec.ts`. The build writes a JUnit test for each file, which runs the file and reports its tests, so a test file runs wherever the Java tests of the build run. `greeter.test.ts` is the class `greeter_test`, shown under the path of the file. A project whose only TypeScript is its test files still runs them: the build lists the test files, and the run time starts for them. A failed assertion is reported with what was expected, what was found and the difference Vitest prints, and names the line of the TypeScript source.
+== Test discovery and execution
 
-A test file is compiled with the sources it is among. A build that compiles the tests of an application apart from it names their directory to the compile tool, with `--tests-in` on the command line or `testsIn` where the tool is used as a class. A test file among the sources of the application is then left out of the application, and a warning names the file and the directory of the tests.
+Following Vitest conventions, any file ending in `.test.ts` or `.spec.ts` is treated as a test file. The build generates a JUnit test class for each file (for example, `greeter.test.ts` becomes `greeter_test` under the file's package path), so TypeScript tests run alongside Java tests in any JUnit runner or IDE.
 
-== What works and what does not
+* A project whose only TypeScript files are tests still runs them automatically: the build registers the test files and starts the TypeScript runtime for them.
+* Failed assertions report expected vs. actual values, Vitest's diff output, and the exact TypeScript source line.
+* When compiling application sources separately from test sources, pass `--tests-in` (CLI) or `testsIn` (API) to the compile tool. Any test file accidentally placed under main sources is excluded with a warning naming the file and the test directory.
 
-Hooks, `it.each`, `it.skip`, fixtures through `test.extend`, timeouts, the matchers of `expect` with `expect.soft`, `expect.poll` and `expect.assertions`, spies with `vi.fn` and `vi.spyOn`, fake timers, and `vi.mock` with what is said of it <<tsMockingModules, below>>, work as Vitest documents them.
+== Supported Vitest features and differences
 
-* Inline snapshots do not work.
-* JUnit runs a file whole. The system property `micronaut.typescript.vitest.name` selects tests by their names, as `vitest -t` does: a regular expression, looked for in the names of the suites of a test and its own. Each test is reported as it ends, with its time.
-* Each test file runs in an application context of its own.
-* `it.concurrent` runs tests of a file at the same time, on the one event loop of the file.
+Most Vitest features work as documented, including lifecycle hooks, `it.each`, `it.skip`, fixtures via `test.extend`, timeouts, `expect` matchers (`expect.soft`, `expect.poll`, `expect.assertions`), spies (`vi.fn`, `vi.spyOn`), fake timers, and `vi.mock` (see <<tsMockingModules, Mocking a module>>).
 
-The run time is written for version 5 of Vitest. The build warns where another version is installed.
+Keep these runtime details in mind:
+
+* **Per-file isolation**: Each Vitest test file runs in its own Micronaut application context and its own isolated JavaScript context, so `vi.mock` replacements, module caches, and globals never leak from one test file to another.
+* **Filtering tests**: JUnit executes an entire test file at a time. To run specific tests, set the system property `micronaut.typescript.vitest.name` to a regular expression matching suite and test names (equivalent to `vitest -t`). Each test is reported individually as it finishes, along with its duration.
+* **Concurrent tests**: `it.concurrent` runs tests within a file concurrently on that file's event loop.
+* **Inline snapshots**: Not supported; use file-based snapshots instead (see <<tsSnapshots, Snapshots>> below).
+* **Vitest version**: The runtime targets Vitest 5; the build warns if a different major version is installed.
 
 [[tsMockingModules]]
 == Mocking a module
 
-`vi.mock` puts something in the place of a module for a test file, as on Node: with a factory, what the factory returns, and without one, what Vitest makes of the module itself, with a mock for each function and for each method of a class. `vi.importActual`, the `importOriginal` a factory is handed, `vi.importMock`, `vi.unmock` and `vi.mocked` go with it.
+`vi.mock` replaces a module within a test file just as it does on Node.js: pass a factory function to return a custom mock, or omit the factory to auto-mock every exported function and class method via Vitest. `vi.importActual`, the `importOriginal` helper passed to factories, `vi.importMock`, `vi.unmock`, and `vi.mocked` are all supported:
 
 snippet::docs.mocking.quotes[tags="mock", indent=0, source="test", language="typescript"]
 
-<1> The call stands after the imports and takes effect before them, as Vitest has it.
-<2> The module under test imports the rates, and is given what stands in for them.
-<3> So is the module of a bean that the test asks the application for.
-<4> The module itself is still there to be imported.
+<1> `vi.mock` is placed after the imports and hoisted to take effect before them, just like in Vitest on Node.js.
+<2> The module under test imports `rates` and receives the mock.
+<3> Beans obtained via `inject()` also receive the mocked module.
+<4> `vi.importActual` still loads the real module when needed.
 
-On Node, Vitest rewrites a test file through Vite to make the calls first. Here the build does it: in a test file that has `vi.mock` or `vi.unmock` among the statements of the file, what the file imports is imported after the last of those calls. What follows from that:
+On Node.js, Vitest uses Vite to hoist mock calls. In Micronaut, the build performs this rewrite: whenever a test file contains top-level `vi.mock` or `vi.unmock` statements, the file's imports are deferred until after the last top-level mock call.
 
-* The call has to be a statement of the file. One inside a function or a hook is not seen by the build and replaces nothing. `vi.doMock` is not there either.
-* A statement between the imports and the calls runs before the imports, so it cannot use what they name. What a factory needs, declare before the call, with or without `vi.hoisted`.
-* A module is replaced for the event loop the test runs on, in what that loop imports from then on. A module the loop had imported before the test file stays as it was, and so does the application on its other event loops: a request the test sends over HTTP may be served by one of them, with the module itself. Mock a module for what the test calls directly, or for a bean it asks for with `inject`. Replace a bean, with `@MockBean` or `@Replaces`, for what is reached over HTTP.
-* `vi.resetModules` does nothing: the engine keeps a module it has loaded. A file under `__mocks__` is not looked for.
+This leads to a few important rules:
 
-== Coverage
+* **Top-level calls only**: `vi.mock` and `vi.unmock` must be top-level statements in the test file. Calls inside functions or lifecycle hooks are not hoisted and do not replace modules. `vi.doMock` is not supported.
+* **Code between imports and `vi.mock`**: Statements placed between `import` declarations and `vi.mock`/`vi.unmock` execute before the imports, so they cannot reference imported bindings. Declare values needed by a mock factory above the mock call (with or without `vi.hoisted`).
+* **Scope of mocks**: Because each Vitest test file runs in an isolated JavaScript context, mocks never leak to other test files. Within a test file, a mock applies to modules loaded on that test's event loop. Modules already loaded before the test file ran—or executing on other HTTP server event loops—continue to use the real module. Use `vi.mock` for code called directly by the test or through `inject()`, and use `@MockBean` or `@Replaces` to swap beans reached over HTTP.
+* **Module cache**: `vi.resetModules` is a no-op because GraalJS retains loaded modules for the lifetime of the file's context. `__mocks__` directories are not automatically discovered.
 
-An application says which lines of its TypeScript sources it ran where `micronaut.typescript.coverage` names a directory and the coverage tool of GraalVM is on the class path, in the version of the GraalJS artifacts:
+== Code coverage
+
+To collect TypeScript line coverage, add GraalVM's coverage tool (matching your GraalJS artifact version) to your test runtime dependencies and set the `micronaut.typescript.coverage` system property to an output directory:
 
 dependency:coverage-tool[groupId="org.graalvm.tools", scope="testRuntimeOnly"]
 
-Set the property as a system property of the tests, so that the application of every test file has it. As it closes, each application writes a file into the directory, in the LCOV format, with every source by its path below the source directory: the tool counts the lines of the emitted JavaScript, and the run time writes them as the lines of the source they were emitted for.
+Pass `-Dmicronaut.typescript.coverage=<dir>` to the test JVM so every test file's application receives it. When each application context closes, it writes an LCOV file into that directory, mapping executed lines from the emitted JavaScript back to your original TypeScript source paths.
 
-Each test file has an application of its own, so a run leaves one file for each. Whoever started the run adds them up. A line counts as run where any application ran it. A source that no test loaded is in none of the files. The Vitest package, the npm packages of the application and what the build writes around the sources are left out. So is a method whose whole body is `return provided()`, as a repository of Micronaut Data is written: something else provides it, and its body never runs. Counting slows the JavaScript down, so leave the property unset for the runs that do not need it.
+* Because each test file runs its own application context, a test run produces one LCOV file per test file; merge them in your build or coverage tool (a line counts as covered if any file executed it).
+* Sources never loaded by any test are omitted. Vitest, npm packages, build-generated wrappers, and stub methods whose body is `return provided()` (such as Micronaut Data repositories) are excluded automatically.
+* Coverage instrumentation adds execution overhead, so leave `micronaut.typescript.coverage` unset during normal test runs.
 
-== The application of a test file
+== Configuring the test application
 
-A class of the test file that is marked `@MicronautTest` says how the application is configured. The build writes its annotations on the JUnit test of the file, so `@Property` and the members of `@MicronautTest` do what they do on a test written in Java:
+To customize the Micronaut application context for a Vitest test file, declare a class annotated with `@MicronautTest` (and `@Property` or other Micronaut Test annotations) inside the file. The build copies these annotations onto the generated JUnit test class:
 
 snippet::example.configured[tags="configuration", indent=0, language="typescript"]
 
-<1> The class has nothing in it but its annotations, and a file has one such class at most. Declare the beans of a test in files of their own, not in the test file.
+<1> Keep the class empty except for its annotations, and declare at most one such class per test file. Define helper beans for tests in separate files rather than inside the test file.
 
+[[tsSnapshots]]
 == Snapshots
 
-A snapshot is kept as Vitest keeps it on Node: in a directory `__snapshots__` beside the test file, named after it, as `__snapshots__/greeter.test.ts.snap`. Keep the file with the sources. A snapshot that is missing is written when the test runs, and one that differs fails the test with the difference. Where the environment variable `CI` is set, as on a server of continuous integration, no snapshot is written, so a missing one fails its test too.
+Snapshots follow Vitest's file layout: they are stored next to the test file in `__snapshots__/<filename>.snap` (for example, `__snapshots__/greeter.test.ts.snap`) and should be committed alongside your tests.
 
-The build tells the tests where the sources are with the system property `micronaut.typescript.vitest.snapshots`, the directory of the TypeScript sources of the tests. `micronaut.typescript.vitest.update` says how snapshots are updated: `new`, the default, writes those that are missing, `all` writes every snapshot again, as `vitest -u` does, and `none` writes none. Without the first property a snapshot is kept in memory for the run, so every snapshot passes as new.
+* Missing snapshots are written on first run; mismatched snapshots fail the test with a diff.
+* When the `CI` environment variable is set, no new snapshots are written and missing snapshots fail the test.
 
-A snapshot that the file keeps and none of its tests checks any more is obsolete. With `new` it is kept and the run logs a warning that names it, with `all` it is removed, and with `none` the file fails, as Vitest does on Node. A file that fails after its tests is reported as one more test, named by the path of the file.
+Configure snapshot behavior with two system properties:
 
-== Tests with the annotations of JUnit
+[cols="2,3"]
+|===
+|System property |Description
 
-A test can also be a class with the annotations of JUnit and Micronaut Test as decorators. The guide uses this form where an example stands beside the same test in Java:
+|`micronaut.typescript.vitest.snapshots`
+|Path to the TypeScript test source directory where `__snapshots__/` directories live. Without this property, snapshots are stored in memory for the run and always pass as new.
+
+|`micronaut.typescript.vitest.update`
+|Controls snapshot updates: `new` (default) writes missing snapshots and warns on obsolete ones; `all` (equivalent to `vitest -u`) rewrites all snapshots and removes obsolete ones; `none` writes nothing and fails the file if obsolete snapshots exist.
+|===
+
+If a file fails after its tests complete (for example, due to an obsolete snapshot under `update=none`), the failure is reported as an additional test named after the file path.
+
+== JUnit-annotated test classes
+
+Instead of Vitest, you can write test classes using JUnit and Micronaut Test decorators directly. This guide uses this form when showing TypeScript examples alongside Java equivalents:
 
 snippet::example.GreeterTest[tags="test", indent=0, language="typescript"]
 
-
-A test can start an application context of its own, with `ApplicationContext.run(...)` or a builder, and close it, as a Java test does. A bean written in TypeScript in that context has the event loops of that context, so the test is given its Java object, whose methods carry each call there. The context the test runs in is the one test cannot close: closing it waits for the event loop the test is on.
-
-The dependencies of such a test come through its constructor or in <<tsDecorators, injected fields>>. A test method that returns a promise is waited for. `@BeforeAll` and `@AfterAll` go on static methods, as in Java, and may be `async` too. Every test of an application runs on the same event loop, so what such a method leaves in a static field the tests find there.
-
-A test method is given its arguments by JUnit and its beans by Micronaut Test, so `@ParameterizedTest` with its sources, `@RepeatedTest`, `TestInfo` and the like work as in Java:
+* **Dependency injection and async tests**: Inject dependencies via the constructor or <<tsDecorators, injected fields>>. Test methods returning a `Promise` are awaited automatically.
+* **Lifecycle hooks**: Place `@BeforeAll` and `@AfterAll` on `static` methods (which may also be `async`). All tests in an application run on the same event loop, so state stored in static fields is visible across test methods.
+* **Manual application contexts**: A test can start and close its own `ApplicationContext.run(...)` or builder, just like in Java. TypeScript beans inside that manually created context run on its event loops, and the test receives Java proxy references that dispatch calls there. Do not close the `ApplicationContext` that the test itself is executing inside—closing it deadlocks waiting for the test's own event loop.
+* **JUnit parameters and test features**: `@ParameterizedTest` with its sources, `@RepeatedTest`, `TestInfo`, and Micronaut Test parameter injection work just as in Java:
 
 snippet::example.ParametersTest[tags="test", indent=0, language="typescript"]
 
-A method marked `@MockBean` replaces a bean for the tests of the class:
+* **Mock beans**: Annotate a method with `@MockBean` to replace a bean for the test class:
 
 snippet::example.MockedTest[tags="test", indent=0, language="typescript"]
 
-`@TestInstance(TestInstance.Lifecycle.PER_CLASS)` is refused by the build, since JUnit creates that object before the application starts, and `@Nested` has no form, since a class of TypeScript has no inner classes.
+NOTE: `@TestInstance(TestInstance.Lifecycle.PER_CLASS)` is rejected at build time because JUnit instantiates the test class before the Micronaut application starts. `@Nested` is unsupported because TypeScript has no inner classes.

@@ -1,16 +1,23 @@
-`micronaut-http-browser-client` writes a TypeScript module with which a page in the browser calls the controllers of the application: a function for each route, and an interface for each type a route takes or returns. A change to a controller that the page does not follow is then an error when the page is compiled. It reads the routes as Micronaut has them, so the controllers may be written in Java, Kotlin, Groovy or TypeScript.
+`micronaut-http-browser-client` generates a strongly typed TypeScript module that lets browser frontends call your Micronaut controllers directly—emitting one typed function per route and a TypeScript interface for every request and response type. If a controller route or payload changes, the frontend fails to type-check immediately.
 
-The module is a visitor of the build: add it where the processors of the application are, the annotation processor path of a Java application or the class path of the TypeScript compile tool (<<tsBuilding, Building an Application>>).
+Because the generator reads Micronaut's compiled route metadata, it works identically for controllers written in Java, Kotlin, Groovy, or TypeScript.
+
+== Setup
+
+Add `micronaut-http-browser-client` to your annotation processor path (for Java/Kotlin builds) or to the TypeScript compile tool classpath (see <<tsBuilding, Building an Application>>):
 
 dependency:micronaut-http-browser-client[scope="annotationProcessor"]
 
-The build writes the module to `META-INF/micronaut/http/browser-client.ts` among its output. Where the processor option `micronaut.http.browser.client.directory` names a directory, it also writes it there as `server.ts`, which is where a front end keeps its sources:
+By default, the build writes the generated module to `META-INF/micronaut/http/browser-client.ts` in the build output. To also write it directly into your frontend source tree as `server.ts`, set the `micronaut.http.browser.client.directory` processor option:
 
+[source,text]
 ----
 -Amicronaut.http.browser.client.directory=src/main/web
 ----
 
-A page imports the functions by the names of the controllers, and says once where the server is and what each call sends:
+== Calling controllers from the browser
+
+Import controller namespaces, types, `configure`, and `HttpError` from the generated module, then configure the base URL and shared request behavior once at startup:
 
 [source,typescript]
 ----
@@ -19,7 +26,7 @@ import { book, configure, HttpError, type Book } from "./server.ts";
 configure({
     baseUrl: "https://shop.example.com",
     headers: () => ({ Authorization: `Bearer ${token}` }),
-    // asked when the server answers 401: true sends the call again
+    // Called on 401 responses: return true to retry the request
     unauthorized: async () => renewToken(),
 });
 
@@ -33,11 +40,29 @@ try {
 }
 ----
 
-`configure` also takes `credentials`, which `fetch` is given, and `fetch`, a function to send with in place of the global one. Each function takes, after the arguments of its route, options of the one call, such as `headers` and a `signal` that aborts it.
+* **Global options (`configure`)**: In addition to `baseUrl`, `headers`, and `unauthorized`, `configure` accepts `credentials` (passed through to `fetch`) and a custom `fetch` implementation to replace the global `fetch`.
+* **Per-call options**: Every generated route function accepts an optional trailing options argument—such as per-request `headers` or an `AbortSignal` (`signal`) to cancel the request.
 
-The client knows path variables, query values, a body of JSON, of text, of bytes, of a form or of a form with files, and results of JSON, text or bytes, server-sent events, which are an async iterable, and streams of JSON. A WebSocket is a function that opens it.
+== Supported HTTP and streaming features
 
-Two more processor options:
+The generated client handles:
 
-* `micronaut.http.browser.client.naming` says how properties are named in JSON where a class does not say, as the configuration of the application does with `micronaut.serde.property-naming-strategy`, which the build does not read: `SNAKE_CASE`, say.
-* `micronaut.http.browser.client.include` names controllers of libraries whose routes the client has beside those the build compiles: names of classes separated by commas, or packages, as `com.example.shop.*`.
+* **Request inputs**: Path variables, query parameters, and request bodies as JSON, plain text, raw bytes, URL-encoded forms, or multipart forms with file uploads.
+* **Responses**: JSON, plain text, raw bytes, Server-Sent Events (exposed as an `AsyncIterable`), and JSON streams.
+* **WebSockets**: Generated as a function that opens the WebSocket connection.
+
+== Processor options
+
+[cols="2,3"]
+|===
+|Option |Description
+
+|`micronaut.http.browser.client.directory`
+|Output directory where the client is also written as `server.ts` (for example, `src/main/web`).
+
+|`micronaut.http.browser.client.naming`
+|Fallback JSON property naming strategy (for example, `SNAKE_CASE`) for classes without explicit naming annotations, since the compile-time generator does not read runtime `micronaut.serde.property-naming-strategy` configuration.
+
+|`micronaut.http.browser.client.include`
+|Comma-separated list of controller class names or package wildcards (such as `com.example.shop.*`) to include library controllers alongside controllers compiled by the current build.
+|===

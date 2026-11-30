@@ -1,76 +1,80 @@
-A TypeScript class implements a Java interface with `implements`. The generated Java class implements the interface, so the bean can be injected wherever the interface is expected and Java calls the TypeScript methods through it.
+A TypeScript class implements a Java interface using standard `implements` syntax. The generated Java class implements that interface, so Micronaut can inject the bean wherever the interface is required and Java callers invoke your TypeScript methods through it.
 
-TypeScript asks a class to write every method of an interface it implements, and has no default methods. For a Java interface with default methods the declarations therefore have a second type, `Required`, with only the methods a class has to write:
+== Default methods and `.Required`
+
+TypeScript requires classes to implement every method declared on an interface and has no concept of Java default methods. For any Java interface that has default methods, the generated declarations therefore provide a nested `Required` type containing only the abstract methods you must implement:
 
 snippet::docs.implementing.interfaces[tags="required", indent=0, source="main", language="typescript"]
 
-<1> `Function` declares `andThen` and `compose` as default methods. A class that implements `Function.Required` implements `Function`, and Java finds the default methods on it.
+<1> `Function` defines `andThen` and `compose` as default methods. Implementing `Function.Required` implements `Function` in Java while inheriting its default methods automatically.
 
-The same form is used for the interfaces of the framework, for example `MethodInterceptor.Required` for an interceptor. A Java interface that has a nested type of its own named `Required` keeps that name for the nested type, and its type to implement is named `Required$` instead.
+Framework interfaces follow the same convention—for example, `MethodInterceptor.Required` for an AOP interceptor. If a Java interface already defines a nested type named `Required`, the generated companion type is named `Required$` instead.
 
-Where a Java method takes an interface that has a `Required` type, it takes an object of a class that implements `Required`, and Java is given the interface with its default methods: `builder.buildAsync(uri, listener)` takes a `WebSocket.Listener` that implements `WebSocket.Listener.Required`. Where a Java method returns such an interface, the method that implements it may return such an object. An interface whose method returns such an interface therefore has a `Required` type too, with the wider result, though it has no default methods of its own; implement that type to return such an object.
+The `Required` type also integrates with method parameters and return types:
 
-Where a Java method returns a functional interface, the method that implements it may return a function, as a lambda does in Java: a method that implements `Function<String, Integer> parser()` may be written `parser(): (text: string) => number`. Java is given the interface, and a call of it from any thread runs the function on its event loop. An interface whose method returns a functional interface has a `Required` type for that reason.
+* **Parameters**: Any Java method that accepts an interface with a `Required` type also accepts instances of classes implementing `Required`—for example, `builder.buildAsync(uri, listener)` accepts a class implementing `WebSocket.Listener.Required`, and Java receives the full interface with its default methods.
+* **Return types**: When an interface method returns another interface that has a `Required` type, your implementation may return a `Required` instance. The enclosing interface therefore also gets a `Required` type with that wider return type, even if it has no default methods of its own.
+* **Functional interface return types**: When a Java interface method returns a functional interface (such as `Function<String, Integer> parser()`), your implementation may return a plain TypeScript function (`parser(): (text: string) => number`). Java receives the functional interface, and calls from any thread execute the function on its originating event loop. Interfaces with methods returning a functional interface also generate a `Required` type for this reason.
 
-Where a Java interface declares several methods of one name, the class writes their signatures as overloads and one method that takes what each of them does. That method stands for all of them in Java:
+== Overloaded interface methods
+
+When a Java interface declares multiple overloads with the same name, write the TypeScript overload signatures followed by a single implementation method that handles all parameter combinations. In Java, every matching overload delegates to that implementation:
 
 snippet::docs.implementing.interfaces[tags="overloads", indent=0, source="main", language="typescript"]
 
-== What the class has from the interface
+== Inherited annotations, signatures, and behavior
 
-A method the class writes has the annotations of the Java method it implements. A controller can therefore take its routes from a Java interface that a declarative client shares, and write no `@Get` of its own.
+Implementing a Java interface carries its Java contract directly onto your TypeScript class:
 
-To Java the method has the signature of the Java method, whatever TypeScript calls the types: a parameter written as `number` is an `int` where the interface says `int`, and a result is converted to the type the interface returns. A class writes one method of a name. Where the interface has several methods of that name, Java reaches the one method through each of them, with the arguments it was given:
+* **Annotations**: Implemented methods inherit the annotations declared on the Java interface method. For example, a controller can share an interface with a declarative HTTP client and inherit `@Get` without repeating it.
+* **Java signatures**: The generated Java method uses the exact signature from the Java interface regardless of TypeScript type widening—a `number` parameter becomes an `int` if the interface declares `int`, and return values are converted to the interface's return type.
+* **Multiple overloads via one method**: A single TypeScript method with optional parameters can implement multiple Java overloads of the same name:
 
 snippet::docs.implementing.interfaces[tags="optional", indent=0, source="main", language="typescript"]
 
-Where Java has several methods of the name with as many parameters, the method overrides the one whose parameters are closest to what the class wrote, and implements every abstract one. A method of that name that Java wrote itself, with other parameters, stays the method Java wrote.
+When a Java interface has multiple overloads with the same name and parameter count, the TypeScript method overrides the closest parameter match and implements every abstract overload. Non-abstract Java methods with other parameter lists remain as written in Java.
 
-A default method belongs to the bean as it does in Java: it is a route where it carries `@Get`, it is intercepted where the class is, and Java calls it on the bean. It runs in Java and calls the TypeScript methods it needs.
-
-TypeScript does not know that the class has the default methods, since `Required` leaves them out. A class that calls one on itself says so with an interface of its own name, which the compiler merges into the class:
+* **Default methods on beans**: Default methods behave just as in Java—a default method annotated with `@Get` is exposed as a route, AOP interceptors apply to it, and Java invokes it directly on the bean (running in Java and calling back into your TypeScript methods as needed).
+* **Calling default methods on `this`**: Because `Required` omits default methods, TypeScript does not know they exist on `this`. To call a default method from inside your class, declare a merged interface with the same name as the class:
 
 snippet::docs.interfaces[tags="merged", indent=0, source="main", language="typescript"]
 
-<1> The class implements what the interface of its name extends. No `implements` clause is needed.
-<2> `andThen` is a default method of `Function`.
+<1> Declaration merging causes the class to implement everything the interface extends; no `implements` clause is required on the class.
+<2> `andThen` is a default method inherited from `Function`.
 
-A generic interface that is implemented without a type argument is implemented with what its declaration says for a type variable that is not named, which is `any`: `implements HttpRequestAuthenticationProvider.Required` is `implements HttpRequestAuthenticationProvider.Required<any>`.
-
-A method of Java that may block, one marked `@Blocking`, is declared as a method that returns a promise, since a caller on an event loop awaits it. A class that implements it writes an `async` method. Java calls such a method for the value: the calling thread waits until the promise settles, and is thrown what the promise was rejected with. An event loop cannot wait for work that only it can do, and is refused; Java calls a method that may block on a thread that may.
-
-The same form declares a class whose methods the framework implements, where the methods come from a Java interface: an abstract class, and an interface of its name that extends the Java one. <<tsProvided, Methods the Framework Implements>> has the forms for a method the class declares itself.
-
+* **Raw generic interfaces**: Implementing a generic Java interface without explicit type arguments defaults omitted type variables to `any`—for example, `implements HttpRequestAuthenticationProvider.Required` is equivalent to `implements HttpRequestAuthenticationProvider.Required<any>`.
+* **Blocking interface methods**: A Java interface method marked `@Blocking` is declared to return a `Promise` so event-loop callers can `await` it. Implement it as an `async` method. When Java calls the method, the calling thread blocks until the promise settles (rethrowing rejections). Calling it from an event loop is rejected; Java calls blocking methods on a thread permitted to block.
+* **Framework-implemented interface methods**: To declare a class whose Java interface methods are implemented by Micronaut (such as a Micronaut Data repository), declare an `abstract` class merged with an interface of the same name extending the Java interface. See <<tsProvided, Methods the Framework Implements>> for methods declared directly on the class.
 
 == Extending a Java class
 
-A TypeScript class extends a Java class with `extends`:
+A TypeScript class can extend a Java class with `extends`:
 
 snippet::example.notices.Notice[tags="class", indent=0, project="test-suite-typescript", source="main", language="java"]
 
-<1> Calls the two methods a subclass may write.
+<1> Invokes the two overridable methods on the subclass.
 
 snippet::docs.extending[tags="extends", indent=0, source="main", language="typescript"]
 
-<1> Implements the abstract method. Java reaches it through `text`.
-<2> `super` runs the method of the Java class.
-<3> A method the class inherits.
+<1> Implements the abstract method; Java invokes it through `text()`.
+<2> `super` calls the Java superclass method.
+<3> Calls an inherited Java method directly.
 
-JavaScript cannot extend a Java class, so two objects stand for the bean. The Java type the build writes for the class extends the Java class, and Micronaut creates one object of it. The bean has one JavaScript object too, on one event loop, tied to that Java object: a method the class inherits, and `super.method()`, run on it. A call from another loop is carried to that loop, which the calling loop waits for, so what the class keeps in its fields and what the Java class keeps in its own are each one copy.
+Because JavaScript cannot natively subclass a Java class, a bean extending a Java class is backed by two paired objects: a single generated Java subclass instance created by Micronaut, and a single JavaScript instance pinned to one event loop. Inherited methods and `super.method()` calls run on this pair. Calls from other event loops are dispatched to the owning event loop while the caller waits, ensuring there is only one copy of both the TypeScript fields and the Java superclass fields.
 
-What follows from that:
+Keep the following rules in mind when extending a Java class:
 
-* `super()` is passed parameters of the constructor and literals, and nothing that is computed: `super(name, 3)`, not `super(name.trim())`. The Java object exists before the constructor of the TypeScript class runs, so the build passes the same values to the constructor of the Java class. A number is passed as the kind of number that constructor takes.
-* A method of the Java class cannot be called in the constructor of a bean, which Micronaut creates.
-* A method that Micronaut injects, or runs after injection, runs once, on the one object: a route builder registers its routes once.
-* A call from another loop waits for the loop of the bean. A bean that requests reach on every loop is better written without extending a Java class.
-* A method of the Java class that takes varargs takes them as a rest parameter: `this.GET(uri, target, "issue", Integer.TYPE)`, or `...types` to pass an array.
-* `instanceof` with the Java class is `false` for an object of the TypeScript class in TypeScript. Java sees the bean as an object of the Java class.
-* The fields of the Java class are reached through its methods only.
-* A protected method of the Java class is called and overridden as in Java, and the override may be `protected` too.
-* A data class cannot extend a Java class, whose objects are not copied.
-* A final class, an inner class and a Java exception cannot be extended. An exception of TypeScript extends `Error`; see <<tsExceptions, Exceptions>>.
+* **Constructor arguments (`super`)**: Pass only constructor parameters and literals to `super(...)`—never computed expressions (write `super(name, 3)`, not `super(name.trim())`). Because the Java object is constructed before the TypeScript constructor runs, the build forwards the same values to the Java constructor, converting numbers to match the Java constructor's parameter types.
+* **No Java calls in bean constructors**: Do not call inherited Java methods inside the constructor of a Micronaut bean.
+* **Single initialization**: `@Inject` and post-construct methods run once on the single object (for example, a route builder registers its routes once).
+* **Concurrency trade-off**: Because cross-loop calls wait for the bean's single event loop, avoid extending a Java class for high-concurrency beans invoked across all event loops.
+* **Varargs**: Java varargs methods accept TypeScript rest arguments—for example, `this.GET(uri, target, "issue", Integer.TYPE)` or `...types`.
+* **`instanceof`**: Checking `instanceof` against the Java superclass evaluates to `false` in TypeScript; Java sees the bean as an instance of the Java class.
+* **Fields and visibility**: Access superclass fields through methods only. `protected` Java methods can be called and overridden, and the TypeScript override may also be `protected`.
+* **Unsupported superclasses**: Data classes cannot extend Java classes (superclass state is not copied). Final classes, inner classes, and Java exceptions cannot be extended. To define a custom exception, extend `Error`; see <<tsExceptions, Exceptions>>.
 
-The members of the Java class are members of the bean, as they are for a Java subclass: a route it declares is served, and a field or a method Micronaut injects is injected. What a method of the Java class returns arrives as TypeScript declares it, data as an object of its class.
+All inherited Java members participate in Micronaut as they would in a Java subclass: inherited routes are served, injected fields and methods are injected, and values returned by superclass methods arrive with their declared TypeScript types (including data class instances).
 
-A class that extends a Java class and is no bean is created with `new`, as any class is. The JavaScript object then comes first, and its Java object is created as the constructor calls `super()`, with what it passes. From there on the object has the methods it inherits, in the rest of its constructor too, and it is the object of the Java class wherever it is handed to Java. Such a class has to be exported.
+=== Non-bean subclasses
+
+A class that extends a Java class and is not a Micronaut bean can be instantiated directly with `new`. In this case, the JavaScript object is created first, and the paired Java object is instantiated when the constructor calls `super(...)` with the evaluated arguments. Inherited methods are available for the remainder of the constructor, and passing the object to Java supplies the underlying Java subclass instance. Non-bean subclasses of Java classes must be exported.

@@ -1,66 +1,91 @@
-A class whose objects are data is copied when it passes between Java and TypeScript. A class is data when it is marked `@Introspected` or with an annotation that implies it, such as `@Serdeable`, when it is marked `@ConfigurationProperties`, or when it extends a data class:
+A TypeScript class is treated as a **data class** when it is annotated with `@Introspected` (or a meta-annotation that implies it, such as `@Serdeable`), annotated with `@ConfigurationProperties`, or extends another data class:
 
 snippet::docs.books[tags="imports,data", indent=0, source="main", language="typescript"]
 
-<1> `@Serdeable` makes the class data, and lets Micronaut Serialization write and read it as JSON.
-<2> A constructor parameter with a modifier is a property. A `readonly` property has no setter in Java.
-<3> A method of the class is a method of the Java type as well, which Java can call.
+<1> `@Serdeable` marks the class as a data class and enables compile-time JSON serialization and deserialization.
+<2> Constructor parameters with visibility or `readonly` modifiers become properties; `readonly` properties have no Java setter.
+<3> Methods on the class are also exposed on the generated Java type so Java code can invoke them.
 
-The build writes a Java bean for the class, with an introspection, and both copies: a JavaScript object is read into the Java bean as it leaves its event loop, and a JavaScript object is created from the bean, by the constructor of the class, as it enters one. So an object that arrives in TypeScript is an object of the class, with its methods, and Java code never holds a JavaScript object.
+== How data classes cross the boundary
 
-Because the bean has an introspection, everything that works from introspections works for the class: JSON, validation and configuration binding.
+Unlike beans or regular objects, data class instances are **copied** at the Java/TypeScript boundary:
 
-Java calls a method of the class on the bean. The bean is a copy and runs no JavaScript, so the method runs on a JavaScript object that is created from the bean for that call. It runs on the calling thread when that is an event loop. Any other thread waits while a loop of the application runs it. When the method returns, the properties it assigned are read back into the bean. For a method that returns a promise they are read again when the promise settles, and for an async generator with each item. A static method is called on the class. A call costs about what a call of a bean costs.
+* Micronaut generates a Java bean class with a `BeanIntrospection` and bidirectional conversion logic.
+* Crossing from TypeScript to Java reads the JS object's properties into a Java bean.
+* Crossing from Java to TypeScript constructs a fresh TypeScript instance via the class constructor—so TypeScript receives a real class instance with all its methods, and Java never holds a reference to a GraalJS object.
 
-A method is an element of the class like any other, so an annotation on it is read: a method marked `@Executable` is a method of the introspection, which is how a page rendered by Micronaut Views calls a method of an object in its model.
+Because the generated Java bean has a full Micronaut `BeanIntrospection`, JSON serialization, Jakarta Validation, and configuration binding work out of the box.
+
+=== Calling data class methods from Java
+
+Because the Java bean is a data copy and contains no JavaScript itself, calling a method on it from Java:
+
+1. Constructs a temporary JavaScript instance from the bean's properties on the calling event loop (or dispatches to an event loop and waits if called from a non-loop thread).
+2. Executes the method—at roughly the cost of a bean call.
+3. Copies any mutated properties back into the Java bean upon return (and again when a returned `Promise` settles, or on each yielded item of an `async *` generator).
+
+Static methods invoke directly on the class. Annotations on methods are also preserved—for example, annotating a method with `@Executable` exposes it on the `BeanIntrospection` so Micronaut Views templates can call it on model objects.
+
+== Configuration classes
 
 snippet::docs.data.shop[tags="configuration", indent=0, language="typescript"]
 
-A class the configuration is bound to is a bean as well as data, and there is one object of it. An event loop therefore has one copy of that object, which every class on the loop is given. When the configuration changes and Micronaut binds the object again, the copies are brought up to date in place, so a class sees the configuration as it is, whether it took the object in its constructor or has it injected into a field. The same happens when Java calls a method of the class that assigns a property.
+A `@ConfigurationProperties` class is both a **bean** and a **data class** backed by a single logical configuration object:
 
-The same holds for a class that is bound once for each name, with `@EachProperty`: each of its objects has one copy on a loop, and a class that takes all of them is given an array.
+* Each event loop caches one JavaScript copy shared by all beans on that loop.
+* When configuration refreshes (or Java mutates a property through a method), Micronaut updates each loop's copy **in place**, so both constructor-injected and field-injected consumers see the updated values immediately.
+* The same applies to `@EachProperty`: each named entry has one cached copy per loop, and injecting all entries yields an array.
 
-The constructor of a class the configuration is bound to is given the configuration, as that of a Java record is: each property it declares is a value of the configuration, and a parameter whose type is another configuration class is that bean. TypeScript has no place for an annotation on a constructor, so no `@ConfigurationInject` is written:
+=== Constructor-bound configuration
+
+You can bind configuration through a class constructor just like a Java record—no `@ConfigurationInject` annotation is needed because TypeScript does not allow decorators on constructors:
 
 snippet::docs.data.engine[tags="constructor", indent=0, language="typescript"]
-<1> A nested configuration is a class of its own with the whole prefix, taken through the constructor. A field of that type would be bound as one property.
+<1> Nested configuration objects must be separate `@ConfigurationProperties` classes declaring their full prefix and injected via the constructor. A regular field of that type would be bound as a single scalar property.
 
-What a parameter of such a constructor starts as, `size: int = 8`, is the value of its property where the configuration has none, if it is written as a literal. An object bound through its constructor stays as it is when the configuration is refreshed, as in Java.
+* Literal defaults on constructor parameters (such as `size: int = 8`) apply when the configuration omits that key.
+* Like Java constructor-bound configuration, constructor-bound objects remain immutable across configuration refreshes.
+* A `readonly` field declared outside the constructor has no setter and cannot be bound; the build flags it as an error.
 
-A `readonly` field that is not a property of the constructor has no setter, so nothing is bound to it, and the build says so.
+=== `@ConfigurationBuilder` fields
 
-A field marked `@ConfigurationBuilder` holds a builder. It is one of two things:
+A field annotated with `@ConfigurationBuilder` must be `public`, non-`readonly`, and typed as the builder class. Two forms are supported:
 
-* A class of the application that is data itself, marked `@Introspected`. Micronaut calls the methods that have one of the `prefixes` on the Java copy as it binds the configuration; each runs in JavaScript, and what it assigns is read back into the copy. Without `prefixes` the properties of the class are bound. The field starts as `new EngineImplBuilder()`, which Java creates too: a field that starts as an object of a data class created with nothing starts as one in Java.
-* A builder of Java. The field starts as what Java can create as well: `new Engine.Builder()`, or a call of a static method without arguments, `Engine.builder()`.
+* **TypeScript `@Introspected` builder class:** Initialize the field with a zero-argument constructor (`new EngineImplBuilder()`), which Java mirrors. During binding, Micronaut invokes matching `prefixes` methods on the Java copy (running them in JS and copying property mutations back), or binds properties directly if no `prefixes` are set.
+* **Java builder class:** Initialize the field with a zero-argument constructor (`new Engine.Builder()`) or zero-argument static factory (`Engine.builder()`).
 
-The field is public and not `readonly`, and its type is the class of the builder.
+=== Interface-style getter configuration
 
-Java also binds the configuration to an interface of getters, which Micronaut implements. Its TypeScript form is an abstract class with `@ConfigurationProperties` or `@EachProperty`, no fields and no constructor, whose getters the framework provides. The build writes it as a Java interface, and nothing of it runs in JavaScript:
+To mirror Micronaut's Java interface-based configuration (where Micronaut implements getter methods with zero runtime JavaScript execution), declare an `abstract class` annotated with `@ConfigurationProperties` or `@EachProperty`, with no fields and no constructor, using framework-provided getters:
 
 snippet::docs.data.getters.engine[tags="getters", indent=0, language="typescript"]
 
-Micronaut creates the object of such a class in Java, and so does an introspection that instantiates a data class, as where the body of a request is read. No JavaScript runs then. A field or a constructor parameter that starts as a literal, as `limit: int = 10` or `name: string = "unnamed"`, starts as that in Java too, where the configuration or the request has nothing for it. What it starts as by any other expression, as `tags: string[] = []` or the result of a call, only JavaScript knows: Java gives such a property nothing, and JavaScript computes it where the object reaches it, as when a route is called with the body. Java code that reads the object before that, a validator among it, finds `null`.
+Micronaut compiles this directly to a Java interface.
 
-Two cases are left as Java has them. A number or a boolean that starts as what an expression computes is `0` or `false`, since Java has no number that is none. And a property whose type has `null`, as `note: string | null = "none"`, is `null` where it is left out: Java cannot tell a property that was left out from one that was given as `null`.
+== Default values during Java instantiation
 
-A visitor that describes the application to its callers reads the sources of TypeScript as it reads those of Java, and Micronaut OpenAPI is one. A member of an enum, and of a union of string literals that has a name, is in the document by its value, a string or a number. A property that has a default is not required, and the document says the default where it is a literal. The doc comment of a class, of a property and of a method, with its `@param` and `@returns`, is the description. What the types do not say is said with the annotations of `io.swagger.v3.oas.annotations`, written as decorators.
+When Java instantiates a data class directly (during JSON deserialization, configuration binding, or introspection), **no JavaScript runs**:
 
-A data class that implements a Java interface is one to Java, with the methods it writes for it: a configuration class that `implements Toggleable` is a `Toggleable`.
+* **Literal defaults** (such as `limit: int = 10` or `name: string = "unnamed"`) are applied in Java when a property is omitted.
+* **Computed defaults** (such as `tags: string[] = []` or a function call) cannot be evaluated in Java. Java leaves reference properties `null`—so Java code running before the object enters TypeScript (such as Jakarta Validation) sees `null`—and TypeScript evaluates the expression once the object crosses into JavaScript.
+* **Computed primitive defaults:** Numeric or boolean fields with computed initializers start as `0` or `false` in Java because Java primitives cannot be `null`.
+* **Nullable properties with defaults:** A property typed with `null` (such as `note: string | null = "none"`) defaults to `null` when omitted, because Java cannot distinguish an omitted property from an explicit `null`.
 
-An annotation that names a property in JSON is put on the property, or on the constructor parameter that declares it: `constructor(@JsonProperty("display_name") readonly displayName: string)`.
+== OpenAPI, interfaces, and annotations
 
-A constructor parameter that declares a property declares a field, as a component of a Java record does. An annotation that Java allows on a field and on no parameter is therefore written there too, and is an annotation of the property: `constructor(@Id @GeneratedValue public id: long | null, public title: string)` for an entity of Micronaut Data. On a parameter of a method, or of a constructor that declares no property with it, Java has no place for such an annotation, and the compiler refuses the first.
+* **OpenAPI and schema visitors:** Compile-time visitors such as Micronaut OpenAPI read TypeScript data classes directly. Enum and named string-literal union members appear using their JS string/numeric values; properties with defaults are marked optional (with literal defaults documented); doc comments (`@param`, `@returns`) become descriptions; and `io.swagger.v3.oas.annotations` decorators supply additional metadata.
+* **Implementing Java interfaces:** A data class can `implements` a Java interface (for example, a `@ConfigurationProperties` class implementing `Toggleable`).
+* **JSON property names:** Place `@JsonProperty("display_name")` either on a field or on the constructor parameter that declares it.
+* **Field-only annotations on constructor parameters:** Because a constructor parameter with a visibility/`readonly` modifier declares a property (like a Java record component), Java field-only annotations—such as `@Id` and `@GeneratedValue` for Micronaut Data entities—are allowed there (`constructor(@Id @GeneratedValue public id: long | null, public title: string)`). They remain disallowed on regular method parameters (enforced by the compiler) and non-property constructor parameters.
+* **Injected Java beans using data classes:** When an injected Java bean's generic signature references your data class (such as `Repository<Book>`, or a `Page<Book>` returned by it), Micronaut automatically converts between Java beans and TypeScript instances in both directions.
 
-A Java bean that a TypeScript class is given, through its constructor or an injected field, hands data over the same way. Where the type of the bean names the class, as `Repository<Book>` does, a method that returns a book returns an object of the TypeScript class, and a method that takes a book is given the Java bean. The same holds for a Java object that such a method returns, where the type the method declares names the class: a page of books hands out objects of the class.
+== Good to know
 
-== What to know
-
-* A copy is a copy. A change that Java makes to the bean does not reach the JavaScript object it was read from.
-* A field the class declares `private` or `protected` is copied with the object, and Java neither reads nor writes it. This holds for a field whose type is a value, an enum, data, or an array, a `Map` or a `Record` of those. A field of any other type, and a field with a `#` name, is not copied, and starts as the class starts it. The build warns about such a field unless it is `readonly`.
-* An object of a class that extends a data class is copied as the class it is.
-* A property declared as a `Map` is a `Map` when it comes back from Java, and one declared as a `Record` is a plain object. Java has a `java.util.Map` for both. Where the type is a type variable, a map that came from TypeScript goes back as what it was, and a map that Java created arrives as a plain object.
-* Each call of a method from Java creates a JavaScript object. A method that returns `this` returns a new bean to Java.
-* A method is left out of the Java type, with a warning from the build, when its name is that of a getter or setter of a property, or when it is `hashCode`, or a `toString` or `equals` that Java could not declare.
-* A Java method that declares no type for what it is given, such as a generic method, is handed an object of an exported data class as the Java bean of the class. A plain object, an array and a `Map` arrive there as copies: a `java.util.Map` and a `java.util.List`, with what they hold copied the same way.
-* A Java object that is reached another way is handed over as it is: through a static method, through a method whose declared type does not name the class, or as what a call of the HTTP client answers with. An object of a data class that it hands out is the Java bean, which reads as the object: `response.body().title` is the title of the book, and the methods of the class can be called. It is read only, an assignment to one of its fields fails, and `instanceof` says it is not an object of the class.
+* **Copies are independent:** Mutating a Java bean copy does not affect the original JavaScript object it was copied from.
+* **`private` and `protected` fields:** Preserved across copies (without exposing them to Java) when their type is a primitive, enum, data class, or an array/`Map`/`Record` of those types. Other field types—and ECMAScript `#private` fields—are not copied and re-run their class initializers; the build warns unless the field is `readonly`.
+* **Inheritance:** Subclasses of a data class are copied as their concrete subclass.
+* **`Map` vs. `Record`:** Both map to `java.util.Map` in Java. Properties typed `Map` return to TypeScript as a `Map`, while `Record` properties return as plain objects. For generic type variables, maps originating from TypeScript preserve their original kind, while maps created in Java arrive as plain objects.
+* **Fresh instance per Java method call:** Each call from Java constructs a new JS object, so a method returning `this` returns a newly copied Java bean.
+* **Reserved method names:** Methods whose names clash with property getters/setters, `hashCode`, or Java-incompatible `toString`/`equals` signatures are omitted from the generated Java type with a build warning.
+* **Untyped/generic Java parameters:** Exported data classes passed to untyped Java parameters arrive as their generated Java beans; plain objects, arrays, and `Map`s are recursively copied to `java.util.Map` and `java.util.List`.
+* **Indirectly obtained Java beans:** When a data class arrives from an untyped Java return, a static Java method, or an HTTP client's `response.body()`, TypeScript receives the raw Java bean directly. You can read its properties (`response.body().title`) and call its methods, but it is **read-only** (assigning fields fails) and `instanceof` returns `false`.

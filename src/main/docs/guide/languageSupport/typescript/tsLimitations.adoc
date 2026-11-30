@@ -1,87 +1,83 @@
-TypeScript support is under development. This is what an application cannot do today.
+TypeScript support in Micronaut is under active development. The sections below list current limitations and caveats across the language, runtime, testing, and tooling.
 
-== Language
+== Language and decorators
 
-* A TypeScript class that extends a Java class passes only parameters of its constructor and literals to the constructor of the Java class.
-* A decorator cannot be put on an interface, an enum, a variable of a module, a type argument or a constructor. A class has one constructor body: its overload signatures are the other Java constructors, and the one with every parameter is the one Micronaut uses (<<tsDecorators, Several constructors>>). An annotation on one constructor of several, such as `@Executable`, has no form, and a shorter constructor of a data class cannot leave out a parameter whose default is computed.
-* An interface is no value outside the decorators of Java annotations: `context.getBean(Engine)` needs a class, which may be abstract, where `@Replaces(Engine)` names the interface. An interface with methods is a bean type where a bean is injected.
-* TypeScript has no declaration of a package, so an annotation of a package, such as `@Configuration` or an `@Introspected` that lists the classes of a package, cannot be written.
-* The class a function returns, as a mixin does, has no Java type: a bean that extends one runs its methods in TypeScript, and Java and injection see nothing of what it inherits.
-* A type variable with several bounds, `T extends A & B`, has the first one in Java.
-* A method of a Java interface that returns a `CompletionStage` is implemented by a method that returns a `JavaFuture`, and not by an `async` method.
-* A decorator value is a literal, a constant or an array of those: `"a" + B` is refused. An annotation that a visitor, a transformer or a mapper makes an injection or a qualifier injects nothing, since the Java type of the class is written before they run; put `@Inject` beside it. In the same way a class that a visitor marks as introspected has no properties.
+* **Calling `super()` in Java subclasses**: A TypeScript class extending a Java class may pass only constructor parameters and literals to `super(...)`—no computed expressions.
+* **Overloaded superclass methods**: Because JavaScript supports only one method per name, a TypeScript class defining a method with the same name as a Java superclass method cannot invoke another overload of that name on `this`.
+* **Decorator locations and constructors**: Decorators cannot be placed on interfaces, enums, module variables, type arguments, or constructors. A class has one constructor implementation body; overload signatures emit extra Java constructors, while Micronaut injects the full implementation constructor (see <<tsDecorators, Several constructors>>). Annotations targeting a specific constructor overload (such as `@Executable`) have no syntax, and shorter constructor overloads on a data class cannot omit parameters whose default values are computed expressions.
+* **Decorator argument expressions and build visitors**: Decorator arguments must be literals, constants, or arrays of them (expressions such as `"a" + B` are rejected). Annotations that a build visitor, transformer, or mapper turns into an injection point or qualifier do not trigger injection because Java types are emitted before visitors run—add `@Inject` alongside them. Similarly, classes marked `@Introspected` only by a visitor expose no properties.
+* **Interfaces as runtime values**: Outside Java annotation decorators, TypeScript interfaces are not runtime values—`@Replaces(Engine)` works, but `context.getBean(Engine)` requires a class (which may be `abstract`). Interfaces with methods still serve as injectable bean types.
+* **No package-level annotations**: TypeScript has no package declarations, so package-level Java annotations (such as `@Configuration` or package-level `@Introspected`) cannot be written.
+* **Mixin classes**: Classes returned dynamically from functions have no generated Java type; a bean extending one executes inherited methods in TypeScript, invisible to Java and dependency injection.
+* **Multiple type-parameter bounds**: A type variable with multiple bounds (`T extends A & B`) retains only the first bound in Java.
 
-== Data and exceptions
+== Async and reactive types
 
-* A field of a data class with a `#` name, and a private field that holds an object which is not data, is not copied to Java. The build warns about it.
-* A Java object reached through a static method, through a method whose declared type does not name a data class, or from a call of the HTTP client, such as an `HttpResponse`, hands out the Java beans of data classes and not objects of the classes. Their fields and methods are read as those of the object. They cannot be assigned to, and `instanceof` says no.
-* A bean that a static Java method returns, or a method of a Java object the class was not injected with, is the Java object of the bean and not its object on the event loop: its methods can be called, its fields are read from the object of the loop and cannot be assigned to, and `instanceof` says no. `BeanIntrospection.getIntrospection(Person).instantiate("John")` is such a call. A bean that is injected is the object of the loop, and so is one that an injected Java object hands out by its class, as `context.getBean(Vehicle)` does.
-* What a property of a configuration class or of an instantiated data class starts as, where that is not a literal, is unknown to Java, which creates the object: Java reads `null` there, and JavaScript computes the value where the object reaches it. A number or a boolean that starts as what an expression computes stays `0` or `false`, and a property whose type has `null` is `null` where it is left out, whatever its default.
-* A method of a TypeScript class with the name of one the Java class it extends writes cannot call that other method on itself, whatever its parameters: JavaScript has one method of a name.
-* `@AccessorsStyle`, `accessKind` and `includeInjected` of `@Introspected` change nothing for a data class: its properties are its public fields.
-* A Java method that takes a member of an `enum` by a type variable, or as an `Object`, is given the string or the number.
-* What a promise or a publisher of a Java object gives, where that object hands out data, hands out the Java beans.
-* The JavaScript of an npm package is run as it is: where it catches the exception of an error class of TypeScript that a Java method threw, it catches the Java exception.
-* A field marked `@ConfigurationBuilder` in a configuration class holds a class that is data, or a builder of Java that is created without arguments. A builder is not set through a setter. A field of a configuration class whose type is another configuration class is bound as one property: take that class through the constructor.
-* An evaluated expression calls the methods of a TypeScript bean, and reads what the bean has a getter or an accessor for: `#{!this.paused}` with `isPaused()` or `get paused()`. A field is not a property of a bean.
-* The operators of Reactor are not declared: a `Mono` or `Flux` that a Java method returns is a publisher, read with `for await`, so the Reactor context of <<reactorContextPropagation, Reactor context propagation>> is not written from TypeScript.
-* An object that is data is copied for each place that holds it, and data that holds itself cannot be copied.
-* An object type or an interface with properties and an index signature is a bean of the properties alone.
-* The properties of a data class have both accessors, whatever `@JsonProperty(access = ...)` says. Its static constants are unknown to Java.
-* A class that is no data does not give a data class that extends it its properties, and `@ConfigurationProperties` nested in `@EachProperty` has no form.
-* An injected `Collection<T>` is an array, and the elements of an injected list of a Java interface are the Java beans. A bean that is injected alone is the object of the event loop.
-* A method that implements one of a Java interface which returns a `Mono`, a `Flux` or a `CompletableFuture` returns such an object: an `async` method or a generator is not accepted there.
+* **`CompletionStage` interface methods**: Implementing a Java interface method that returns `CompletionStage` requires returning a `JavaFuture` rather than using an `async` method.
+* **`Mono`, `Flux`, and `CompletableFuture` interface methods**: Implementing a Java interface method that returns `Mono`, `Flux`, or `CompletableFuture` requires returning that type directly; `async` methods and async generators are not accepted.
+* **Reactor operators and context**: Reactor operators are not declared—a `Mono` or `Flux` returned by Java is exposed as a `Publisher` (consumed with `for await`), so the Reactor context described in <<reactorContextPropagation, Reactor context propagation>> cannot be written from TypeScript.
+* **Propagated context in callbacks and packages**: `async` functions restore their propagated context after each `await`, whereas callbacks passed to `.then()` on a shared promise and code inside npm packages run with the context of the executing task (see <<tsAsync, Promises and Blocking Calls>>).
+* **Synchronous retries**: A non-`async` `@Retryable` method—as well as `RetryOperations.execute`—sleeps on its event loop between attempts. `async` methods do not block the loop.
 
-== Run time
+== Data classes, serialization, and exceptions
 
-* Of Node.js there are six modules, each a subset, and a `process` with the environment (<<tsModules, Modules of Node.js>>). There is no `require`, no global `Buffer`, and no module that reads files, opens sockets or starts processes: an import of one fails and names what to use instead. Of the web APIs there are only those listed in <<tsRuntime, Runtime Requirements>>.
-* An npm package that needs another module of Node.js, as `fs`, fails where it asks for it. The build warns of the files that do, and does not fail.
-* An ECMAScript module that a file of an npm package in the CommonJS format requires in an `if`, a `try` or a function is loaded when the file is, whether the file comes to require it or not, and an error it throws as it loads is not caught by the file (<<tsModules, npm packages>>). The build warns of it.
-* Nothing isolates an npm package from the application: its JavaScript has the access to Java that the application has. `micronaut.typescript.host-class-lookup: declared` limits the classes that are looked up by name, and is no sandbox while a Java object gives its class and reflection (<<tsRuntime, What JavaScript may reach>>).
-* `crypto.subtle` has digests, HMAC, AES-GCM, AES-CBC, PBKDF2 and HKDF. It has no keys of RSA or of elliptic curves, so a signature of those is verified with a Java library.
-* The streams of the web have no stream of bytes whose reader fills a buffer of the caller, and there is no `CompressionStream`.
-* The console of a module of an npm package, of a test file and of a module that declares something named `console` logs with one logger, `micronaut.typescript.console`. A module of the application has a logger of its own (<<tsRuntime, The console>>).
-* What one event loop assigns to `process.env`, another does not see.
-* A response of `fetch` whose body is read in part, and then neither read to its end nor cancelled, keeps its connection. A body of which nothing was read is given up only when the garbage collector finds that nothing holds it.
-* The run time has not been run on Windows. It names its modules by paths of its own, with slashes on every platform, and asks nothing of the file system of the machine, but no test has run there.
-* A static method that a thread which is no event loop calls is refused where several applications in one JVM run TypeScript: nothing says which of them is meant.
-* Of two overloads of a Java method that each take a function of as many parameters, the declarations offer neither, as `HttpApplication.run(args, routes)`. A class that implements the interface is accepted.
-* A Java exception that passed through TypeScript has a suppressed exception named "Attached Guest Language Frames", which the engine adds.
-* The state of a bean is per event loop unless the class is marked `@OneObject`, whose calls from other loops wait for its loop. See <<tsEventLoops, Event Loops and State>>.
-* A function goes on after an `await` with the propagated context it was called with. A function handed to `then` of a promise that another call settles, and the JavaScript of a package, run with the context of the task they run in. See <<tsAsync, Promises and Blocking Calls>>.
-* A bean that extends a Java class has one object, on one event loop: a call from another loop waits for it.
-* An event loop that waits for another, as a call of such a bean does, runs what is handed to it while it waits. What was handed to it before it began to wait runs after the wait. What it runs meanwhile has its own propagated context or none, and not that of the call that waits; but what an element of that context keeps in the thread, as the diagnostic context of a logger or the current span of a tracer, is still there for a task that brings no context of its own.
-* A retried method that is not `async` sleeps on its event loop between the attempts, and so does `RetryOperations.execute`. An `async` method does not.
-* A worker context that `@ExecuteOn` runs in is not closed while the application runs. An executor has four at most unless `micronaut.typescript.workers` says otherwise.
-* A bean initialized listener cannot call a method of the bean that returns a value, as the bean has no event loops yet.
-* A tracer of bean resolution and its provider are written in Java (<<beanResolutionTracers, Custom Bean Resolution Tracers>>).
-* Advice around a constructor, and around the methods Micronaut calls as it creates a bean, runs before the bean has event loops: an interceptor written in TypeScript cannot call the bean that `proceed()` made or that `getTarget()` gives (<<lifecycleAdvice, Bean Life Cycle Advice>>).
-* Advice on a private method, and on a protected one that overrides no method of a Java class, does not run. Advice on an accessor runs where Java calls it, and not where TypeScript reads or assigns the property.
-* An interceptor of a method that runs after injection does not see that the method failed: it runs on the event loops once the advice is done. The bean fails as it would in Java.
-* A constructor runs when an event loop first calls the bean, so a `DisabledBeanException` it throws does not disable the bean, and a dependency with `@InjectScope` is destroyed before the constructor is given it.
-* A default method of a Java interface can be called on a bean, and not on an object that TypeScript creates of a class that is no bean.
-* An application that has configuration classes and no other bean written in TypeScript has no event loops to call their methods on.
+* **Uncopied private fields**: Private `#` fields on a data class, as well as `private` fields holding non-data objects, are not copied to Java (the build emits a warning).
+* **Read-only Java bean views**: Data class instances returned by static Java methods, untyped/generic Java methods, HTTP client responses (such as `HttpResponse`), or promises/publishers from Java objects arrive as Java bean wrappers rather than TypeScript class instances. Their fields and methods can be read and invoked, but field assignment fails and `instanceof` returns `false`.
+* **Bean proxies from static or uninjected Java calls**: A TypeScript bean returned by a static Java method or an uninjected Java object (such as `BeanIntrospection.getIntrospection(Person).instantiate("John")`) arrives as its Java bean wrapper rather than the event-loop JavaScript instance—methods work and fields are read-only, while `instanceof` returns `false`. Injected beans and beans retrieved by class from an injected Java object (such as `context.getBean(Vehicle)`) return the event-loop JavaScript instance.
+* **Injected collections**: An injected `Collection<T>` becomes an array, and elements of an injected list of a Java interface are Java bean wrappers (whereas a single injected bean is the event-loop JavaScript instance).
+* **Computed property defaults**: Non-literal initializers on `@ConfigurationProperties` or instantiated data classes are unknown to Java during construction: Java reads `null` (or `0`/`false` for numbers and booleans), and JavaScript evaluates the expression once the object crosses into TypeScript. Nullable properties (such as `string | null`) become `null` when omitted, regardless of their default.
+* **Introspection and serialization options**: `@AccessorsStyle`, `accessKind`, and `includeInjected` on `@Introspected` have no effect on data classes—their properties are always their public fields. Data class properties always have both getters and setters regardless of `@JsonProperty(access = ...)`, and static constants on data classes are unknown to Java.
+* **Enums in generic or `Object` parameters**: Passing a TypeScript `enum` member to a Java method expecting a type variable or `Object` passes the underlying string or number rather than the Java enum constant.
+* **No cyclic data graphs**: Data objects are copied per reference; cyclic (self-referencing) data structures cannot be copied.
+* **Index signatures on shapes**: An object type or interface combining named properties with an index signature generates a Java bean with only the named properties.
+* **Data class inheritance and nested config**: A data class extending a non-data class does not inherit properties from the superclass, and `@ConfigurationProperties` nested inside `@EachProperty` is not supported.
+* **Configuration builders and nested configuration**: A `@ConfigurationBuilder` field must hold a data class or a no-arg Java builder (not set through a setter). A field typed as another configuration class binds as a single property—inject nested configuration classes via the constructor instead.
+* **Evaluated expressions**: Evaluated expressions (`#{...}`) can call methods and getters/accessors (`#{!this.paused}` with `isPaused()` or `get paused()`), but cannot read plain fields directly.
+* **TypeScript errors caught inside npm packages**: JavaScript in npm packages executes unmodified, so if it catches a TypeScript error class thrown back from Java, it catches the Java exception object rather than the TypeScript `Error` subclass.
+
+== Runtime and event loops
+
+* **Node.js and Web API surface**: Only six partial Node.js built-in modules and a minimal `process` object are provided (<<tsModules, Modules of Node.js>>). There is no `require`, no global `Buffer`, and no filesystem, socket, or child-process modules (importing them fails with suggested Java/Micronaut alternatives). Only the Web APIs listed in <<tsRuntime, Runtime Requirements>> exist.
+* **Unsupported npm package imports**: An npm package that imports or requires an unsupported Node.js module triggers a build warning and fails at runtime if that code path executes.
+* **Conditional CommonJS `require()` of ESM**: When a CommonJS file in an npm package calls `require()` on an ESM package inside an `if`, `try`, or function, the ESM package is imported eagerly when the file loads—so load errors cannot be caught by the surrounding `try` (<<tsModules, npm packages>>). The build emits a warning.
+* **No npm sandbox**: npm packages execute in the same contexts as application code with the same access to Java. Setting `micronaut.typescript.host-class-lookup: declared` restricts `Java.type` lookups by name, but is not a security sandbox because reflection remains reachable through any Java object (<<tsRuntime, What JavaScript may reach>>).
+* **Web Crypto algorithms**: `crypto.subtle` supports digests, HMAC, AES-GCM, AES-CBC, PBKDF2, and HKDF, but does not support RSA or elliptic-curve keys—use Java cryptography libraries for asymmetric signatures.
+* **Web Streams**: BYOB (`bytes`) readable streams/readers and `CompressionStream` are not implemented.
+* **Console logger names**: `console` calls inside npm packages, test files, or modules declaring their own `console` log under `micronaut.typescript.console` rather than a per-module logger (<<tsRuntime, The console>>).
+* **Event-loop-local `process.env`**: Assignments to `process.env` are visible only on the event loop that made them.
+* **`fetch` response cleanup**: Partially reading a `fetch` response body without reading to completion or calling `response.body.cancel()` holds its connection open. Unread bodies are released only when garbage-collected.
+* **Windows**: The runtime has not been tested on Windows (internal module paths use forward slashes independently of the host filesystem, but no Windows test suite has been run).
+* **Static methods with multiple contexts**: Invoking a TypeScript static method from a non-event-loop thread fails if multiple TypeScript-enabled application contexts exist in the same JVM.
+* **Ambiguous functional-interface overloads**: When a Java method has two overloads accepting functional interfaces with the same parameter count (such as `HttpApplication.run(args, routes)`), neither overload is exposed for bare functions; pass an instance of a class implementing the interface instead.
+* **Suppressed guest frames**: Java exceptions crossing TypeScript carry a suppressed `"Attached Guest Language Frames"` exception added by GraalJS.
+* **Single-instance beans and cross-loop waiting**: Bean state is per event loop unless annotated with `@OneObject` (<<tsEventLoops, Event Loops and State>>), or unless the bean extends a Java class; in both cases cross-loop calls wait for the owning loop. While waiting, the calling event loop processes newly dispatched tasks (previously queued tasks wait until the call completes). Those interleaved tasks run with their own propagated context or none, though thread-local state (such as MDC or the active tracing span) can remain visible to tasks that carry no context of their own.
+* **Worker contexts**: `@ExecuteOn` worker contexts remain open for the lifetime of the application, capped at four per executor by default (`micronaut.typescript.workers`).
+* **Bean initialization listeners and lifecycle advice**: `BeanInitializedEventListener` cannot call value-returning methods on a TypeScript bean because its event loops are not yet initialized. Similarly, AOP advice around constructors or initialization runs before event loops exist, so TypeScript interceptors cannot invoke methods on the target returned by `proceed()` or `getTarget()` (<<lifecycleAdvice, Bean Life Cycle Advice>>). Custom bean resolution tracers and providers must be written in Java (<<beanResolutionTracers, Custom Bean Resolution Tracers>>).
+* **AOP advice scope**: Advice does not run on `private` methods or on `protected` methods that do not override a Java superclass method. Advice on accessors runs only when invoked from Java, not on TypeScript property reads or writes. Interceptors on `@PostConstruct` or injected methods do not observe failures because execution happens on the event loops after advice completes (the bean still fails creation as in Java).
+* **Lazy bean construction**: Constructors run on first invocation per event loop, so throwing `DisabledBeanException` from a constructor does not disable the bean, and `@InjectScope` dependencies are destroyed before the constructor receives them.
+* **Default methods on non-beans**: Java interface default methods can be invoked on Micronaut beans, but not on non-bean TypeScript class instances created with `new`.
+* **Configuration-only TypeScript apps**: An application whose only TypeScript classes are `@ConfigurationProperties` classes (with no other TypeScript beans) has no event loops on which to invoke methods on them.
 
 == Native image
 
-* The build registers for reflection the members of Java that the JavaScript names after a dot or as a string. A member named by a computed name, or taken out of a Java object by destructuring, is registered by hand. See <<tsNativeImage, Native Images>>.
-* A Java class that other metadata registers without its methods cannot be called through a method it overrides, until that method of the class is registered too. The error of the call is the entry to add.
-* Tests written in TypeScript have not been run in a native image.
+* **Dynamic member access**: Computed Java member accesses (`object[name]`) and destructuring of Java objects are not statically discovered and must be registered manually in `reachability-metadata.json` (<<tsNativeImage, Native Images>>).
+* **Overridden methods on separately registered classes**: A concrete Java class registered elsewhere without its methods cannot be called via overridden interface or superclass methods until the overriding method is registered; the runtime error includes the required JSON entry.
+* **Testing**: TypeScript tests have not been executed inside a native image.
 
-== Tests
+== Testing
 
-* Inline snapshots do not work. Snapshot files are kept beside the test file, as on Node.
-* `vi.mock` works as <<tsMockingModules, Mocking a module>> says. `vi.resetModules` does nothing, and a file under `__mocks__` is not looked for.
-* A class of tests written with the annotations of JUnit cannot have one object for all its tests, nor its context built again before each, and has no nested tests.
-* A test file has no transaction of its own. Micronaut Test begins a transaction before the method of a test and rolls it back after it, and the one method of a test file returns while its tests still run. The build therefore writes `transactional = false` for a test file, whatever a class marked `@MicronautTest` in it says: what a test saves stays in the database for the next test of the run.
-* A test cannot close the application context it runs in: closing waits for the event loop the test is on. A context the test starts itself it can close. It has the context it is given destroy a bean to see what runs before destruction: `context.destroyBean(Cache)`.
+* **Inline snapshots**: Not supported; file-based snapshots in `__snapshots__/` are supported instead.
+* **Module mocking**: `vi.mock` works as described in <<tsMockingModules, Mocking a module>> (with per-file JavaScript context isolation so mocks do not leak across test files). `vi.resetModules` is a no-op, and `__mocks__` directories are not looked up.
+* **JUnit test class features**: JUnit-annotated TypeScript test classes do not support `@TestInstance(TestInstance.Lifecycle.PER_CLASS)`, rebuilding the context before each test, or `@Nested` classes.
+* **No per-test transactions in Vitest files**: Micronaut Test begins and rolls back a transaction around each JUnit test method, but a Vitest file runs all its tests asynchronously through a single JUnit method. The build therefore sets `transactional = false` on generated Vitest test classes regardless of `@MicronautTest` settings, so database changes persist across tests in the same run.
+* **Closing the active context**: A test cannot close the `ApplicationContext` it is running inside (closing waits on the test's own event loop). Contexts started manually by the test can be closed; to test `@PreDestroy` on the active context, call `context.destroyBean(Cache)`.
 
-== Tooling
+== Tooling and development mode
 
-* There is no command-line tool and no build plugin for applications yet: a build runs the compile tool itself, as <<tsBuilding, Building an Application>> describes.
-* Development mode compiles the TypeScript sources a manifest lists (<<devModeLaunch, The Launcher and the Manifest>>), but the build plugins do not write those entries yet, so `mnDev`, `mn:dev` and their test modes do not start it for a TypeScript application.
-* In development mode an edit of what methods and functions do is given to the running application, and any other edit of a TypeScript source restarts it: a module is not evaluated a second time on an event loop that runs. See <<devModeReload, What a Change Does>> for what is patched and what is not.
-* In the test mode of development mode a change of a TypeScript source runs the tests that it affects: a test whose source reaches the changed source through its imports, and every test that calls the application from outside, through its server, an HTTP client, its context or `fetch`. What imports do not show, as a bean found by an interface it implements, is not followed, as it is not for Java.
-* The main class of an application is the one of the run time, which runs the `main.ts` of the application where it has one. `main.ts` runs before the application, with no event loop: it imports the Java API and no module of the application. See <<tsRuntime, Runtime Requirements>>.
-* An editor is given the declarations through a configuration that a `tsconfig.json` of each source directory extends by hand; nothing writes that file yet.
-* A project that has `@types/node` installed is not given the declarations of the modules of Node.js the run time has, and the compiler reads the package only for a source that names it with `/// <reference types="node" />`.
+* **No CLI or build plugin yet**: Invoke the `micronaut-inject-typescript` compile tool directly from your build as described in <<tsBuilding, Building an Application>>.
+* **Development mode launcher integration**: Development mode can compile TypeScript sources listed in its manifest (<<devModeLaunch, The Launcher and the Manifest>>), but build plugins do not emit those manifest entries yet, so `mnDev`, `mn:dev`, and their continuous test modes do not launch automatically for TypeScript applications.
+* **Hot patching vs. restarts**: In development mode, edits to method and function bodies are hot-patched into the running application, while structural changes restart the application because modules are not re-evaluated on a running event loop (see <<devModeReload, What a Change Does>>).
+* **Affected-test selection in development mode**: In development mode continuous testing, changing a TypeScript source runs affected tests identified through import-graph analysis (`TypeScriptAffectedTests`), plus any tests that exercise the application externally (via HTTP server, HTTP client, `ApplicationContext`, or `fetch`). Indirect dependencies not visible in imports—such as a bean resolved solely through an implemented interface—are not traced, matching Java behavior.
+* **Application entry point (`main.ts`)**: `TypeScriptApplication` runs an optional top-level `main.ts` before the application starts, outside any event loop. `main.ts` can import Java APIs, but cannot import application TypeScript modules (<<tsRuntime, Runtime Requirements>>).
+* **Manual `tsconfig.json` wiring**: Editors receive generated declarations via `tsconfig.editor.json`, but each source directory still needs a hand-created `tsconfig.json` that extends it (<<tsEditors, Editors>>).
+* **Installing `@types/node`**: Adding `@types/node` disables Micronaut's built-in Node subset declarations; sources must explicitly add `/// <reference types="node" />` and are then type-checked against the full Node.js API rather than Micronaut's supported subset.

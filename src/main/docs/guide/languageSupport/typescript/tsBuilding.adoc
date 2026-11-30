@@ -1,57 +1,93 @@
-There is no build plugin for TypeScript yet: an application is compiled by the compile tool of `micronaut-inject-typescript`, which a build runs as a Java program, and runs with `micronaut-context-typescript` on its class path. This page lists what the two need.
+Micronaut does not yet ship a build plugin for TypeScript applications. Instead, you compile TypeScript sources by invoking the compile tool in `micronaut-inject-typescript` as a Java program, and run the compiled application with `micronaut-context-typescript` on the runtime classpath.
 
-== The compiler
+== Installing the TypeScript compiler
 
-The compile tool drives the native compiler of TypeScript 7 through its API. Install the npm package of the compiler for your platform, `@typescript/typescript-<os>-<cpu>`, as `@typescript/typescript-darwin-arm64` or `@typescript/typescript-linux-x64`, in version `7.1.0-beta`. The executable is `lib/tsc` in the package. No other part of Node.js is needed.
+The compile tool drives the native TypeScript 7 compiler directly through its API. Install the platform-specific compiler package from npm—`@typescript/typescript-<os>-<cpu>` (for example, `@typescript/typescript-darwin-arm64` or `@typescript/typescript-linux-x64`)—at version `7.1.0-beta`. Its executable is `lib/tsc` inside the package. No other Node.js runtime or tooling is required.
 
-The protocol the tool drives the compiler by changes with each release of the compiler, so the tool refuses another release, and says which one it found. To try another release anyway, set the system property `micronaut.typescript.compiler.any-version` to `true` for the JVM that compiles.
+Because the compiler's internal protocol changes between releases, the compile tool checks the compiler version at startup and rejects mismatches. To experiment with another version anyway, pass `-Dmicronaut.typescript.compiler.any-version=true` to the JVM running the compile tool.
 
-== The compile tool
+== Running the compile tool
 
-The tool is the class `io.micronaut.typescript.tool.TypeScriptCompile`. Run it with a class path that has:
+The compile tool entry point is `io.micronaut.typescript.tool.TypeScriptCompile`. Run it with the following on its classpath:
 
-* `micronaut-inject-typescript`, which brings the processors and visitors of Micronaut;
-* `micronaut-serde-jackson`, the JSON mapper the tool reads the compiler's answers with;
-* the processors the application needs, as a Java application has them on its annotation processor path: `micronaut-serde-processor` for data that is serialized, and those of the other modules the application uses.
+* `micronaut-inject-typescript` — Micronaut's TypeScript compiler driver, annotation processors, and visitors.
+* `micronaut-serde-jackson` — The JSON mapper used to decode compiler responses.
+* Any additional Micronaut annotation processors your application requires (such as `micronaut-serde-processor` for `@Serdeable` data classes or processors from other Micronaut modules).
 
-Its arguments are each followed by its value. Lists take the form of a class path.
+Each CLI option takes a value immediately following it. Multi-entry path arguments use the platform classpath separator (`:` on Unix, `;` on Windows).
 
 [cols="1,3"]
 |===
-|Argument |Value
+|Argument |Description
 
-|`--tsc` |The `lib/tsc` executable of the compiler.
-|`--sources` |The directories of the TypeScript sources.
-|`--classpath` |The classes the sources are compiled against: the Java classes of the project and its dependencies.
-|`--output` |Where the class files and the JavaScript modules are written. It belongs on the class path of the application.
-|`--work` |A directory of the tool's own, which holds the configuration of the compiler and the declarations an editor reads.
-|`--node-modules` |The `node_modules` directory of the project, where it uses npm packages; see <<tsModules, Modules, Packages and npm>>.
-|`--packages` |Prefixes of Java packages, separated by commas, whose types are declared to TypeScript beside those the sources import.
-|`--name` |The name of the package other source sets import these sources from.
-|`--tests-in` |The directory of the tests of these sources.
-|`--documentation` |The jars and directories of Java sources the declarations are documented from.
-|`--incremental` |`true` keeps the output and compiles the sources that changed.
-|`--source-maps` |`true` has each module carry its source map, for a debugger.
-|`-A<option>=<value>` |An option of the processors, as `-A` is for `javac`.
+|`--tsc`
+|Path to the native compiler executable (`lib/tsc`).
+
+|`--sources`
+|One or more TypeScript source directories.
+
+|`--classpath`
+|Compilation classpath containing the project's Java classes and dependencies.
+
+|`--output`
+|Output directory for generated `.class` files and compiled JavaScript modules. Add this directory to your application's runtime classpath.
+
+|`--work`
+|Working directory where the tool stores compiler configuration and generated `.d.ts` declarations for editors.
+
+|`--node-modules`
+|Path to the project's `node_modules` directory when using npm packages (see <<tsModules, Modules, Packages and npm>>).
+
+|`--packages`
+|Comma-separated Java package prefixes whose types should be declared to TypeScript in addition to types explicitly imported by your sources.
+
+|`--name`
+|Package name that downstream source sets can use to import modules from this compilation.
+
+|`--tests-in`
+|Path to the test source directory for this source set.
+
+|`--documentation`
+|JARs or directories containing Java sources used to attach Javadoc comments to generated TypeScript declarations.
+
+|`--incremental`
+|Set to `true` to keep existing output and recompile only changed sources and their dependents.
+
+|`--source-maps`
+|Set to `true` to embed inline source maps in emitted JavaScript modules for debugging.
+
+|`-A<option>=<value>`
+|Annotation processor option, using the same format as `javac -A`.
 |===
 
-`-Amicronaut.typescript.native.metadata=false` leaves out what the build writes for a native image, which a development mode sets since the file changes with each edit.
+TIP: Pass `-Amicronaut.typescript.native.metadata=false` during development to skip generating GraalVM native image metadata files, which otherwise change on every edit.
 
-The tests of an application are compiled by a second run, with `--sources` naming the directories of the tests, and `--classpath` naming the jar of the application, built from the output of the first run, in place of its directories of classes. The first run is given the directory of the tests with `--tests-in`.
+=== Compiling tests
+
+Compile tests in a second invocation of `TypeScriptCompile`:
+
+1. Pass `--tests-in` pointing to the test directory during the **main** compilation.
+2. Run a second compilation with `--sources` pointing to the test directories and `--classpath` containing the **application JAR** built from the main compilation's output (rather than loose class directories).
 
 == Running the application
 
+Add `micronaut-context-typescript` to your runtime classpath:
+
 dependency:micronaut-context-typescript[scope="runtimeOnly"]
 
-The module brings GraalJS. The class path of the application has the output of the compile tool, and the main class is `io.micronaut.context.typescript.TypeScriptApplication`, which runs the `main.ts` of the application where there is one; see <<tsRuntime, Runtime Requirements>>.
+This dependency brings in GraalJS and the Micronaut TypeScript runtime. Include the compile tool's `--output` directory on the runtime classpath and launch the application with the main class `io.micronaut.context.typescript.TypeScriptApplication`, which automatically runs your application's `main.ts` if present (see <<tsRuntime, Runtime Requirements>>).
 
-== An editor
+== Editor and debugging setup
 
-Each compilation writes `tsconfig.editor.json` into its work directory, which a `tsconfig.json` of the source directory extends, so that an editor checks the sources as the build does; see <<tsJavaImports, Importing Java Types>>. A debugger that speaks the protocol of Chrome DevTools attaches where `micronaut.typescript.inspect` names a port, as <<tsRuntime, Runtime Requirements>> says under "Debugging"; compile with `--source-maps true` for it to show the TypeScript sources.
+Every compilation writes a `tsconfig.editor.json` file into the `--work` directory. Extend this file from your source directory's `tsconfig.json` so your IDE type-checks sources identically to the build (see <<tsJavaImports, Importing Java Types>>).
 
-== Before going to production
+To attach a Chrome DevTools debugger, configure `micronaut.typescript.inspect` with a port (see <<tsRuntime, Runtime Requirements>>) and compile with `--source-maps true` so breakpoints map back to your original `.ts` files.
 
-* Run on a JDK that has the Graal compiler, or the JavaScript is interpreted; see <<tsRuntime, Runtime Requirements>>.
-* Set `micronaut.typescript.host-class-lookup` to `declared`, so that JavaScript, and the npm packages it loads, reach only the Java classes the sources import; see <<tsRuntime, Runtime Requirements>>.
-* Enable `micronaut.lifecycle.graceful-shutdown.enabled` where requests in flight should finish when the application stops; see <<tsEventLoops, Event Loops and State>>.
-* For a native image, see <<tsNativeImage, Native Images>>.
+== Production checklist
+
+Before deploying a Micronaut TypeScript application to production:
+
+* **Use a GraalVM JDK** with a matching Graal JIT compiler, or JavaScript will run interpreted (see <<tsRuntime, Runtime Requirements>>).
+* **Restrict Java class lookups** by setting `micronaut.typescript.host-class-lookup` to `declared` so JavaScript and npm packages can look up only the Java classes imported by your sources (see <<tsRuntime, Runtime Requirements>>).
+* **Enable graceful shutdown** (`micronaut.lifecycle.graceful-shutdown.enabled: true`) so in-flight requests and promises finish before event loops close (see <<tsEventLoops, Event Loops and State>>).
+* **Consider GraalVM Native Image** for ahead-of-time compilation (see <<tsNativeImage, Native Images>>).

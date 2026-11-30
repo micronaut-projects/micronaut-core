@@ -1,114 +1,131 @@
-Java annotations are applied to TypeScript classes, methods, properties and parameters as decorators. They are imported from the Java package that declares them:
+Java annotations are applied to TypeScript classes, methods, properties, and parameters as decorators, imported directly from their Java packages:
 
 snippet::docs.decorators.shop[tags="controller", indent=0, language="typescript"]
-<1> A single argument is the `value` member.
-<2> Several members are written as an object.
-<3> A decorator on a constructor parameter. A parameter with `private`, `protected`, `public` or `readonly` is also a property of the class.
-<4> A decorator on a parameter of a method.
+<1> A single positional argument sets the annotation's `value` member.
+<2> Multiple members are passed as an object literal.
+<3> Parameter decorator on a constructor parameter property (`private`, `protected`, `public`, or `readonly` also declares a class property).
+<4> Parameter decorator on a method parameter.
 
-A member takes what the annotation takes in Java: a string, a number, a boolean, a class, a constant of an enum, another decorator, or an array of those. A constant that a Java type declares is its value, so `@Get({ produces: MediaType.TEXT_PLAIN })` says `text/plain`.
+Annotation members accept the same value kinds as Java: strings, numbers, booleans, class references, enum constants, nested decorators, arrays of those values, and compile-time Java constants (for example, `@Get({ produces: MediaType.TEXT_PLAIN })` resolves to `"text/plain"`).
 
-A type that an annotation declares is reached through the annotation, as in Java: `@Mapper.Mapping({ to: "price", from: "#{product.price * 2}" })` on a method, `Mapper.ConflictStrategy.ERROR` as the value of a member.
+Nested annotations and enums declared inside a Java annotation are accessed through the enclosing annotation, just like Java—for example, `@Mapper.Mapping({ to: "price", from: "#{product.price * 2}" })` and `Mapper.ConflictStrategy.ERROR`.
 
-A decorator does nothing when the application runs: the build has already read it from the source. An annotation is still a value: it is its Java type where a Java method takes a class, so `definition.intValue(Size, "min")` asks annotation metadata for a member of `@Size`. An annotation that TypeScript declares is the class a method returns too, and `typeof` names it as a type argument: a binder of the HTTP client `implements AnnotatedClientRequestBinder<typeof NameAuthorization>` and has `getAnnotationType(): JavaClass<typeof NameAuthorization> { return NameAuthorization; }`. An annotation that Java allows on annotation types, as `@Bindable`, is written on the class that declares the members.
+Although Java decorators perform no work at runtime (the build reads them at compile time), imported annotations remain valid class values where a Java API expects a `Class`. For example:
 
-== Factories
+* Querying annotation metadata: `definition.intValue(Size, "min")`.
+* Referencing a custom TypeScript-declared annotation as a type argument and return value: `implements AnnotatedClientRequestBinder<typeof NameAuthorization>` with `getAnnotationType(): JavaClass<typeof NameAuthorization> { return NameAuthorization; }`.
+* Applying meta-annotations (such as `@Bindable`) on a custom annotation by placing them on its member class.
 
-A method of a class marked `@Factory` makes a bean, as in Java:
+== Bean factories (`@Factory`)
+
+Methods in a `@Factory` class produce beans just as in Java:
 
 snippet::io.micronaut.docs.factories.EngineFactory[tags="class", indent=0, language="typescript"]
 
-Micronaut calls the method once and keeps the bean. A JavaScript object belongs to the event loop that created it, so each other loop calls the method again for its own object, with the same arguments, when it first needs the bean. A factory method therefore runs once for each loop, as the constructor of a bean does: it should make the object and do nothing that must happen only once. What the method returns is an object of a class the application exports, or data, which is copied. An object literal is not an object of a class and cannot be a bean.
+Because JavaScript objects cannot move across event loops, each event loop invokes the factory method once (with the same arguments) when it first needs that bean—just like a bean constructor:
 
-A field of a factory that is marked `@Bean` makes a bean as a method without parameters does, from what the field holds on each loop. A static method marked `@Creator` on a bean is treated the same way: each loop calls it for its own object.
+* Keep factory methods focused on constructing the object and avoid one-time side effects.
+* Return an instance of an exported class or a data class; plain object literals cannot be beans.
+* `@Bean`-annotated fields on a `@Factory` work the same way as zero-argument factory methods, producing each loop's bean from that loop's field value.
+* Static `@Creator` methods on a bean class are likewise called once per event loop.
+* A `BeanInitializedEventListener` runs before a bean's per-loop instances exist: any `void` methods it calls on the bean are recorded and replayed on each loop's instance in order upon creation. Value-returning methods cannot be called inside a `BeanInitializedEventListener`.
 
-A listener for beans that are initialized, a `BeanInitializedEventListener`, is told of a bean before the bean has its event loops. What it calls on the bean that returns nothing is kept and made on the object of every loop as the loop creates it, in the order Micronaut would have made the calls. A method that returns a value cannot be called there.
+== Field injection
 
-== Injected fields
-
-A bean is given what it needs through its constructor, or in fields that carry `@Inject`, `@Value`, `@Property` or a qualifier:
+In addition to constructor injection, Micronaut injects fields decorated with `@Inject`, `@Value`, `@Property`, or a qualifier:
 
 snippet::docs.fields[tags="fields", indent=0, source="main", language="typescript"]
 
-<1> Another bean. The `!` tells the compiler that the field is assigned by someone else.
-<2> A value of the configuration. `private` and `readonly` are no obstacle.
-<3> A field without such a decorator is left as the class wrote it.
+<1> Injects another bean. The definite assignment assertion (`!`) informs TypeScript that Micronaut assigns the field.
+<2> Injects a configuration property. `private` and `readonly` modifiers do not prevent injection.
+<3> Undecorated fields keep their normal TypeScript initialization.
 
-An injected field is assigned once the constructor has returned, so it is `undefined` inside the constructor, and it holds its value before the first method is called. A value the class gave the field itself is replaced. Each event loop has its own object of the class, as <<tsEventLoops, Event Loops and State>> explains, and a field that holds another TypeScript bean holds the object of the same loop.
+Key details for field injection:
 
-Micronaut injects a bean again when it refreshes it, or when something the bean depends on was built again while the application is developed. The objects the event loops have by then stay the same objects, and are assigned what the fields hold now. A constructor argument is given once: a class that must follow such a change takes the dependency in a field. A class the configuration is bound to is the exception, which <<tsData, Data Classes>> explains.
+* **Timing:** Injected fields are assigned immediately after the constructor finishes—they are `undefined` inside the constructor, override any field initializer, and are populated before any lifecycle or business method runs.
+* **Per-loop references:** Injecting another TypeScript bean gives each event loop that loop's own instance (see <<tsEventLoops, Event Loops and State>>).
+* **Refresh and live reload:** When Micronaut refreshes a bean or rebuilds a dependency in development mode, existing per-loop objects stay in place and their injected fields are updated. Constructor arguments are passed only once, so use field injection if a bean needs to observe updated dependencies (configuration classes are the exception—see <<tsData, Data Classes>>).
+* **Container and optional types:** You can inject a `List`, array, `Set`, `Map` (keyed by bean name), `Stream`, `JavaOptional`, `Provider`, `BeanProvider`, or a nullable dependency (`Engine | null`).
+* **Circular dependencies:** Two beans injecting each other via fields are rejected just as in Java; break the cycle by injecting a `Provider` on one side.
 
-A dependency may also be a list, an array, a `Set`, a `Map` by the names of the beans, a `Stream`, a `JavaOptional`, a `Provider` or a `BeanProvider` of beans. One whose type is `Engine | null` may be absent.
+== Lifecycle methods
 
-Two beans that are each injected into a field of the other are refused, as they are in Java. One of them asks for a `Provider` of the other instead.
+After fields are injected, Micronaut invokes `@Inject` methods and then `@PostConstruct` methods. Before destroying a bean, Micronaut invokes `@PreDestroy` methods (as well as any method named via `@Bean({ preDestroy: "close" })` on the class or factory method). All three may be `private` or `protected`; `@Inject` methods must return `void`, while `@PostConstruct` and `@PreDestroy` may be `async`.
 
-== Methods Micronaut calls
+Because a bean has an instance per event loop, lifecycle methods run **once per event-loop instance**:
 
-A method marked `@Inject` is given its arguments, and a method marked `@PostConstruct` runs, once the fields are assigned. A method marked `@PreDestroy` runs before the bean is destroyed. All three may be `private` or `protected`. An injected method returns nothing. A `@PostConstruct` or `@PreDestroy` method may also be `async`.
+* **Startup / off-loop creation:** When Micronaut creates a bean with lifecycle methods from outside an event loop (for example, at application startup), every event loop eagerly creates its instance and runs `@Inject` and `@PostConstruct` (awaiting `async` methods). Bean creation completes once all loops finish; any thrown error or rejected promise fails bean creation. `@PreDestroy` similarly waits for all loops (including `async` methods) to finish.
+* **Lazy creation on an event loop:** If a bean is first requested on an event loop (for example, during an HTTP request), that loop cannot block waiting on other loops or promises. It runs the lifecycle methods on its own instance immediately (propagating any synchronous failure), while other loops and any `async` continuations complete asynchronously in the background with failures logged. The same applies when an event loop destroys a bean. Mark the bean `@Context` or enable eager initialization if it must initialize synchronously at startup.
 
-A bean has an object on every event loop, so these methods run once for each object and not once for the bean. When Micronaut creates a bean that has such methods, every loop creates its object then, calls the injected methods and then the `@PostConstruct` method. The bean is created when all of them have finished, an `async` one included. If one throws, or its promise is rejected, the bean fails to be created, as a Java bean does. The `@PreDestroy` method runs on every object, as does a method that `@Bean({ preDestroy: "close" })` names on the class or on the method of a factory. The bean is destroyed when an `async` one has finished on all of them.
+== Decorator dialect and compile-time stripping
 
-One case differs. A bean that is first asked for on an event loop, by the request that needs it, is created by that loop, and a loop waits neither for another loop nor for a promise. The loop runs the methods on its own object, and a failure there fails the bean. What the other loops do, and what an `async` method does after it returns, is finished afterwards, and a failure is logged. The same holds for a bean that an event loop destroys. A bean that is created when the application starts is not affected: mark it `@Context`, or turn on eager initialization.
+Micronaut compiles TypeScript with `experimentalDecorators` enabled, because standard ECMAScript decorators do not support parameter decorators.
 
-== The decorator dialect
+Decorators imported from `java:` modules are purely compile-time metadata: Micronaut strips them—and any imports used solely by them—from the emitted JavaScript. This enables patterns that would otherwise fail at runtime in JavaScript:
 
-The sources are compiled with `experimentalDecorators`, the decorators TypeScript has had since before the standard. They are the only ones that can be put on a parameter.
-
-A decorator imported from a `java:` module applies a Java annotation, which the build reads from the source. It does nothing when its module loads, so it is left out of the JavaScript the build emits, and so are the imports that only it uses. A decorator may therefore name a class whose module imports the decorated one, as `@DefaultImplementation` names the class that extends the one it is on:
+* **Circular references in decorators:** A base class can reference a subclass that imports it (such as `@DefaultImplementation`):
 
 snippet::io.micronaut.docs.qualifiers.replaces.defaultimpl.ResponseStrategy,io.micronaut.docs.qualifiers.replaces.defaultimpl.DefaultResponseStrategy[tags="clazz", indent=0, language="typescript"]
 
-For the same reason such a decorator names what has no value yet, or none at all. A class declared further down the file is the class, as the builder of an introspection is (<<introspectionBuilders, Introspection Builders>>). An interface of the application is its Java interface where the annotation takes a class, as `@Replaces(Engine)` does (<<factories, Bean Factories>>). Anywhere else an interface is still no value, and the compiler says so.
+* **Forward references and interfaces as class values:** A decorator can reference a class declared later in the same file (such as an introspection builder—see <<introspectionBuilders, Introspection Builders>>) or pass a TypeScript interface where a Java annotation expects a `Class` (such as `@Replaces(Engine)`—see <<factories, Bean Factories>>). Outside Java decorators, interfaces remain type-only and cannot be used as runtime values.
 
-A decorator of the application, or one of an annotation it declares itself, runs as TypeScript runs any decorator.
+Custom TypeScript decorators written in your own code (or runtime decorators from libraries) are **not** stripped and run normally at module load time.
 
-== Where a decorator cannot be put
+== Where decorators cannot be placed
 
-TypeScript has no place for a decorator on an interface, an enum, a variable of a module, or a type argument. A bean is therefore a class, and a constraint that Java puts on a type argument, as in `List<@NotBlank String>`, cannot be written.
+TypeScript does not permit decorators on:
 
-A decorator on an abstract method is refused by the compiler too. <<tsProvided, Methods the Framework Implements>> shows the two ways around it.
+* Interfaces, enums, or module-level variables (so beans must be classes).
+* Generic type arguments (Java's `List<@NotBlank String>` has no TypeScript equivalent).
+* Abstract methods (see <<tsProvided, Methods the Framework Implements>> for the two supported workarounds).
 
-== Several constructors
+== Multiple constructors
 
-A TypeScript class has one constructor body, and no decorator goes on a constructor. A Java class with several constructors marks the one Micronaut uses with `@Inject` or `@Creator`, and TypeScript writes them in one of two ways.
+Because TypeScript classes have only one constructor implementation and cannot place decorators directly on a constructor, Micronaut supports two idioms depending on whether the class is a bean or a data class:
 
-A bean takes its dependencies through its one constructor, which Micronaut uses, and offers another way to create it as a static method. `@Creator` on a static method makes that method the one Micronaut creates the bean with, as in Java:
+* **Beans:** Accept injected dependencies in the constructor, or annotate a `static` factory method with `@Creator` to tell Micronaut to use that method instead:
 
 snippet::io.micronaut.docs.ioc.injection.ctor.Vehicle[indent=0, language="typescript"]
 
-<1> The constructor of the body is the one Micronaut injects.
-<2> Micronaut creates the engine with this static method.
+<1> Micronaut injects the constructor implementation by default.
+<2> `@Creator` directs Micronaut to instantiate the bean through this static method instead.
 
-A data class declares its other constructors as overload signatures of its constructor, which leave out parameters at the end of those of the body. Java has a constructor for each, and the body supplies what it leaves out: a property gets the literal default its parameter declares. The constructor with every parameter is the one an introspection instantiates with, and the build marks it `@Creator` for Java:
+* **Data classes:** Declare shorter constructors as TypeScript constructor overload signatures that omit trailing parameters with literal defaults. Micronaut generates a Java constructor for each overload, fills in omitted literal defaults, and marks the full-argument constructor with `@Creator` for introspection:
 
 snippet::io.micronaut.docs.ioc.beans.Vehicle[tags="class", indent=0, language="typescript"]
 
-<1> The constructor with every parameter. Java also has `Vehicle(String, String)`, which leaves `axles` at 2.
+<1> Full constructor marked `@Creator` in Java; the overload also generates `Vehicle(String, String)` with `axles = 2`.
 
-Java cannot work out a default that an expression computes, so the build refuses a data class whose shorter constructor leaves out such a parameter. A bean may have overload signatures too, but Micronaut creates it only with the constructor of the body. An annotation on one constructor of several has no form: `@Introspected({ constructors: true })` describes every constructor where Java puts `@Executable` on one.
+NOTE: Because Java cannot evaluate arbitrary TypeScript default expressions, omitted parameters in shorter data-class constructor overloads must have **literal** default values—computed defaults fail the build. Beans may also declare constructor overloads, but Micronaut instantiates beans using only the constructor implementation. Since individual constructors cannot be decorated, use `@Introspected({ constructors: true })` instead of per-constructor `@Executable`.
 
-== Declaring an annotation
+== Declaring custom annotations
 
-An application declares an annotation of its own with `annotation` from the `micronaut` module. The arguments are the annotations of the new annotation, and a type argument declares its members:
+Use `annotation` from the `micronaut` module to define custom Java annotations (qualifiers, scopes, interceptor bindings, etc.). Pass meta-annotations as arguments and declare members via a type argument:
 
 snippet::docs.decorators.cylinders[tags="annotation", indent=0, language="typescript"]
-<1> A stereotype without members.
-<2> Members, of which the optional one may be left out. An annotation that requires no member but `value` also takes the value alone: `@Cylinders(8)`.
+<1> Marker stereotype annotation with no members.
+<2> Annotation with members (`description` is optional). When `value` is the only required member, you can use shorthand syntax like `@Cylinders(8)`.
 
-Where a member needs a default value or an annotation of its own, the members are declared by a class and the class is handed to `annotation`. A member may be a string, a number, a boolean, an enum, a class, which is a `JavaClassLiteral`, another annotation, which is `typeof` its constant, or an array of those.
+When a member needs a custom default value or its own annotations (such as `@NonBinding`), define the members on a class and pass that class to `annotation(MembersClass)`. Supported member types are:
 
-A member that takes a class is declared as `JavaClassOf` of the `micronaut` module, one that takes another annotation by the type of that annotation, `typeof Audit`, and one that takes a constant as an `enum` or as a union of string literals that has a name.
+* `string`, `number` (`int`/`long`), `boolean`
+* Enums or named string-literal unions
+* Classes (`JavaClassLiteral` or `JavaClassOf` from `micronaut`)
+* Other annotations (`typeof OtherAnnotation`)
+* Arrays of any of the above
 
-An annotation that may be written more than once is declared with `@Repeatable` on the class of its members, which names the container. The container declares its member as a list of the annotation, by the type of its constant:
+=== Repeatable annotations
+
+To declare a repeatable annotation, place `@Repeatable(Container)` on its member class and declare the container's `value` member as an array of `typeof TheAnnotation`:
 
 snippet::docs.decorators.audits[tags="repeatable", indent=0, language="typescript"]
 
-The container comes first. The decorator is left out of the JavaScript, but the compiler still refuses a constant that is used before it is assigned (TS2454), and `@Repeatable(Audits)` uses `Audits`. `typeof Audit` is a type, which may name what is declared later.
+Declare the **container** constant first: even though `@Repeatable(Audits)` is stripped from the emitted JavaScript, TypeScript still checks variable initialization order (`TS2454`). Using `typeof Audit` inside the container is safe because `typeof` in type position allows forward references.
 
-== Declaring a Java interface as a value
+== Declaring marker Java interfaces (`javaInterface`)
 
-Some annotations take a Java interface that is a name and nothing more, as a validation group is, and code may need it as a value. `javaInterface` of the `micronaut` module declares a Java interface without methods that extends the interfaces it is given, and the constant is that interface where Java takes a class:
+Some Java APIs and annotations take a methodless marker interface as a class token (for example, Jakarta Validation groups). Use `javaInterface` from `micronaut` to declare one that extends zero or more Java interfaces and can be passed wherever Java expects a `Class`:
 
 snippet::io.micronaut.docs.datavalidation.groups.FinalValidation[tags="clazz", indent=0, language="typescript"]
 
-<1> The build writes `public interface FinalValidation extends Default {}`. `@NotBlank({ groups: FinalValidation })` and `@Validated({ groups: FinalValidation })` name it.
+<1> Generates `public interface FinalValidation extends Default {}`, allowing `@NotBlank({ groups: FinalValidation })` and `@Validated({ groups: FinalValidation })`.

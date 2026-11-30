@@ -1,6 +1,6 @@
-A TypeScript application often describes its data with a library of schemas, as Zod, Valibot or ArkType are. A schema is a value: it checks data when the application runs, and the compiler works the type of the data out of it, so the two cannot drift apart. Micronaut reads both, and the data need not be written a second time as classes.
+TypeScript applications frequently define data models using schema libraries such as Zod, Valibot, or ArkType. A schema validates data at runtime while TypeScript infers the static type directly from it, keeping runtime validation and compile-time types in sync. Micronaut integrates with both so you do not have to duplicate your models as classes.
 
-== The type a schema stands for
+== Inferring Java types from schemas
 
 [source,typescript]
 ----
@@ -12,25 +12,27 @@ export const Draft = z.object({
 });
 export type Draft = z.infer<typeof Draft>; // <1>
 ----
-<1> To the compiler this is `{ title: string; seats: number }`.
+<1> The TypeScript compiler resolves this to `{ title: string; seats: number }`.
 
-The type is declared by the package, with types of its own that mean nothing to Java. So the build asks the compiler what a type that a source takes from an npm package comes to, and reads the answer as if the source had written it out: an object type is data, as <<tsShapes, an interface with only properties>> is, and has a Java bean once a signature names it. The bean has the name of the alias. Where a signature names the type without one, as `z.infer<typeof Draft>[]`, it is named after the place, like any object type written in place.
+Because schema library types are opaque to Java, the build asks the TypeScript compiler for the resolved type of any type imported from an npm package and treats the result as if you had written it inline:
 
-A type of a package that is no data, as the class of a schema itself, is an object of JavaScript to Java.
+* **Object types** become data shapes—just like <<tsShapes, property-only interfaces>>—and generate a Java bean as soon as a bean signature references them.
+* **Named aliases** (such as `export type Draft = ...`) give the generated Java bean that alias name. Unnamed expressions (such as `z.infer<typeof Draft>[]`) receive synthesized names from their signature position, like any inline object type.
+* **Non-data package types** (such as the schema object class itself) remain opaque JavaScript objects in Java.
 
-== A parameter that a schema checks
+== Validating parameters with `@Checked`
 
-The decorator `Checked` of the module `micronaut` has a schema check what a parameter is given, before the method runs. It takes a link:https://standardschema.dev[Standard Schema], which is what the schemas of these libraries have in common, so no adapter is needed for any of them:
+Use the `@Checked` decorator from the `micronaut` module to validate a method parameter with a schema before the method executes. `@Checked` accepts any link:https://standardschema.dev[Standard Schema], which Zod, Valibot, ArkType, and similar libraries implement natively with no adapter required:
 
 snippet::docs.schemas[tags="routes", indent=0, source="main", language="typescript"]
 
-<1> The body is handed to the schema as it arrived, and the route is given what the schema answers with: its defaults are filled in, and what the schema does not know is gone.
-<2> A query value is text, or `undefined` where the request has none. A schema that converts, as `z.coerce.number().default(10)` does, makes it the number the route declares.
-<3> A schema that answers with a promise, because it looks something up, needs a method that is `async`. On another method the call fails and says so.
+<1> The raw request body is passed to the schema, and the route receives the schema's output—with defaults populated and unknown properties stripped.
+<2> Query parameters arrive as strings (or `undefined` if omitted). A coercing schema such as `z.coerce.number().default(10)` converts the input into the declared `number`.
+<3> An asynchronous schema (one that returns a `Promise`, such as a database lookup) requires an `async` method. Using it on a synchronous method fails at runtime with an explanatory error.
 
-Java declares such a parameter as an `Object`, and does not convert it: the schema is the one judge of the value. A body of JSON reaches the schema as plain objects and arrays, and nothing as `undefined`.
+In Java, a `@Checked` parameter is typed as `Object` without automatic type conversion, leaving validation and transformation entirely to the schema. JSON request bodies arrive as plain JavaScript objects and arrays, and omitted values arrive as `undefined`.
 
-Where the schema finds issues the method does not run. A `SchemaValidationException` of `java:io.micronaut.context.typescript` is thrown, with every issue and where in the value it is, and an HTTP server answers it with the status 400, as it answers what Jakarta Validation refused:
+If the schema reports validation issues, the method is not called and `SchemaValidationException` (from `java:io.micronaut.context.typescript`) is thrown with every issue and its path. The Micronaut HTTP server translates this exception into a `400 Bad Request` response in the same format as Jakarta Validation:
 
 [source,json]
 ----
@@ -39,41 +41,49 @@ Where the schema finds issues the method does not run. A `SchemaValidationExcept
     {"message": "ticket.seats: a ticket is for one seat or more", "path": "ticket.seats"}]}}
 ----
 
-The check belongs to the method and not to the route. A method of any bean can have one, and a call from TypeScript is checked as a call from Java is:
+`@Checked` is attached to the method itself rather than to HTTP routing, so it works on any bean method and runs identically whether invoked from Java or from TypeScript:
 
 snippet::docs.schemas[tags="method", indent=0, source="main", language="typescript"]
 
-<1> `desk.sell({ title: "" })` throws, whoever calls it.
+<1> `desk.sell({ title: "" })` throws `SchemaValidationException` regardless of the caller.
 
-Nothing about a schema is particular to a library. One written by hand is an object with the property `~standard`:
+=== Writing a custom Standard Schema
+
+Nothing ties `@Checked` to a third-party library. Any object implementing the `~standard` protocol works:
 
 snippet::docs.schemas[tags="schema", indent=0, source="main", language="typescript"]
 
-<1> `StandardSchema` of the module `micronaut` names what the schema takes and what it answers with.
-<2> What a caller may leave out, the schema fills in.
+<1> `StandardSchema` from the `micronaut` module declares the schema's input and output types.
+<2> Omitted input fields can be populated with defaults in the returned value.
 
-== What a description of the application says
+== OpenAPI and build-time metadata
 
-A schema says two types: what it takes and what it answers with. They differ where the schema has a default or converts a value: a caller may leave `seats` out, and the route always has it. A visitor that describes the application, as the one of Micronaut OpenAPI, is told both. The parameter carries the annotation `@Checked` of `io.micronaut.context.typescript`, whose member `input` names a Java bean of what the schema takes, and where the annotations of OpenAPI are on the class path of the build, that bean is said as the schema of the parameter. What a route returns is described by its declared type, which is what the schema answers with.
+A schema defines two distinct types—its **input** type and its **output** type—which differ whenever the schema applies defaults or coercion (for example, `seats` is optional on input but guaranteed on output).
 
-The description has the types and which properties are required. It does not have what only the schema knows when it runs: a length, a pattern, a range, the value of a default.
+Build-time visitors such as Micronaut OpenAPI receive both types:
 
-== A Response and a stream of the web
+* On the generated Java method, the parameter carries `@Checked` (`io.micronaut.context.typescript`) whose `input` member references a generated Java bean representing the schema's input type.
+* When OpenAPI annotations are on the build classpath, that input bean is automatically registered as the parameter's OpenAPI schema.
+* The route's return type continues to be described by its declared output type.
 
-A route can answer with a `Response` of the Fetch standard, as it would on a run time of the web, and with a `ReadableStream`:
+NOTE: Generated OpenAPI metadata reflects property types and required vs. optional fields, but does not capture runtime-only schema constraints such as string lengths, regex patterns, numeric ranges, or default values.
+
+== Fetch `Response` and `ReadableStream`
+
+Route methods can return a standard Fetch `Response` or `ReadableStream` directly, just as in web-standard JavaScript runtimes:
 
 snippet::docs.schemas[tags="response", indent=0, source="main", language="typescript"]
 
-<1> The status, the headers and the body are those of the response of the server. A body that the response holds whole, a string, bytes or what `Response.json` writes, is sent with its length.
-<2> A stream is sent as it is read, a chunk at a time and no faster than the connection takes it. So is a `Response` whose body is a stream.
+<1> Status, headers, and body are forwarded to the HTTP response. Buffered bodies (strings, bytes, or `Response.json(...)`) are sent with their content length.
+<2> A `ReadableStream`—or a `Response` backed by one—streams chunks as they are produced, respecting connection backpressure.
 
-A `Promise` of either is awaited. To Java a `Response` is an `HttpResponse`, and a `ReadableStream` a `Publisher` of byte arrays.
+Returning a `Promise` of either `Response` or `ReadableStream` is awaited automatically. To Java callers, `Response` maps to `HttpResponse` and `ReadableStream` maps to `Publisher<byte[]>`.
 
-== What to know
+== Caveats
 
-* The compiler does not compare the declared type of a parameter with the schema that checks it. Declare it as the type the schema answers with: `z.infer<typeof Draft>` for the schema `Draft`.
-* A `number` of a schema is a `double` to Java, also where the schema says `int()`: the type has no place for it. Such a number is written to JSON as `1.0`.
-* A union of string literals inside such a type, as `z.enum(["low", "high"])` gives, is a `String` to Java, and an enum only where an alias of its own names it.
-* A property that may be left out is one that may be null to Java, and is described so, though the schema may refuse `null`.
-* `Checked` is written on a parameter of a method. A constructor parameter, a static method and a class the configuration is bound to cannot have it.
-* A module with a checked method is not patched in place in development mode: an edit of it starts the application again.
+* **Match the parameter type to the schema output**: The TypeScript compiler does not verify that a parameter's declared type matches the schema passed to `@Checked`. Always declare the parameter using the schema's output type (for example, `z.infer<typeof Draft>`).
+* **Numeric types in schemas**: A `number` inferred from a schema maps to Java `double` even if the schema specifies `.int()`, because TypeScript's `number` type does not distinguish integers. Java serializes such values as `1.0` in JSON.
+* **String-literal unions**: An inline string-literal union inside a schema (such as `z.enum(["low", "high"])`) maps to Java `String`. Extract it into a named type alias if you want a Java `enum`.
+* **Optional properties**: An optional schema property maps to a nullable Java property in generated beans and OpenAPI descriptions, even if the schema itself rejects `null`.
+* **Allowed locations**: `@Checked` applies only to instance method parameters. It cannot be used on constructor parameters, static methods, or `@ConfigurationProperties` classes.
+* **Development mode**: Modules containing `@Checked` methods are not hot-patched in development mode; editing them triggers an application restart.
