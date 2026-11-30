@@ -66,8 +66,8 @@ export class NativeController {
         entry(reflection, "io.micronaut.http.annotation.Controller") == [type: "io.micronaut.http.annotation.Controller"]
         !entry(reflection, "io.micronaut.context.typescript.JsBean")
 
-        and: "a functional interface that a method the JavaScript names takes is implemented by a proxy"
-        reflection.any { it.type == [proxy: ["java.util.function.BiConsumer"]] }
+        and: "a functional interface that the JavaScript reaches, whose forEach it calls, is implemented by a proxy"
+        reflection.any { it.type == [proxy: ["java.lang.Iterable"]] }
 
         and: "one that nothing the JavaScript reaches takes is not, nor one that describes a type, which the engine reads in the code it compiles as the application runs"
         !reflection.any { it.type == [proxy: ["io.micronaut.http.filter.FilterChain"]] }
@@ -103,7 +103,8 @@ import { Singleton } from "java:jakarta.inject";
 @Singleton
 export class Greeting {
     text(greeter: Greeter): string {
-        return greeter.greet();
+        // the declarations of the Java API have no method of a class that is not public
+        return (greeter as unknown as { greet(): string }).greet();
     }
 }
 ''')
