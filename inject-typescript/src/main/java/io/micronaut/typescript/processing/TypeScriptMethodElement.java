@@ -25,6 +25,7 @@ import io.micronaut.inject.ast.PrimitiveElement;
 import io.micronaut.inject.ast.annotation.MethodElementAnnotationsHelper;
 import io.micronaut.inject.ast.beans.BeanElementBuilder;
 import io.micronaut.inject.ast.annotation.MutableAnnotationMetadataDelegate;
+import io.micronaut.polyglot.processing.JavaSignatures;
 import io.micronaut.typescript.compiler.TypeScriptModel;
 import io.micronaut.typescript.compiler.TypeScriptModel.Field;
 import io.micronaut.typescript.compiler.TypeScriptModel.Method;
@@ -290,9 +291,10 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
                 && method.parameters().size() == member.method().parameters().size() && method.returnType().name().equals(Object.class.getName()))) {
                 return true;
             }
+            // an accessor of a property that a subclass declares again: a getter takes nothing, and a setter one value
+            boolean accessor = member.method().parameters().size() == (position == RETURN_TYPE ? 0 : 1);
             for (Field field : declared.fields()) {
-                // an accessor of a property that a subclass declares again
-                if (field.type().typeVariable() && getName().equals((position == RETURN_TYPE ? TypeScriptPropertyElement.getter(field) : TypeScriptPropertyElement.setter(field)).name())) {
+                if (accessor && field.type().typeVariable() && getName().equals((position == RETURN_TYPE ? TypeScriptPropertyElement.getter(field) : TypeScriptPropertyElement.setter(field)).name())) {
                     return true;
                 }
             }
@@ -311,7 +313,8 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
         for (int i = 0; i < declared.length; i++) {
             ClassElement java = candidate.bound(declared[i].getGenericType());
             ClassElement own = environment.resolve(written.get(i).type(), variables(), false);
-            boolean anything = java.getName().equals(Object.class.getName()) || own.getName().equals(Object.class.getName());
+            // Object itself takes anything, and an array of it no more than arrays
+            boolean anything = JavaSignatures.isObjectType(java) || JavaSignatures.isObjectType(own);
             if (java.getArrayDimensions() != own.getArrayDimensions()) {
                 fit += anything ? 1 : -4;
             } else if (java.getName().equals(own.getName())) {
@@ -441,8 +444,10 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
         }
         List<MethodElement> overridden = new ArrayList<>();
         for (MethodElement method : owningType.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance().includeOverriddenMethods().includeHiddenElements().named(getName()))) {
+            // one of a type this one's extends, or of an interface the owner implements: not one of an interface beside it
             if (method instanceof TypeScriptMethodElement && method.getParameters().length == member.method().parameters().size()
-                && !method.getDeclaringType().isAssignable(declaringType.getName())) {
+                && !method.getDeclaringType().isAssignable(declaringType.getName()) && (declaringType.isAssignable(method.getDeclaringType())
+                || !declaringType.isInterface() && method.getDeclaringType().isInterface())) {
                 overridden.add(method);
             }
         }
