@@ -41,7 +41,6 @@ import java.util.Set;
  * method runs on the thread of the loop the JavaScript value belongs to.</p>
  */
 @Experimental
-@SuppressWarnings("NullAway") // a converter gives null for null and undefined, which the neutral interface does not say
 public final class JsConversions {
 
     /** Converts a string. */
@@ -182,7 +181,7 @@ public final class JsConversions {
      * @return The number, zero for nothing
      */
     public static int asInt(@Nullable Value value) {
-        return isNull(value) ? 0 : value.asInt();
+        return value == null || value.isNull() ? 0 : value.asInt();
     }
 
     /**
@@ -190,7 +189,7 @@ public final class JsConversions {
      * @return The number, zero for nothing
      */
     public static long asLong(@Nullable Value value) {
-        return isNull(value) ? 0 : value.asLong();
+        return value == null || value.isNull() ? 0 : value.asLong();
     }
 
     /**
@@ -198,7 +197,7 @@ public final class JsConversions {
      * @return The number, zero for nothing
      */
     public static double asDouble(@Nullable Value value) {
-        return isNull(value) ? 0 : value.asDouble();
+        return value == null || value.isNull() ? 0 : value.asDouble();
     }
 
     /**
@@ -206,7 +205,7 @@ public final class JsConversions {
      * @return The number, zero for nothing
      */
     public static float asFloat(@Nullable Value value) {
-        return isNull(value) ? 0 : value.asFloat();
+        return value == null || value.isNull() ? 0 : value.asFloat();
     }
 
     /**
@@ -214,7 +213,7 @@ public final class JsConversions {
      * @return The boolean, false for nothing
      */
     public static boolean asBoolean(@Nullable Value value) {
-        return !isNull(value) && value.asBoolean();
+        return value != null && !value.isNull() && value.asBoolean();
     }
 
     /**
@@ -256,7 +255,7 @@ public final class JsConversions {
      * @throws IllegalArgumentException If the value is that of no member
      */
     public static <T> @Nullable T enumOf(@Nullable Value value, T[] constants) {
-        if (isNull(value)) {
+        if (value == null || value.isNull()) {
             return null;
         }
         if (value.isHostObject()) {
@@ -417,7 +416,7 @@ public final class JsConversions {
     }
 
     private static @Nullable Object any(@Nullable Value value) {
-        if (isNull(value)) {
+        if (value == null || value.isNull()) {
             return null;
         }
         if (value.isHostObject()) {

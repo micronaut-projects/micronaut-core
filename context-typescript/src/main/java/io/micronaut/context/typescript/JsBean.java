@@ -75,7 +75,6 @@ public final class JsBean {
 
     private static final Logger LOG = LoggerFactory.getLogger(JsBean.class);
 
-    @SuppressWarnings("NullAway")
     private static final PolyglotValueConverter<Object> NOTHING = value -> null;
     // how the build names the call of an accessor, as JavaScript names the function of one
     private static final String GETTER = "get ";
@@ -725,8 +724,7 @@ public final class JsBean {
      * @param <T> The Java type of the result
      * @return The converted result
      */
-    @SuppressWarnings("NullAway") // a converter may give null, which the neutral interface does not say
-    public <T> T call(String method, PolyglotValueConverter<T> converter, Object... arguments) {
+    public <T> @Nullable T call(String method, PolyglotValueConverter<T> converter, Object... arguments) {
         JsEventLoop loop = group(arguments).current();
         if (loop != null && runsOn(loop)) {
             return converter.convert(invoke(loop, method, arguments));
@@ -1050,7 +1048,6 @@ public final class JsBean {
      * @return The converted result
      * @throws IllegalStateException On an event loop, which would wait for work only it can do
      */
-    @SuppressWarnings("NullAway") // a converter may give null, which the neutral interface does not say
     public <T> T callWaited(String method, PolyglotValueConverter<T> converter, Object... arguments) {
         if (group(arguments).current() != null) {
             throw new IllegalStateException("The method [" + method + "] of the TypeScript class [" + exportName + "] of [" + module
@@ -1652,7 +1649,6 @@ public final class JsBean {
     }
 
     // A converter may give null, which the neutral interface does not say
-    @SuppressWarnings("NullAway")
     private static <T> PolyglotValueConverter<T> converter(Class<T> type) {
         return value -> convert(value, type);
     }

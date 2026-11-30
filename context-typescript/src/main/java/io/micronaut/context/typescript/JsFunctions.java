@@ -173,8 +173,7 @@ final class JsFunctions {
     }
 
     // What a caller on another thread may be handed: Java's own values, and copies of data
-    @SuppressWarnings("NullAway") // a converter may give null, which the neutral interface does not say
-    static Object leaving(Value value) {
+    static @Nullable Object leaving(Value value) {
         if (value.isNull()) {
             return null;
         }
@@ -194,8 +193,7 @@ final class JsFunctions {
     }
 
     // What the caller on the loop of the function is handed, as the engine would hand it over
-    @SuppressWarnings("NullAway") // a converter may give null, which the neutral interface does not say
-    private static Object staying(Value value) {
+    private static @Nullable Object staying(Value value) {
         if (value.isNull()) {
             return null;
         }
