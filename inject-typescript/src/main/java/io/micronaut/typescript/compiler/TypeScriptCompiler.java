@@ -106,13 +106,26 @@ public final class TypeScriptCompiler implements AutoCloseable {
     private static final String KEEP_CONTEXT = "micronaut.typescript.await-context";
     // What the build writes into the JavaScript it emits, beside what the compiler emits: a number that goes up when
     // that changes, so that what was emitted before is emitted again. 2: the functions that wait keep their context.
-    // 3: a module imports the console of its own logger
-    private static final int EMITTED_FORM = 4;
+    // 3: a module imports the console of its own logger. 5: the declarations keep the
+    // types of the functions that wait
+    private static final int EMITTED_FORM = 5;
     // The errors of a name that has no value where it is used: one that only refers to a type (TS2693), and a
     // variable, a class or an enum used before its declaration (TS2448, TS2449, TS2450)
     private static final Set<Integer> NO_VALUE_YET = Set.of(2693, 2448, 2449, 2450);
     // the declaration of an alias, as a source and as the declarations of one write it: type Name = and type Name<T> =
     private static final Pattern ALIAS = Pattern.compile("\\btype\\s+[\\w$]+\\s*[<=]");
+    // The functions of the run time that the copy of the sources the JavaScript is emitted from calls, and the console
+    // a module imports, declared for that copy alone: the declarations the compiler writes from the copy say what a
+    // function that waits returns, which an undeclared function would make any. The sources cannot call them.
+    private static final String EMITTED_HELPERS_FILE = "micronaut-emitted.d.ts";
+    private static final String EMITTED_HELPERS = "declare function " + ContextAwaits.VALUE + "<T>(value: T, ...ignored: unknown[]): T;\n"
+        + "declare function " + ContextAwaits.CONTEXT + "(): unknown;\n"
+        + "declare function " + ContextAwaits.RESUME + "(context: unknown): (() => undefined) | undefined;\n"
+        + "declare function " + SinglePublisherAwaits.FUNCTION + "<T>(value: T): T;\n"
+        + "declare module \"" + ModuleConsoles.SCHEME + "*\" {\n"
+        + "    const console: typeof globalThis.console;\n"
+        + "    export default console;\n"
+        + "}\n";
 
     // the release of each executable that was asked
     private static final Map<Path, String> VERSIONS = new ConcurrentHashMap<>();
@@ -524,6 +537,7 @@ public final class TypeScriptCompiler implements AutoCloseable {
         }
         Map<String, String> copy = new LinkedHashMap<>(all);
         copy.putAll(removed);
+        copy.put(project.resolve(TYPES_DIRECTORY).resolve(EMITTED_HELPERS_FILE).toString(), EMITTED_HELPERS);
         for (TscSourceFile file : parsed) {
             List<SourceWraps.Wrap> around = wraps.get(file.fileName());
             if (around != null) {
