@@ -51,6 +51,7 @@ final class ClientTypes {
         "java.util.UUID", "java.net.URI", "java.net.URL", "java.util.Date", "java.util.Locale");
     private static final Set<String> SINGLE_PUBLISHERS = Set.of("reactor.core.publisher.Mono", "io.reactivex.rxjava3.core.Single", "io.reactivex.rxjava3.core.Maybe");
     private static final String PUBLISHER = "org.reactivestreams.Publisher";
+    private static final String ITERABLE = "java.lang.Iterable";
     private static final Set<String> BYTES = Set.of("java.io.InputStream", "java.nio.ByteBuffer", "io.micronaut.http.server.types.files.FileCustomizableResponseType");
     private static final String COMPLETION_STAGE = "java.util.concurrent.CompletionStage";
     private static final String HTTP_RESPONSE = "io.micronaut.http.HttpResponse";
@@ -127,7 +128,7 @@ final class ClientTypes {
      *     name or an id
      */
     static ClassElement event(ClassElement type) {
-        ClassElement item = is(type, PUBLISHER) || is(type, "java.lang.Iterable") ? type.getFirstTypeArgument().orElse(type) : type;
+        ClassElement item = is(type, PUBLISHER) || is(type, ITERABLE) ? item(type).orElse(type) : type;
         return is(item, SSE_EVENT) ? item.getFirstTypeArgument().orElse(item) : item;
     }
 
@@ -164,7 +165,7 @@ final class ClientTypes {
         if (isBytes(type) || type.getName().startsWith("io.micronaut.http.multipart.")) {
             return true;
         }
-        return isSeveral(type) && type.getFirstTypeArgument().map(ClientTypes::isFile).orElse(false);
+        return isSeveral(type) && item(type).map(ClientTypes::isFile).orElse(false);
     }
 
     /**
@@ -217,14 +218,14 @@ final class ClientTypes {
             return type.getFirstTypeArgument().map(this::type).orElse("unknown") + " | null";
         }
         if (is(type, "java.util.Map")) {
-            return "Record<string, " + Optional.ofNullable(type.getTypeArguments().get("V")).map(this::type).orElse("unknown") + ">";
+            return "Record<string, " + argument(type, "java.util.Map", "V").map(this::type).orElse("unknown") + ">";
         }
         if (is(type, "java.lang.Iterable")) {
-            return array(type.getFirstTypeArgument().map(this::type).orElse("unknown"));
+            return array(argument(type, ITERABLE, "T").map(this::type).orElse("unknown"));
         }
         if (is(type, PUBLISHER)) {
             // a publisher of one item is that item in the body of the response; any other is an array of its items
-            String item = type.getFirstTypeArgument().map(this::type).orElse("unknown");
+            String item = argument(type, PUBLISHER, "T").map(this::type).orElse("unknown");
             return SINGLE_PUBLISHERS.stream().anyMatch(single -> is(type, single)) ? item : array(item);
         }
         if (is(type, COMPLETION_STAGE) || is(type, HTTP_RESPONSE)) {
@@ -386,8 +387,13 @@ final class ClientTypes {
         return Stream.concat(Stream.of(type), Stream.concat(type.getSuperType().stream(), type.getInterfaces().stream()).flatMap(ClientTypes::above));
     }
 
-    private static String key(String name) {
-        return IDENTIFIER.matcher(name).matches() ? name : "\"" + name.replace("\"", "\\\"") + "\"";
+    /**
+     * @param name The name of a property
+     * @return The name as the key of an object or of an interface: as it is where it is an identifier, and as a
+     *     string otherwise
+     */
+    static String key(String name) {
+        return IDENTIFIER.matcher(name).matches() ? name : quoted(name);
     }
 
     // The name a property has in JSON: the one an annotation gives it, or its own name as the naming of its class
@@ -403,11 +409,14 @@ final class ClientTypes {
         if (naming == null) {
             return name;
         }
-        // the strategies of Jackson and of Micronaut Serialization have the same names for the same forms
+        // The strategies of Jackson and of Micronaut Serialization have the same names for the same forms. They
+        // write letters in capitals that follow each other as one word: URLParser is urlparser, pageURL is page_url.
+        // Jackson's kebab and dot cases alone take the last of them for the start of the next word, url-parser.
+        boolean jackson = naming.contains("jackson");
         return switch (naming.substring(Math.max(naming.lastIndexOf('.'), naming.lastIndexOf('$')) + 1)) {
             case "SnakeCaseStrategy", "SNAKE_CASE" -> separated(name, '_');
-            case "KebabCaseStrategy", "KEBAB_CASE" -> separated(name, '-');
-            case "LowerDotCaseStrategy", "LOWER_DOT_CASE" -> separated(name, '.');
+            case "KebabCaseStrategy", "KEBAB_CASE" -> jackson ? separatedWords(name, '-') : separated(name, '-');
+            case "LowerDotCaseStrategy", "LOWER_DOT_CASE" -> jackson ? separatedWords(name, '.') : separated(name, '.');
             case "LowerCaseStrategy", "LOWER_CASE" -> name.toLowerCase(Locale.ROOT);
             case "UpperCamelCaseStrategy", "UPPER_CAMEL_CASE" -> Character.toUpperCase(name.charAt(0)) + name.substring(1);
             case "UpperSnakeCaseStrategy", "UPPER_SNAKE_CASE" -> separated(name, '_').toUpperCase(Locale.ROOT);
@@ -431,19 +440,47 @@ final class ClientTypes {
         return null;
     }
 
-    // pageCount as page_count, page-count or page.count
-    private static String separated(String name, char separator) {
+    // pageCount as page_count, page-count or page.count, and pageURL as page_url: a capital starts a word where the
+    // letter before it is none, as Micronaut Serialization and the snake case of Jackson write it
+    static String separated(String name, char separator) {
         StringBuilder separatedName = new StringBuilder();
+        boolean capital = false;
         for (int i = 0; i < name.length(); i++) {
             char c = name.charAt(i);
             if (Character.isUpperCase(c)) {
-                if (i > 0) {
+                if (!capital && !separatedName.isEmpty() && separatedName.charAt(separatedName.length() - 1) != separator) {
                     separatedName.append(separator);
                 }
                 separatedName.append(Character.toLowerCase(c));
+                capital = true;
             } else {
                 separatedName.append(c);
+                capital = false;
             }
+        }
+        return separatedName.toString();
+    }
+
+    // URLParser as url-parser, as the kebab and dot cases of Jackson write it: of capitals that follow each other, the
+    // last starts the next word where a small letter follows it
+    static String separatedWords(String name, char separator) {
+        StringBuilder separatedName = new StringBuilder();
+        int capitals = 0;
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            char lower = Character.toLowerCase(c);
+            if (lower == c) {
+                if (capitals > 1) {
+                    separatedName.insert(separatedName.length() - 1, separator);
+                }
+                capitals = 0;
+            } else {
+                if (capitals == 0 && i > 0) {
+                    separatedName.append(separator);
+                }
+                capitals++;
+            }
+            separatedName.append(lower);
         }
         return separatedName.toString();
     }
@@ -463,12 +500,47 @@ final class ClientTypes {
         return quoted(value instanceof String text ? text : constant.getName());
     }
 
-    private static String quoted(String text) {
-        return "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+    /**
+     * @param text A text
+     * @return The text as a string of TypeScript, in double quotes
+     */
+    static String quoted(String text) {
+        StringBuilder quoted = new StringBuilder("\"");
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            switch (c) {
+                case '\\' -> quoted.append("\\\\");
+                case '"' -> quoted.append("\\\"");
+                case '\n' -> quoted.append("\\n");
+                case '\r' -> quoted.append("\\r");
+                default -> {
+                    // a line separator ends a line of a string as a line feed does
+                    if (c < 0x20 || c == ' ' || c == ' ') {
+                        quoted.append(String.format("\\u%04x", (int) c));
+                    } else {
+                        quoted.append(c);
+                    }
+                }
+            }
+        }
+        return quoted.append('"').toString();
     }
 
     private static String array(String item) {
         return (item.contains(" ") ? "(" + item + ")" : item) + "[]";
+    }
+
+    // What a type gives a type variable of a class or an interface it is or extends: a class that implements the
+    // interface may have type variables of its own, in another order. Where that is not known, as where the variable
+    // is bound to a variable of a type between them, it is the first argument of the type, or none.
+    private static Optional<ClassElement> argument(ClassElement type, String declaring, String variable) {
+        ClassElement argument = type.getTypeArguments(declaring).get(variable);
+        return argument != null && !argument.isGenericPlaceholder() ? Optional.of(argument) : type.getFirstTypeArgument();
+    }
+
+    // The item of several values: of an iterable, or of a publisher
+    private static Optional<ClassElement> item(ClassElement type) {
+        return is(type, PUBLISHER) ? argument(type, PUBLISHER, "T") : argument(type, ITERABLE, "T");
     }
 
     private static boolean is(ClassElement type, String className) {

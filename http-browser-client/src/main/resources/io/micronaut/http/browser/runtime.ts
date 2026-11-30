@@ -184,6 +184,11 @@ async function* texts(method: string, path: string, query: Record<string, unknow
         while (true) {
             const { done, value } = await reader.read();
             if (done) {
+                // what the decoder holds of a character that the last bytes did not end
+                const rest = decoder.decode();
+                if (rest !== "") {
+                    yield rest;
+                }
                 break;
             }
             yield decoder.decode(value, { stream: true });
@@ -302,8 +307,15 @@ function connect<S>(path: string): Socket<S> {
     const url = new URL((clientOptions.baseUrl ?? "") + path, typeof location === "undefined" ? undefined : location.href);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     const socket = new WebSocket(url);
-    const received: (string | Blob)[] = [];
+    // the messages that arrived, of which those before the first are read
+    let received: (string | Blob)[] = [];
+    let first = 0;
     let arrived: (() => void) | undefined;
+    const wake = () => {
+        const waiting = arrived;
+        arrived = undefined;
+        waiting?.();
+    };
     let closed = false;
     const opened = new Promise<void>((resolve, reject) => {
         socket.addEventListener("open", () => resolve());
@@ -314,11 +326,11 @@ function connect<S>(path: string): Socket<S> {
     opened.catch(() => undefined);
     socket.addEventListener("message", (event: MessageEvent) => {
         received.push(event.data);
-        arrived?.();
+        wake();
     });
     socket.addEventListener("close", () => {
         closed = true;
-        arrived?.();
+        wake();
     });
     return {
         opened,
@@ -329,8 +341,13 @@ function connect<S>(path: string): Socket<S> {
         async *messages(): AsyncGenerator<string | Blob, void, undefined> {
             try {
                 while (true) {
-                    const next = received.shift();
-                    if (next !== undefined) {
+                    if (first < received.length) {
+                        const next = received[first++];
+                        // the messages that were read are let go of once they are half of what is kept
+                        if (first > 64 && first * 2 > received.length) {
+                            received = received.slice(first);
+                            first = 0;
+                        }
                         yield next;
                     } else if (closed) {
                         return;

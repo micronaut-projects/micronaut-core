@@ -676,6 +676,194 @@ export async function send(input: HTMLInputElement, stop: AbortSignal): Promise<
 
         then:
         Files.readString(directory.resolve("frontend/src/server.ts")).contains("export const book = {")
+
+        when: "it is written again as it was"
+        Path written = directory.resolve("frontend/src/server.ts")
+        java.nio.file.attribute.FileTime before = java.nio.file.attribute.FileTime.fromMillis(1_000_000_000_000L)
+        Files.setLastModifiedTime(written, before)
+        client(CONTROLLER, ["-A" + BrowserClientVisitor.DIRECTORY_OPTION + "=" + directory.resolve("frontend/src")])
+
+        then: "the file is left as it is, so that what watches the sources of the front end sees no change"
+        Files.getLastModifiedTime(written) == before
+    }
+
+    private static final String NAMES = '''
+package books;
+
+import io.micronaut.http.annotation.*;
+import java.util.List;
+
+@Controller("/users")
+class UserController {
+    @Get("/{user-id}")
+    String find(@PathVariable("user-id") String userId) {
+        return userId;
+    }
+
+    @Get("/search")
+    List<String> search(String in, @QueryValue("the \\"name\\"") String function) {
+        return List.of();
+    }
+
+    @Post("/{id}/notes")
+    String note(String id, String delete, String request) {
+        return id;
+    }
+
+    @Get("/list")
+    List<String> list() {
+        return List.of();
+    }
+
+    @Get("/list/{page}")
+    List<String> list(int page) {
+        return List.of();
+    }
+
+    @Get("/counts")
+    Counts counts() {
+        return null;
+    }
+}
+
+class Counts extends java.util.HashMap<String, Integer> {
+}
+'''
+
+    void "the names the server binds a route from are names of TypeScript in the client, and overloads are functions of their own"() {
+        when:
+        String client = client(NAMES)
+
+        then: "a variable of the path that is no name of TypeScript"
+        client.contains("find(userId: string, options?: CallOptions): Promise<string> {")
+        client.contains('`/users/${encodeURIComponent(String(userId))}`')
+
+        and: "parameters named as words JavaScript keeps, and as a function of the client, with what the server knows them by"
+        client.contains("search(in_: string, function_: string, options?: CallOptions): Promise<string[]> {")
+        client.contains('{ in: in_, "the \\"name\\"": function_ }')
+        client.contains("note(id: string, delete_: string, request_: string, options?: CallOptions): Promise<string> {")
+        client.contains('{ delete: delete_, request: request_ }')
+
+        and: "the overloads of a method"
+        client.contains("    list(options?: CallOptions): Promise<string[]> {")
+        client.contains("    list2(page: number, options?: CallOptions): Promise<string[]> {")
+
+        and: "a map of a class of its own has the values the class gives the map"
+        client.contains("counts(options?: CallOptions): Promise<Record<string, number>> {")
+    }
+
+    @Requires({ System.getProperty("micronaut.typescript.tsc") })
+    void "a page compiles against a client of such names"() {
+        given:
+        Files.writeString(directory.resolve("tsconfig.json"), '''
+{ "compilerOptions": { "target": "es2023", "module": "esnext", "moduleResolution": "bundler", "strict": true,
+  "noEmit": true, "lib": ["es2023", "dom"], "types": [] }, "include": ["*.ts"] }
+''')
+        Files.writeString(directory.resolve("server.ts"), client(NAMES))
+        Files.writeString(directory.resolve("page.ts"), '''
+import { user } from "./server";
+
+export async function names(): Promise<string> {
+    const found = await user.find("u-1");
+    const searched = await user.search("x", "y");
+    await user.note("1", "d", "r");
+    const all = [...await user.list(), ...await user.list2(2)];
+    const counts = await user.counts();
+    return found + searched.length + all.length + Object.keys(counts).length;
+}
+''')
+
+        expect:
+        compile() == []
+    }
+
+    void "a WebSocket met before any controller has the subtypes of what it is sent"() {
+        expect:
+        client('''
+package books;
+
+import io.micronaut.core.annotation.Introspected;
+import io.micronaut.http.annotation.*;
+
+@com.fasterxml.jackson.annotation.JsonTypeInfo(use = com.fasterxml.jackson.annotation.JsonTypeInfo.Id.NAME, property = "kind")
+@com.fasterxml.jackson.annotation.JsonSubTypes({@com.fasterxml.jackson.annotation.JsonSubTypes.Type(value = Circle.class, name = "circle")})
+interface Shape {
+}
+
+@Introspected
+record Circle(double radius) implements Shape {
+}
+
+@io.micronaut.websocket.annotation.ServerWebSocket("/draw")
+class DrawServerWebSocket {
+    @io.micronaut.websocket.annotation.OnMessage
+    void message(Shape shape, io.micronaut.websocket.WebSocketSession session) {
+    }
+}
+
+@Controller("/books")
+class BookController {
+    @Get("/")
+    String index() {
+        return "";
+    }
+}
+''').contains("export type Shape = Circle;")
+    }
+
+    void "an application whose routes are pages alone has the types of the pages"() {
+        expect:
+        client(TYPES + '''
+@Introspected
+record Shelf(String name) {
+}
+
+@Controller("/")
+class BookController {
+    @Get("/")
+    @io.micronaut.views.View("ShelfPage")
+    Shelf page() {
+        return null;
+    }
+}
+''').contains("export interface Shelf {")
+    }
+
+    void "letters in capitals that follow each other are one word, as Micronaut Serialization and Jackson write them"() {
+        when:
+        String client = client('''
+package books;
+
+import io.micronaut.core.annotation.Introspected;
+import io.micronaut.http.annotation.*;
+
+@Introspected
+record Link(String pageURL, String urlParser) {
+}
+
+@Introspected
+@tools.jackson.databind.annotation.JsonNaming(tools.jackson.databind.PropertyNamingStrategies.KebabCaseStrategy.class)
+record Page(String pageURLText) {
+}
+
+@Controller("/books")
+class BookController {
+    @Get("/link")
+    Link link() {
+        return null;
+    }
+
+    @Get("/page")
+    Page page() {
+        return null;
+    }
+}
+''', ["-A" + BrowserClientVisitor.NAMING_OPTION + "=SNAKE_CASE"])
+
+        then:
+        client.contains("    page_url: string;\n    url_parser: string;\n")
+        // the kebab case of Jackson takes the last of the capitals for the start of the next word
+        client.contains('    "page-url-text": string;\n')
     }
 
     @Requires({ System.getProperty("micronaut.typescript.tsc") })
