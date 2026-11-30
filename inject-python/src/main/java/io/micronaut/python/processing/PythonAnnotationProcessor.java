@@ -843,7 +843,7 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
     static String customPackageInitialiserMessage(String relative) {
         return "Custom __init__.py files are not supported in Pyronaut applications: [" + relative + "] contains code. " +
             "Micronaut generates the __init__.py of every package, which already exports each top-level class of the package's modules " +
-            "(from pkg import Class works without an initialiser). An __init__.py that is empty or holds only a docstring is accepted. " +
+            "(from pkg import Class works without an initialiser). An __init__.py that is empty or holds only a docstring, pass or from __future__ imports is accepted. " +
             "Move the code of [" + relative + "] into a module of the package, for example functions and constants into a module " +
             "imported by name, and package start-up work into a bean.";
     }

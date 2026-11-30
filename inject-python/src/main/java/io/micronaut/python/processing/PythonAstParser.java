@@ -85,7 +85,10 @@ public final class PythonAstParser {
             if (isinstance(first, _mn_marker_ast.Expr) and isinstance(first.value, _mn_marker_ast.Constant)
                     and isinstance(first.value.value, str)):
                 body = body[1:]
-            return not body
+            # `pass` and `from __future__ import ...` change nothing a generated initialiser needs
+            return all(isinstance(statement, _mn_marker_ast.Pass)
+                       or (isinstance(statement, _mn_marker_ast.ImportFrom) and statement.module == "__future__")
+                       for statement in body)
         """, "micronaut-package-marker.py").cached(true).buildLiteral();
     // The driver snippets read their inputs from the context bindings, so one cached Source serves
     // every file: GraalPy parses a cached Source once per context instead of once per evaluation.
@@ -177,13 +180,14 @@ public final class PythonAstParser {
 
     /**
      * Whether the given source of a package {@code __init__.py} only marks its directory as a package:
-     * it holds no statement other than an optional docstring (blank lines and comments aside). The
+     * it holds no statement other than an optional docstring, {@code pass} and {@code from __future__}
+     * imports (blank lines and comments aside). The
      * compiler generates the initialiser of every package itself, so such a file has nothing to add.
      *
      * @param source The source of the initialiser
-     * @return Whether the initialiser is empty apart from a docstring
+     * @return Whether the initialiser holds nothing a generated initialiser would need
      */
-    public boolean isPackageMarker(CharSequence source) {
+    boolean isPackageMarker(CharSequence source) {
         Value isMarker = context.getBindings(PYTHON).getMember("_mn_is_package_marker");
         if (isMarker == null) {
             context.eval(PACKAGE_MARKER_SOURCE);
