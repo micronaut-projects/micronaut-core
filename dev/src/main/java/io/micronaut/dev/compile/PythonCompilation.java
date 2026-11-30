@@ -67,6 +67,10 @@ final class PythonCompilation implements AutoCloseable {
     private static final String VFS_PREFIX = "META-INF/GRAALPY-VFS/";
     private static final String INDEX_PREFIX = "META-INF/micronaut/";
     private static final String APPLICATION_PACKAGE = "pyronaut_application/";
+    /**
+     * The suffix of the TargetTypeMapping the Pyronaut compiler generates, as a class file without a source, for a stub.
+     */
+    private static final String TARGET_TYPE_MAPPING_SUFFIX = "TargetTypeMapping";
 
     private final PythonProcessingSession session = new PythonProcessingSession();
     // the class outputs compiled in this session: the first compilation of each starts over
@@ -228,7 +232,8 @@ final class PythonCompilation implements AutoCloseable {
     /**
      * The outputs of a build by the Pyronaut compiler: the Python modules under {@code META-INF/GRAALPY-VFS},
      * the generated application class, and the stubs, whose sources the compiler writes beside their classes,
-     * with their classes, the classes generated for them and their index entries. A module deleted before
+     * with their classes, the classes generated for them (the target type mapping of a stub among them, which
+     * has no source) and their index entries. A module deleted before
      * the first compilation in development mode takes these with it; the classes of a Java source deleted
      * then stay, as they do for the other compilers, until the build tool cleans them.
      */
@@ -240,11 +245,15 @@ final class PythonCompilation implements AutoCloseable {
                 stubs.add(file.substring(0, file.length() - ".java".length()).replace('/', '.'));
             }
         }
+        Set<String> stubClasses = new LinkedHashSet<>(stubs);
+        for (String stub : stubs) {
+            stubClasses.add(stub + TARGET_TYPE_MAPPING_SUFFIX);
+        }
         Set<String> built = new TreeSet<>();
         for (String file : files) {
             Set<String> classes = topLevelClasses(List.of(file));
-            boolean stubClass = !classes.isEmpty() && stubs.containsAll(classes);
-            if (file.startsWith(VFS_PREFIX) || file.startsWith(APPLICATION_PACKAGE) || isSource(file) || stubClass || isIndexEntryOf(file, stubs)) {
+            boolean stubClass = !classes.isEmpty() && stubClasses.containsAll(classes);
+            if (file.startsWith(VFS_PREFIX) || file.startsWith(APPLICATION_PACKAGE) || isSource(file) || stubClass || isIndexEntryOf(file, stubClasses)) {
                 built.add(file);
             }
         }
