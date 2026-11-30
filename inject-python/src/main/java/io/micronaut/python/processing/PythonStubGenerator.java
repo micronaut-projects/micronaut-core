@@ -406,7 +406,8 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
      * Whether the stub of a Python class has the public constructor wrapping an existing Python value
      * ({@code Value}) and every Python superclass stub it delegates that value to has one too: no stub
      * in the chain is a test, a pooled class or extends a host class, each of which is constructed
-     * otherwise. Such a stub only stores the value, so the stub of a subclass that overrides
+     * otherwise, nor an introspected class with bean properties, whose stub reads them from the value.
+     * Such a stub only stores the value, so the stub of a subclass that overrides
      * {@code asPolyglotValue()} can construct it with {@code null}.
      *
      * @param element The class element
@@ -416,6 +417,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         ClassElement current = element;
         while (current instanceof AbstractPythonClassElement) {
             if (current.hasStereotype(CONTEXT_POOLED_ANNOTATION)
+                || current.hasStereotype(Introspected.class) && !current.getBeanProperties().isEmpty()
                 || current.getEnclosedElement(ElementQuery.ALL_METHODS.onlyInstance().annotated(PythonStubGenerator::isJunit5TestMethod)).isPresent()) {
                 return false;
             }

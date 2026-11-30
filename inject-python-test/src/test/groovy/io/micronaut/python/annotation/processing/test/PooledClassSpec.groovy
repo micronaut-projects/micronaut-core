@@ -219,4 +219,72 @@ class PooledChild(Base):
         cleanup:
         context?.close()
     }
+
+    void "pooled class extending a Serdeable dataclass is constructed"() {
+        given: "the base is introspected and its stub reads the properties of the value it wraps; the pooled class excludes them, as it has none of its own"
+        def python = '''
+from dataclasses import dataclass
+from micronaut.context.annotation import BeanProperties, Executable
+from micronaut.context.python.scope import ContextPooled
+from micronaut.python.compiler import Serdeable
+
+@Serdeable
+@dataclass
+class Settings:
+    name: str = "base"
+    retries: int = 3
+
+    @Executable
+    def describe(self) -> str:
+        return self.name + ":" + str(self.retries) + ":" + type(self).__name__
+
+@ContextPooled
+@BeanProperties(excludes=["name", "retries"])
+class PooledSettings(Settings):
+    def __init__(self):
+        super().__init__("pooled", 5)
+
+    @Executable
+    def own(self) -> str:
+        return "own:" + self.describe()
+'''
+        Map<String, Object> props = ["micronaut.python.pool.size": 2]
+        def context = buildContext(python, true, props)
+
+        when:
+        def baseClass = context.classLoader.loadClass("python.Settings")
+        def childClass = context.classLoader.loadClass("python.PooledSettings")
+        def child = context.getBean(childClass)
+
+        then: "the inherited bridge method reaches the pooled object"
+        baseClass.isInstance(child)
+        (1..10).every { baseClass.getMethod("describe").invoke(child) == "pooled:5:PooledSettings" }
+        (1..10).every { childClass.getMethod("own").invoke(child) == "own:pooled:5:PooledSettings" }
+
+        cleanup:
+        context?.close()
+    }
+
+    void "pooled class inheriting the properties of a Serdeable dataclass is rejected"() {
+        when:
+        buildContext('''
+from dataclasses import dataclass
+from micronaut.context.python.scope import ContextPooled
+from micronaut.python.compiler import Serdeable
+
+@Serdeable
+@dataclass
+class Settings:
+    name: str = "base"
+
+@ContextPooled
+class PooledSettings(Settings):
+    pass
+''', true, ["micronaut.python.pool.size": 2])
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("@Pooled does not support introspected bean properties on Python classes.")
+        e.message.contains("PooledSettings")
+    }
 }
