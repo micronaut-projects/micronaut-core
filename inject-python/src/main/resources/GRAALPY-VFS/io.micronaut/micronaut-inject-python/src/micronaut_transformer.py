@@ -1051,6 +1051,8 @@ class MicronautTransformer(ast.NodeTransformer):
         simple name, the type itself; naming anything else there is an error, because no Python module can
         provide it at run time.
         """
+        if self._is_project_python_file_module(module_name):
+            return None
         class_element = self._lookup_imported_class_element(module_name, import_name)
         if class_element is not None:
             return class_element
@@ -1144,6 +1146,29 @@ class MicronautTransformer(ast.NodeTransformer):
         if not java_module_name.startswith('io.') and java_module_name.startswith('micronaut.'):
             java_module_name = f"io.{java_module_name}"
         return f"{java_module_name}.{import_name}"
+
+    def _is_project_python_file_module(self, module_name: str) -> bool:
+        """
+        Whether the module is a plain Python source file (.py, not a package directory) in the project's
+        source directories outside reserved Java namespaces.
+        """
+        if not self.python_source_dirs:
+            return False
+        if module_name.split('.')[0] in JAVA_IMPORT_NAMESPACES:
+            return False
+        cache = self._caches.setdefault("project_py_modules", {})
+        cached = cache.get(module_name)
+        if cached is not None:
+            return cached
+        module_path = os.path.join(*module_name.split('.'))
+        result = False
+        for source_dir in self.python_source_dirs:
+            if (os.path.isfile(os.path.join(source_dir, f"{module_path}.py"))
+                    and not os.path.isdir(os.path.join(source_dir, module_path))):
+                result = True
+                break
+        cache[module_name] = result
+        return result
 
     def _is_project_python_module(self, module_name: str) -> bool:
         """

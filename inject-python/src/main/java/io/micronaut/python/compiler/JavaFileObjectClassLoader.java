@@ -97,7 +97,10 @@ final class JavaFileObjectClassLoader extends ClassLoader {
             return super.getResources(name);
         }
         if (isGraalPyApplicationFilesList(name) || name.startsWith(META_INF_SERVICES_PREFIX)) {
-            allResources.addAll(Collections.list(super.getResources(name)));
+            ClassLoader parent = getParent();
+            if (parent != null) {
+                allResources.addAll(Collections.list(parent.getResources(name)));
+            }
         }
         return Collections.enumeration(allResources);
     }

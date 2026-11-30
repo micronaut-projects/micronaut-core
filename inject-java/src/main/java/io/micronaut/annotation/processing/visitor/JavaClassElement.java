@@ -125,7 +125,6 @@ public class JavaClassElement extends AbstractTypeAwareJavaElement implements Ar
     private final JavaEnclosedElementsQuery sourceEnclosedElementsQuery = new JavaEnclosedElementsQuery(true);
     @Nullable
     private ElementAnnotationMetadata elementTypeAnnotationMetadata;
-    private boolean pendingNullMarkedNonNull;
     // Innermost dimension first. These describe type uses, not the legacy injection metadata.
     private List<MutableAnnotationMetadataDelegate<AnnotationMetadata>> arrayTypeAnnotations = List.of();
     @Nullable
@@ -343,14 +342,6 @@ public class JavaClassElement extends AbstractTypeAwareJavaElement implements Ar
         return pkgNullMarked || hasStereotype(NullMarked.class);
     }
 
-    final void markPendingNonNull() {
-        if (elementTypeAnnotationMetadata != null) {
-            elementTypeAnnotationMetadata.annotate(org.jspecify.annotations.NonNull.class);
-        } else {
-            pendingNullMarkedNonNull = true;
-        }
-    }
-
     @Override
     public MutableAnnotationMetadataDelegate<AnnotationMetadata> getTypeAnnotationMetadata() {
         if (isArray() && !arrayTypeAnnotations.isEmpty()) {
@@ -360,10 +351,6 @@ public class JavaClassElement extends AbstractTypeAwareJavaElement implements Ar
         }
         if (elementTypeAnnotationMetadata == null) {
             elementTypeAnnotationMetadata = elementAnnotationMetadataFactory.buildTypeAnnotations(this);
-            if (pendingNullMarkedNonNull) {
-                pendingNullMarkedNonNull = false;
-                elementTypeAnnotationMetadata.annotate(org.jspecify.annotations.NonNull.class);
-            }
         }
         return elementTypeAnnotationMetadata;
     }
@@ -376,7 +363,6 @@ public class JavaClassElement extends AbstractTypeAwareJavaElement implements Ar
 
     protected final <T extends JavaClassElement> T copyArrayTypeAnnotations(T copy) {
         ((JavaClassElement) copy).arrayTypeAnnotations = arrayTypeAnnotations;
-        ((JavaClassElement) copy).pendingNullMarkedNonNull = pendingNullMarkedNonNull;
         return copy;
     }
 

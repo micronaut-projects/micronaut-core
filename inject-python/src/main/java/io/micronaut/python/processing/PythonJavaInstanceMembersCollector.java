@@ -176,7 +176,7 @@ final class PythonJavaInstanceMembersCollector {
     }
 
     private void referenceMethodReturnType(MethodElement method) {
-        if (method instanceof JavaMethodElement javaMethod) {
+        if (method instanceof JavaMethodElement javaMethod && !javaMethod.isSuspend()) {
             skipIncomplete(() -> {
                 TypeMirror returnType = javaMethod.getNativeType().element().getReturnType();
                 TypeKind kind = returnType.getKind();

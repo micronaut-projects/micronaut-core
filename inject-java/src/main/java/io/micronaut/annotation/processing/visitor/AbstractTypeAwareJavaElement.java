@@ -98,10 +98,6 @@ public abstract class AbstractTypeAwareJavaElement extends AbstractJavaElement {
     }
 
     protected final void markTypeAsNonNull(ClassElement type) {
-        if (type.getClass() == JavaClassElement.class && !type.isArray()) {
-            ((JavaClassElement) type).markPendingNonNull();
-            return;
-        }
         type.getTypeAnnotationMetadata().annotate(org.jspecify.annotations.NonNull.class);
         if (type.isArray() && type instanceof JavaClassElement javaType) {
             javaType.getNullabilityAnnotationMetadata().annotate(org.jspecify.annotations.NonNull.class);

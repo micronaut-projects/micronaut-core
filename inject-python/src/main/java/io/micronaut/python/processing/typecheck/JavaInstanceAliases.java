@@ -113,17 +113,21 @@ public final class JavaInstanceAliases {
     }
 
     private static boolean isVoidReturn(MethodElement method) {
-        if (method instanceof JavaMethodElement javaMethod) {
+        if (method instanceof JavaMethodElement javaMethod && !javaMethod.isSuspend()) {
             return javaMethod.getNativeType().element().getReturnType().getKind() == TypeKind.VOID;
         }
         return method.getReturnType().isVoid();
     }
 
     private static boolean isBooleanReturn(MethodElement method) {
-        if (method instanceof JavaMethodElement javaMethod) {
+        if (method instanceof JavaMethodElement javaMethod && !javaMethod.isSuspend()) {
             TypeMirror returnType = javaMethod.getNativeType().element().getReturnType();
             if (returnType.getKind() == TypeKind.BOOLEAN) {
                 return true;
+            }
+            if (returnType.getKind() == TypeKind.TYPEVAR) {
+                String returnTypeName = method.getReturnType().getName();
+                return returnTypeName.equals("boolean") || returnTypeName.equals(Boolean.class.getName());
             }
             if (returnType instanceof DeclaredType declaredType && declaredType.asElement() instanceof TypeElement te) {
                 return Boolean.class.getName().equals(te.getQualifiedName().toString());

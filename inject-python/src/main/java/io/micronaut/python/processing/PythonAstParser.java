@@ -107,25 +107,6 @@ public final class PythonAstParser {
      * name as well, for any library and not only {@code io.micronaut}.
      */
     private static final String JAVA_IO_PACKAGE_PREFIX = "io.";
-    private static final Set<String> JAVA_RESERVED_NAMESPACES = Set.of(
-        "io", "java", "javax", "jakarta", "micronaut"
-    );
-    /**
-     * Top-level Python standard library modules that never correspond to Java packages.
-     * Skipping javac classpath lookups for imports from these modules avoids expensive
-     * negative {@code Elements.getTypeElement} scans on every compilation.
-     */
-    private static final Set<String> PYTHON_STDLIB_MODULES = Set.of(
-        "__future__", "abc", "argparse", "array", "ast", "asyncio", "base64", "bisect",
-        "builtins", "collections", "concurrent", "contextlib", "copy", "csv", "dataclasses",
-        "datetime", "decimal", "enum", "functools", "glob", "gzip", "hashlib", "heapq",
-        "hmac", "html", "importlib", "inspect", "itertools", "json", "keyword", "logging",
-        "marshal", "math", "numbers", "operator", "os", "pathlib", "pickle", "platform",
-        "pprint", "queue", "random", "re", "secrets", "select", "shutil", "signal", "socket",
-        "ssl", "statistics", "string", "struct", "subprocess", "sys", "tempfile", "textwrap",
-        "threading", "time", "traceback", "types", "typing", "typing_extensions", "unittest",
-        "urllib", "uuid", "warnings", "weakref", "xml", "zlib"
-    );
     // the caches the modules of one compilation share: made afresh per transform and per parse, since
     // the class elements they hold belong to one javac task
     private static final Source TRANSFORM_CACHES_SOURCE = Source.newBuilder(PYTHON, "_mn_transform_caches = {}", "micronaut-transform-caches.py").cached(true).buildLiteral();
@@ -874,53 +855,6 @@ public final class PythonAstParser {
         return name.startsWith(JAVA_IO_PACKAGE_PREFIX);
     }
 
-    private static Set<String> collectProjectPythonModules(List<String> srcDirs, Source[] pythonSources) {
-        if (srcDirs.isEmpty() || pythonSources.length == 0) {
-            return Set.of();
-        }
-        Set<String> modules = new java.util.HashSet<>();
-        for (Source source : pythonSources) {
-            String path = normalizePath(source.getPath());
-            if (path == null || !path.endsWith(".py")) {
-                continue;
-            }
-            for (String srcDir : srcDirs) {
-                if (isWithinSourceDir(srcDir, path)) {
-                    String normalizedSrcDir = normalizePath(srcDir);
-                    int idx = path.indexOf(normalizedSrcDir);
-                    if (idx >= 0) {
-                        String rel = path.substring(idx + normalizedSrcDir.length());
-                        if (rel.startsWith("/")) {
-                            rel = rel.substring(1);
-                        }
-                        if (rel.endsWith(".py")) {
-                            String mod = rel.substring(0, rel.length() - 3).replace('/', '.');
-                            modules.add(mod);
-                        }
-                    }
-                    break;
-                }
-            }
-        }
-        return modules;
-    }
-
-    private static boolean isKnownNonJavaModulePrefix(String javaName, Set<String> projectPythonModules) {
-        int firstDot = javaName.indexOf('.');
-        String topSegment = firstDot > 0 ? javaName.substring(0, firstDot) : javaName;
-        if (JAVA_RESERVED_NAMESPACES.contains(topSegment)) {
-            return false;
-        }
-        if (PYTHON_STDLIB_MODULES.contains(topSegment)) {
-            return true;
-        }
-        if (projectPythonModules.isEmpty()) {
-            return false;
-        }
-        int lastDot = javaName.lastIndexOf('.');
-        return lastDot > 0 && projectPythonModules.contains(javaName.substring(0, lastDot));
-    }
-
     public @NotNull List<TransformResult> transform(VisitorContext visitorContext, Source... pythonSource) {
         return transform(visitorContext, List.of(), pythonSource);
     }
@@ -944,7 +878,6 @@ public final class PythonAstParser {
         Map<String, ClassElement> classElementCache = new LinkedHashMap<>();
         Set<String> missingClassElements = new java.util.HashSet<>();
         Map<String, Object[]> packageClassElementsCache = new LinkedHashMap<>();
-        Set<String> projectPythonModules = collectProjectPythonModules(srcDirs, pythonSource);
         bindings.putMember("callback_get_class_element", (Function<String, Object>) name -> {
             // Transform package names back from "micronaut." to "io.micronaut." for Java lookups
             name = normalizeKeywordSafePackageName(name);
@@ -954,10 +887,6 @@ public final class PythonAstParser {
                 return cachedClassElement;
             }
             if (missingClassElements.contains(javaName)) {
-                return null;
-            }
-            if (isKnownNonJavaModulePrefix(javaName, projectPythonModules)) {
-                missingClassElements.add(javaName);
                 return null;
             }
             var classElement = visitorContext.getClassElement(javaName);

@@ -33,11 +33,13 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.time.Duration;
 import java.time.Instant;
@@ -152,14 +154,17 @@ public final class GraalPyHostAccessFactory {
     @SuppressWarnings({"unchecked", "rawtypes"})
     public static Collection<TargetTypeMapping<?>> mergeTargetTypeMappings(Collection<TargetTypeMapping<?>> beanMappings,
                                                                            ClassLoader classLoader) {
-        Map<String, TargetTypeMapping<?>> merged = new LinkedHashMap<>();
+        List<TargetTypeMapping<?>> merged = new ArrayList<>(beanMappings);
+        Set<String> seenClasses = new HashSet<>(beanMappings.size());
         for (TargetTypeMapping<?> mapping : beanMappings) {
-            merged.putIfAbsent(mapping.getClass().getName(), mapping);
+            seenClasses.add(mapping.getClass().getName());
         }
         for (TargetTypeMapping<?> mapping : (List<TargetTypeMapping<?>>) (List) SoftServiceLoader.load(TargetTypeMapping.class, classLoader).collectAll()) {
-            merged.putIfAbsent(mapping.getClass().getName(), mapping);
+            if (seenClasses.add(mapping.getClass().getName())) {
+                merged.add(mapping);
+            }
         }
-        return merged.values();
+        return merged;
     }
 
     /**
