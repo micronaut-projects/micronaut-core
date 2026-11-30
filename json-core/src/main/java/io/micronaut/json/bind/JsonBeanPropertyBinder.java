@@ -155,7 +155,7 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
                 if (property.isEmpty()) {
                     continue;
                 }
-                JsonNode valueNode = toJsonNode(entry.getValue());
+                JsonNode valueNode = jsonMapper.writeValueToTree(entry.getValue());
                 if (valueNode.isValueNode()) {
                     // Store root values as an array of a single value to
                     // simplify deserialization cases of usersId=1&usersId=2 vs usersId=1 into a collection
@@ -196,7 +196,7 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
                     if (index != null) {
                         current = getOrCreateObjectAtKey(current, index);
                     }
-                    JsonNode valueNode = toJsonNode(value);
+                    JsonNode valueNode = jsonMapper.writeValueToTree(value);
                     if (current == rootNode && valueNode.isValueNode()) {
                         // Store root values as an array of a single value to
                         // simplify deserialization cases of usersId=1&usersId=2 vs usersId=1 into a collection
@@ -243,39 +243,6 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
             }
         }
         return true;
-    }
-
-    private JsonNode toJsonNode(@Nullable Object value) throws IOException {
-        if (value == null) {
-            return JsonNode.nullNode();
-        }
-        if (value instanceof String s) {
-            return JsonNode.createStringNode(s);
-        }
-        if (value instanceof JsonNode node) {
-            return node;
-        }
-        if (value instanceof Boolean b) {
-            return JsonNode.createBooleanNode(b);
-        }
-        if (value instanceof Integer i) {
-            return JsonNode.createNumberNode(i);
-        }
-        if (value instanceof Long l) {
-            return JsonNode.createNumberNode(l);
-        }
-        if (value instanceof Double d) {
-            return JsonNode.createNumberNode(d);
-        }
-        if (value instanceof List<?> list) {
-            int size = list.size();
-            List<JsonNode> nodes = new ArrayList<>(size);
-            for (int i = 0; i < size; i++) {
-                nodes.add(toJsonNode(list.get(i)));
-            }
-            return JsonNode.createArrayNode(nodes);
-        }
-        return jsonMapper.writeValueToTree(value);
     }
 
     private ObjectBuilder getOrCreateObjectAtKey(ObjectBuilder objectNode, String key) {
