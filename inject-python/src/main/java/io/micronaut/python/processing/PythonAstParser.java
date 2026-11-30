@@ -214,7 +214,9 @@ public final class PythonAstParser {
     }
 
     private static @NotNull String resolveScriptQualifiedName(String packageName, ScriptDef scriptDef) {
-        return javaTypeName(packageName, scriptDef.javaSimpleName());
+        // PythonEnvironment.scripts() is keyed by the script name (app.other_routes.py); only the
+        // duplicate check of the generated types in parse(List, List, VisitorContext) uses the module's Java name
+        return javaTypeName(packageName, scriptDef.name());
     }
 
     private static void addModuleClassName(Set<String> moduleClassNames, ClassDef classDef) {
@@ -445,6 +447,10 @@ public final class PythonAstParser {
                 String fileName = "/" + source.getName();
                 if (packageName.endsWith(fileName)) {
                     packageName = packageName.substring(0, packageName.length() - fileName.length());
+                } else if (packageName.endsWith(".py")) {
+                    // the path of a source read from a URL is percent-encoded (%C3%A9clair.py for a file named eclair.py with an accented e),
+                    // so its last segment is the file even when it differs from the decoded source name
+                    packageName = packageName.substring(0, packageName.lastIndexOf('/'));
                 }
                 packageName = packageName.replace('/', '.');
             } else {

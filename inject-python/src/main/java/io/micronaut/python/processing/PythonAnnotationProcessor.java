@@ -632,9 +632,10 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
             io.micronaut.inject.ast.Element el = e.getElement();
             if (el != null) {
                 String description = el.getDescription(true);
-                error(e.getMessage() + ls + ls + " -> " + description + ls + ls);
+                // the message is an argument, not the format: a percent-encoded source path must not be read as one
+                error("%s", e.getMessage() + ls + ls + " -> " + description + ls + ls);
             } else {
-                error(e.getMessage());
+                error("%s", e.getMessage());
             }
         } catch (Exception e) {
             StringWriter sw = new StringWriter();

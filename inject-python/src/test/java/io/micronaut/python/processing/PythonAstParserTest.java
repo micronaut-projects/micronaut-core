@@ -1654,6 +1654,37 @@ class ProductMappers:
     }
 
     @Test
+    void scriptsOfFileBackedSourcesAreKeyedByScriptName(@TempDir Path tempDir) throws IOException {
+        Path appPackage = tempDir.resolve("app");
+        Files.createDirectories(appPackage);
+        Path otherRoutes = appPackage.resolve("other_routes.py");
+        Path widget = appPackage.resolve("widget.py");
+        Files.writeString(otherRoutes, """
+            LIMIT: int = 10
+            """);
+        Files.writeString(widget, """
+            class Widget:
+                pass
+
+            LIMIT: int = 20
+            """);
+
+        PythonAstParser pythonProcessor = new PythonAstParser();
+        List<Source> sources = List.of(
+            Source.newBuilder("python", otherRoutes.toFile()).build(),
+            Source.newBuilder("python", widget.toFile()).build()
+        );
+
+        try (PythonEnvironment environment = pythonProcessor.parse(sources, List.of(tempDir.toString()), null)) {
+            // the keys stay the script names; the Java names are only used to detect duplicate generated types
+            assertEquals(Set.of("app.other_routes.py", "app.widget.py"), environment.scripts().keySet());
+            assertEquals("OtherRoutes", environment.scripts().get("app.other_routes.py").javaSimpleName());
+            assertEquals("WidgetModule", environment.scripts().get("app.widget.py").javaSimpleName());
+            assertEquals("app.WidgetModule", environment.scripts().get("app.widget.py").qualifiedName());
+        }
+    }
+
+    @Test
     void testDottedSourcePackageImportsResolveBeforeMicronautJavaNormalization(@TempDir Path tempDir) throws IOException {
         Path namedPackage = tempDir.resolve("micronaut/docs/inject/qualifiers/named");
         Path anyPackage = tempDir.resolve("micronaut/docs/inject/qualifiers/any");
