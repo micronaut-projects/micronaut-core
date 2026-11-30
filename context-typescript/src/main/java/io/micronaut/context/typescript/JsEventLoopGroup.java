@@ -401,10 +401,29 @@ public final class JsEventLoopGroup implements AutoCloseable {
      */
     @Override
     public void close() {
+        // every context is closed, whichever fails to close: the first failure is thrown once all are
+        RuntimeException failed = null;
         JsWorkers known = workers;
         if (known != null) {
-            known.close();
+            try {
+                known.close();
+            } catch (RuntimeException e) {
+                failed = e;
+            }
         }
-        loops.forEach(JsEventLoop::close);
+        for (JsEventLoop loop : loops) {
+            try {
+                loop.close();
+            } catch (RuntimeException e) {
+                if (failed == null) {
+                    failed = e;
+                } else {
+                    failed.addSuppressed(e);
+                }
+            }
+        }
+        if (failed != null) {
+            throw failed;
+        }
     }
 }

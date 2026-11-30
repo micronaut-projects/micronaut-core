@@ -103,41 +103,69 @@ public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListen
             modules.patchable();
         }
         JsCoverage counted = JsCoverage.in(configuration.getCoverage());
-        Engine created = engine(configuration, new JsExceptions(errors, modules), counted);
+        Engine created;
+        try {
+            created = engine(configuration, new JsExceptions(errors, modules), counted);
+        } catch (RuntimeException e) {
+            if (counted != null) {
+                counted.discard();
+            }
+            throw e;
+        }
+        // what was made is closed again where the run time cannot be created: the loops, the engine and the file the
+        // coverage tool writes
+        JsEventLoopGroup made = null;
         try {
             // another language of the application may have mappings of its own, which say nothing about JavaScript
             List<TargetTypeMapping<?>> data = mappings.stream()
                 .filter(mapping -> JsDataObject.class.isAssignableFrom(mapping.targetType()) || JsBeanHolder.class.isAssignableFrom(mapping.targetType())
                     || mapping instanceof JsEnumMapping<?>)
                 .toList();
-            this.group = JsEventLoopGroup.create(created, executors.executors(), modules,
+            made = JsEventLoopGroup.create(created, executors.executors(), modules,
                 JsEventLoop.hostAccess(data, functions), blockingExecutor.isPresent() ? blockingExecutor.get() : null);
-        } catch (RuntimeException e) {
-            created.close();
+            this.group = made;
+            started(made, mappings, httpClient, configuration, beanContext);
+            this.blockedLoopWatch = blockedLoopWatch(configuration, beanContext, made);
+        } catch (RuntimeException | Error e) {
+            if (made != null) {
+                try {
+                    made.close();
+                } catch (RuntimeException suppressed) {
+                    e.addSuppressed(suppressed);
+                }
+            }
+            created.close(true);
+            if (counted != null) {
+                counted.discard();
+            }
             throw e;
         }
+        this.engine = created;
+        this.coverage = counted;
+        this.modules = modules;
+        RUNNING.add(this);
+    }
+
+    // Tells the loops of a group that started what the application has for them
+    private static void started(JsEventLoopGroup group, List<TargetTypeMapping<?>> mappings, BeanProvider<JsHttpClient> httpClient, JsConfiguration configuration,
+                                BeanContext beanContext) {
         List<JsJavaBaseMapping<?>> javaBases = new ArrayList<>();
         for (TargetTypeMapping<?> mapping : mappings) {
             if (mapping instanceof JsJavaBaseMapping<?> javaBase) {
                 javaBases.add(javaBase);
             }
         }
-        this.group.javaBases(javaBases);
-        httpClient.ifPresent(this.group::httpClient);
+        group.javaBases(javaBases);
+        httpClient.ifPresent(group::httpClient);
         List<JsClassMapping<?>> classes = new ArrayList<>();
         for (TargetTypeMapping<?> mapping : mappings) {
             if (mapping instanceof JsClassMapping<?> known) {
                 classes.add(known);
             }
         }
-        this.group.laterSubclasses(classes);
+        group.laterSubclasses(classes);
         // a method marked to run on an executor runs in a worker context of it, on the threads of that executor
-        this.group.workers(name -> beanContext.findBean(ExecutorService.class, Qualifiers.byName(name)).orElse(null), configuration.getWorkers());
-        this.engine = created;
-        this.coverage = counted;
-        this.modules = modules;
-        this.blockedLoopWatch = blockedLoopWatch(configuration, beanContext, group);
-        RUNNING.add(this);
+        group.workers(name -> beanContext.findBean(ExecutorService.class, Qualifiers.byName(name)).orElse(null), configuration.getWorkers());
     }
 
     private static @Nullable JsBlockedLoopWatch blockedLoopWatch(JsConfiguration configuration, BeanContext beanContext, JsEventLoopGroup group) {
@@ -265,10 +293,6 @@ public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListen
         return modules;
     }
 
-    JsModuleFileSystem modules() {
-        return modules;
-    }
-
     /**
      * @return The event loops
      */
@@ -328,14 +352,24 @@ public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListen
     @PreDestroy
     public void close() {
         RUNNING.remove(this);
-        if (blockedLoopWatch != null) {
-            blockedLoopWatch.close();
-        }
-        group.close();
-        engine.close();
-        if (coverage != null) {
-            // the tool wrote what the engine counted as it closed
-            coverage.write(modules::sourceLines, modules::emitted);
+        // the engine is closed, and the report written, whatever fails before
+        boolean closed = false;
+        try {
+            if (blockedLoopWatch != null) {
+                blockedLoopWatch.close();
+            }
+            group.close();
+            closed = true;
+        } finally {
+            try {
+                // a context the group could not close is cancelled with the engine
+                engine.close(!closed);
+            } finally {
+                if (coverage != null) {
+                    // the tool wrote what the engine counted as it closed
+                    coverage.write(modules::sourceLines, modules::emitted);
+                }
+            }
         }
     }
 

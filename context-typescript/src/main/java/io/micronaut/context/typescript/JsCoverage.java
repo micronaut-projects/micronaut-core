@@ -122,7 +122,8 @@ final class JsCoverage {
         }
     }
 
-    private void discard() {
+    // Removes the file the tool writes, where no report is written of it
+    void discard() {
         try {
             Files.deleteIfExists(raw);
         } catch (IOException e) {
