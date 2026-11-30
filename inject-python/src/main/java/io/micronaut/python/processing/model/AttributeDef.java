@@ -16,7 +16,6 @@
 package io.micronaut.python.processing.model;
 
 import io.micronaut.core.annotation.Experimental;
-import io.micronaut.core.annotation.Internal;
 import java.util.List;
 import java.util.Objects;
 
@@ -38,10 +37,6 @@ import io.micronaut.python.processing.util.PythonValues;
  * @param isStatic Whether the attribute is static (class-level).
  * @param declaringClass The class that declares this attribute.
  * @param defaultFactoryName The dataclass default factory function name, when declared through {@code field(default_factory=...)}.
- * @param excludedFromInit Whether the attribute is a dataclass field declared {@code field(init=False)}, which the
- *                         generated {@code __init__} does not take and which Python code initializes. Internal: set
- *                         by the processor's parser and read by the class element; the constructor taking it and
- *                         its accessor are not part of the public API.
  * @see <a href="https://docs.python.org/3/library/ast.html#ast.Assign">Python AST Assign</a>
  * @see <a href="https://docs.python.org/3/library/ast.html#ast.AnnAssign">Python AST AnnAssign</a>
  */
@@ -56,16 +51,15 @@ public record AttributeDef(
     String documentation,
     boolean isStatic,
     ClassDef declaringClass,
-    String defaultFactoryName,
-    @Internal boolean excludedFromInit
+    String defaultFactoryName
 ) implements ElementDef, MemberDef {
 
     public AttributeDef(String name) {
-        this(name, null, null, null, false, List.of(), null, false, null, null, false);
+        this(name, null, null, null, false, List.of(), null, false, null, null);
     }
 
     public AttributeDef(String name, String annotation, Object value) {
-        this(name, annotation, null, value, value != null, List.of(), null, false, null, null, false);
+        this(name, annotation, null, value, value != null, List.of(), null, false, null, null);
     }
 
     public AttributeDef(String name,
@@ -76,7 +70,7 @@ public record AttributeDef(
                         String documentation,
                         boolean isStatic,
                         ClassDef declaringClass) {
-        this(name, annotation, typeName, value, value != null, decorators, documentation, isStatic, declaringClass, null, false);
+        this(name, annotation, typeName, value, value != null, decorators, documentation, isStatic, declaringClass, null);
     }
 
     public AttributeDef(String name,
@@ -88,27 +82,9 @@ public record AttributeDef(
                         String documentation,
                         boolean isStatic,
                         ClassDef declaringClass) {
-        this(name, annotation, typeName, value, hasDefaultValue, decorators, documentation, isStatic, declaringClass, null, false);
+        this(name, annotation, typeName, value, hasDefaultValue, decorators, documentation, isStatic, declaringClass, null);
     }
 
-    public AttributeDef(String name,
-                        String annotation,
-                        TypeRef typeName,
-                        Object value,
-                        boolean hasDefaultValue,
-                        List<DecoratorDef> decorators,
-                        String documentation,
-                        boolean isStatic,
-                        ClassDef declaringClass,
-                        String defaultFactoryName) {
-        this(name, annotation, typeName, value, hasDefaultValue, decorators, documentation, isStatic, declaringClass, defaultFactoryName, false);
-    }
-
-    /**
-     * The canonical constructor. Internal: it takes the {@code excludedFromInit} flag the processor's parser sets;
-     * use one of the other constructors.
-     */
-    @Internal
     public AttributeDef {
         Objects.requireNonNull(name, "Attribute name cannot be null");
         value = PythonValues.toJava(value);
@@ -119,25 +95,13 @@ public record AttributeDef(
     }
 
     /**
-     * Whether the attribute is a dataclass field declared {@code field(init=False)}. Internal: read by the class
-     * element of the processor.
-     *
-     * @return Whether the generated {@code __init__} of the dataclass does not take the field
-     */
-    @Internal
-    @Override
-    public boolean excludedFromInit() {
-        return excludedFromInit;
-    }
-
-    /**
      * Creates a new AttributeDef with the given declaring class.
      *
      * @param declaringClass The class that declares this attribute
      * @return A new AttributeDef with the declaring class set
      */
     public AttributeDef withDeclaringClass(ClassDef declaringClass) {
-        return new AttributeDef(name, annotation, typeName, value, hasDefaultValue, decorators, documentation, isStatic, declaringClass, defaultFactoryName, excludedFromInit);
+        return new AttributeDef(name, annotation, typeName, value, hasDefaultValue, decorators, documentation, isStatic, declaringClass, defaultFactoryName);
     }
 
     @Override
