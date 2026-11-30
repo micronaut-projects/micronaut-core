@@ -17,6 +17,7 @@ package io.micronaut.http.client.netty;
 
 import io.micronaut.buffer.netty.NettyByteBufferFactory;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.convert.ConversionContext;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.convert.value.MutableConvertibleValues;
 import io.micronaut.core.convert.value.MutableConvertibleValuesMap;
@@ -48,6 +49,8 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -270,7 +273,16 @@ public class FullNettyClientHttpResponse<B> implements HttpResponse<B>, NettyHtt
             LOG.trace("Missing or unknown Content-Type received from server.");
         }
         // last chance, try type conversion
-        return conversionService.convert(unpooledContent.slice(), ByteBuf.class, type);
+        Optional<T> converted = conversionService.convert(unpooledContent.slice(), ByteBuf.class, type);
+        if (converted.isPresent()) {
+            return converted;
+        }
+        // Fall back to text only after the existing conversions had their chance: a global
+        // ByteBuf -> Object converter would win over Object -> List and turn a list of buffers
+        // into a list of their text. Use the response charset, not the context default.
+        Charset charset = getContentType().flatMap(MediaType::getCharset).orElse(StandardCharsets.UTF_8);
+        return conversionService.convert(
+                unpooledContent.slice().toString(charset), type, ConversionContext.of(type, null, charset));
     }
 
     /**

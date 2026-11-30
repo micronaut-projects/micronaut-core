@@ -2,7 +2,12 @@ package io.micronaut.http.client.netty
 
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Requires
+import io.micronaut.core.convert.ConversionContext
 import io.micronaut.core.convert.ConversionService
+import io.micronaut.core.convert.DefaultMutableConversionService
+import io.micronaut.core.convert.TypeConverter
+import io.micronaut.core.type.Argument
+import io.micronaut.http.body.MessageBodyHandlerRegistry
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.HttpResponse
 import io.micronaut.http.annotation.Controller
@@ -109,6 +114,57 @@ class FullNettyClientHttpResponseSpec extends Specification {
         then:
         response1.getBody(String.class).get() == "foo bar"
         response2.getBody(String.class).get() == "foo bar"
+    }
+
+    void "a list of buffers still contains the original buffers"() {
+        given:
+        ByteBuf content = Unpooled.copiedBuffer("hello", Charset.defaultCharset())
+        FullHttpResponse source = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK, content)
+        var response = new FullNettyClientHttpResponse(source, null, null, false, ConversionService.SHARED)
+
+        when:
+        def buffers = response.getBody(Argument.listOf(ByteBuf))
+
+        then:
+        buffers.isPresent()
+        buffers.get().size() == 1
+        buffers.get().get(0).is(content)
+    }
+
+    void "text fallback uses the response charset"() {
+        given:
+        var conversions = new DefaultMutableConversionService()
+        conversions.addConverter(String, CapturedText, new TypeConverter<String, CapturedText>() {
+            @Override
+            Optional<CapturedText> convert(String object, Class<CapturedText> targetType, ConversionContext context) {
+                Optional.of(new CapturedText(object, context.getCharset()))
+            }
+        })
+        Charset iso = Charset.forName("ISO-8859-1")
+        FullHttpResponse source = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK,
+                Unpooled.copiedBuffer("café", iso))
+        source.headers().set(HttpHeaderNames.CONTENT_TYPE, "text/html;charset=ISO-8859-1")
+        def registry = Stub(MessageBodyHandlerRegistry)
+        registry.findReader(_, _) >> Optional.empty()
+        var response = new FullNettyClientHttpResponse(source, registry, null, false, conversions)
+
+        when:
+        def captured = response.getBody(CapturedText)
+
+        then:
+        captured.isPresent()
+        captured.get().text == "café"
+        captured.get().charset == iso
+    }
+
+    static class CapturedText {
+        final String text
+        final Charset charset
+
+        CapturedText(String text, Charset charset) {
+            this.text = text
+            this.charset = charset
+        }
     }
 
     void "test concurrency FullNettyClientHttpResponse"() {
