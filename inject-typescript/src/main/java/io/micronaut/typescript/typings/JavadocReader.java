@@ -23,6 +23,7 @@ import com.sun.source.util.DocTrees;
 import com.sun.source.util.JavacTask;
 import com.sun.source.util.TreePathScanner;
 import io.micronaut.core.annotation.Experimental;
+import org.jspecify.annotations.Nullable;
 
 import javax.tools.JavaCompiler;
 import javax.tools.JavaFileObject;
@@ -194,6 +195,27 @@ public final class JavadocReader {
             documented.appendReplacement(all, Matcher.quoteReplacement(each.toString()));
         }
         return documented.appendTail(all).toString();
+    }
+
+    /**
+     * Writes documentation as a comment of TypeScript: on one line, or with a tag on each of the lines after its
+     * description, where a tag is read only at the start of a line.
+     *
+     * @param body Where it is written
+     * @param indent What each line starts with
+     * @param documentation The documentation, as {@link #describe} gives it, or null for none
+     */
+    static void comment(StringBuilder body, String indent, @Nullable String documentation) {
+        if (documentation == null || documentation.isBlank()) {
+            return;
+        }
+        if (documentation.indexOf('\n') < 0) {
+            body.append(indent).append("/** ").append(documentation.replace("*/", "* /")).append(" */\n");
+            return;
+        }
+        body.append(indent).append("/**\n");
+        documentation.lines().forEach(each -> body.append(indent).append(" * ").append(each.replace("*/", "* /")).append('\n'));
+        body.append(indent).append(" */\n");
     }
 
     /**

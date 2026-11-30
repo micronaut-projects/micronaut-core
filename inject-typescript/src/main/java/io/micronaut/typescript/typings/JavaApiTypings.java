@@ -558,13 +558,15 @@ public final class JavaApiTypings {
         if (Files.isDirectory(entry)) {
             try (Stream<Path> files = Files.walk(entry)) {
                 for (Path file : (Iterable<Path>) files.filter(f -> f.toString().endsWith(".class"))::iterator) {
-                    accept(Files.readAllBytes(file), file, false);
+                    if (!elsewhere(entry.relativize(file).toString().replace(java.io.File.separatorChar, '/'), file)) {
+                        accept(Files.readAllBytes(file), file, false);
+                    }
                 }
             }
         } else if (entry.toString().endsWith(".jar") && Files.isRegularFile(entry)) {
             try (JarFile jar = new JarFile(entry.toFile())) {
                 for (JarEntry jarEntry : (Iterable<JarEntry>) jar.stream()::iterator) {
-                    if (jarEntry.getName().endsWith(".class") && !jarEntry.getName().startsWith("META-INF/")) {
+                    if (jarEntry.getName().endsWith(".class") && !jarEntry.getName().startsWith("META-INF/") && !elsewhere(jarEntry.getName(), entry)) {
                         try (InputStream stream = jar.getInputStream(jarEntry)) {
                             accept(stream.readAllBytes(), entry, false);
                         }
@@ -572,6 +574,23 @@ public final class JavaApiTypings {
                 }
             }
         }
+    }
+
+    // Remembers a class of a package that is not selected where it was read from, by the path of its class file, which
+    // is that of its package: it is parsed if a member of the declared API names it, and not before
+    private boolean elsewhere(String path, Path location) {
+        String name = path.substring(0, path.length() - ".class".length()).replace('/', '.');
+        String packageName = packageOf(name);
+        if (packages.test(packageName)) {
+            return false;
+        }
+        present.add(name);
+        String simpleName = name.substring(name.lastIndexOf('.') + 1);
+        if (!simpleName.equals("package-info") && !simpleName.equals("module-info") && !(packageName + ".").contains(".internal.")
+            && !(packageName + ".").contains(".impl.")) {
+            elsewhere.putIfAbsent(name, location);
+        }
+        return true;
     }
 
     private void accept(byte[] bytes) {
@@ -1961,18 +1980,8 @@ public final class JavaApiTypings {
             return found == null ? ofType.get(name) : found;
         }
 
-        // a comment on one line, or one with a tag on each of the lines after its description
         private void line(String indent, @Nullable String documentation) {
-            if (documentation == null || documentation.isBlank()) {
-                return;
-            }
-            if (documentation.indexOf('\n') < 0) {
-                body.append(indent).append("/** ").append(documentation.replace("*/", "* /")).append(" */\n");
-                return;
-            }
-            body.append(indent).append("/**\n");
-            documentation.lines().forEach(each -> body.append(indent).append(" * ").append(each.replace("*/", "* /")).append('\n'));
-            body.append(indent).append(" */\n");
+            JavadocReader.comment(body, indent, documentation);
         }
 
         private static String arrayOf(String component) {
