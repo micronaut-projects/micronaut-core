@@ -25,6 +25,7 @@ import java.lang.reflect.AccessFlag;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -75,7 +76,8 @@ final class FunctionalInterfaces {
     // that extends it says, where it says anything
     private static Found find(ClassModel model, Map<String, ClassModel> classes) {
         Map<String, Single> methods = new LinkedHashMap<>();
-        Set<String> decided = new HashSet<>();
+        // what the methods counted so far are, by name and number of parameters
+        Map<String, List<Decided>> decided = new HashMap<>();
         boolean unknown = false;
         Deque<Single> queue = new ArrayDeque<>();
         queue.add(new Single(model, null, List.of()));
@@ -94,12 +96,18 @@ final class FunctionalInterfaces {
                 }
                 // by name and number of parameters, which a method that overrides one of a generic interface keeps.
                 // Overloads an interface declares itself are methods of their own: apply(String) and apply(Integer).
-                String key = name + "/" + method.methodTypeSymbol().parameterCount();
-                if (!own.add(key)) {
-                    key = overrideKey(method);
-                }
-                if (decided.add(key) && method.flags().has(AccessFlag.ABSTRACT)) {
-                    methods.put(key, new Single(current, method, next.path()));
+                // So are those of two interfaces where neither takes a type variable, whose erased parameters
+                // tell them apart: an interface that extends one with apply(String) and one with apply(Integer)
+                // has both.
+                String byArity = name + "/" + method.methodTypeSymbol().parameterCount();
+                Decided seen = new Decided(overrideKey(method), takesTypeVariable(method), current);
+                List<Decided> same = decided.computeIfAbsent(byArity, ignored -> new ArrayList<>());
+                boolean overrides = own.add(byArity) && same.stream().anyMatch(earlier -> earlier.overriddenBy(seen));
+                if (!overrides && same.stream().noneMatch(earlier -> earlier.key().equals(seen.key()))) {
+                    same.add(seen);
+                    if (method.flags().has(AccessFlag.ABSTRACT)) {
+                        methods.put(seen.key(), new Single(current, method, next.path()));
+                    }
                 }
             }
             for (Signature.ClassTypeSig extended : superinterfaces(current)) {
@@ -120,6 +128,19 @@ final class FunctionalInterfaces {
         return model.findAttribute(Attributes.signature())
             .map(attribute -> attribute.asClassSignature().superinterfaceSignatures())
             .orElseGet(() -> model.interfaces().stream().map(type -> Signature.ClassTypeSig.of(type.asSymbol())).toList());
+    }
+
+    // Whether a parameter of a method is a type variable, or an array of one, whose erasure says nothing of what
+    // an interface that extends its own makes of it
+    private static boolean takesTypeVariable(MethodModel method) {
+        return method.findAttribute(Attributes.signature())
+            .map(attribute -> attribute.asMethodSignature().arguments().stream().anyMatch(FunctionalInterfaces::isTypeVariable))
+            .orElse(false);
+    }
+
+    private static boolean isTypeVariable(Signature signature) {
+        return signature instanceof Signature.TypeVarSig
+            || signature instanceof Signature.ArrayTypeSig array && isTypeVariable(array.componentSignature());
     }
 
     private static String overrideKey(MethodModel method) {
@@ -145,5 +166,15 @@ final class FunctionalInterfaces {
     }
 
     private record Found(Map<String, Single> methods, boolean unknown) {
+    }
+
+    // A method that was counted, or that hides those of the interfaces further away
+    private record Decided(String key, boolean generic, ClassModel owner) {
+
+        // Whether a method of an interface further away is this one: the same erased parameters, or parameters one
+        // of the two leaves to a type variable. Two methods of one interface are never each other.
+        boolean overriddenBy(Decided further) {
+            return owner != further.owner && (key.equals(further.key) || generic || further.generic);
+        }
     }
 }

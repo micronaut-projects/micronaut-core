@@ -43,4 +43,12 @@ public class TakesFunctions {
     public static String overloaded(Overloaded overloaded) {
         return overloaded.apply("a");
     }
+
+    /**
+     * @param both What no function implements either, since its two methods come from two interfaces
+     * @return What it returns
+     */
+    public static String inheritsBoth(InheritsBoth both) {
+        return both.apply(1);
+    }
 }

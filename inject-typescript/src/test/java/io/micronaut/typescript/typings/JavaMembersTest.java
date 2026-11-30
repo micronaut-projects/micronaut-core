@@ -88,6 +88,8 @@ class JavaMembersTest {
         assertTrue(declared.contains("static repeated(defaulted: Defaulted | ((count: int) => string) | Defaulted.Required): string;"), declared);
         assertTrue(declared.contains("static overloaded(overloaded: Overloaded"), declared);
         assertFalse(declared.contains("overloaded: Overloaded | (("), declared);
+        assertTrue(declared.contains("static inheritsBoth(both: InheritsBoth"), declared);
+        assertFalse(declared.contains("both: InheritsBoth | (("), declared);
     }
 
     @Test
