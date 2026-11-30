@@ -979,8 +979,15 @@
                         return;
                     }
                     const headers = new Headers();
-                    for (let i = 0; i < names.length; i += 2) {
-                        headers.append(names[i], names[i + 1]);
+                    try {
+                        for (let i = 0; i < names.length; i += 2) {
+                            headers.append(names[i], names[i + 1]);
+                        }
+                    } catch (e) {
+                        // a header that Headers refuses fails the fetch, and the response is not read
+                        failed(new TypeError("fetch failed: the response has a header that is not valid", { cause: e }));
+                        control?.cancel();
+                        return;
                     }
                     stream = !hasBody ? null : new ReadableStream({
                         start(given) {
