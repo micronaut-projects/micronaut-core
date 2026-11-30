@@ -113,8 +113,18 @@ final class DecoratorMirrors {
     }
 
     // Whether an integer type that holds the numbers between two has this one, which Java would not narrow either
-    private static boolean isWhole(Number number, long smallest, long largest) {
-        return number.doubleValue() == Math.rint(number.doubleValue()) && number.doubleValue() >= smallest && number.doubleValue() <= largest;
+    static boolean isWhole(Number number, long smallest, long largest) {
+        if (number instanceof Long || number instanceof Integer || number instanceof Short || number instanceof Byte) {
+            // compared as it is: a long that a double has no room for is not rounded
+            long whole = number.longValue();
+            return whole >= smallest && whole <= largest;
+        }
+        if (number instanceof java.math.BigInteger big) {
+            return big.bitLength() < Long.SIZE && big.longValue() >= smallest && big.longValue() <= largest;
+        }
+        double value = number.doubleValue();
+        // the largest of a long is no double: a double below the next one, 2^63, is a long
+        return value == Math.rint(value) && value >= smallest && value < (double) largest + 1.0;
     }
 
     // The value of a constant a Java type declares: a static final field the compiler knows the value of. Null for
@@ -161,13 +171,42 @@ final class DecoratorMirrors {
         }
         String name = ((TypeElement) element).getQualifiedName().toString();
         if (name.equals(Class.class.getName())) {
-            if (value instanceof ClassValue classValue) {
-                TypeElement named = elements.getTypeElement(classValue.name());
-                return named == null ? null : types.erasure(named.asType());
-            }
-            return null;
+            return value instanceof ClassValue classValue ? classType(classValue.name()) : null;
         }
         return name.equals(String.class.getName()) && value instanceof String ? value : null;
+    }
+
+    // The type a class literal of Java names: a primitive, void, an array, or a class, a nested one by its binary
+    // name or by the name Java writes it with
+    private @Nullable TypeMirror classType(String name) {
+        int dimensions = 0;
+        String component = name;
+        while (component.endsWith("[]")) {
+            component = component.substring(0, component.length() - 2);
+            dimensions++;
+        }
+        TypeMirror type = switch (component) {
+            case "boolean" -> types.getPrimitiveType(TypeKind.BOOLEAN);
+            case "byte" -> types.getPrimitiveType(TypeKind.BYTE);
+            case "short" -> types.getPrimitiveType(TypeKind.SHORT);
+            case "int" -> types.getPrimitiveType(TypeKind.INT);
+            case "long" -> types.getPrimitiveType(TypeKind.LONG);
+            case "char" -> types.getPrimitiveType(TypeKind.CHAR);
+            case "float" -> types.getPrimitiveType(TypeKind.FLOAT);
+            case "double" -> types.getPrimitiveType(TypeKind.DOUBLE);
+            case "void" -> dimensions == 0 ? types.getNoType(TypeKind.VOID) : null;
+            default -> {
+                TypeElement named = elements.getTypeElement(component);
+                if (named == null && component.indexOf('$') > 0) {
+                    named = elements.getTypeElement(component.replace('$', '.'));
+                }
+                yield named == null ? null : types.erasure(named.asType());
+            }
+        };
+        for (int i = 0; type != null && i < dimensions; i++) {
+            type = types.getArrayType(type);
+        }
+        return type;
     }
 
     private static @Nullable Element enumConstant(Element type, String name) {

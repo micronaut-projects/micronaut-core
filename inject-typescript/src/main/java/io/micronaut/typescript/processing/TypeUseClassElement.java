@@ -20,10 +20,13 @@ import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.AnnotationValueBuilder;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.annotation.AnnotationMetadataHierarchy;
+import io.micronaut.inject.ast.ArrayableClassElement;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.ConstructorElement;
 import io.micronaut.inject.ast.ElementModifier;
 import io.micronaut.inject.ast.ElementQuery;
+import io.micronaut.inject.ast.EnumConstantElement;
+import io.micronaut.inject.ast.EnumElement;
 import io.micronaut.inject.ast.FieldElement;
 import io.micronaut.inject.ast.GenericPlaceholderElement;
 import io.micronaut.inject.ast.MethodElement;
@@ -51,7 +54,7 @@ import java.util.function.Predicate;
  * itself says.
  */
 @Internal
-final class TypeUseClassElement implements ClassElement {
+class TypeUseClassElement implements ArrayableClassElement {
 
     private final ClassElement delegate;
     private final ElementAnnotationMetadata typeAnnotationMetadata;
@@ -65,11 +68,18 @@ final class TypeUseClassElement implements ClassElement {
         this.typeAnnotationMetadata = Objects.requireNonNull(typeAnnotationMetadata, "typeAnnotationMetadata");
     }
 
-    private static TypeUseClassElement of(ClassElement delegate, ElementAnnotationMetadata typeAnnotationMetadata) {
-        return new TypeUseClassElement(delegate, typeAnnotationMetadata);
+    /**
+     * @param delegate The type
+     * @param typeAnnotationMetadata The annotations of the use
+     * @return The type as it is used: an enum is an enum still, as the build asks of a type by its class
+     */
+    static TypeUseClassElement of(ClassElement delegate, ElementAnnotationMetadata typeAnnotationMetadata) {
+        return delegate instanceof EnumElement && !delegate.isArray() ? new OfEnum(delegate, typeAnnotationMetadata) : new TypeUseClassElement(delegate, typeAnnotationMetadata);
     }
 
-    // The annotations of a use are no part of what makes two types equal, as they are none of a Java type
+    // The annotations of a use are no part of what makes two types equal, as they are none of a Java type: a use is
+    // equal to the type itself, which GenericElementSpec asks of it. The element of Java is equal to no element of
+    // another class, and the use is not one of those.
     @Override
     public boolean equals(Object o) {
         return delegate.equals(o instanceof TypeUseClassElement that ? that.delegate : o);
@@ -203,6 +213,18 @@ final class TypeUseClassElement implements ClassElement {
     @Override
     public ClassElement toArray() {
         return of(delegate.toArray(), typeAnnotationMetadata);
+    }
+
+    @Override
+    public ClassElement withArrayDimensions(int arrayDimensions) {
+        ClassElement changed = delegate;
+        while (changed.getArrayDimensions() < arrayDimensions) {
+            changed = changed.toArray();
+        }
+        while (changed.getArrayDimensions() > arrayDimensions) {
+            changed = changed.fromArray();
+        }
+        return changed == delegate ? this : of(changed, typeAnnotationMetadata);
     }
 
     @Override
@@ -410,5 +432,33 @@ final class TypeUseClassElement implements ClassElement {
             delegate.withTypeArguments(typeArguments),
             typeAnnotationMetadata
         );
+    }
+
+    /**
+     * The use of a Java enum, which is an enum to whoever asks.
+     */
+    private static final class OfEnum extends TypeUseClassElement implements EnumElement {
+
+        private final EnumElement enumType;
+
+        OfEnum(ClassElement delegate, ElementAnnotationMetadata typeAnnotationMetadata) {
+            super(delegate, typeAnnotationMetadata);
+            this.enumType = (EnumElement) delegate;
+        }
+
+        @Override
+        public List<String> values() {
+            return enumType.values();
+        }
+
+        @Override
+        public List<EnumConstantElement> elements() {
+            return enumType.elements();
+        }
+
+        @Override
+        public Optional<MethodElement> getEnumValueOfMethod() {
+            return enumType.getEnumValueOfMethod();
+        }
     }
 }

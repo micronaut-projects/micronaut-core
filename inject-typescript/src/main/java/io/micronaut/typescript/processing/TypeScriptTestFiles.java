@@ -105,8 +105,10 @@ final class TypeScriptTestFiles {
             if (module.packageName().isEmpty()) {
                 // the class that runs the tests of a file is a bean, and a bean has a package: said here with the file,
                 // where the bean itself is a class the developer never wrote
-                context.fail("The test file [" + file + "] is directly under its source directory. Move it into a directory below it: "
-                    + "the directory is the package of the class that runs its tests, and a bean of Micronaut cannot be in the default package.", null);
+                // said at a class of the file, whose place in the source the message names
+                environment.visitorContext().fail("The test file [" + file + "] is directly under its source directory. Move it into a directory below it: "
+                    + "the directory is the package of the class that runs its tests, and a bean of Micronaut cannot be in the default package.",
+                    module.types().isEmpty() ? null : environment.classElement(module.types().get(0)));
                 continue;
             }
             String base = file.substring(0, file.lastIndexOf('.'));
@@ -117,7 +119,7 @@ final class TypeScriptTestFiles {
                 name += "_";
             }
             owners.put(name, module);
-            classes.add(testClass(name, path + ".ts", "/" + path + ".js", configuration(module, environment, context)));
+            classes.add(testClass(name, path + ".ts", "/" + path + ".js", configuration(module, environment)));
         }
         return classes;
     }
@@ -160,13 +162,13 @@ final class TypeScriptTestFiles {
     }
 
     // The annotations that configure the application a test file runs in, of the class of the file that carries them
-    private static List<AnnotationDef> configuration(Module module, TypeScriptProcessingEnvironment environment, VisitorContext context) {
+    private static List<AnnotationDef> configuration(Module module, TypeScriptProcessingEnvironment environment) {
         List<Type> configuring = module.types().stream()
             .filter(type -> isConfiguration(type, environment))
             .toList();
         if (configuring.size() > 1) {
-            context.fail("The test file [" + module.fileName() + "] has more than one class marked @MicronautTest, " + configuring.get(0).name() + " and "
-                + configuring.get(1).name() + ", and its tests run in one application", null);
+            environment.visitorContext().fail("The test file [" + module.fileName() + "] has more than one class marked @MicronautTest, " + configuring.get(0).name() + " and "
+                + configuring.get(1).name() + ", and its tests run in one application", environment.classElement(configuring.get(1)));
         }
         if (configuring.isEmpty()) {
             return List.of(withoutTransaction(AnnotationDef.builder(ClassTypeDef.of(MICRONAUT_TEST)).build()));

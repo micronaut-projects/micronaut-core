@@ -52,6 +52,27 @@ export class Vehicle {
         introspection.instantiate("Subaru", "BRZ", 4).axles == 4
     }
 
+    void "an overload signature with the parameters of the body leaves the decorators of the body to its constructor"() {
+        when:
+        BeanIntrospection introspection = buildBeanIntrospection("app", "Measure", '''\
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Named } from "java:jakarta.inject";
+import type { int } from "micronaut";
+
+@Introspected({ constructors: true })
+export class Measure {
+    constructor(amount: string);
+    constructor(amount: string, scale: int);
+    constructor(@Named("amount") readonly amount: string, @Named("scale") readonly scale: int = 1) {
+    }
+}
+''')
+
+        then: "the overload of as many parameters is the same Java constructor, and says nothing of its parameters"
+        introspection.constructorArguments*.name == ["amount", "scale"]
+        introspection.constructorArguments.collect { it.annotationMetadata.stringValue("jakarta.inject.Named").orElse(null) } == ["amount", "scale"]
+    }
+
     void "a bean is created with the constructor of the body, and its overload signatures are constructors Java can call"() {
         given:
         ApplicationContext context = buildContext('''\

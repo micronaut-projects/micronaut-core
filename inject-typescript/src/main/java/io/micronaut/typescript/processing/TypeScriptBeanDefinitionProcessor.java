@@ -115,10 +115,14 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     // what a module calls with the prototype of a class whose methods are marked @EveryLoop, and the annotation
     private static final String EVERY_LOOP_FUNCTION = "__micronautEveryLoop";
     private static final String EVERY_LOOP = "io.micronaut.context.typescript.EveryLoop";
+    // what makes Micronaut call a method, or put advice around it
+    private static final List<String> ADVISING = List.of("io.micronaut.context.annotation.Executable", "io.micronaut.aop.InterceptorBinding",
+        "io.micronaut.aop.InterceptorBindingDefinitions", "io.micronaut.aop.Around", "io.micronaut.aop.Introduction", "io.micronaut.aop.Adapter");
     // a constant the emitted JavaScript declares with the helper that declares a Java interface
     // an import of names from a java: specifier in emitted JavaScript, and any mention of such a specifier
     private static final java.util.regex.Pattern EMITTED_JAVA_IMPORT = java.util.regex.Pattern.compile("\\bimport\\s*\\{([^}]*)}\\s*from\\s*[\"']java:([^\"']+)[\"']");
-    private static final java.util.regex.Pattern JAVA_SPECIFIER = java.util.regex.Pattern.compile("[\"']java:([^\"']+)[\"']");
+    // a specifier of Java where a module names one: after from, after import, or as what import() and require() are given
+    private static final java.util.regex.Pattern JAVA_SPECIFIER = java.util.regex.Pattern.compile("\\b(?:from|import|require)\\s*\\(?\\s*[\"']java:([^\"']+)[\"']");
     private static final java.util.regex.Pattern JAVA_INTERFACE_CONSTANT = java.util.regex.Pattern.compile("\\bconst\\s+(\\w+)\\s*=\\s*(?:\\(0,\\s*)?[\\w$.]*javaInterface\\)?\\(");
     private static final String SINGLETON = "jakarta.inject.Singleton";
     private static final String DEFAULT_SCOPE = "io.micronaut.context.annotation.DefaultScope";
@@ -399,6 +403,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             if (bean && !classElement.isData()) {
                 checkCalledAtCreation(classElement, type, visitorContext);
             }
+            checkProtected(classElement, type, visitorContext);
             reportShapeOnly(classElement, type, current, visitorContext);
             reportUnbound(classElement, type, current, visitorContext);
             if (stateMessages) {
@@ -587,7 +592,13 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             java.util.regex.Matcher declaration = java.util.regex.Pattern
                 .compile("\\bclass\\s+" + java.util.regex.Pattern.quote(element.getSimpleName()) + "\\s+extends\\s+([^{]+?)\\s*\\{")
                 .matcher(module);
-            if (!declaration.find()) {
+            // the declaration itself, and not one a comment or a string has
+            EmittedJavaScript code = EmittedJavaScript.read(module);
+            boolean found = declaration.find();
+            while (found && !code.isCode(declaration.start())) {
+                found = declaration.find();
+            }
+            if (!found) {
                 current.visitorContext().fail("The class [" + element.getName() + "] extends a Java class, but its declaration was not found in the JavaScript the compiler "
                     + "emitted for [" + path + "]", element);
                 continue;
@@ -850,8 +861,13 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     static Set<String> emittedJavaImports(String javaScript) {
         Set<String> names = new HashSet<>();
         Set<Integer> named = new HashSet<>();
+        // what a comment or a string has is no import
+        EmittedJavaScript code = EmittedJavaScript.read(javaScript);
         java.util.regex.Matcher imports = EMITTED_JAVA_IMPORT.matcher(javaScript);
         while (imports.find()) {
+            if (!code.isCode(imports.start())) {
+                continue;
+            }
             named.add(imports.start(2));
             for (String element : imports.group(1).split(",")) {
                 String[] words = element.strip().split("\\s+");
@@ -862,7 +878,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         }
         java.util.regex.Matcher specifiers = JAVA_SPECIFIER.matcher(javaScript);
         while (specifiers.find()) {
-            if (!named.contains(specifiers.start(1))) {
+            if (code.isCode(specifiers.start()) && !named.contains(specifiers.start(1))) {
                 names.add(specifiers.group(1) + " *");
             }
         }
@@ -913,6 +929,17 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     // accepts any decorator any number of times, and only the first would be read.
     private static void checkRepeated(TypeScriptClassElement classElement, Type type, TypeScriptProcessingEnvironment current, TypeScriptVisitorContext visitorContext) {
         checkRepeated(classElement, "the class", type.annotations(), current, visitorContext);
+        // the constructors are declarations of their own, which decorate their parameters
+        List<Method> constructors = new ArrayList<>(type.otherConstructors());
+        if (type.constructor() != null) {
+            constructors.add(0, type.constructor());
+        }
+        for (Method constructor : constructors) {
+            checkRepeated(classElement, "the constructor", constructor.annotations(), current, visitorContext);
+            for (Parameter parameter : constructor.parameters()) {
+                checkRepeated(classElement, "the parameter [" + parameter.name() + "] of the constructor", parameter.annotations(), current, visitorContext);
+            }
+        }
         for (Method method : type.methods()) {
             checkRepeated(classElement, "the method [" + method.name() + "]", method.annotations(), current, visitorContext);
             for (Parameter parameter : method.parameters()) {
@@ -1028,10 +1055,11 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         }
     }
 
-    // Whether a type is, or holds, an object of a TypeScript class that stays on its event loop
+    // Whether a type is, or holds, an object of a TypeScript class that stays on its event loop: a data class of
+    // TypeScript holds one through its type arguments as a Java type does
     private static boolean holdsObject(ClassElement type, int depth) {
-        if (type instanceof TypeScriptClassElement declared) {
-            return declared.getNativeType().isClass() && !declared.isData();
+        if (type instanceof TypeScriptClassElement declared && (declared.getNativeType().isClass() && !declared.isData())) {
+            return true;
         }
         if (depth < 8 && !type.isPrimitive() && !(type instanceof io.micronaut.inject.ast.GenericPlaceholderElement)) {
             for (ClassElement argument : type.getTypeArguments().values()) {
@@ -1116,13 +1144,48 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             boolean injected = method.annotations().stream().anyMatch(annotation -> annotation.name().equals(AnnotationUtil.INJECT));
             String returned = method.returnType().name();
             if (method.isStatic() || method.isAbstract() || !injected && !afterInjection || returned.equals("void")
-                || !injected && returned.equals("java.util.concurrent.CompletionStage")) {
+                || !injected && isPromiseOfNothing(method.returnType())) {
                 continue;
             }
             classElement.getEnclosedElement(ElementQuery.ALL_METHODS.onlyDeclared().named(method.name())).ifPresent(declared ->
                 visitorContext.fail("The method [" + method.name() + "] of the class [" + classElement.getName() + "] is called by Micronaut as it creates the bean, when no event loop has "
                     + "an object of the class that could return something. Declare it to return void" + (injected ? "" : " or Promise<void>"), declared));
         }
+    }
+
+    // A method that is protected is no method of the Java type, unless it overrides one of a Java class: what its
+    // decorators ask of Micronaut, advice around it, a route or a listener, would not happen, where Java has the
+    // method and Micronaut proxies it. A class says so with public.
+    private static void checkProtected(TypeScriptClassElement classElement, Type type, TypeScriptVisitorContext visitorContext) {
+        for (Method method : type.methods()) {
+            if (!method.isProtected() || method.isStatic() || method.annotations().isEmpty()
+                || classElement.getEnclosedElement(ElementQuery.ALL_METHODS.onlyDeclared().named(method.name())).isPresent()) {
+                continue;
+            }
+            for (TypeScriptModel.Annotation annotation : method.annotations()) {
+                if (asksMicronaut(annotation.name(), visitorContext)) {
+                    visitorContext.fail("The method [" + method.name() + "] of the class [" + classElement.getName() + "] is protected, and Java has no method for it, "
+                        + "so what @" + annotation.name() + " asks of Micronaut would not happen. Declare the method public", classElement);
+                    break;
+                }
+            }
+        }
+    }
+
+    // Whether an annotation asks Micronaut to call a method or to put advice around it: an executable method, a
+    // route, a listener, an interceptor binding
+    private static boolean asksMicronaut(String annotationName, TypeScriptVisitorContext visitorContext) {
+        return visitorContext.getClassElement(annotationName).map(annotationType -> ADVISING.stream().anyMatch(annotationType::hasStereotype)).orElse(false);
+    }
+
+    // A promise that is fulfilled with nothing, which a method that runs after injection may return: Micronaut waits
+    // for it, and there is nothing it would be given
+    private static boolean isPromiseOfNothing(TypeReference type) {
+        if (!type.name().equals(TypeScriptStubGenerator.COMPLETION_STAGE) && !type.name().equals(TypeScriptStubGenerator.COMPLETABLE_FUTURE)) {
+            return false;
+        }
+        String fulfilled = type.arguments().isEmpty() ? "void" : type.arguments().get(0).name();
+        return fulfilled.equals("void") || fulfilled.equals(Void.class.getName());
     }
 
     /** Writes the bean definitions of a class, and says whether it had any. */
@@ -1156,7 +1219,9 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         ObjectDef objectDef = output.objectDef();
         io.micronaut.inject.ast.Element[] originatingElements = output.originatingElements().getOriginatingElements();
         Class<?> serviceClass = output.serviceClass();
-        if (serviceClass != null) {
+        if (serviceClass != null && originatingElements.length == 0) {
+            visitorContext.visitServiceDescriptor(serviceClass, objectDef.getName());
+        } else if (serviceClass != null) {
             visitorContext.visitServiceDescriptor(serviceClass, objectDef.getName(), originatingElements[0]);
         }
         try (OutputStream outputStream = visitorContext.visitClass(objectDef.getName(), originatingElements)) {

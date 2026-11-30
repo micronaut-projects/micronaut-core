@@ -100,7 +100,8 @@ final class TypeScriptFieldElement extends AbstractTypeScriptElement implements 
         for (int depth = 0; current != null && depth < 64; depth++) {
             TypeReference superclass = current.superclass();
             current = superclass == null ? null : environment.types().get(superclass.name());
-            if (current != null && current.fields().stream().anyMatch(field -> field.name().equals(getName()) && field.type().typeVariable())) {
+            // by the name TypeScript gives it: the one of Java differs where it is a keyword of Java
+            if (current != null && current.fields().stream().anyMatch(field -> field.name().equals(member.field().name()) && field.type().typeVariable())) {
                 return true;
             }
         }

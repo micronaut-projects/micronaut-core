@@ -19,6 +19,9 @@ import io.micronaut.context.ApplicationContext
 import io.micronaut.context.RuntimeBeanDefinition
 import io.micronaut.context.typescript.JsEnum
 import io.micronaut.core.type.Argument
+import io.micronaut.inject.ast.ClassElement
+import io.micronaut.inject.ast.ElementQuery
+import io.micronaut.inject.ast.EnumElement
 import io.micronaut.typescript.annotation.processing.test.fixture.Store
 
 import java.util.concurrent.TimeUnit
@@ -199,6 +202,35 @@ export class Wrapper {
         context?.close()
     }
 
+    void "a Java enum that may be null is an enum still"() {
+        given:
+        String source = '''\
+import { Singleton } from "java:jakarta.inject";
+import type { TimeUnit } from "java:java.util.concurrent";
+
+export enum Size {
+    SMALL = "s",
+    LARGE = "l"
+}
+
+@Singleton
+export class Units {
+    async unit(): Promise<TimeUnit | null> {
+        return null;
+    }
+}
+'''
+
+        when:
+        Map<String, Object> unit = buildClassElement("app", source, "Units") { ClassElement units ->
+            ClassElement promised = units.getEnclosedElement(ElementQuery.ALL_METHODS.named("unit")).get().genericReturnType.firstTypeArgument.get()
+            [name: promised.name, isEnum: promised instanceof EnumElement, nullable: promised.isNullable()]
+        }
+
+        then: "the use that may give null is marked so, and is the enum"
+        unit == [name: TimeUnit.name, isEnum: true, nullable: true]
+    }
+
     void "two members that are one constant of Java fail the build"() {
         when:
         buildStubSources("app", '''\
@@ -212,6 +244,8 @@ export enum Size {
         RuntimeException e = thrown()
         e.message.contains("The enum [app.Size] has members that Java cannot tell apart")
         e.message.contains("[Small] the same constant as another member")
+        // said at the enum, in the source that declares it
+        e.message.contains("app/source.ts:")
     }
 
     void "a member in the configuration and in JSON is its value"() {
@@ -390,7 +424,7 @@ export enum Length {
 
         then:
         warnings.findAll { it.contains("app.Length") }.size() == 1
-        warnings.any { it.contains("The member [SHORT] of the enum [app.Length] has a value the compiler works out only when the application runs") }
+        warnings.any { it.contains("The member [SHORT] of the enum [app.Length] has a value the compiler works out only when the application runs") && it.contains("source.ts:") }
     }
 
     void "a constant is the value of the member in TypeScript, and a member is the constant in Java"() {

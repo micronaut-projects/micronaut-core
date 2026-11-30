@@ -109,6 +109,8 @@ export class Rates {
         then:
         RuntimeException e = thrown()
         e.message.contains("The method [forget] of [app.Rates] runs on every event loop, so it has no one value to return")
+        // said at the method, in the source that declares it
+        e.message.contains("app/source.ts:")
     }
 
     void "the type element visitors check a TypeScript class as they check a Java one"() {
@@ -189,6 +191,32 @@ export class Book {
         then:
         RuntimeException held = thrown()
         held.message.contains("the property [printers] holds an object of a class that is not data")
+
+        when: "a data class holds one through its type argument"
+        buildBeanDefinition("app", "Book", '''
+import { Introspected } from "java:io.micronaut.core.annotation";
+
+export class Printer {
+    print(): void {
+    }
+}
+
+@Introspected
+export class Box<T> {
+    constructor(readonly content: T) {
+    }
+}
+
+@Introspected
+export class Book {
+    constructor(readonly title: string, readonly printer: Box<Printer>) {
+    }
+}
+''')
+
+        then:
+        RuntimeException boxed = thrown()
+        boxed.message.contains("the property [printer] holds an object of a class that is not data")
     }
 
     void "a field of a data class that a copy does not keep is pointed out"() {
@@ -224,7 +252,7 @@ export class Book {
         warnings.find { it.contains("[printer]") }.contains("it holds what is neither a value nor data")
 
         and: "a method Java cannot declare is pointed out too"
-        warnings.any { it.contains("The method [getTitle]") && it.contains("is not one Java can call") }
+        warnings.any { it.contains("The method [getTitle]") && it.contains("is not one Java can call") && it.contains("source.ts:") }
     }
 
     void "a field of a singleton that a method assigns is pointed out"() {
@@ -425,6 +453,24 @@ export class Payments {
         RuntimeException e = thrown()
         e.message.contains("The annotation [app.Audit] is written more than once on the class of [app.Payments], and is not repeatable")
         !e.message.contains("Requires")
+
+        when: "it is written twice on a parameter of the constructor"
+        buildBeanDefinition("app", "Payments", '''
+import { Singleton } from "java:jakarta.inject";
+import { annotation } from "micronaut";
+
+export const Audit = annotation<{ value: string }>();
+
+@Singleton
+export class Payments {
+    constructor(@Audit("security") @Audit("billing") readonly name: string) {
+    }
+}
+''')
+
+        then:
+        RuntimeException constructor = thrown()
+        constructor.message.contains("The annotation [app.Audit] is written more than once on the parameter [name] of the constructor of [app.Payments], and is not repeatable")
     }
 
     void "an annotation that TypeScript declares is repeatable through a container it declares"() {
@@ -454,5 +500,30 @@ export class Payments {
 
         then: "both occurrences are read, as Java reads a repeated annotation"
         definition.getAnnotationValuesByName("app.Audit")*.stringValue()*.orElse(null) == ["security", "billing"]
+    }
+
+    void "a class or an interface that extends itself is refused by the TypeScript compiler, before anything walks its supertypes"() {
+        when: "two classes extend each other"
+        List<String> classes = buildErrors("app", """
+export class First extends Second {
+}
+
+export class Second extends First {
+}
+""")
+
+        and: "an interface extends a class that implements the interface"
+        List<String> mixed = buildErrors("app", """
+export interface Shaped extends Shape {
+}
+
+export class Shape implements Shaped {
+}
+""")
+
+        then:
+        !classes.empty
+        classes.every { it.contains("TS") }
+        mixed.empty || mixed.every { it.contains("TS") }
     }
 }

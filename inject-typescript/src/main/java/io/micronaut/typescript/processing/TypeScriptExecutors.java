@@ -28,6 +28,7 @@ import io.micronaut.typescript.compiler.TypeScriptModel.EnumValue;
 import io.micronaut.typescript.compiler.TypeScriptModel.Method;
 import io.micronaut.typescript.compiler.TypeScriptModel.StaticCall;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
+import io.micronaut.typescript.compiler.TypeScriptModel.TypeReference;
 import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.element.TypeElement;
@@ -89,7 +90,7 @@ final class TypeScriptExecutors {
         if (declared == null) {
             return marked;
         }
-        String ofClass = executor(declared.annotations(), elements);
+        String ofClass = executor(declared.annotations(), types, elements);
         Set<String> seen = new HashSet<>();
         Set<String> visited = new HashSet<>();
         Type current = declared;
@@ -99,7 +100,11 @@ final class TypeScriptExecutors {
                 if (method.isStatic() || method.property() != null || !seen.add(method.name())) {
                     continue;
                 }
-                String ofMethod = executor(method.annotations(), elements);
+                // a method that overrides one marked so is marked too, as Java inherits the annotations of a method
+                String ofMethod = executor(method.annotations(), types, elements);
+                if (ofMethod == null) {
+                    ofMethod = overriddenExecutor(current, method.name(), types, elements, new HashSet<>());
+                }
                 String executor = ofMethod != null ? ofMethod : ofClass;
                 if (executor != null) {
                     marked.computeIfAbsent(executor, ignored -> new ArrayList<>()).add(method.name());
@@ -145,8 +150,9 @@ final class TypeScriptExecutors {
         }
         if (written instanceof StaticCall call) {
             ClassElement owner = environment.findJavaType(call.type()).orElse(null);
+            // a method the generated type can call: a public one
             if (owner != null && owner.getEnclosedElement(ElementQuery.ALL_METHODS.onlyStatic().named(call.method())
-                .filter(method -> method.getParameters().length == 0 && method.getReturnType().isAssignable(type))).isPresent()
+                .filter(method -> method.isPublic() && method.getParameters().length == 0 && method.getReturnType().isAssignable(type))).isPresent()
                 && JavaSignatures.sourceSignatureType(owner) instanceof ClassTypeDef declaring) {
                 return declaring.invokeStatic(call.method(), builder);
             }
@@ -163,9 +169,39 @@ final class TypeScriptExecutors {
         return method.getNativeType() instanceof Method declared && declared.annotations().stream().anyMatch(annotation -> annotation.name().equals(CREATOR));
     }
 
-    private static @Nullable String executor(List<Annotation> annotations, Elements elements) {
+    // The executor a method that the type extends or implements is marked with, where one of that name is
+    private static @Nullable String overriddenExecutor(Type type, String method, Map<String, Type> types, Elements elements, Set<String> visited) {
+        List<TypeReference> supertypes = new ArrayList<>(type.interfaces());
+        if (type.superclass() != null) {
+            supertypes.add(0, type.superclass());
+        }
+        for (TypeReference supertype : supertypes) {
+            Type declared = types.get(supertype.name());
+            if (declared == null || !visited.add(supertype.name())) {
+                continue;
+            }
+            for (Method candidate : declared.methods()) {
+                String executor = candidate.name().equals(method) && !candidate.isStatic() ? executor(candidate.annotations(), types, elements) : null;
+                if (executor != null) {
+                    return executor;
+                }
+            }
+            String executor = overriddenExecutor(declared, method, types, elements, visited);
+            if (executor != null) {
+                return executor;
+            }
+        }
+        return null;
+    }
+
+    private static @Nullable String executor(List<Annotation> annotations, Map<String, Type> types, Elements elements) {
         for (Annotation annotation : annotations) {
             if (!annotation.name().equals(EXECUTE_ON)) {
+                // an annotation that carries it, as a stereotype does
+                String carried = stereotypeExecutor(annotation.name(), types, elements, new HashSet<>());
+                if (carried != null) {
+                    return carried;
+                }
                 continue;
             }
             Object value = annotation.members().get(VALUE);
@@ -173,6 +209,45 @@ final class TypeScriptExecutors {
             Object name = value instanceof EnumValue constant ? constant(constant, elements) : value;
             if (name instanceof String text && !text.isEmpty()) {
                 return text;
+            }
+        }
+        return null;
+    }
+
+    // The executor an annotation type is marked with, itself or through the annotations it carries
+    private static @Nullable String stereotypeExecutor(String annotationName, Map<String, Type> types, Elements elements, Set<String> visited) {
+        if (!visited.add(annotationName) || annotationName.startsWith("java.lang.")) {
+            return null;
+        }
+        Type declared = types.get(annotationName);
+        if (declared != null) {
+            for (Annotation carried : declared.annotations()) {
+                String executor = carried.name().equals(EXECUTE_ON) ? executor(List.of(carried), types, elements)
+                    : stereotypeExecutor(carried.name(), types, elements, visited);
+                if (executor != null) {
+                    return executor;
+                }
+            }
+            return null;
+        }
+        TypeElement java = elements.getTypeElement(annotationName.replace('$', '.'));
+        if (java == null) {
+            return null;
+        }
+        for (javax.lang.model.element.AnnotationMirror carried : java.getAnnotationMirrors()) {
+            String name = ((TypeElement) carried.getAnnotationType().asElement()).getQualifiedName().toString();
+            if (name.equals(EXECUTE_ON)) {
+                for (Map.Entry<? extends javax.lang.model.element.ExecutableElement, ? extends javax.lang.model.element.AnnotationValue> member
+                    : carried.getElementValues().entrySet()) {
+                    if (member.getKey().getSimpleName().contentEquals(VALUE) && member.getValue().getValue() instanceof String text && !text.isEmpty()) {
+                        return text;
+                    }
+                }
+            } else {
+                String executor = stereotypeExecutor(name, types, elements, visited);
+                if (executor != null) {
+                    return executor;
+                }
             }
         }
         return null;

@@ -20,7 +20,6 @@ import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.ConstructorElement;
 import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.ParameterElement;
-import io.micronaut.polyglot.processing.GuestConversions;
 import io.micronaut.polyglot.processing.JavaSignatures;
 import io.micronaut.sourcegen.model.ClassDef;
 import io.micronaut.sourcegen.model.ClassTypeDef;
@@ -134,7 +133,7 @@ final class TypeScriptDataCopies {
             }
             String slot = "c[" + converters.size() + "]";
             converters.add(converter.apply(type));
-            ClassElement element = GuestConversions.kindOf(type, declared -> false) == GuestConversions.Kind.LIST ? type.getFirstTypeArgument().orElse(null) : null;
+            ClassElement element = TypeScriptStubConversions.isList(type) ? type.getFirstTypeArgument().orElse(null) : null;
             if (copiedByJs.test(type)) {
                 // an object of a data class that JavaScript copies too: by its function
                 reads.add("const " + local + " = one(" + nested.size() + ", " + member + ", " + slot + ");");
@@ -319,7 +318,7 @@ final class TypeScriptDataCopies {
                 String local = "f" + i;
                 String member = "v[" + quoted(parameters[i].getName()) + "]";
                 String[] simple = simple(type, local, member);
-                ClassElement element = GuestConversions.kindOf(type, declared -> false) == GuestConversions.Kind.LIST ? type.getFirstTypeArgument().orElse(null) : null;
+                ClassElement element = TypeScriptStubConversions.isList(type) ? type.getFirstTypeArgument().orElse(null) : null;
                 if (simple != null) {
                     flat.reads.add(simple[0]);
                     flat.arguments.add(simple[1]);

@@ -285,7 +285,9 @@ public final class JavaSignatures {
         if (anInterface instanceof GenericPlaceholderElement placeholder) {
             ClassElement resolvedTypeArgument = resolveMappedTypeArgument(signatureTypeArguments.get(placeholder.getVariableName()));
             if (resolvedTypeArgument != null && !samePlaceholderType(placeholder, resolvedTypeArgument)) {
-                return sourceSignatureType(resolvedTypeArgument, typeArgument, signatureTypeArguments);
+                // the argument is rendered without the variable it replaced: it may name a variable of another
+                // type by the same name, which would be replaced by itself for ever
+                return sourceSignatureType(resolvedTypeArgument, typeArgument, without(signatureTypeArguments, placeholder.getVariableName()));
             }
             if (isMethodTypeVariable(placeholder)) {
                 return TypeDef.variable(placeholder.getVariableName());
@@ -372,9 +374,10 @@ public final class JavaSignatures {
             return TypeDef.wildcard();
         }
         if (signatureType instanceof GenericPlaceholderElement placeholder) {
+            // as in sourceSignatureType: an argument is rendered without the variable it replaced
             ClassElement resolvedTypeArgument = resolveMappedTypeArgument(signatureTypeArguments.get(placeholder.getVariableName()));
             if (resolvedTypeArgument != null && !samePlaceholderType(placeholder, resolvedTypeArgument)) {
-                return sourceSignatureType(resolvedTypeArgument, false, signatureTypeArguments);
+                return sourceSignatureType(resolvedTypeArgument, false, without(signatureTypeArguments, placeholder.getVariableName()));
             }
             if (isMethodTypeVariable(placeholder)) {
                 return TypeDef.variable(placeholder.getVariableName());
@@ -397,8 +400,10 @@ public final class JavaSignatures {
         Map<String, ClassElement> typeArguments = signatureType.getTypeArguments();
         if (!typeArguments.isEmpty()) {
             if (Class.class.getName().equals(signatureType.getName())) {
+                // the class of what the type variable the signature names stands for, by the name of that variable
+                ClassElement classArgument = typeArguments.values().iterator().next();
                 ClassElement resolvedClassType = firstNonObjectTypeArgument(resolvedType)
-                    .orElseGet(() -> signatureTypeArguments.get("T"));
+                    .orElseGet(() -> signatureTypeArguments.get(classArgument instanceof GenericPlaceholderElement variable ? variable.getVariableName() : "T"));
                 if (resolvedClassType != null && !isObjectType(resolvedClassType)) {
                     return TypeDef.parameterized(
                         ClassTypeDef.of(Class.class),
@@ -441,6 +446,16 @@ public final class JavaSignatures {
             return sourceSignatureType(resolvedType, false, signatureTypeArguments);
         }
         return sourceSignatureType(signatureType, false, signatureTypeArguments);
+    }
+
+    // The type arguments without the one of a variable
+    private static Map<String, ClassElement> without(Map<String, ClassElement> typeArguments, String variableName) {
+        if (!typeArguments.containsKey(variableName)) {
+            return typeArguments;
+        }
+        Map<String, ClassElement> remaining = new LinkedHashMap<>(typeArguments);
+        remaining.remove(variableName);
+        return remaining;
     }
 
     private static Optional<ClassElement> firstNonObjectTypeArgument(@Nullable ClassElement type) {
@@ -570,7 +585,11 @@ public final class JavaSignatures {
      */
     public static TypeDef erasedType(ClassElement t) {
         if (t instanceof GenericPlaceholderElement placeholder) {
-            return erasedType(resolvedOrFirstBound(placeholder));
+            ClassElement erasure = resolvedOrFirstBound(placeholder);
+            // T[] erases to the array of the bound of T where T stands for nothing yet: what it is resolved to keeps
+            // the dimensions of the use
+            return t.isArray() && placeholder.getResolved().isEmpty() && !erasure.isArray()
+                ? erasedType(erasure).array(t.getArrayDimensions()) : erasedType(erasure);
         }
         if (t instanceof WildcardElement wildcard) {
             return erasedType(wildcardErasure(wildcard));

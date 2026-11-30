@@ -35,8 +35,10 @@ import javax.lang.model.element.Modifier;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -70,9 +72,25 @@ final class TypeScriptAnnotationStubs {
         }
         List<String> named = new ArrayList<>();
         type.annotations().forEach(annotation -> classes(annotation, named));
-        type.methods().forEach(member -> member.annotations().forEach(annotation -> classes(annotation, named)));
+        // the members of an annotation, the methods of an interface and the constructors of a class, with their parameters
+        List<Method> declared = new ArrayList<>(type.methods());
+        if (type.constructor() != null) {
+            declared.add(type.constructor());
+        }
+        declared.addAll(type.otherConstructors());
+        for (Method member : declared) {
+            member.annotations().forEach(annotation -> classes(annotation, named));
+            member.parameters().forEach(parameter -> parameter.annotations().forEach(annotation -> classes(annotation, named)));
+        }
+        type.fields().forEach(field -> field.annotations().forEach(annotation -> classes(annotation, named)));
         type.memberDefaults().values().forEach(value -> classes(value, named));
         StringBuilder imports = new StringBuilder();
+        // A simple name is imported once: a second class of that name would make the source fail to compile, and
+        // stays as Sourcegen wrote it. So is one the source declares or imports already.
+        Set<String> simpleNames = new HashSet<>();
+        simpleNames.add(type.name());
+        source.lines().filter(line -> line.startsWith("import ") && !line.startsWith("import static ") && line.endsWith(";"))
+            .forEach(line -> simpleNames.add(line.substring(line.lastIndexOf('.') + 1, line.length() - 1)));
         for (String name : named) {
             int dot = name.lastIndexOf('.');
             String packageName = dot < 0 ? "" : name.substring(0, dot);
@@ -81,7 +99,8 @@ final class TypeScriptAnnotationStubs {
                 continue;
             }
             String statement = "import " + name + ";\n";
-            if (dot > 0 && !packageName.equals("java.lang") && !packageName.equals(type.packageName()) && !source.contains(statement) && imports.indexOf(statement) < 0) {
+            if (dot > 0 && !packageName.equals("java.lang") && !packageName.equals(type.packageName()) && !source.contains(statement) && imports.indexOf(statement) < 0
+                && simpleNames.add(name.substring(dot + 1))) {
                 imports.append(statement);
             }
         }
@@ -134,7 +153,7 @@ final class TypeScriptAnnotationStubs {
             return memberType(reference.arguments().get(0)).array();
         }
         return switch (reference.name()) {
-            case "int", "long", "double", "boolean" -> TypeDef.primitive(reference.name());
+            case "int", "long", "double", "boolean", "float", "short", "byte", "char" -> TypeDef.primitive(reference.name());
             case "java.lang.String" -> TypeDef.STRING;
             default -> ClassTypeDef.of(reference.name());
         };

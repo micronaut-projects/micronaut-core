@@ -20,7 +20,6 @@ import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.annotation.MutableAnnotationMetadata;
 import io.micronaut.inject.ast.ClassElement;
-import io.micronaut.inject.ast.EnumElement;
 import io.micronaut.inject.ast.GenericPlaceholderElement;
 import io.micronaut.inject.ast.PrimitiveElement;
 import io.micronaut.inject.ast.annotation.ElementAnnotationMetadata;
@@ -160,7 +159,7 @@ final class TypeScriptProcessingEnvironment {
         List<Module> all = new ArrayList<>(library);
         all.addAll(modules);
         for (Module module : all) {
-            String file = module.fileName().substring(module.fileName().lastIndexOf('/') + 1);
+            String file = fileName(module);
             String path = "/" + (module.packageName().isEmpty() ? "" : module.packageName().replace('.', '/') + "/")
                 + (file.contains(".") ? file.substring(0, file.lastIndexOf('.')) : file) + ".js";
             String source = source(module);
@@ -320,8 +319,13 @@ final class TypeScriptProcessingEnvironment {
      * @return The source as a message names it: its path below the source directory
      */
     static String source(Module module) {
-        String file = module.fileName().substring(module.fileName().lastIndexOf('/') + 1);
-        return (module.packageName().isEmpty() ? "" : module.packageName().replace('.', '/') + "/") + file;
+        return (module.packageName().isEmpty() ? "" : module.packageName().replace('.', '/') + "/") + fileName(module);
+    }
+
+    // The name of the file of a module, without its directory, whichever separator the path of the file has
+    private static String fileName(Module module) {
+        String path = module.fileName().replace('\\', '/');
+        return path.substring(path.lastIndexOf('/') + 1);
     }
 
     /**
@@ -1061,13 +1065,18 @@ final class TypeScriptProcessingEnvironment {
             // a generic type named without type arguments is a raw type, as it is in Java
             return element.getDeclaredGenericPlaceholders().isEmpty() ? element : element.withTypeArguments(Map.of());
         }
-        if (arguments.stream().anyMatch(PrimitiveElement.class::isInstance)) {
-            // bytes as a type argument, a publisher of them: an array of a primitive has no type of the Java
-            // compiler behind it, which binding by position asks every argument for
+        List<? extends GenericPlaceholderElement> placeholders = element.getDeclaredGenericPlaceholders();
+        if (arguments.size() != placeholders.size() || arguments.stream().anyMatch(PrimitiveElement.class::isInstance)) {
+            // Bytes as a type argument, a publisher of them: an array of a primitive has no type of the Java
+            // compiler behind it, which binding by position asks every argument for. And a type parameter of
+            // TypeScript that has a default may be given no argument, Box<number> for Box<T, U = string>: Java
+            // has no default, and the parameter stands for what it is bound by.
             Map<String, ClassElement> bound = new LinkedHashMap<>();
-            List<? extends GenericPlaceholderElement> placeholders = element.getDeclaredGenericPlaceholders();
-            for (int i = 0; i < placeholders.size() && i < arguments.size(); i++) {
-                bound.put(placeholders.get(i).getVariableName(), arguments.get(i));
+            for (int i = 0; i < placeholders.size(); i++) {
+                GenericPlaceholderElement placeholder = placeholders.get(i);
+                List<? extends ClassElement> bounds = placeholder.getBounds();
+                bound.put(placeholder.getVariableName(), i < arguments.size() ? arguments.get(i)
+                    : bounds.isEmpty() ? javaType(Object.class.getName()) : bounds.get(0));
             }
             return element.withTypeArguments(bound);
         }
@@ -1099,9 +1108,9 @@ final class TypeScriptProcessingEnvironment {
         if (type instanceof TypeScriptClassElement typeScript) {
             return reference.typeVariable() ? type : typeScript.withTypeUse(java.getElementAnnotationMetadataFactory().buildMutable(nullable()));
         }
-        // the build asks whether a type of Java is an enum or a type variable by its class too
-        return reference.typeVariable() || type instanceof EnumElement || type instanceof GenericPlaceholderElement ? type
-            : new TypeUseClassElement(type, java.getElementAnnotationMetadataFactory().buildMutable(nullable()));
+        // the build asks whether a type of Java is a type variable by its class too: the use of an enum is an enum
+        return reference.typeVariable() || type instanceof GenericPlaceholderElement ? type
+            : TypeUseClassElement.of(type, java.getElementAnnotationMetadataFactory().buildMutable(nullable()));
     }
 
     /**

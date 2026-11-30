@@ -20,6 +20,7 @@ import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.ast.ElementModifier;
 import io.micronaut.inject.ast.annotation.AbstractAnnotationElement;
+import io.micronaut.inject.ast.annotation.ElementAnnotationMetadataFactory;
 import io.micronaut.typescript.compiler.TypeScriptDocumentation;
 import org.jspecify.annotations.Nullable;
 
@@ -37,7 +38,11 @@ abstract class AbstractTypeScriptElement extends AbstractAnnotationElement imple
     protected final TypeScriptProcessingEnvironment environment;
 
     protected AbstractTypeScriptElement(TypeScriptProcessingEnvironment environment) {
-        super(environment.metadataFactory());
+        this(environment, environment.metadataFactory());
+    }
+
+    protected AbstractTypeScriptElement(TypeScriptProcessingEnvironment environment, ElementAnnotationMetadataFactory metadataFactory) {
+        super(metadataFactory);
         this.environment = environment;
     }
 

@@ -537,6 +537,45 @@ export class ColdArchive extends Archive {
         workers.close()
     }
 
+    void "a method is marked to run on an executor by the method it overrides, and by an annotation that carries the mark"() {
+        when:
+        Map<String, String> stubs = buildStubSources("app", '''
+import { Singleton } from "java:jakarta.inject";
+import { TaskExecutors } from "java:io.micronaut.scheduling";
+import { ExecuteOn } from "java:io.micronaut.scheduling.annotation";
+import { annotation } from "micronaut";
+
+export const OnBlocking = annotation(ExecuteOn(TaskExecutors.BLOCKING));
+
+@Singleton
+export class Base {
+    @ExecuteOn(TaskExecutors.IO)
+    work(): string {
+        return "base";
+    }
+}
+
+@Singleton
+export class Derived extends Base {
+    work(): string {
+        return "derived";
+    }
+}
+
+@Singleton
+export class Stereotyped {
+    @OnBlocking
+    slow(): string {
+        return "slow";
+    }
+}
+''')
+
+        then: "as Java inherits the annotations of a method, and reads the stereotypes of an annotation"
+        stubs["app.Derived"].contains('.executedOn("io", "work")')
+        stubs["app.Stereotyped"].contains('.executedOn("blocking", "slow")')
+    }
+
     void "a blocking method of a Java bean is awaited and runs off the event loop"() {
         given:
         String source = '''\

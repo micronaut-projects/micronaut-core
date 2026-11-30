@@ -85,7 +85,8 @@ public final class GuestConversions {
 
     /**
      * Decides how a value becomes a declared type. A collection is recognised before a generated type, so a
-     * generated type that is a list is converted as a list.
+     * generated type that is a list is converted as a list. A class of a collection, as {@code ArrayList}, is one
+     * too: each language decides whether what it converts into is an object of that class.
      *
      * @param type The declared type
      * @param isGuestType Whether a type is generated for a type of the guest language and has a
@@ -177,7 +178,7 @@ public final class GuestConversions {
             .build();
         MethodDef implementation = MethodDef.override(convertMethod)
             .build((aThis, methodParameters) -> generatedType
-                .invokeStatic(FROM_POLYGLOT_VALUE, VALUE, methodParameters.get(0))
+                .invokeStatic(FROM_POLYGLOT_VALUE, generatedType, methodParameters.get(0))
                 .returning());
         return new ExpressionDef.Lambda(converterInterface, convertMethod, implementation);
     }

@@ -25,6 +25,7 @@ import io.micronaut.inject.annotation.MutableAnnotationMetadata;
 import io.micronaut.inject.ast.PackageElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.annotation.ElementAnnotationMetadata;
+import io.micronaut.inject.ast.annotation.ElementAnnotationMetadataFactory;
 import io.micronaut.inject.ast.annotation.MutableAnnotationMetadataDelegate;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.ast.ArrayableClassElement;
@@ -80,6 +81,8 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
 
     static final String JS_BEAN_HOLDER = "io.micronaut.context.typescript.JsBeanHolder";
     private static final String JSON_PROPERTY = "com.fasterxml.jackson.annotation.JsonProperty";
+    // what every array is, whatever it holds
+    private static final Set<String> ARRAY_SUPERTYPES = Set.of(Object.class.getName(), Cloneable.class.getName(), java.io.Serializable.class.getName());
 
     private static final Method IMPLICIT_CONSTRUCTOR = new Method("constructor", false, false, List.of(), List.of(), TypeReference.VOID, List.of());
 
@@ -99,7 +102,12 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
     private final Map<String, ElementAnnotationMetadata> inheritedMetadata = new HashMap<>();
 
     TypeScriptClassElement(TypeScriptProcessingEnvironment environment, Type type, @Nullable Map<String, ClassElement> boundTypeArguments, int arrayDimensions) {
-        super(environment);
+        this(environment, type, boundTypeArguments, arrayDimensions, environment.metadataFactory());
+    }
+
+    TypeScriptClassElement(TypeScriptProcessingEnvironment environment, Type type, @Nullable Map<String, ClassElement> boundTypeArguments, int arrayDimensions,
+                           ElementAnnotationMetadataFactory metadataFactory) {
+        super(environment, metadataFactory);
         this.type = type;
         this.boundTypeArguments = boundTypeArguments;
         this.arrayDimensions = arrayDimensions;
@@ -113,8 +121,22 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
      * @return The element of the type: that of an enum says what its constants are
      */
     static TypeScriptClassElement of(TypeScriptProcessingEnvironment environment, Type type, @Nullable Map<String, ClassElement> boundTypeArguments, int arrayDimensions) {
-        return type.isEnum() && arrayDimensions == 0 ? new TypeScriptEnumElement(environment, type)
-            : new TypeScriptClassElement(environment, type, boundTypeArguments, arrayDimensions);
+        return of(environment, type, boundTypeArguments, arrayDimensions, environment.metadataFactory());
+    }
+
+    private static TypeScriptClassElement of(TypeScriptProcessingEnvironment environment, Type type, @Nullable Map<String, ClassElement> boundTypeArguments,
+                                             int arrayDimensions, ElementAnnotationMetadataFactory metadataFactory) {
+        return type.isEnum() && arrayDimensions == 0 ? new TypeScriptEnumElement(environment, type, metadataFactory)
+            : new TypeScriptClassElement(environment, type, boundTypeArguments, arrayDimensions, metadataFactory);
+    }
+
+    /**
+     * @param metadataFactory What builds the annotation metadata of the copy: one that only reads keeps what is
+     *     added to the copy to the copy
+     * @return A copy of the element whose annotation metadata the factory builds
+     */
+    TypeScriptClassElement withMetadataFactory(ElementAnnotationMetadataFactory metadataFactory) {
+        return of(environment, type, boundTypeArguments, arrayDimensions, metadataFactory);
     }
 
     @Override
@@ -438,7 +460,8 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
             return true;
         }
         if (isArray()) {
-            return false;
+            // an array is an Object, a Cloneable and a Serializable, and of no class that a name names
+            return ARRAY_SUPERTYPES.contains(name);
         }
         if (name.equals(getName())) {
             return true;
@@ -462,7 +485,20 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
 
     @Override
     public boolean isAssignable(ClassElement other) {
-        return isAssignable(other.getName());
+        int dimensions = getArrayDimensions();
+        int otherDimensions = other.getArrayDimensions();
+        if (otherDimensions == 0) {
+            return isAssignable(other.getName());
+        }
+        if (dimensions < otherDimensions) {
+            return false;
+        }
+        if (dimensions > otherDimensions) {
+            // what an array of arrays holds is an array, which is an Object, a Cloneable and a Serializable
+            return ARRAY_SUPERTYPES.contains(other.getName());
+        }
+        // arrays of as many dimensions are assignable as what they hold is
+        return withArrayDimensions(0).isAssignable(other.getName());
     }
 
     @Override
@@ -619,7 +655,7 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
 
     @Override
     protected TypeScriptClassElement copyThis() {
-        return of(environment, type, boundTypeArguments, arrayDimensions);
+        return of(environment, type, boundTypeArguments, arrayDimensions, elementAnnotationMetadataFactory);
     }
 
     @Override
