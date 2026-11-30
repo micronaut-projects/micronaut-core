@@ -34,6 +34,9 @@ import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 
 import java.math.BigInteger;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.ArrayList;
@@ -343,23 +346,24 @@ public final class JsEventLoop implements AutoCloseable {
         SecureRandom random = new SecureRandom();
         target.eval(JsScript.WEB_APIS.source()).executeVoid(
             (ProxyExecutable) arguments -> (System.nanoTime() - created) / 1_000_000d,
-            (ProxyExecutable) arguments -> arguments[0].asString().getBytes(StandardCharsets.UTF_8),
-            (ProxyExecutable) arguments -> new String(arguments[0].isHostObject() && arguments[0].asHostObject() instanceof byte[] given ? given : toBytes(arguments[0]), StandardCharsets.UTF_8),
+            (ProxyExecutable) arguments -> toJsBytes(arguments[0].asString().getBytes(StandardCharsets.UTF_8)),
+            (ProxyExecutable) arguments -> decodeUtf8(arguments[0], arguments.length > 1 && arguments[1].asBoolean()),
             (ProxyExecutable) arguments -> arguments[0].isHostObject() || arguments[0].isProxyObject(),
             (ProxyExecutable) arguments -> {
                 byte[] bytes = new byte[arguments[0].asInt()];
                 random.nextBytes(bytes);
-                return bytes;
+                return toJsBytes(bytes);
             });
         target.eval(JsScript.URL.source()).executeVoid(
             (ProxyExecutable) arguments -> java.net.IDN.toASCII(arguments[0].asString(), java.net.IDN.ALLOW_UNASSIGNED));
         target.eval(JsScript.FETCH.source()).executeVoid(
             (ProxyExecutable) arguments -> httpClient() != null,
             (ProxyExecutable) this::fetch,
-            (ProxyExecutable) arguments -> arguments[0].asString().getBytes(StandardCharsets.UTF_8),
-            (ProxyExecutable) arguments -> new String(toBytes(arguments[0]), StandardCharsets.UTF_8));
+            (ProxyExecutable) arguments -> toJsBytes(arguments[0].asString().getBytes(StandardCharsets.UTF_8)),
+            (ProxyExecutable) arguments -> decodeUtf8(arguments[0], false));
         target.eval(JsScript.STREAMS.source()).executeVoid();
-        target.eval(JsScript.CRYPTO.source()).executeVoid((ProxyExecutable) JsCrypto::call);
+        target.eval(JsScript.CRYPTO.source()).executeVoid((ProxyExecutable) JsCrypto::call,
+            (ProxyExecutable) arguments -> toJsBytes(arguments[0].asHostObject()));
         target.eval(JsScript.PROCESS.source()).executeVoid(
             (ProxyExecutable) arguments -> modules.access().environment(),
             JsProcess.platform(), JsProcess.arch(), ProcessHandle.current().pid(), System.getProperty("user.dir", "/"),
@@ -560,6 +564,35 @@ public final class JsEventLoop implements AutoCloseable {
             bytes[i] = (byte) (element.fitsInInt() ? element.asInt() : (long) element.asDouble());
         }
         return bytes;
+    }
+
+    /**
+     * The bytes of Java as a script is given them: a buffer over the array, which GraalJS takes as the store of an
+     * ArrayBuffer, so that the script copies them into a buffer of its own in one piece. An array of Java is an array
+     * to JavaScript, which reads it an element, and a call out of the context, at a time.
+     *
+     * @param bytes The bytes, which the script may change
+     * @return The buffer over them
+     */
+    static ByteBuffer toJsBytes(byte[] bytes) {
+        return ByteBuffer.wrap(bytes);
+    }
+
+    // The text of bytes in UTF-8: what is no UTF-8 is a replacement character, or, where the decoding is fatal, null
+    private static @Nullable String decodeUtf8(Value given, boolean fatal) {
+        byte[] bytes = given.isHostObject() && given.asHostObject() instanceof byte[] java ? java : toBytes(given);
+        if (!fatal) {
+            return new String(bytes, StandardCharsets.UTF_8);
+        }
+        try {
+            return StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes))
+                .toString();
+        } catch (CharacterCodingException e) {
+            return null;
+        }
     }
 
     // The publisher of an object that for await can iterate, or null for any other value

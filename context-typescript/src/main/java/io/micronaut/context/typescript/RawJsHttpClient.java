@@ -292,7 +292,7 @@ final class RawJsHttpClient implements JsHttpClient {
                 }
                 onLoop(ignored -> {
                     if (!over) {
-                        listener.invokeMember("chunk", (Object) bytes);
+                        listener.invokeMember("chunk", JsEventLoop.toJsBytes(bytes));
                     }
                 });
             }

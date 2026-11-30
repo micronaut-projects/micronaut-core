@@ -1,6 +1,7 @@
 // A function that defines crypto.subtle, CryptoKey and the classes of the two. It takes what computes: a function
-// that is called with the name of an operation and its arguments, bytes as buffers.
-(function (java) {
+// that is called with the name of an operation and its arguments, bytes as buffers, and what gives JavaScript the bytes
+// that Java computed in one piece.
+(function (java, javaBytes) {
     const crypto = globalThis.crypto;
     if (crypto === undefined || crypto.subtle !== undefined) {
         return;
@@ -39,7 +40,13 @@
         }
         throw new TypeError(what + " is an ArrayBuffer or a view of one");
     };
-    const result = (bytes) => Uint8Array.from(bytes).buffer;
+    // the bytes of Java in a buffer of their own, copied in one piece: an array of Java is read a byte at a time
+    const result = (bytes) => {
+        const view = new Uint8Array(new ArrayBuffer(javaBytes(bytes)));
+        const copy = new Uint8Array(view.length);
+        copy.set(view);
+        return copy.buffer;
+    };
     const HASHES = { "SHA-1": 512, "SHA-256": 512, "SHA-384": 1024, "SHA-512": 1024 };
     const DIGEST_BITS = { "SHA-1": 160, "SHA-256": 256, "SHA-384": 384, "SHA-512": 512 };
     const NAMES = ["SHA-1", "SHA-256", "SHA-384", "SHA-512", "HMAC", "AES-GCM", "AES-CBC", "AES-CTR", "AES-KW", "PBKDF2", "HKDF", "RSASSA-PKCS1-v1_5", "RSA-PSS",

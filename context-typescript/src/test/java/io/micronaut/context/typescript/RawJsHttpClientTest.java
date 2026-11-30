@@ -141,7 +141,7 @@ class RawJsHttpClientTest extends AbstractJsApiTest {
                 ({
                     events: [],
                     head(status, reason, headers, hasBody) { this.events.push("head " + status + " " + hasBody); },
-                    chunk(bytes) { this.events.push("chunk " + bytes.length); },
+                    chunk(bytes) { this.events.push("chunk " + new Uint8Array(new ArrayBuffer(bytes)).length); },
                     end() { this.events.push("end"); },
                     error(message) { this.events.push("error " + message); }
                 })

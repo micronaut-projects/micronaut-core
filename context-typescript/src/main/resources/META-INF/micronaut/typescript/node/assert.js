@@ -128,6 +128,40 @@ const matches = (wanted, operator, generated) => function (text, pattern, messag
 export const match = matches(true, "match", "The input did not match the regular expression");
 export const doesNotMatch = matches(false, "doesNotMatch", "The input was expected to not match the regular expression");
 
+// A type of Java, as Java.type gives it, which an exception of Java thrown into JavaScript is an instance of
+const isJavaType = (value) => typeof Java !== "undefined" && typeof Java.isType === "function" && Java.isType(value);
+
+// A class, which is not called but asked whether what was thrown is one of its instances: an error class, a class
+// written with the keyword, or a type of Java. Node.js calls a class that is no error class, which throws.
+const isClass = (value) => {
+    if (isJavaType(value)) {
+        return true;
+    }
+    if (typeof value !== "function") {
+        return false;
+    }
+    if (value === Error || Object.prototype.isPrototypeOf.call(Error, value)) {
+        return true;
+    }
+    try {
+        return /^class\b/.test(Function.prototype.toString.call(value));
+    } catch (e) {
+        return false;
+    }
+};
+const className = (type) => (isJavaType(type) ? Java.typeName(type) : type.name) || "anonymous";
+// the name of the class of what was thrown: of an error, or of an exception of Java, which is no instance of an error class
+const thrownName = (thrown) => {
+    try {
+        if (typeof Java !== "undefined" && typeof Java.isJavaObject === "function" && Java.isJavaObject(thrown)) {
+            return String(thrown.getClass().getName());
+        }
+    } catch (e) {
+        // a class that cannot be asked for is no name
+    }
+    return thrown instanceof Error ? thrown.constructor?.name || thrown.name : undefined;
+};
+
 // Whether what was thrown is what was expected: an error of a class, one a pattern matches, one a function accepts,
 // or one with the properties of an object
 const expectedError = (thrown, expected, message, operator) => {
@@ -140,13 +174,19 @@ const expectedError = (thrown, expected, message, operator) => {
         }
         return;
     }
+    if (isClass(expected)) {
+        if (!(thrown instanceof expected)) {
+            // as Node.js words it for a class of errors
+            const name = thrownName(thrown);
+            fails(thrown, expected, message, operator, "The error is expected to be an instance of \"" + className(expected) + "\". Received "
+                + (name === undefined ? "\"" + shown(thrown) + "\"" : (name === className(expected) ? "an error with identical name but a different prototype." : "\"" + name + "\""))
+                + (thrown instanceof Error && thrown.message ? "\n\nError message:\n\n" + thrown.message : ""));
+        }
+        return;
+    }
     if (typeof expected === "function") {
         if (expected.prototype !== undefined && thrown instanceof expected) {
             return;
-        }
-        if (expected === Error || Object.prototype.isPrototypeOf.call(Error, expected)) {
-            // a class of errors that what was thrown is not one of: it is thrown on
-            throw thrown;
         }
         const accepted = expected.call({}, thrown);
         if (accepted !== true) {
@@ -170,8 +210,9 @@ const expectedError = (thrown, expected, message, operator) => {
 };
 
 const split = (expected, message) => typeof expected === "string" ? [undefined, expected] : [expected, message];
-const named = (wanted) => typeof wanted === "function" && wanted.name ? " (" + wanted.name + ")." : ".";
-const unwanted = (e, wanted) => wanted === undefined || (typeof wanted === "function" && e instanceof wanted) || (wanted instanceof RegExp && wanted.test(String(e)));
+const named = (wanted) => isJavaType(wanted) ? " (" + className(wanted) + ")." : typeof wanted === "function" && wanted.name ? " (" + wanted.name + ")." : ".";
+const unwanted = (e, wanted) => wanted === undefined || ((typeof wanted === "function" || isJavaType(wanted)) && e instanceof wanted)
+    || (wanted instanceof RegExp && wanted.test(String(e)));
 
 const called = (block) => {
     if (typeof block !== "function") {

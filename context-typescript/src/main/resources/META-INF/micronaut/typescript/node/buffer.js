@@ -34,6 +34,9 @@ for (let i = 0; i < 64; i++) {
 }
 
 const encoder = new TextEncoder();
+// a decoder that is not told of a stream keeps nothing from one call to the next, so one of each kind serves every call
+const utf8Decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+const strictDecoder = new TextDecoder("utf-8", { fatal: true });
 
 // The bytes of a text in an encoding
 const encode = (text, encoding) => {
@@ -104,7 +107,7 @@ const encode = (text, encoding) => {
 const decode = (bytes, encoding) => {
     switch (encoding) {
         case "utf8":
-            return new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
+            return utf8Decoder.decode(bytes);
         case "hex": {
             let text = "";
             for (let i = 0; i < bytes.length; i++) {
@@ -161,7 +164,17 @@ const range = (value, name, least, most) => {
     return value;
 };
 
-const view = (buffer) => new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+// one DataView over the whole of each ArrayBuffer, which a number is read from at the offset of the Buffer in it,
+// rather than a new one for each number: one that is not given a length follows a buffer that grows
+const views = new WeakMap();
+const view = (buffer) => {
+    let made = views.get(buffer.buffer);
+    if (made === undefined) {
+        made = new DataView(buffer.buffer);
+        views.set(buffer.buffer, made);
+    }
+    return made;
+};
 const bytesOf = (value, encoding) => typeof value === "string" ? encode(value, encodingOf(encoding))
     : value instanceof Uint8Array ? value : ArrayBuffer.isView(value) ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength) : null;
 
@@ -557,9 +570,11 @@ const NUMBERS = [
 for (const [name, width, accessor, least, most] of NUMBERS) {
     for (const order of width === 1 ? [""] : ["LE", "BE"]) {
         const little = order === "LE";
+        const getter = "get" + accessor;
+        const setter = "set" + accessor;
         const read = function (offset = 0) {
             range(offset, "offset", 0, this.length - width);
-            return view(this)["get" + accessor](offset, little);
+            return view(this)[getter](this.byteOffset + offset, little);
         };
         const write = function (value, offset = 0) {
             range(offset, "offset", 0, this.length - width);
@@ -572,7 +587,7 @@ for (const [name, width, accessor, least, most] of NUMBERS) {
                         { code: "ERR_OUT_OF_RANGE" });
                 }
             }
-            view(this)["set" + accessor](offset, value, little);
+            view(this)[setter](this.byteOffset + offset, value, little);
             return offset + width;
         };
         // Node.js spells the unsigned ones both ways: readUInt8 and readUint8
@@ -594,7 +609,7 @@ export const transcode = () => unsupported("transcode");
 export const resolveObjectURL = () => unsupported("resolveObjectURL");
 export const isUtf8 = (bytes) => {
     try {
-        new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        strictDecoder.decode(bytes);
         return true;
     } catch {
         return false;

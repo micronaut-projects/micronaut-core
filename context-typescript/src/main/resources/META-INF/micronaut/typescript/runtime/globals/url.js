@@ -5,23 +5,33 @@
 // quite that of the standard's.
 //
 // A function that defines the two classes on the global object where they are missing. It takes what makes a host of
-// another script ASCII. It needs TextEncoder and TextDecoder, which web-apis.js defines first.
+// another script ASCII. It needs TextDecoder, which web-apis.js defines first.
 (function (toAscii) {
     // URL and URLSearchParams as the URL standard has them for the URLs an application meets: the special
     // schemes, a base a reference is resolved against, a host of another script through the host's IDNA,
     // an IPv4 address in any of the forms the standard reads, and parameters linked to their URL
     const makeUrls = (toAscii) => {
-        const utf8 = new TextEncoder();
         const text = new TextDecoder();
         const wellFormed = (value) => String(value).replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "�");
         const hex = (byte) => "%" + (byte < 16 ? "0" : "") + byte.toString(16).toUpperCase();
+        // the bytes of a code point in UTF-8, where a surrogate on its own is the replacement character: written here,
+        // since TextEncoder is a call into Java, and a URL is percent-encoded a character at a time
+        const utf8 = (code) => code < 0x80 ? [code]
+            : code < 0x800 ? [0xc0 | (code >> 6), 0x80 | (code & 0x3f)]
+                : code < 0x10000 ? (code >= 0xd800 && code <= 0xdfff ? [0xef, 0xbf, 0xbd] : [0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f)])
+                    : [0xf0 | (code >> 18), 0x80 | ((code >> 12) & 0x3f), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f)];
         // percent-encodes the characters of a set, and every one that is not ASCII, as UTF-8
         const encode = (value, set) => {
+            const given = String(value);
+            // most of what a URL is made of is printable ASCII outside the set, which stays as it is
+            if (/^[\x20-\x7e]*$/.test(given) && ![...set].some((character) => given.includes(character))) {
+                return given;
+            }
             let out = "";
-            for (const character of wellFormed(value)) {
+            for (const character of wellFormed(given)) {
                 const code = character.codePointAt(0);
                 if (code <= 0x1F || code > 0x7E || set.includes(character)) {
-                    for (const byte of utf8.encode(character)) {
+                    for (const byte of utf8(code)) {
                         out += hex(byte);
                     }
                 } else {
@@ -32,6 +42,9 @@
         };
         // reads %XX as a byte, and leaves a % that starts no such pair as it is
         const decodeBytes = (value) => {
+            if (!value.includes("%")) {
+                return wellFormed(value);
+            }
             const bytes = [];
             for (let i = 0; i < value.length; i++) {
                 const character = value[i];
@@ -43,7 +56,7 @@
                     if (code > 0xFFFF) {
                         i++;
                     }
-                    bytes.push(...utf8.encode(String.fromCodePoint(code)));
+                    bytes.push(...utf8(code));
                 }
             }
             return text.decode(new Uint8Array(bytes));
@@ -403,6 +416,57 @@
             return out;
         };
 
+        // The host, and with it the port, as the setters of the standard read them: what follows a /, ?, # or, in a
+        // special URL, \ is passed over, and a : outside the brackets of an IPv6 address ends the host. The setter
+        // of hostname leaves the URL as it was where one does; an invalid host, as one with an @, leaves it so too.
+        // A port that is too large is refused once the host is set, as the standard has it.
+        const setHost = (url, value, withPort) => {
+            if (url.opaque !== null) {
+                return;
+            }
+            const special = Object.hasOwn(SPECIAL, url.protocol);
+            let input = String(value).replace(/[\t\n\r]/g, "");
+            const end = input.search(special ? /[/?#\\]/ : /[/?#]/);
+            if (end >= 0) {
+                input = input.slice(0, end);
+            }
+            // a file URL has no port, and its host takes no :
+            let colon = -1;
+            for (let i = 0, inside = false; i < input.length && url.protocol !== "file:"; i++) {
+                if (input[i] === "[") {
+                    inside = true;
+                } else if (input[i] === "]") {
+                    inside = false;
+                } else if (input[i] === ":" && !inside) {
+                    colon = i;
+                    break;
+                }
+            }
+            if (colon >= 0 && !withPort) {
+                return;
+            }
+            const host = colon < 0 ? input : input.slice(0, colon);
+            let hostname;
+            if (host === "") {
+                if ((special && url.protocol !== "file:") || url.username !== "" || url.password !== "" || url.port !== "") {
+                    return;
+                }
+                hostname = "";
+            } else {
+                try {
+                    hostname = parseHost(host, special, value);
+                } catch (e) {
+                    return;
+                }
+            }
+            url.hostname = url.protocol === "file:" && hostname === "localhost" ? "" : hostname;
+            const digits = colon < 0 ? "" : /^[0-9]*/.exec(input.slice(colon + 1))[0];
+            if (digits !== "" && Number(digits) <= 65535) {
+                const number = String(Number(digits));
+                url.port = SPECIAL[url.protocol] === number ? "" : number;
+            }
+        };
+
         class URL {
             #url;
             #params = null;
@@ -498,14 +562,7 @@
             }
 
             set host(value) {
-                if (this.#url.opaque === null) {
-                    try {
-                        const parsed = parse(this.#url.protocol + "//" + String(value));
-                        Object.assign(this.#url, { hostname: parsed.hostname, port: parsed.port });
-                    } catch (e) {
-                        // an invalid host leaves the URL as it was
-                    }
-                }
+                setHost(this.#url, value, true);
             }
 
             get hostname() {
@@ -513,13 +570,7 @@
             }
 
             set hostname(value) {
-                if (this.#url.opaque === null) {
-                    try {
-                        this.#url.hostname = parse(this.#url.protocol + "//" + String(value).replace(/:.*$/, "")).hostname;
-                    } catch (e) {
-                        // an invalid host leaves the URL as it was
-                    }
-                }
+                setHost(this.#url, value, false);
             }
 
             get port() {
