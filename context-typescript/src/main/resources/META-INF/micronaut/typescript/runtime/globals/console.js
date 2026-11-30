@@ -14,6 +14,9 @@
     let indent = "";
     const counts = new Map();
     const timers = new Map();
+    // the source a frame of a stack is in, as "    at name (source:line:column)" has it, and the one of this script
+    const where = (frame) => /^\s*at .*?\(?([^()]+):\d+:\d+\)?$/.exec(frame)?.[1];
+    const SELF = where(String(new Error().stack).split("\n")[1] ?? "");
     const emit = (level, message) => {
         write(level, indent === "" ? message : message.split("\n").map((part) => indent + part).join("\n"), current);
     };
@@ -48,7 +51,13 @@
         table: log,
         trace(...args) {
             if (enabled(TRACE, current)) {
-                const frames = String(new Error().stack).split("\n").slice(2).join("\n");
+                // the stack from the caller on: the frames of this script, which are trace and the console of a module, are left out
+                const lines = String(new Error().stack).split("\n").slice(1);
+                let first = SELF === undefined ? 1 : 0;
+                while (SELF !== undefined && first < lines.length && where(lines[first]) === SELF) {
+                    first++;
+                }
+                const frames = lines.slice(first).join("\n");
                 emit(TRACE, "Trace" + (args.length > 0 ? ": " + text(args) : "") + (frames.length > 0 ? "\n" + frames : ""));
             }
         },
