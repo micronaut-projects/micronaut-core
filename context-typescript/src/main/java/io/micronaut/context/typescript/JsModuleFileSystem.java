@@ -403,7 +403,12 @@ public final class JsModuleFileSystem implements FileSystem {
      * @return This file system
      */
     public JsModuleFileSystem standIn(String path, String content) {
-        standIns.computeIfAbsent(key(path), module -> new ConcurrentHashMap<>()).put(Thread.currentThread(), content.getBytes(StandardCharsets.UTF_8));
+        byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+        standIns.compute(key(path), (module, placed) -> {
+            Map<Thread, byte[]> standIn = placed == null ? new ConcurrentHashMap<>() : placed;
+            standIn.put(Thread.currentThread(), bytes);
+            return standIn;
+        });
         return this;
     }
 
@@ -413,10 +418,11 @@ public final class JsModuleFileSystem implements FileSystem {
      * @param path The absolute path of the module
      */
     public void removeStandIn(String path) {
-        Map<Thread, byte[]> placed = standIns.get(key(path));
-        if (placed != null) {
+        // a module that nothing stands in for any more is no longer looked up as each module is read
+        standIns.computeIfPresent(key(path), (module, placed) -> {
             placed.remove(Thread.currentThread());
-        }
+            return placed.isEmpty() ? null : placed;
+        });
     }
 
     /**

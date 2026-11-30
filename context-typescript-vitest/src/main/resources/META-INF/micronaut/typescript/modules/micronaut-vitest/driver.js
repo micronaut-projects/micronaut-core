@@ -5,18 +5,24 @@
 import "./process.js";
 import { startTests } from "vitest/internal/browser";
 import { TestRunner } from "vitest";
-import { collectedOf, configuration, reportOf, suitesOf, testReport } from "./report.js";
+import { clearJavaThrown, collectedOf, configuration, javaThrown, reportOf, suitesOf, testReport } from "./report.js";
 import { installMocker } from "./mocker.js";
 
 // A Java exception thrown in a test is an Error to JavaScript. Vitest writes the error of a failed test by walking it
 // with a WeakMap, which takes no Java object, unless the error gives what is to be written with toJSON: a Java
-// exception does, its name, message and stack. Any other error has no toJSON, as before.
+// exception does, its name, message and stack, and the number Java finds the exception itself by, with its frames
+// and its causes. Any other error has no toJSON, as before.
 if (!Object.hasOwn(Error.prototype, "toJSON")) {
     Object.defineProperty(Error.prototype, "toJSON", {
         configurable: true,
         get() {
             return typeof this.getMessage === "function" && typeof this.printStackTrace === "function"
-                ? () => ({ name: String(this.name), message: String(this.message), stack: this.stack === undefined ? undefined : String(this.stack) })
+                ? () => ({
+                    name: String(this.name),
+                    message: String(this.message),
+                    stack: this.stack === undefined ? undefined : String(this.stack),
+                    javaThrown: javaThrown(this)
+                })
                 : undefined;
         }
     });
@@ -55,71 +61,90 @@ const snapshotEnvironment = {
     }
 };
 
+// The run of the loop that the next one waits for: the runs of a loop share its globals, as the worker of Vitest and
+// its mocker, so one runs after the other, whether the one before passed or failed
+let running = Promise.resolve();
+
 export class Driver {
     // events, where Java gives them, is told of the tests of the files once they are collected, and of each test as it
     // ends, so that JUnit ends a test when Vitest does. name selects tests, as -t does on the command line of Vitest.
     // modules, where Java gives it, is what a module is put in the place of another through, for vi.mock.
-    static async run(files, beans, snapshots, events, name, modules) {
-        if (modules) {
-            installMocker(modules);
-        }
-        // what `inject` of micronaut/test asks, a module the test files import
-        globalThis.__micronautTestBeans = beans;
-        snapshotFiles.clear();
-        obsoleteSnapshots.clear();
-        snapshotStore = snapshots ?? null;
-        const config = {
-            ...configuration(),
-            testNamePattern: name ? new RegExp(name) : undefined,
-            snapshotOptions: { updateSnapshot: snapshotStore?.update ?? "new", expand: false, snapshotEnvironment },
-            expect: {},
-            fakeTimers: {},
-            experimental: { viteModuleRunner: true, traceTimeline: false, importDurations: { limit: 0 } }
-        };
-        // The state Vitest keeps for a worker. A pool of Vitest fills it in; here it holds what the run has.
-        globalThis.__vitest_worker__ = {
-            config,
-            ctx: { pool: "micronaut", config },
-            environment: { name: "micronaut" },
-            providedContext: {},
-            resolvingModules: new Set(),
-            evaluatedModules: { idToModuleMap: new Map() },
-            durations: { environment: 0, prepare: 0 },
-            onCleanup() {
-            },
-            rpc: {
-                // what Vitest says of the snapshots of a file as it finishes it. Where every snapshot is written again the
-                // obsolete ones were removed, and where none is the file failed; otherwise they are kept, as on Node
-                snapshotSaved: async (result) => {
-                    if (result.unchecked > 0 && config.snapshotOptions.updateSnapshot === "new") {
-                        obsoleteSnapshots.set(result.filepath.replace(/\.js$/, ".ts"), result.uncheckedKeys);
-                    }
+    static run(files, beans, snapshots, events, name, modules) {
+        const run = running.then(() => runFiles(files, beans, snapshots, events, name, modules));
+        running = run.then(() => undefined, () => undefined);
+        return run;
+    }
+}
+
+async function runFiles(files, beans, snapshots, events, name, modules) {
+    clearJavaThrown();
+    const mocker = modules ? installMocker(modules) : null;
+    try {
+        return await runTests(files, beans, snapshots, events, name);
+    } finally {
+        // what the tests put in the place of modules is taken away, whether they passed or failed, so that the
+        // files that run next on the loop, and its beans, are given the modules themselves
+        await mocker?.restore();
+    }
+}
+
+async function runTests(files, beans, snapshots, events, name) {
+    // what `inject` of micronaut/test asks, a module the test files import
+    globalThis.__micronautTestBeans = beans;
+    snapshotFiles.clear();
+    obsoleteSnapshots.clear();
+    snapshotStore = snapshots ?? null;
+    const config = {
+        ...configuration(),
+        testNamePattern: name ? new RegExp(name) : undefined,
+        snapshotOptions: { updateSnapshot: snapshotStore?.update ?? "new", expand: false, snapshotEnvironment },
+        expect: {},
+        fakeTimers: {},
+        experimental: { viteModuleRunner: true, traceTimeline: false, importDurations: { limit: 0 } }
+    };
+    // The state Vitest keeps for a worker. A pool of Vitest fills it in; here it holds what the run has.
+    globalThis.__vitest_worker__ = {
+        config,
+        ctx: { pool: "micronaut", config },
+        environment: { name: "micronaut" },
+        providedContext: {},
+        resolvingModules: new Set(),
+        evaluatedModules: { idToModuleMap: new Map() },
+        durations: { environment: 0, prepare: 0 },
+        onCleanup() {
+        },
+        rpc: {
+            // what Vitest says of the snapshots of a file as it finishes it. Where every snapshot is written again the
+            // obsolete ones were removed, and where none is the file failed; otherwise they are kept, as on Node
+            snapshotSaved: async (result) => {
+                if (result.unchecked > 0 && config.snapshotOptions.updateSnapshot === "new") {
+                    obsoleteSnapshots.set(result.filepath.replace(/\.js$/, ".ts"), result.uncheckedKeys);
                 }
             }
-        };
-        const runner = new TestRunner(config);
-        runner.moduleRunner = { import: (filepath) => import(filepath) };
-        runner.__setTraces({ $: (name, options, body) => (body || options)() });
-        const collectStart = runner.onCollectStart.bind(runner);
-        runner.onCollectStart = (file) => {
-            globalThis.__vitest_worker__.filepath = file.filepath;
-            return collectStart(file);
-        };
-        if (events) {
-            const onCollected = runner.onCollected?.bind(runner);
-            runner.onCollected = async (collectedFiles) => {
-                await onCollected?.(collectedFiles);
-                events.collected(collectedOf(collectedFiles));
-            };
-            // after the runner of Vitest, which checks the snapshots and assertions of the test as it ends it. A test
-            // that does not run, as one that is skipped, is not ended here, and Java ends it by the report of the run
-            const onAfterRunTask = runner.onAfterRunTask?.bind(runner);
-            runner.onAfterRunTask = async (test) => {
-                await onAfterRunTask?.(test);
-                events.finished(testReport(test, suitesOf(test)));
-            };
         }
-        const collected = await startTests(Array.from(files), runner);
-        return { tests: reportOf(collected), snapshots: Object.fromEntries(snapshotFiles), obsolete: Object.fromEntries(obsoleteSnapshots) };
+    };
+    const runner = new TestRunner(config);
+    runner.moduleRunner = { import: (filepath) => import(filepath) };
+    runner.__setTraces({ $: (name, options, body) => (body || options)() });
+    const collectStart = runner.onCollectStart.bind(runner);
+    runner.onCollectStart = (file) => {
+        globalThis.__vitest_worker__.filepath = file.filepath;
+        return collectStart(file);
+    };
+    if (events) {
+        const onCollected = runner.onCollected?.bind(runner);
+        runner.onCollected = async (collectedFiles) => {
+            await onCollected?.(collectedFiles);
+            events.collected(collectedOf(collectedFiles));
+        };
+        // after the runner of Vitest, which checks the snapshots and assertions of the test as it ends it. A test
+        // that does not run, as one that is skipped, is not ended here, and Java ends it by the report of the run
+        const onAfterRunTask = runner.onAfterRunTask?.bind(runner);
+        runner.onAfterRunTask = async (test) => {
+            await onAfterRunTask?.(test);
+            events.finished(testReport(test, suitesOf(test)));
+        };
     }
+    const collected = await startTests(Array.from(files), runner);
+    return { tests: reportOf(collected), snapshots: Object.fromEntries(snapshotFiles), obsolete: Object.fromEntries(obsoleteSnapshots) };
 }

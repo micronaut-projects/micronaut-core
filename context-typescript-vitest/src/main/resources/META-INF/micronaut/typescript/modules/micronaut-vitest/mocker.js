@@ -6,35 +6,57 @@
 // The build has a test file that calls vi.mock import what it imports after those calls, and wait for
 // resolveMocks() before: a factory is called then, since what it returns is what the module that stands in exports,
 // by name. Another event loop of the application is given the module itself.
+//
+// The engine keeps a module it has evaluated for as long as the loop lives, one that stands in as well. So what such
+// a module exports are bindings the mocker sets: to what a test file mocks the module with, and once the file has run
+// to what the module itself exports, so that the files that run next on the loop and its beans are given the module
+// itself, or what another file mocks it with.
 import { mockObject } from "@vitest/mocker";
 import { createMockInstance } from "/node_modules/vitest/dist/spy.js";
 
 // the constructors Vitest's automocker tells the kinds of values by
 const primitives = { Object, Error, Function, RegExp, Symbol: globalThis.Symbol, Array, Map };
-const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
 
-// The module that stands in the place of another: it exports, by the names the mock has, what the mocker of the
-// context that imports it holds for the path
-function standInSource(path, names) {
-    const lines = [`const __standIn = globalThis.__vitest_mocker__.standIn(${JSON.stringify(path)});`];
-    names.forEach((name, index) => {
-        if (name === "default") {
-            lines.push("export default __standIn.default;");
-        } else if (IDENTIFIER.test(name)) {
-            lines.push(`export const ${name} = __standIn[${JSON.stringify(name)}];`);
-        } else {
-            lines.push(`const __${index} = __standIn[${JSON.stringify(name)}];`, `export { __${index} as ${JSON.stringify(name)} };`);
+// What each module that stands in exports, by the path of the module it stands in for, and once the engine has
+// evaluated it the function that sets its bindings. They outlive a run, as the modules of the loop do.
+const bound = new Map();
+Object.defineProperty(globalThis, "__micronaut_stand_ins__", {
+    configurable: true,
+    value: {
+        // what a module that stands in calls as the engine evaluates it, with the function that sets its bindings
+        bind(path, set) {
+            const standIn = bound.get(path) ?? { exports: {} };
+            standIn.set = set;
+            bound.set(path, standIn);
+            set(standIn.exports);
         }
+    }
+});
+
+// The module that stands in the place of another: it exports, by the names the mock has, bindings that are set to
+// what the mocker holds for the path. Every name is exported as a string, so that one that is a reserved word, such
+// as delete, is a name too, and the names the module declares for itself are none of those it exports.
+function standInSource(path, names) {
+    const lines = [];
+    const setters = [];
+    names.forEach((name, index) => {
+        const local = `__micronautExport${index}`;
+        lines.push(`let ${local};`, `export { ${local} as ${name === "default" ? "default" : JSON.stringify(name)} };`);
+        setters.push(`    ${local} = __micronautExports[${JSON.stringify(name)}];`);
     });
+    lines.push(`globalThis.__micronaut_stand_ins__.bind(${JSON.stringify(path)}, (__micronautExports) => {`, ...setters, "});");
     return lines.join("\n") + "\n";
 }
 
-// modules is what Java gives: resolve(importer, specifier), actual(path), standIn(path, source) and remove(path)
+// modules is what Java gives: resolve(importer, specifier), actual(path), standIn(path, source) and remove(path).
+// What is returned takes away, once the run has ended, what the run put in the place of modules.
 export function installMocker(modules) {
     // what vi.mock was called with, by the path of the module, until resolveMocks() puts it in place
     const queued = new Map();
     // what stands in the place of each module
     const standIns = new Map();
+    // the modules the run put something in the place of
+    const placed = new Set();
     // Vitest reads who calls vi.mock from the stack; where it cannot, it is the test file that is being collected
     const importing = (importer) => {
         const file = typeof importer === "string" ? importer.replace(/^file:\/\//, "") : "";
@@ -43,6 +65,7 @@ export function installMocker(modules) {
     const pathOf = (path, importer) => String(modules.resolve(importing(importer), String(path)));
     const actual = (path) => import(String(modules.actual(path)));
     const automock = (module, behavior) => mockObject({ globalConstructors: primitives, createMockInstance, type: behavior }, module, Object.create(Object.prototype));
+    // Vitest hands a factory what imports the module itself, as importOriginal, as it queues the mock
     const resolve = async (path, raw, mock) => {
         if (typeof mock === "function") {
             const exports = await mock();
@@ -53,15 +76,47 @@ export function installMocker(modules) {
         }
         return automock(await actual(path), mock && mock.spy ? "autospy" : "automock");
     };
+    // Sets what a module that stands in exports: the engine has it already where an earlier file mocked the module
+    // on the loop, and it keeps the names it was evaluated with
+    const place = (path, exports) => {
+        placed.add(path);
+        const standIn = bound.get(path);
+        if (standIn?.set) {
+            standIn.exports = exports;
+            standIn.set(exports);
+        } else {
+            bound.set(path, { exports });
+            modules.standIn(path, standInSource(path, Object.keys(exports)));
+        }
+    };
+    // The module itself, in the place of what stood in for it: the module file system gives the module itself again,
+    // and a module that stands in that the engine has evaluated exports what the module itself does
+    const unplace = async (path) => {
+        modules.remove(path);
+        const standIn = bound.get(path);
+        if (!standIn?.set) {
+            bound.delete(path);
+            return;
+        }
+        let exports;
+        try {
+            exports = await actual(path);
+        } catch {
+            exports = {};
+        }
+        standIn.exports = exports;
+        standIn.set(exports);
+    };
     const mocker = {
         queueMock(path, importer, factory) {
             queued.set(pathOf(path, importer), { raw: String(path), mock: factory });
         },
-        queueUnmock(path, importer) {
+        async queueUnmock(path, importer) {
             const module = pathOf(path, importer);
             queued.delete(module);
             if (standIns.delete(module)) {
-                modules.remove(module);
+                placed.delete(module);
+                await unplace(module);
             }
         },
         importActual(path, importer) {
@@ -83,17 +138,24 @@ export function installMocker(modules) {
         getMockContext() {
             return { callstack: null };
         },
-        standIn(path) {
-            return standIns.get(path);
-        },
         async resolveMocks() {
             for (const [path, { raw, mock }] of [...queued]) {
                 queued.delete(path);
                 const exports = await resolve(path, raw, mock);
                 standIns.set(path, exports);
-                modules.standIn(path, standInSource(path, Object.keys(exports)));
+                place(path, exports);
             }
         }
     };
     Object.defineProperty(globalThis, "__vitest_mocker__", { value: mocker, configurable: true, writable: true });
+    return {
+        async restore() {
+            queued.clear();
+            standIns.clear();
+            for (const path of [...placed]) {
+                placed.delete(path);
+                await unplace(path);
+            }
+        }
+    };
 }
