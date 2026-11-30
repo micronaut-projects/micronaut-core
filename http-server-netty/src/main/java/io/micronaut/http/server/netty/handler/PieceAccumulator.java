@@ -232,6 +232,9 @@ final class PieceAccumulator implements Runnable {
      */
     void drain() {
         if (stagingLength == 0 && held == null) {
+            // nothing, or only empty pieces that were combined: the staging array they checked
+            // out goes back to the pool, so that an idle stream holds none
+            recycleStaging();
             return;
         }
         ByteBuf current = takeHeldBuffer();
