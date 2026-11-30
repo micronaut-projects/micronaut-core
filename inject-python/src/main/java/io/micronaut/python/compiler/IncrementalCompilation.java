@@ -23,6 +23,10 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.Charset;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -72,6 +76,7 @@ final class IncrementalCompilation {
     private static final String PYTHON_INIT_MODULE_SUFFIX = ".__init__";
     private static final Pattern JAVA_PACKAGE = Pattern.compile("(?m)^\\s*package\\s+([\\w.]+)\\s*;");
     private static final Pattern JAVA_TYPE = Pattern.compile("\\b(?:class|interface|record|enum|@interface)\\s+([A-Za-z_$][\\w$]*)");
+    private static final Pattern PYTHON_CODING_DECLARATION = Pattern.compile("^[ \\t\\f]*#.*?coding[:=][ \\t]*([-\\w.]+)");
     private static final Pattern PYTHON_TYPE = Pattern.compile("(?m)^\\s*class\\s+([A-Za-z_]\\w*)\\b");
     private static final Pattern IDENTIFIER = Pattern.compile("[A-Za-z_$][\\w$]*");
     private static final Pattern IMPORT_ALIAS = Pattern.compile("\\s+as\\s+");
@@ -695,7 +700,8 @@ final class IncrementalCompilation {
                 .forEach(path -> {
                     try {
                         Path normalized = normalizeSourcePath(path);
-                        String content = Files.readString(normalized);
+                        byte[] bytes = Files.readAllBytes(normalized);
+                        String content = decodeSource(bytes, language);
                         String relative = root.relativize(normalized).toString().replace(File.separatorChar, '/');
                         Set<String> types = language == Language.JAVA
                             ? javaTypes(content)
@@ -704,7 +710,7 @@ final class IncrementalCompilation {
                             normalized.toString(),
                             language,
                             relative,
-                            hash(content.getBytes(StandardCharsets.UTF_8)),
+                            hash(bytes),
                             language == Language.PYTHON ? pythonSharedFingerprint(content) : "",
                             Set.of(),
                             Set.of(),
@@ -720,6 +726,64 @@ final class IncrementalCompilation {
         } catch (IOException e) {
             throw new PyronautCompilerException("Failed to scan source directory " + root + ": " + e.getMessage());
         }
+    }
+
+    /**
+     * Decodes a source for scanning, which only matches names and statements against the text: a Python
+     * source in the encoding its coding declaration (PEP 263) names, otherwise UTF-8, falling back to
+     * ISO-8859-1 (which decodes every byte) rather than failing on a source the compiler itself accepts.
+     *
+     * @param content The bytes of the source
+     * @param language The language of the source
+     * @return The text of the source
+     */
+    private static String decodeSource(byte[] content, Language language) {
+        Charset charset = StandardCharsets.UTF_8;
+        if (language == Language.PYTHON) {
+            Charset declared = declaredPythonEncoding(content);
+            if (declared != null) {
+                charset = declared;
+            }
+        }
+        try {
+            return charset.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(content))
+                .toString();
+        } catch (CharacterCodingException e) {
+            return new String(content, StandardCharsets.ISO_8859_1);
+        }
+    }
+
+    private static Charset declaredPythonEncoding(byte[] content) {
+        // the declaration is on one of the first two lines, which are ASCII whatever the encoding
+        String head = new String(content, 0, Math.min(content.length, 512), StandardCharsets.ISO_8859_1);
+        List<String> lines = head.lines().limit(2).toList();
+        for (String line : lines) {
+            Matcher matcher = PYTHON_CODING_DECLARATION.matcher(line);
+            if (matcher.find()) {
+                return charset(matcher.group(1));
+            }
+            if (!line.isBlank() && !line.stripLeading().startsWith("#")) {
+                // the second line only declares the encoding after a comment or blank first line
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static Charset charset(String name) {
+        // Python spells some names differently (latin-1 for latin1)
+        for (String candidate : List.of(name, name.replace("-", "").replace("_", ""))) {
+            try {
+                return Charset.forName(candidate);
+            } catch (IllegalArgumentException e) {
+                // try the next spelling
+            }
+        }
+        // the compiler reports an unknown encoding; scanning decodes the source without it
+        return null;
     }
 
     private static Map<String, SourceState> createSourceStates(Map<String, ScannedSource> sources) {

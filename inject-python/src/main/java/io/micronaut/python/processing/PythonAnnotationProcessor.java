@@ -139,6 +139,7 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
         del __micronaut_file, __micronaut_src, __micronaut_os, __micronaut_SourceFileLoader
         """;
     private static final String PYTHON_LANGUAGE = "python";
+    private static final String PACKAGE_INITIALISER = "__init__.py";
     /** The kinds of the members the Java imports manifest records. */
     private static final String KIND_CLASS = "class";
     private static final String KIND_INTERFACE = "interface";
@@ -424,6 +425,16 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
             CompilationProfiler.increment(profiler, "python.transformed-sources", transformedList.size());
             // Extract decorators from the code
             if (transformedList.isEmpty()) {
+                // a source set holding only package markers still contributes their packages
+                if (!markedPackages.isEmpty() && StringUtils.isEmpty(values.code()) && (incrementalSources == null || processAggregatingVisitors)) {
+                    StringBuilder filesList = new StringBuilder();
+                    try (var _ = CompilationProfiler.span(profiler, "python.vfs")) {
+                        writeMarkedPackageInitialisers(filesList, new HashSet<>(), originatingElement);
+                    }
+                    try (var _ = CompilationProfiler.span(profiler, "python.manifest")) {
+                        writeFilesList(filesList, originatingElement);
+                    }
+                }
                 return;
             }
             try (var _ = CompilationProfiler.span(profiler, "python.source-visitors")) {
@@ -538,14 +549,7 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
                                 membersContent.insert(0, memberModules.append("}\n").toString());
                                 writePackageMembers(filesList, APPLICATION_SRC_PATH + parent, root, new PackageContribution(membersContent, members), initialisedPackages, originatingElement);
                             }
-                            // a package marked by its own __init__.py stays a package without a module
-                            // exporting a class (only functions, only subpackages, or nothing else at all)
-                            for (String markedPackage : markedPackages) {
-                                String initialiserPath = APPLICATION_SRC_PATH + markedPackage + "__init__.py";
-                                if (initialisedPackages.add(initialiserPath)) {
-                                    writePythonToVfs(filesList, initialiserPath, PACKAGE_INIT_SOURCE, originatingElement);
-                                }
-                            }
+                            writeMarkedPackageInitialisers(filesList, initialisedPackages, originatingElement);
                         }
                     }
                 }
@@ -812,7 +816,7 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
                                             // temporary workaround
                                             return FileVisitResult.CONTINUE;
                                         }
-                                        if ("__init__.py".equals(file.getFileName().toString())) {
+                                        if (PACKAGE_INITIALISER.equals(file.getFileName().toString())) {
                                             // the compiler generates the initialiser of every package, which merges the
                                             // classes each compilation contributes to it; an initialiser holding nothing
                                             // but a docstring only marks the package and is left to the generated one
@@ -1111,9 +1115,28 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
         if (initialisedPackages.add(membersPath)) {
             writePythonToVfs(filesList, membersPath, content, originatingElement);
         }
-        String initialiserPath = directory + (root ? "__main__.py" : "__init__.py");
+        String initialiserPath = directory + (root ? "__main__.py" : PACKAGE_INITIALISER);
         if (initialisedPackages.add(initialiserPath)) {
             writePythonToVfs(filesList, initialiserPath, root ? LAUNCHER_SOURCE : PACKAGE_INIT_SOURCE, originatingElement);
+        }
+    }
+
+    /**
+     * Writes the initialiser of each package marked by its own {@code __init__.py}, which stays a package
+     * without a module exporting a class (only functions, only subpackages, or nothing else at all).
+     *
+     * @param filesList The virtual file system file list
+     * @param initialisedPackages The initialisers and members modules already written by this compilation
+     * @param originatingElement The originating element
+     */
+    private void writeMarkedPackageInitialisers(StringBuilder filesList,
+                                                Set<String> initialisedPackages,
+                                                ClassElement originatingElement) {
+        for (String markedPackage : markedPackages) {
+            String initialiserPath = APPLICATION_SRC_PATH + markedPackage + PACKAGE_INITIALISER;
+            if (initialisedPackages.add(initialiserPath)) {
+                writePythonToVfs(filesList, initialiserPath, PACKAGE_INIT_SOURCE, originatingElement);
+            }
         }
     }
 

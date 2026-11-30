@@ -251,6 +251,16 @@ final class PyronautCompilerTest {
 
     @Test
     void acceptsPackageInitialisersHoldingOnlyADocstring(@TempDir Path directory) throws Exception {
+        assertPackageInitialisersHoldingOnlyADocstringAreAccepted(directory, false);
+    }
+
+    @Test
+    void acceptsPackageInitialisersHoldingOnlyADocstringWhenCompilingIncrementally(@TempDir Path directory) throws Exception {
+        // the incremental scanner reads every source, the latin-1 marker included, before the compiler does
+        assertPackageInitialisersHoldingOnlyADocstringAreAccepted(directory, true);
+    }
+
+    private static void assertPackageInitialisersHoldingOnlyADocstringAreAccepted(Path directory, boolean incremental) throws Exception {
         Path python = Files.createDirectories(directory.resolve("python"));
         Path bookshelf = Files.createDirectories(python.resolve("bookshelf"));
         Path catalog = Files.createDirectories(bookshelf.resolve("catalog"));
@@ -275,6 +285,8 @@ final class PyronautCompilerTest {
         PyronautCompiler.builder()
             .pythonSrc(python.toString())
             .targetDir(output.toFile())
+            .incremental(incremental)
+            .incrementalCacheDirectory(directory.resolve("cache").toFile())
             .build()
             .compile();
 
