@@ -424,10 +424,13 @@
         let sorted;
         class Headers {
             #list = [];
+            // the pairs as they are iterated, kept until the headers change
+            #sorted = null;
 
             static {
                 // the names in order, each with its values joined, as they are iterated
-                sorted = (headers) => {
+                sorted = (headers) => headers.#sorted ??= pairsOf(headers);
+                const pairsOf = (headers) => {
                     const names = [...new Set(headers.#list.map(([key]) => key))].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
                     const pairs = [];
                     for (const key of names) {
@@ -467,11 +470,13 @@
 
             append(key, value) {
                 this.#list.push([name(key), headerValue(value)]);
+                this.#sorted = null;
             }
 
             delete(key) {
                 const lower = name(key);
                 this.#list = this.#list.filter(([other]) => other !== lower);
+                this.#sorted = null;
             }
 
             get(key) {
@@ -499,6 +504,7 @@
                     this.#list[first] = [lower, normalized];
                     this.#list = this.#list.filter(([other], index) => other !== lower || index === first);
                 }
+                this.#sorted = null;
             }
 
             forEach(callback, thisArg = undefined) {
