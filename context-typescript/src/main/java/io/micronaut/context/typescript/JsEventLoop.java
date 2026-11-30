@@ -21,6 +21,7 @@ import io.micronaut.core.annotation.Experimental;
 import io.micronaut.core.async.publisher.Publishers;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.propagation.PropagatedContext;
+import io.micronaut.core.util.ArrayUtils;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Engine;
 import org.graalvm.polyglot.HostAccess;
@@ -55,6 +56,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -65,7 +67,7 @@ import java.util.function.Supplier;
  * the executor given to {@link #create} must run every task on the same thread, as a Netty {@code EventLoop} does.
  * The engine supplies promises and drains their jobs whenever a call from Java returns. Everything else an event
  * loop offers is installed here on top of the executor: timers, {@code setImmediate} and {@code queueMicrotask}, the
- * web APIs of {@link JsWebApis}, and
+ * web APIs that the scripts of {@link JsScript} define, and
  * the conversion between promises and {@link CompletionStage}s, which hops back to the loop when a stage completes
  * on another thread.</p>
  *
@@ -79,7 +81,9 @@ public final class JsEventLoop implements AutoCloseable {
 
     // the prefix of the member an @EveryLoop method is kept as, which the run time calls on every loop
     static final String EVERY_LOOP_PREFIX = "__micronautEveryLoop$";
-    private static final Object[] NO_ARGUMENTS = new Object[0];
+    // The loop a thread runs, for the life of the thread, or the worker it is in. It is no scoped value: a scoped
+    // value is bound for the calls beneath a frame, and a thread of the server calls a bean with no frame of the run
+    // time beneath the call. What the bean asks is which loop its own thread is, and only the thread can say.
     private static final ThreadLocal<@Nullable JsEventLoop> CURRENT = new ThreadLocal<>();
     // A blocking call of Java gets a virtual thread of its own
     private static final Executor VIRTUAL_THREADS = Thread::startVirtualThread;
@@ -115,303 +119,10 @@ public final class JsEventLoop implements AutoCloseable {
     private static final String STORE_GET_FUNCTION = "__micronautStoreGet";
     private static final String RUN_IN_FUNCTION = "__micronautRunIn";
     private static final String CHECK_FAILED_FUNCTION = "__micronautCheckFailed";
-    private static final String REJECTION_HANDLERS = """
-        (caught) => {
-            const original = Promise.prototype.then;
-            Object.defineProperty(Promise.prototype, "then", {
-                configurable: true,
-                writable: true,
-                value: function then(onFulfilled, onRejected) {
-                    return Reflect.apply(original, this, [onFulfilled, typeof onRejected === "function" ? (reason) => onRejected(caught(reason)) : onRejected]);
-                }
-            });
-        }
-        """;
     // what the build calls with the prototype of a class and the methods it marks @EveryLoop, and the prefix of the
     // member each such method is kept as, which the run time calls on every loop
     private static final String EVERY_LOOP_FUNCTION = "__micronautEveryLoop";
-    private static final String EVERY_LOOP = """
-        (javaOf, everyStatic) => (prototype, names, type, staticNames, module, exportName) => {
-            const keep = (target, name, replace) => {
-                const original = target[name];
-                const kept = "__micronautEveryLoop$" + name;
-                if (typeof original !== "function" || Object.hasOwn(target, kept)) {
-                    return;
-                }
-                Object.defineProperty(target, kept, { value: original, configurable: true });
-                Object.defineProperty(target, name, { configurable: true, writable: true, value: replace(original, kept) });
-            };
-            // The method is read where it is kept each time, and not held: a development mode gives the class another
-            // one there when the source is edited
-            for (const name of names) {
-                // through the Java object of the bean, whose method calls every loop
-                keep(prototype, name, (original, kept) => function (...args) {
-                    const java = javaOf(this);
-                    return java === null || java === undefined ? prototype[kept].apply(this, args) : java[name](...args);
-                });
-            }
-            for (const name of staticNames || []) {
-                // through what calls the static methods of the class, which calls every loop
-                keep(type, name, (original, kept) => function (...args) {
-                    const handled = everyStatic(module, exportName, kept, type[kept].constructor.name === "AsyncFunction", args);
-                    return handled === false ? type[kept].apply(this, args) : handled;
-                });
-            }
-        }
-        """;
     private static final String PROTOTYPE = "prototype";
-    // What patches a module that is running, where a development mode has the modules hand over their scope: a
-    // module registers what evaluates in its scope, and a patch is a script that is evaluated there. The script gives
-    // a class the methods of a class that was evaluated beside it. A method the run time calls on every loop is
-    // kept beside what calls it there, and the new one takes that place.
-    private static final String MODULE_PATCHES = """
-        (function () {
-            const scopes = new Map();
-            const kept = "__micronautEveryLoop$";
-            const give = (to, from, skipped) => {
-                for (const key of Reflect.ownKeys(from)) {
-                    if (skipped.includes(key)) {
-                        continue;
-                    }
-                    const descriptor = Object.getOwnPropertyDescriptor(from, key);
-                    if (typeof key === "string" && Object.hasOwn(to, kept + key)) {
-                        Object.defineProperty(to, kept + key, { value: descriptor.value, configurable: true });
-                    } else {
-                        Object.defineProperty(to, key, descriptor);
-                    }
-                }
-            };
-            // what a module calls with what evaluates in its scope: the script is read from the function, so that
-            // evaluating it adds no name to the scope
-            const register = (path, scope) => { scopes.set(path, scope); };
-            globalThis.__micronautModule = register;
-            // what a class extends: null where it extends null, which leaves it the prototype of every function
-            globalThis.__micronautPatchBase = (type) => {
-                const base = Object.getPrototypeOf(type);
-                return base === Function.prototype ? null : base;
-            };
-            globalThis.__micronautPatchClass = (type, patched) => {
-                give(type.prototype, patched.prototype, ["constructor"]);
-                give(type, patched, ["prototype", "length", "name"]);
-            };
-            return (path, script) => {
-                const scope = scopes.get(path);
-                if (scope === undefined) {
-                    return false;
-                }
-                register.script = script;
-                try {
-                    scope();
-                } finally {
-                    register.script = undefined;
-                }
-                return true;
-            };
-        })()
-        """;
-
-    // The Java object that stands for a JavaScript object is kept beside the object and not in it: the object is
-    // left as the application made it, a frozen one too, and what is kept goes when the object does.
-    private static final String JAVA_OBJECTS = """
-        (function () {
-            const known = new WeakMap();
-            return {
-                get(object) {
-                    return object === null || typeof object !== "object" ? undefined : known.get(object);
-                },
-                set(object, java) {
-                    if (!known.has(object)) {
-                        known.set(object, java);
-                    }
-                },
-            };
-        })()
-        """;
-    // The prototype that stands for the Java class is the last one before that of Object
-    private static final String JAVA_TIE = """
-        (function () {
-            const JAVA = Symbol.for("micronaut.java");
-            return function (instance, java, methods, prefix, converted) {
-                if (instance[JAVA] === undefined) {
-                    Object.defineProperty(instance, JAVA, { value: java });
-                }
-                // name/4 says that an overload of four parameters takes varargs, name#3 that one of three does
-                // not: a call that matches no fixed overload gives what is beyond the last but one parameter of a
-                // varargs overload as the array the Java method of the bridge takes
-                const fixed = new Map();
-                const varargs = new Map();
-                for (const entry of methods) {
-                    const at = Math.max(entry.lastIndexOf("/"), entry.lastIndexOf("#"));
-                    if (at > 0) {
-                        const target = entry[at] === "/" ? varargs : fixed;
-                        const name = entry.substring(0, at);
-                        target.set(name, [...(target.get(name) ?? []), Number(entry.substring(at + 1))]);
-                    }
-                }
-                const pack = (name, args) => {
-                    const counts = varargs.get(name);
-                    if (counts === undefined || (fixed.get(name) ?? []).includes(args.length)) {
-                        return args;
-                    }
-                    for (const count of counts) {
-                        const last = args[count - 1];
-                        const given = args.length === count && (Array.isArray(last) || (last != null && typeof last === "object" && "length" in last && !(typeof last === "string")));
-                        if (args.length >= count - 1 && !given) {
-                            return [...args.slice(0, count - 1), args.slice(count - 1)];
-                        }
-                    }
-                    return args;
-                };
-                let base = Object.getPrototypeOf(instance);
-                for (let next = Object.getPrototypeOf(base); next !== null && next !== Object.prototype; next = Object.getPrototypeOf(next)) {
-                    base = next;
-                }
-                for (const name of methods) {
-                    if (name.includes("/") || name.includes("#")) {
-                        continue;
-                    }
-                    if (!Object.prototype.hasOwnProperty.call(base, name)) {
-                        Object.defineProperty(base, name, {
-                            value: function (...args) {
-                                return converted(this[JAVA][prefix + name](...pack(name, args)));
-                            },
-                            writable: true,
-                            configurable: true,
-                        });
-                    }
-                }
-            };
-        })()
-        """;
-    // What stands for a bean that a proxy stands in front of, as that of a refreshable bean: every use of it goes to
-    // the object the bean has at that moment, so that it follows the bean when the bean is created again
-    private static final String FOLLOWING = """
-        (current, advised) => new Proxy({}, {
-            get(ignored, key) {
-                const call = typeof key === "string" ? advised(key) : null;
-                if (call !== null && call !== undefined) {
-                    return call;
-                }
-                const target = current();
-                const value = Reflect.get(target, key, target);
-                return typeof value === "function" ? value.bind(target) : value;
-            },
-            set(ignored, key, value) {
-                const target = current();
-                return Reflect.set(target, key, value, target);
-            },
-            has(ignored, key) {
-                return Reflect.has(current(), key);
-            },
-            // what the engine looks at before Java calls a method by its name
-            getOwnPropertyDescriptor(ignored, key) {
-                const target = current();
-                return Reflect.has(target, key) ? { value: this.get(ignored, key), writable: true, enumerable: Object.hasOwn(target, key), configurable: true } : undefined;
-            },
-            getPrototypeOf() {
-                return Reflect.getPrototypeOf(current());
-            },
-        })
-        """;
-    // The method an object has from its class, where the object was given another under the same name
-    private static final String INHERITANCE = """
-        ({
-            has(instance, name) {
-                return typeof Object.getPrototypeOf(instance)[name] === "function";
-            },
-            call(instance, name, ...args) {
-                return Object.getPrototypeOf(instance)[name].apply(instance, args);
-            },
-        })
-        """;
-    // What is known of the class of an object, by the prototype of the object. Called with an object, it answers the
-    // mapping of its class, false for an object of no class that has one, and nothing where no object of that
-    // prototype was asked about yet. Called with an answer as well, it keeps the answer. A WeakMap keeps a prototype
-    // no longer than the loop has objects of it.
-    private static final String CLASS_MAPPINGS = """
-        (() => {
-            const known = new WeakMap();
-            return (value, answer) => {
-                const prototype = Object.getPrototypeOf(value);
-                if (prototype === null) {
-                    return false;
-                }
-                if (answer === undefined) {
-                    return known.get(prototype);
-                }
-                known.set(prototype, answer);
-            };
-        })()
-        """;
-    // GraalJS gives a Java object a prototype of its own, which is where a member the object does not have is looked
-    // up. There are two: one for a Java object that implements a functional interface, which JavaScript sees as a
-    // function and which some publishers of Reactor are, and one for any other. A `then` there makes a stage awaitable whichever Java call returned it, and an async iterator makes a
-    // publisher the subject of `for await`. Both are getters that answer undefined for any other Java object, so
-    // that only stages and publishers are awaitable or iterable. Objects of JavaScript itself are not touched.
-    private static final String JAVA_INTEROP = """
-        (samples, isAwaitable, toPromise, isPublisher, subscribe, isStandIn, standsFor, readElsewhere) => {
-            const iterate = (publisher) => () => {
-                const subscription = subscribe(publisher);
-                return {
-                    next: () => new Promise((resolve, reject) => subscription.request(
-                        (value) => resolve({ value, done: false }),
-                        () => resolve({ value: undefined, done: true }),
-                        reject)),
-                    return: (value) => {
-                        subscription.cancel();
-                        return Promise.resolve({ value, done: true });
-                    },
-                    [Symbol.asyncIterator]() {
-                        return this;
-                    }
-                };
-            };
-            let installed = 0;
-            for (const sample of samples) {
-                const prototype = Object.getPrototypeOf(sample);
-                if (prototype === null || prototype === Object.prototype || prototype === Function.prototype || Object.hasOwn(prototype, 'then')) {
-                    continue;
-                }
-                Object.defineProperty(prototype, 'then', {
-                    configurable: true,
-                    get() {
-                        if (!isAwaitable(this)) {
-                            return undefined;
-                        }
-                        const awaitable = this;
-                        return (onFulfilled, onRejected) => toPromise(awaitable).then(onFulfilled, onRejected);
-                    }
-                });
-                Object.defineProperty(prototype, Symbol.asyncIterator, {
-                    configurable: true,
-                    get() {
-                        return isPublisher(this) ? iterate(this) : undefined;
-                    }
-                });
-                // A member the Java object does not have is looked up here next. Where the Java object is the copy
-                // of an object of a data class, or the Java object of a bean, which a Java method handed over as it
-                // is, the member is read from the object TypeScript has for it: response.body().title reads the
-                // title, though the body arrived as Java has it. The engine asks only when it reads: an assignment
-                // goes to the Java object, which refuses it.
-                Object.setPrototypeOf(prototype, new Proxy(Object.getPrototypeOf(prototype), {
-                    get(target, key, receiver) {
-                        if (typeof key === 'string' && isStandIn(receiver)) {
-                            const object = standsFor(receiver);
-                            if (object === null || object === undefined) {
-                                // the one object of the bean lives on another loop, which reads the field
-                                return readElsewhere(receiver, key);
-                            }
-                            const member = object[key];
-                            return typeof member === 'function' ? member.bind(object) : member;
-                        }
-                        return Reflect.get(target, key, receiver);
-                    }
-                }));
-                installed++;
-            }
-            return installed;
-        }
-        """;
 
     // Reactor gives its publishers a method named `then`, which takes another publisher. JavaScript takes any object
     // with a callable `then` for a promise and calls it with two functions, so that awaiting a Mono, or returning a
@@ -427,6 +138,11 @@ public final class JsEventLoop implements AutoCloseable {
     // how many waits the loop is in, one inside the other: written under the lock, and read without it by a thread
     // that hands a task over, which takes the lock only where the loop waits
     private volatile int waits;
+    // What the loop has begun and not finished: the calls of Java that wait for what JavaScript returned to settle,
+    // and what JavaScript awaits of Java. Written on the loop's thread alone, and read by whoever reports it.
+    private final AtomicInteger unfinished = new AtomicInteger();
+    // who waits for the loop to have nothing unfinished, told on the loop's thread
+    private final List<Runnable> idleWaiters = new ArrayList<>();
     private final JsModuleFileSystem modules;
     private final Context context;
     private final Engine engine;
@@ -513,7 +229,7 @@ public final class JsEventLoop implements AutoCloseable {
         this.mapFactory = context.eval("js", "() => new Map()");
         this.bigIntFactory = context.eval("js", "text => BigInt(text)");
         this.setFactory = context.eval("js", "() => new Set()");
-        Value installed = context.eval("js", JAVA_INTEROP).execute(
+        Value installed = context.eval(JsScript.JAVA_INTEROP.source()).execute(
             ProxyArray.fromArray(new Object(), (Runnable) () -> { }),
             (ProxyExecutable) arguments -> isAwaitable(arguments[0]),
             (ProxyExecutable) arguments -> awaitableToPromise(arguments[0]),
@@ -542,7 +258,7 @@ public final class JsEventLoop implements AutoCloseable {
         global.putMember("setImmediate", (ProxyExecutable) this::setImmediate);
         target.eval("js", "globalThis.queueMicrotask = (callback) => { Promise.resolve().then(callback); };");
         if (modules.isPatchable() && target.equals(context)) {
-            modulePatcher = target.eval("js", MODULE_PATCHES);
+            modulePatcher = target.eval(JsScript.MODULE_PATCHES.source());
         }
         // Names the Java type of an annotation that TypeScript declares: the build writes the call into its module
         target.eval("js", "globalThis." + JsModuleFileSystem.JAVA_TYPE_MEMBER + " = (annotation, type) => { if (typeof annotation === 'function') { "
@@ -572,7 +288,7 @@ public final class JsEventLoop implements AutoCloseable {
         // A handler of a rejected promise is no catch block, which the build writes the call into: so that it is given the
         // error of a class as a block is, a function handed to then for the rejection goes through the same call. A
         // handler given to catch is one, since catch calls then; an await is not, since a block catches what it throws (BL81)
-        target.eval("js", REJECTION_HANDLERS).executeVoid(global.getMember(CAUGHT_FUNCTION));
+        target.eval(JsScript.REJECTION_HANDLERS.source()).executeVoid(global.getMember(CAUGHT_FUNCTION));
         // What an await of a publisher of one result awaits: the build writes the call where the declarations say
         // the value is one, as what HttpClient.retrieve returns. A Java publisher is a promise of its first item;
         // anything else, such as the promise of an object a class is injected with, is what it was.
@@ -601,7 +317,7 @@ public final class JsEventLoop implements AutoCloseable {
         });
         // What the build writes into a module whose class marks methods @EveryLoop: a call of one from JavaScript goes
         // to the Java object of the bean, which calls the method on every loop, as a call from Java does (BL21)
-        global.putMember(EVERY_LOOP_FUNCTION, target.eval("js", EVERY_LOOP).execute((ProxyExecutable) arguments -> {
+        global.putMember(EVERY_LOOP_FUNCTION, target.eval(JsScript.EVERY_LOOP.source()).execute((ProxyExecutable) arguments -> {
             Object java = target.equals(context) && isObject(arguments[0]) ? javaObjectOf(arguments[0]) : null;
             return java instanceof JsBeanHolder ? java : null;
         }, (ProxyExecutable) arguments -> {
@@ -625,7 +341,7 @@ public final class JsEventLoop implements AutoCloseable {
         long created = System.nanoTime();
         // one generator for each context, used on the loop's thread
         SecureRandom random = new SecureRandom();
-        target.eval("js", JsWebApis.SOURCE).executeVoid(
+        target.eval(JsScript.WEB_APIS.source()).executeVoid(
             (ProxyExecutable) arguments -> (System.nanoTime() - created) / 1_000_000d,
             (ProxyExecutable) arguments -> arguments[0].asString().getBytes(StandardCharsets.UTF_8),
             (ProxyExecutable) arguments -> new String(arguments[0].isHostObject() && arguments[0].asHostObject() instanceof byte[] given ? given : toBytes(arguments[0]), StandardCharsets.UTF_8),
@@ -635,16 +351,16 @@ public final class JsEventLoop implements AutoCloseable {
                 random.nextBytes(bytes);
                 return bytes;
             });
-        target.eval("js", JsUrls.SOURCE).executeVoid(
+        target.eval(JsScript.URL.source()).executeVoid(
             (ProxyExecutable) arguments -> java.net.IDN.toASCII(arguments[0].asString(), java.net.IDN.ALLOW_UNASSIGNED));
-        target.eval("js", JsFetch.SOURCE).executeVoid(
+        target.eval(JsScript.FETCH.source()).executeVoid(
             (ProxyExecutable) arguments -> httpClient() != null,
             (ProxyExecutable) this::fetch,
             (ProxyExecutable) arguments -> arguments[0].asString().getBytes(StandardCharsets.UTF_8),
             (ProxyExecutable) arguments -> new String(toBytes(arguments[0]), StandardCharsets.UTF_8));
-        target.eval("js", JsStreams.SOURCE).executeVoid();
-        target.eval("js", JsCrypto.SOURCE).executeVoid((ProxyExecutable) JsCrypto::call);
-        target.eval("js", JsProcess.SOURCE).executeVoid(
+        target.eval(JsScript.STREAMS.source()).executeVoid();
+        target.eval(JsScript.CRYPTO.source()).executeVoid((ProxyExecutable) JsCrypto::call);
+        target.eval(JsScript.PROCESS.source()).executeVoid(
             (ProxyExecutable) arguments -> modules.access().environment(),
             JsProcess.platform(), JsProcess.arch(), ProcessHandle.current().pid(), System.getProperty("user.dir", "/"),
             (ProxyExecutable) arguments -> {
@@ -653,7 +369,7 @@ public final class JsEventLoop implements AutoCloseable {
             });
         if (JsConsole.isAvailable()) {
             // the context of the application imports the module; another context of the loop has no modules, and runs its text
-            JsConsole.install(target.eval("js", JsConsole.SOURCE),
+            JsConsole.install(target.eval(JsScript.CONSOLE.source()),
                 arguments -> target.equals(context) ? importModule(JsNodeModules.path("util").toString()) : target.eval(JsNodeModules.utilSource()), created);
         }
     }
@@ -892,7 +608,7 @@ public final class JsEventLoop implements AutoCloseable {
         }
         Value known = loop.classMappings;
         if (known == null) {
-            known = loop.context.eval("js", CLASS_MAPPINGS);
+            known = loop.context.eval(JsScript.CLASS_MAPPINGS.source());
             loop.classMappings = known;
         }
         Value answer = known.execute(value);
@@ -1340,14 +1056,15 @@ public final class JsEventLoop implements AutoCloseable {
         return promiseFactory.execute((ProxyExecutable) arguments -> {
             Value resolve = arguments[0];
             Value reject = arguments[1];
-            stage.whenComplete((value, failure) -> resume(carried, () -> {
+            began();
+            stage.whenComplete((value, failure) -> resume(carried, () -> finishing(() -> {
                 if (failure == null) {
                     settle(resolve, reject, value);
                 } else {
                     // The Java exception itself, as a call that fails without a stage in between throws it
                     reject.executeVoid(JsConversions.toJs(this, unwrap(failure)));
                 }
-            }));
+            })));
             return null;
         });
     }
@@ -1403,11 +1120,12 @@ public final class JsEventLoop implements AutoCloseable {
                     result = carriedCall.call();
                 } catch (Throwable e) {
                     Throwable failure = unwrap(e);
-                    resume(carried, () -> reject.executeVoid(JsConversions.toJs(this, failure)));
+                    resume(carried, () -> finishing(() -> reject.executeVoid(JsConversions.toJs(this, failure))));
                     return;
                 }
-                resume(carried, () -> resolve.executeVoid(JsConversions.dataToJs(this, result)));
+                resume(carried, () -> finishing(() -> resolve.executeVoid(JsConversions.dataToJs(this, result))));
             });
+            began();
             return null;
         });
     }
@@ -1457,26 +1175,31 @@ public final class JsEventLoop implements AutoCloseable {
         PropagatedContext carried = JsPropagation.current();
         if (result.isHostObject() && result.asHostObject() instanceof CompletionStage<?> stage) {
             // JavaScript handed back a Java stage untouched
-            stage.whenComplete((value, failure) -> resume(carried, () -> {
+            began();
+            stage.whenComplete((value, failure) -> resume(carried, () -> finishing(() -> {
                 if (failure == null) {
                     complete(future, context.asValue(value), converter);
                 } else {
                     future.completeExceptionally(unwrap(failure));
                 }
-            }));
+            })));
         } else if (result.canInvokeMember("then")) {
+            // a thenable that is no promise may call back more than once: what began is finished by the first call
+            boolean[] settled = new boolean[1];
             result.invokeMember("then",
                 (ProxyExecutable) arguments -> {
                     Value value = arguments.length > 0 ? arguments[0] : context.asValue(null);
                     // not inside this promise job: what waits for the future may call JavaScript again
-                    resume(carried, () -> complete(future, value, converter));
+                    resume(carried, () -> finishing(settled, () -> complete(future, value, converter)));
                     return null;
                 },
                 (ProxyExecutable) arguments -> {
                     Throwable failure = rejection(arguments.length > 0 ? arguments[0] : null);
-                    resume(carried, () -> future.completeExceptionally(failure));
+                    resume(carried, () -> finishing(settled, () -> future.completeExceptionally(failure)));
                     return null;
                 });
+            // the promise settles in a task of its own, after this one
+            began();
         } else {
             complete(future, result, converter);
         }
@@ -1498,6 +1221,85 @@ public final class JsEventLoop implements AutoCloseable {
      */
     void uncaught(Throwable error) {
         uncaughtErrorHandler.accept(error instanceof CompletionException && error.getCause() != null ? error.getCause() : error);
+    }
+
+    /**
+     * Says that the loop has begun something that ends in a task of its own: a call of Java waits for a promise, or
+     * JavaScript awaits what Java gives later. To be called on the loop's thread, and followed by one call of
+     * {@link #finished()} in the task that ends it.
+     */
+    void began() {
+        unfinished.lazySet(unfinished.getPlain() + 1);
+    }
+
+    /**
+     * Says that what {@link #began()} announced has ended. To be called on the loop's thread.
+     */
+    void finished() {
+        int left = unfinished.getPlain() - 1;
+        unfinished.lazySet(left);
+        if (left == 0 && !idleWaiters.isEmpty()) {
+            List<Runnable> waiters = new ArrayList<>(idleWaiters);
+            idleWaiters.clear();
+            waiters.forEach(Runnable::run);
+        }
+    }
+
+    /**
+     * Runs what ends something that {@link #began()} announced, and says that it has ended once that has run: what
+     * goes on in the same task, as the JavaScript after an {@code await}, may begin the next thing first, so that
+     * the loop is not taken for idle between the two.
+     *
+     * @param end What settles the promise or completes the stage
+     */
+    void finishing(Runnable end) {
+        try {
+            end.run();
+        } finally {
+            finished();
+        }
+    }
+
+    // As finishing(Runnable), for what may be ended more than once: only the first time counts
+    private void finishing(boolean[] ended, Runnable end) {
+        if (ended[0]) {
+            end.run();
+            return;
+        }
+        ended[0] = true;
+        finishing(end);
+    }
+
+    /**
+     * @return How many things the loop has begun and not finished, as far as the calling thread can tell
+     */
+    int unfinished() {
+        return Math.max(0, unfinished.get());
+    }
+
+    /**
+     * Waits for the loop to have nothing left to finish: it has run what was queued for it, no call of Java waits
+     * for a promise of it, and its JavaScript awaits nothing of Java. A timer that has not fired is not waited for.
+     *
+     * @return A stage that completes on the loop's thread: with {@code true} if the loop had nothing to finish when
+     *     it came to answer, and with {@code false} once it has finished what it had. A loop that takes no more
+     *     tasks finishes nothing, and answers {@code true}.
+     */
+    CompletableFuture<Boolean> idle() {
+        CompletableFuture<Boolean> idle = new CompletableFuture<>();
+        try {
+            // behind what the loop has queued, a wait included
+            queue(() -> {
+                if (unfinished.getPlain() <= 0) {
+                    idle.complete(true);
+                } else {
+                    idleWaiters.add(() -> idle.complete(false));
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            idle.complete(true);
+        }
+        return idle;
     }
 
     /**
@@ -1566,7 +1368,7 @@ public final class JsEventLoop implements AutoCloseable {
         Value callback = arguments[0];
         // A delay under a millisecond runs after one, as in Node.js
         long delay = arguments.length > 1 && arguments[1].isNumber() ? Math.max(1, (long) arguments[1].asDouble()) : 1;
-        Object[] callbackArguments = arguments.length > 2 ? Arrays.copyOfRange(arguments, 2, arguments.length) : NO_ARGUMENTS;
+        Object[] callbackArguments = arguments.length > 2 ? Arrays.copyOfRange(arguments, 2, arguments.length) : ArrayUtils.EMPTY_OBJECT_ARRAY;
         int id = ++lastTimer;
         // the callback runs with the propagated context of the call that started the timer
         Runnable run = JsPropagation.carry(JsPropagation.current(), () -> {
@@ -1594,7 +1396,7 @@ public final class JsEventLoop implements AutoCloseable {
 
     private @Nullable Object setImmediate(Value[] arguments) {
         Value callback = arguments[0];
-        Object[] callbackArguments = arguments.length > 1 ? Arrays.copyOfRange(arguments, 1, arguments.length) : NO_ARGUMENTS;
+        Object[] callbackArguments = arguments.length > 1 ? Arrays.copyOfRange(arguments, 1, arguments.length) : ArrayUtils.EMPTY_OBJECT_ARRAY;
         execute(() -> callback.executeVoid(callbackArguments));
         return null;
     }
@@ -1727,7 +1529,7 @@ public final class JsEventLoop implements AutoCloseable {
         requireEventLoop();
         Value factory = following;
         if (factory == null) {
-            factory = context.eval("js", FOLLOWING);
+            factory = context.eval(JsScript.FOLLOWING.source());
             following = factory;
         }
         return factory.execute((ProxyExecutable) ignored -> current.get(), (ProxyExecutable) name -> advised.apply(name[0].asString()));
@@ -1763,7 +1565,7 @@ public final class JsEventLoop implements AutoCloseable {
         requireEventLoop();
         Value known = inheritance;
         if (known == null) {
-            known = context.eval("js", INHERITANCE);
+            known = context.eval(JsScript.INHERITANCE.source());
             inheritance = known;
         }
         return known;
@@ -1853,7 +1655,7 @@ public final class JsEventLoop implements AutoCloseable {
     private Value javaObjects() {
         Value known = javaObjects;
         if (known == null) {
-            known = context.eval("js", JAVA_OBJECTS);
+            known = context.eval(JsScript.JAVA_OBJECTS.source());
             javaObjects = known;
         }
         return known;
@@ -1874,7 +1676,7 @@ public final class JsEventLoop implements AutoCloseable {
         requireEventLoop();
         Value tie = javaTie;
         if (tie == null) {
-            tie = context.eval("js", JAVA_TIE);
+            tie = context.eval(JsScript.JAVA_TIE.source());
             javaTie = tie;
         }
         // what the Java method returns comes back as TypeScript declares it: data as an object of its class

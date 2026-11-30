@@ -19,6 +19,8 @@ import io.micronaut.context.event.BeanCreatedEvent;
 import io.micronaut.context.polyglot.PolyglotValueConverter;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.core.type.Argument;
+import io.micronaut.core.util.ArrayUtils;
+import io.micronaut.core.util.StringUtils;
 import io.micronaut.inject.ExecutableMethod;
 import io.micronaut.inject.proxy.InterceptedBeanProxy;
 import org.graalvm.polyglot.Value;
@@ -106,13 +108,13 @@ public final class JsBean {
     private final Object[] dependencies;
     // the Java object that implements the methods the framework provides, and their names
     private @Nullable Object implementation;
-    private String[] providedMethods = new String[0];
+    private String[] providedMethods = StringUtils.EMPTY_STRING_ARRAY;
     // those of them the generated type calls itself, with the arguments copied as their types say, by their number
-    private String[] convertedMethods = new String[0];
+    private String[] convertedMethods = StringUtils.EMPTY_STRING_ARRAY;
     private @Nullable JsBlockingMethods blockingProvided;
     // the Java object of a class that extends a Java class, and the names of the methods of that class
     private @Nullable Object javaObject;
-    private String[] javaMethods = new String[0];
+    private String[] javaMethods = StringUtils.EMPTY_STRING_ARRAY;
     // the Java object that holds what Micronaut injected into the fields of the class
     private @Nullable JsInjectedFields injectedFields;
     // The calls Micronaut made as it created the bean, before the bean had its loops: a method it injects, a method
@@ -125,7 +127,7 @@ public final class JsBean {
     // one slot for each loop, written and read by that loop's thread alone
     private volatile @Nullable Value[] instances = new Value[0];
     // the methods marked to run on an executor, each followed by the name of its executor
-    private String[] executedOn = new String[0];
+    private String[] executedOn = StringUtils.EMPTY_STRING_ARRAY;
     // the Java object that runs advice around methods of the class, and the names of those methods
     private @Nullable Object advisedBy;
     private Map<String, Argument<?>[]> advisedMethods = Map.of();
@@ -746,7 +748,7 @@ public final class JsBean {
     public static @Nullable Object[] spread(@Nullable Object[] arguments) {
         int fixed = arguments.length - 1;
         @Nullable Object[] rest = switch (arguments[fixed]) {
-            case null -> new Object[0];
+            case null -> ArrayUtils.EMPTY_OBJECT_ARRAY;
             case Collection<?> values -> values.toArray();
             case Object[] values -> values;
             case int[] values -> Arrays.stream(values).boxed().toArray();

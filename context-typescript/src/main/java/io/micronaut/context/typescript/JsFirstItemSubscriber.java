@@ -40,6 +40,8 @@ final class JsFirstItemSubscriber implements Subscriber<Object> {
         this.context = context;
         this.resolve = resolve;
         this.reject = reject;
+        // JavaScript awaits the item until one of the tasks below settles the promise
+        loop.began();
     }
 
     @Override
@@ -56,7 +58,7 @@ final class JsFirstItemSubscriber implements Subscriber<Object> {
             if (current != null) {
                 current.cancel();
             }
-            loop.resume(context, () -> loop.settle(resolve, reject, item));
+            loop.resume(context, () -> loop.finishing(() -> loop.settle(resolve, reject, item)));
         }
     }
 
@@ -64,7 +66,7 @@ final class JsFirstItemSubscriber implements Subscriber<Object> {
     public void onError(Throwable failure) {
         if (!settled) {
             settled = true;
-            loop.resume(context, () -> reject.executeVoid(JsEventLoop.unwrap(failure)));
+            loop.resume(context, () -> loop.finishing(() -> reject.executeVoid(JsEventLoop.unwrap(failure))));
         }
     }
 
@@ -72,7 +74,7 @@ final class JsFirstItemSubscriber implements Subscriber<Object> {
     public void onComplete() {
         if (!settled) {
             settled = true;
-            loop.resume(context, () -> resolve.executeVoid((Object) null));
+            loop.resume(context, () -> loop.finishing(() -> resolve.executeVoid((Object) null)));
         }
     }
 }

@@ -52,6 +52,12 @@ final class DefaultJsEventLoopExecutors implements JsEventLoopExecutors, AutoClo
         return executors;
     }
 
+    /**
+     * Stops the threads at once. The run time is destroyed before this bean, which it is injected with, and has
+     * closed the contexts by then: what is still queued for a thread would run JavaScript in a context that is
+     * closed. What a graceful shutdown waits for is the calls in flight, which {@link JsRuntime} knows, whoever
+     * supplies the threads; see {@link JsRuntime#shutdownGracefully()}.
+     */
     @Override
     @PreDestroy
     public void close() {

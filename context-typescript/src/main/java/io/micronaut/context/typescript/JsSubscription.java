@@ -45,6 +45,8 @@ final class JsSubscription<T> implements Subscription {
     private @Nullable CompletableFuture<T> single;
     private long requested;
     private boolean awaiting;
+    // whether the loop was told of a step it computes, which it is told the end of once
+    private boolean counted;
     private boolean done;
 
     JsSubscription(JsEventLoop loop, Value result, @Nullable Value iterator, PolyglotValueConverter<T> converter, Subscriber<? super T> subscriber) {
@@ -83,6 +85,8 @@ final class JsSubscription<T> implements Subscription {
         loop.resume(context, () -> {
             if (!done) {
                 done = true;
+                // nobody waits for the step any more, whenever it settles
+                uncount();
                 if (iterator != null && iterator.canInvokeMember("return")) {
                     // lets the finally blocks of a generator run
                     iterator.invokeMember("return");
@@ -118,14 +122,24 @@ final class JsSubscription<T> implements Subscription {
                 (ProxyExecutable) arguments -> {
                     Value step = arguments[0];
                     // not inside this promise job: the subscriber may ask for the next item at once
-                    loop.resume(context, () -> next(step));
+                    loop.resume(context, () -> {
+                        // before the item is handed over: the next step, which that may begin, is counted anew
+                        uncount();
+                        next(step);
+                    });
                     return null;
                 },
                 (ProxyExecutable) arguments -> {
                     Throwable failure = JsEventLoop.rejection(arguments.length > 0 ? arguments[0] : null);
-                    loop.resume(context, () -> fail(failure));
+                    loop.resume(context, () -> {
+                        uncount();
+                        fail(failure);
+                    });
                     return null;
                 });
+            // the loop computes an item until the step settles, in a task of its own
+            counted = true;
+            loop.began();
         } catch (Exception e) {
             fail(e);
             fail(e);
@@ -152,6 +166,13 @@ final class JsSubscription<T> implements Subscription {
         requested--;
         subscriber.onNext(item);
         pump();
+    }
+
+    private void uncount() {
+        if (counted) {
+            counted = false;
+            loop.finished();
+        }
     }
 
     private void fail(Throwable failure) {

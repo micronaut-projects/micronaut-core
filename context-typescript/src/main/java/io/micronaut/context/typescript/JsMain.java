@@ -58,46 +58,6 @@ final class JsMain {
     static final String MODULE = "/main.js";
 
     private static final String RESOURCE = "META-INF/micronaut/typescript/modules/main.js";
-    // What the build writes into a function that waits, see JsPropagation: here nothing else runs between an await
-    // and what follows it, so there is no context to bring back
-    private static final String COMPILED = """
-        globalThis.__micronautContext = () => null;
-        globalThis.__micronautResume = () => null;
-        globalThis.__micronautValue = (value) => value;
-        """;
-    // Makes what a call of a bean returns awaitable: a stage of Java is given a then that waits for the stage on this
-    // thread. GraalJS gives a Java object a prototype of its own, which is where the member is looked up.
-    private static final String AWAITABLE = """
-        (samples, isStage, settle) => {
-            for (const sample of samples) {
-                const prototype = Object.getPrototypeOf(sample);
-                if (prototype === null || prototype === Object.prototype || prototype === Function.prototype || Object.hasOwn(prototype, 'then')) {
-                    continue;
-                }
-                Object.defineProperty(prototype, 'then', {
-                    configurable: true,
-                    get() {
-                        if (!isStage(this)) {
-                            return undefined;
-                        }
-                        const stage = this;
-                        return (onFulfilled, onRejected) => new Promise((resolve, reject) => settle(stage, resolve, reject)).then(onFulfilled, onRejected);
-                    }
-                });
-            }
-        }
-        """;
-    // Calls the default export, if it is a function, and says how what it returned settled
-    private static final String CALL = """
-        (namespace, args, settled) => {
-            const main = namespace.default;
-            if (typeof main !== 'function') {
-                return false;
-            }
-            Promise.resolve(main(args)).then((value) => settled(true, value), (reason) => settled(false, reason));
-            return true;
-        }
-        """;
 
     private JsMain() {
     }
@@ -140,21 +100,21 @@ final class JsMain {
         Context context = builder.build();
         Object[] settled = new Object[2];
         try {
-            context.eval("js", COMPILED);
-            context.eval("js", JsProcess.SOURCE).executeVoid(
+            context.eval(JsScript.MAIN_COMPILED.source());
+            context.eval(JsScript.PROCESS.source()).executeVoid(
                 (ProxyExecutable) arguments -> JsProcess.environment(null),
                 JsProcess.platform(), JsProcess.arch(), ProcessHandle.current().pid(), System.getProperty("user.dir", "/"),
                 (ProxyExecutable) arguments -> {
                     System.err.println("Uncaught in main.ts: " + JsExceptions.rejection(arguments.length == 0 ? null : arguments[0]));
                     return null;
                 });
-            context.eval("js", AWAITABLE).executeVoid(
+            context.eval(JsScript.MAIN_AWAITABLE.source()).executeVoid(
                 ProxyArray.fromArray(new Object(), (Runnable) () -> { }),
                 (ProxyExecutable) arguments -> arguments[0].isHostObject() && arguments[0].asHostObject() instanceof CompletionStage<?>,
                 (ProxyExecutable) arguments -> settle(arguments[0].asHostObject(), arguments[1], arguments[2]));
             Value namespace = context.eval(modules.importSource(MODULE)).getMember("default");
             String[] given = args.clone();
-            boolean called = context.eval("js", CALL).execute(namespace, ProxyArray.fromArray((Object[]) given), (ProxyExecutable) arguments -> {
+            boolean called = context.eval(JsScript.MAIN_CALL.source()).execute(namespace, ProxyArray.fromArray((Object[]) given), (ProxyExecutable) arguments -> {
                 settled[0] = arguments[0].asBoolean();
                 settled[1] = arguments[1];
                 return null;

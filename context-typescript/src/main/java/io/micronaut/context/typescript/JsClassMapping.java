@@ -17,6 +17,7 @@ package io.micronaut.context.typescript;
 
 import io.micronaut.context.polyglot.TargetTypeMapping;
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.reflect.ReflectionUtils;
 import org.graalvm.polyglot.Value;
 
 /**
@@ -46,6 +47,6 @@ public interface JsClassMapping<T> extends TargetTypeMapping<T> {
      * @return The Java types of those classes, none by default
      */
     default Class<?>[] extendedBefore() {
-        return new Class<?>[0];
+        return ReflectionUtils.EMPTY_CLASS_ARRAY;
     }
 }

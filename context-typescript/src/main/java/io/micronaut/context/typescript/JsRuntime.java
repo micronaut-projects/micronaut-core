@@ -28,6 +28,7 @@ import io.micronaut.context.polyglot.TargetTypeMapping;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.qualifiers.Qualifiers;
+import io.micronaut.runtime.graceful.GracefulShutdownCapable;
 import io.micronaut.scheduling.TaskExecutors;
 import jakarta.annotation.PreDestroy;
 import jakarta.inject.Named;
@@ -38,6 +39,9 @@ import org.jspecify.annotations.Nullable;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.OptionalLong;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 
@@ -51,7 +55,7 @@ import java.util.concurrent.ExecutorService;
 @Context
 @Requires(condition = JsRuntimeCondition.class)
 @Experimental
-public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListener<JsBeanHolder> {
+public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListener<JsBeanHolder>, GracefulShutdownCapable {
 
     // The applications of this JVM that run JavaScript. A static method has no bean to tell it which one it belongs to.
     private static final Duration DEVELOPMENT_BLOCKED_LOOP_WARNING = Duration.ofSeconds(2);
@@ -285,6 +289,41 @@ public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListen
         return event.getBean();
     }
 
+    /**
+     * Waits for the JavaScript that is running to finish, before an application that shuts down gracefully closes:
+     * what was queued for the event loops has run, no call of Java waits for a promise of TypeScript, and no
+     * TypeScript awaits what Java gives later, on any event loop or in any worker context. The loops are the threads
+     * that serve requests where there is a server, and threads of the run time where there is none; either way what
+     * is in flight on them is known here, and not to whoever supplies the threads.
+     *
+     * <p>The loops go on taking calls as they wait: a request the server still answers may need them. They are
+     * closed when the application is, see {@link #close()}. A timer that has not fired is not waited for.</p>
+     *
+     * @return A stage that completes when the loops have nothing left to finish
+     */
+    @Override
+    public CompletionStage<?> shutdownGracefully() {
+        try {
+            return group.idle();
+        } catch (RuntimeException e) {
+            // the loops take no more tasks: nothing of theirs can finish
+            return CompletableFuture.completedFuture(null);
+        }
+    }
+
+    /**
+     * @return How many calls the event loops and the worker contexts have begun and not finished
+     */
+    @Override
+    public OptionalLong reportActiveTasks() {
+        return OptionalLong.of(group.unfinished());
+    }
+
+    /**
+     * Closes the contexts at once: what the event loops had queued runs first, and what waits for something that
+     * arrives later is given up. An application that is to finish such work first shuts down gracefully, see
+     * {@link #shutdownGracefully()}.
+     */
     @Override
     @PreDestroy
     public void close() {

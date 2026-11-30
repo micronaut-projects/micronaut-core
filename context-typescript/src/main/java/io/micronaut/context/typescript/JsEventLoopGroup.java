@@ -353,6 +353,50 @@ public final class JsEventLoopGroup implements AutoCloseable {
     }
 
     /**
+     * Waits for the loops and the worker contexts to have nothing left to finish, see {@link JsEventLoop#idle()}:
+     * what was queued for them has run, no call of Java waits for a promise, and no JavaScript awaits Java. The
+     * contexts go on taking calls as they wait, since what finishes may need them, so the wait lasts for as long as
+     * calls keep arriving: whoever waits sets a limit.
+     *
+     * @return A stage that completes when a round of asking every context found none with something to finish. It
+     *     does not fail.
+     */
+    CompletableFuture<Void> idle() {
+        CompletableFuture<Void> idle = new CompletableFuture<>();
+        awaitIdle(idle);
+        return idle;
+    }
+
+    private void awaitIdle(CompletableFuture<Void> idle) {
+        List<CompletableFuture<Boolean>> asked = new ArrayList<>();
+        for (JsEventLoop loop : contexts()) {
+            asked.add(loop.idle());
+        }
+        CompletableFuture.allOf(asked.toArray(CompletableFuture[]::new)).whenComplete((ignored, failure) -> {
+            for (CompletableFuture<Boolean> answer : asked) {
+                if (failure == null && !answer.join()) {
+                    // while that context finished what it had, it may have handed another something: ask them again
+                    awaitIdle(idle);
+                    return;
+                }
+            }
+            idle.complete(null);
+        });
+    }
+
+    /**
+     * @return How many things the loops and the worker contexts have begun and not finished: the calls of Java that
+     *     wait for a promise, and what JavaScript awaits of Java
+     */
+    long unfinished() {
+        long unfinished = 0;
+        for (JsEventLoop loop : contexts()) {
+            unfinished += loop.unfinished();
+        }
+        return unfinished;
+    }
+
+    /**
      * Closes the contexts. The executors are left to their owner.
      */
     @Override
