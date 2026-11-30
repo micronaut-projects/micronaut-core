@@ -93,11 +93,29 @@ final class PythonPoolNativeModulesTest {
         // when it allows experimental options itself
         assertNoWarning(Map.of(NATIVE_ACCESS, true, POOL_SIZE, 2, ENGINE_EXPERIMENTAL, true,
             ENGINE_OPTIONS, Map.of(PythonPool.ISOLATE_NATIVE_MODULES_OPTION, "false")));
-        System.setProperty(SYSTEM_ISOLATE, "false");
+        String previous = System.setProperty(SYSTEM_ISOLATE, "false");
         try {
             assertNoWarning(Map.of(NATIVE_ACCESS, true, POOL_SIZE, 2, ENGINE_EXPERIMENTAL, true));
         } finally {
+            restoreSystemIsolate(previous);
+        }
+    }
+
+    @Test
+    void systemPropertyDoesNotSuppressTheWarningWhenTheEngineIgnoresSystemProperties() {
+        String previous = System.setProperty(SYSTEM_ISOLATE, "true");
+        try {
+            assertWarns(Map.of(NATIVE_ACCESS, true, POOL_SIZE, 2, "graalpy.engine.use-system-properties", false));
+        } finally {
+            restoreSystemIsolate(previous);
+        }
+    }
+
+    private static void restoreSystemIsolate(String previous) {
+        if (previous == null) {
             System.clearProperty(SYSTEM_ISOLATE);
+        } else {
+            System.setProperty(SYSTEM_ISOLATE, previous);
         }
     }
 

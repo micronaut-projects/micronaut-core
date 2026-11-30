@@ -343,14 +343,17 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
     /**
      * Whether {@value #ISOLATE_NATIVE_MODULES_OPTION} is configured, to any value, where it can be read.
      *
-     * @return Whether the option is set in the context or engine options or as a system property
+     * @return Whether the option is set in the context or engine options, or as a system property the engine reads
      */
     private boolean isolateNativeModulesConfigured() {
         return contextConfiguration.getOptions().containsKey(ISOLATE_NATIVE_MODULES_OPTION)
             || applicationContext.findBean(GraalPyEngineFactory.GraalPyEngineConfiguration.class)
                 .map(engineConfiguration -> engineConfiguration.configuredOptions.contains(ISOLATE_NATIVE_MODULES_OPTION))
                 .orElse(false)
-            || System.getProperty("polyglot." + ISOLATE_NATIVE_MODULES_OPTION) != null;
+            // the engine reads polyglot.* system properties only while graalpy.engine.use-system-properties is on
+            || applicationContext.getProperty(GraalPyEngineFactory.GraalPyEngineConfiguration.PREFIX + ".use-system-properties", Boolean.class)
+                .orElse(true)
+                && System.getProperty("polyglot." + ISOLATE_NATIVE_MODULES_OPTION) != null;
     }
 
     /**
