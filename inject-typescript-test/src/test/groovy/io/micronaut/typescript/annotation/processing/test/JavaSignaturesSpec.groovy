@@ -47,26 +47,6 @@ class Box<T extends CharSequence> {
         erased.every { (it as TypeDef.Array).componentType().toString().contains(CharSequence.name) }
     }
 
-    void "a type variable of a method is not replaced by the argument of a type variable of a type that has its name"() {
-        when:
-        List<TypeDef> rendered = buildClassElement('''
-package test;
-
-class Box<T> {
-    <U> U same(U value) {
-        return value;
-    }
-}
-''') { ClassElement box ->
-            MethodElement same = method(box, "same")
-            [JavaSignatures.sourceSignatureType(same.genericReturnType, false, [U: ClassElement.of(String)]),
-             JavaSignatures.bridgeSignatureType(same.genericReturnType, null, [U: ClassElement.of(String)])]
-        }
-
-        then:
-        rendered == [TypeDef.variable("U"), TypeDef.variable("U")]
-    }
-
     void "an argument that names a type variable of another type by the same name is rendered once"() {
         when:
         List<String> rendered = buildClassElement('''

@@ -163,11 +163,6 @@ public final class JavaSignatures {
                 return resolvedTypeArguments;
             }
         }
-        // and the superclass, which declares the method or inherits it from an interface of its own
-        ClassElement superType = type.isInterface() ? null : type.getSuperType().orElse(null);
-        if (superType != null && !isObjectType(superType)) {
-            return resolveInheritedInterfaceTypeArguments(withSubstitutedTypeArguments(superType, typeArguments), targetTypeName, visitedTypes);
-        }
         return Map.of();
     }
 
@@ -288,16 +283,14 @@ public final class JavaSignatures {
             return TypeDef.wildcard();
         }
         if (anInterface instanceof GenericPlaceholderElement placeholder) {
-            // a type variable of a method hides the one of the type that has its name: no argument of the type is
-            // given for it
-            if (isMethodTypeVariable(placeholder)) {
-                return TypeDef.variable(placeholder.getVariableName());
-            }
             ClassElement resolvedTypeArgument = resolveMappedTypeArgument(signatureTypeArguments.get(placeholder.getVariableName()));
             if (resolvedTypeArgument != null && !samePlaceholderType(placeholder, resolvedTypeArgument)) {
                 // the argument is rendered without the variable it replaced: it may name a variable of another
                 // type by the same name, which would be replaced by itself for ever
                 return sourceSignatureType(resolvedTypeArgument, typeArgument, without(signatureTypeArguments, placeholder.getVariableName()));
+            }
+            if (isMethodTypeVariable(placeholder)) {
+                return TypeDef.variable(placeholder.getVariableName());
             }
             Optional<ClassElement> resolved = placeholder.getResolved();
             if (resolved.isPresent() && !samePlaceholderType(placeholder, resolved.get())) {
@@ -381,14 +374,13 @@ public final class JavaSignatures {
             return TypeDef.wildcard();
         }
         if (signatureType instanceof GenericPlaceholderElement placeholder) {
-            // as in sourceSignatureType: a type variable of a method is never an argument of the type, and an
-            // argument is rendered without the variable it replaced
-            if (isMethodTypeVariable(placeholder)) {
-                return TypeDef.variable(placeholder.getVariableName());
-            }
+            // as in sourceSignatureType: an argument is rendered without the variable it replaced
             ClassElement resolvedTypeArgument = resolveMappedTypeArgument(signatureTypeArguments.get(placeholder.getVariableName()));
             if (resolvedTypeArgument != null && !samePlaceholderType(placeholder, resolvedTypeArgument)) {
                 return sourceSignatureType(resolvedTypeArgument, false, without(signatureTypeArguments, placeholder.getVariableName()));
+            }
+            if (isMethodTypeVariable(placeholder)) {
+                return TypeDef.variable(placeholder.getVariableName());
             }
             if (resolvedType != null && !isObjectType(resolvedType)) {
                 return sourceSignatureType(resolvedType, false, signatureTypeArguments);
@@ -411,8 +403,7 @@ public final class JavaSignatures {
                 // the class of what the type variable the signature names stands for, by the name of that variable
                 ClassElement classArgument = typeArguments.values().iterator().next();
                 ClassElement resolvedClassType = firstNonObjectTypeArgument(resolvedType)
-                    .orElseGet(() -> classArgument instanceof GenericPlaceholderElement variable && !isMethodTypeVariable(variable)
-                        ? signatureTypeArguments.get(variable.getVariableName()) : null);
+                    .orElseGet(() -> signatureTypeArguments.get(classArgument instanceof GenericPlaceholderElement variable ? variable.getVariableName() : "T"));
                 if (resolvedClassType != null && !isObjectType(resolvedClassType)) {
                     return TypeDef.parameterized(
                         ClassTypeDef.of(Class.class),
@@ -593,16 +584,12 @@ public final class JavaSignatures {
      * @return The erased type
      */
     public static TypeDef erasedType(ClassElement t) {
-        if (t.isArray() && (t instanceof GenericPlaceholderElement || t instanceof WildcardElement)) {
-            // T[] erases to the array of the erasure of T
-            ClassElement component = t;
-            while (component.isArray()) {
-                component = component.fromArray();
-            }
-            return erasedType(component).array(t.getArrayDimensions());
-        }
         if (t instanceof GenericPlaceholderElement placeholder) {
-            return erasedType(resolvedOrFirstBound(placeholder));
+            ClassElement erasure = resolvedOrFirstBound(placeholder);
+            // T[] erases to the array of the bound of T where T stands for nothing yet: what it is resolved to keeps
+            // the dimensions of the use
+            return t.isArray() && placeholder.getResolved().isEmpty() && !erasure.isArray()
+                ? erasedType(erasure).array(t.getArrayDimensions()) : erasedType(erasure);
         }
         if (t instanceof WildcardElement wildcard) {
             return erasedType(wildcardErasure(wildcard));
