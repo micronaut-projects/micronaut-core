@@ -5763,6 +5763,19 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             .addParameter("key", TypeDef.STRING)
             .returns(TypeDef.STRING)
             .build((aThis, methodParameters) -> propertyNameMatchBody(methodParameters.getFirst(), setterMappings)));
+        List<ExpressionDef> propertyNames = new ArrayList<>(beanProperties.size());
+        for (PropertyElement beanProperty : beanProperties) {
+            if (propertyFields.containsKey(beanProperty.getName())) {
+                propertyNames.add(ExpressionDef.constant(beanProperty.getName()));
+            }
+        }
+        // declared even when empty: the interface default (null) marks a wrapper generated before the
+        // method existed, which the runtime keeps passing to Python methods as the wrapper
+        builder.addMethod(MethodDef.builder("micronautValueCoerciblePropertyNames")
+            .addAnnotation(Override.class)
+            .addModifiers(Modifier.PUBLIC)
+            .returns(TypeDef.STRING.array())
+            .build((aThis, methodParameters) -> TypeDef.STRING.array().instantiate(propertyNames).returning()));
         if (!overridePropertyMemberHooks) {
             // the interface defaults return false, which is all the bodies below would do without property fields
             return;
@@ -5781,17 +5794,6 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             .addParameter(VALUE_PARAMETER, POLYGLOT_VALUE)
             .returns(TypeDef.Primitive.BOOLEAN)
             .build((aThis, methodParameters) -> putMemberMatchBody(aThis, methodParameters.get(0), methodParameters.get(1), beanProperties, propertyFields)));
-        List<ExpressionDef> propertyNames = new ArrayList<>(beanProperties.size());
-        for (PropertyElement beanProperty : beanProperties) {
-            if (propertyFields.containsKey(beanProperty.getName())) {
-                propertyNames.add(ExpressionDef.constant(beanProperty.getName()));
-            }
-        }
-        builder.addMethod(MethodDef.builder("micronautValueCoerciblePropertyNames")
-            .addAnnotation(Override.class)
-            .addModifiers(Modifier.PUBLIC)
-            .returns(TypeDef.STRING.array())
-            .build((aThis, methodParameters) -> TypeDef.STRING.array().instantiate(propertyNames).returning()));
     }
 
     private static StatementDef propertyNameMatchBody(VariableDef.MethodParameter key, Map<String, String> mappings) {

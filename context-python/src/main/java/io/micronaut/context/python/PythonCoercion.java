@@ -33,6 +33,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -703,6 +704,19 @@ public final class PythonCoercion {
         CURRENT_CONTEXT_CONVERSION.get().remember(source, value);
     }
 
+    /**
+     * Runs an operation within one conversion scope for a context, so that a wrapper converted more
+     * than once by it (the same object passed as two arguments, say) becomes one Python object.
+     *
+     * @param context The target context
+     * @param operation The operation
+     * @param <T> The result type
+     * @return The result of the operation
+     */
+    static <T> T withConversionScope(Context context, Supplier<T> operation) {
+        return withContextConversion(context, operation);
+    }
+
     private static <T> T withContextConversion(Context context, Supplier<T> operation) {
         if (CURRENT_CONTEXT_CONVERSION.isBound() && CURRENT_CONTEXT_CONVERSION.get().context.equals(context)) {
             return operation.get();
@@ -1006,8 +1020,10 @@ public final class PythonCoercion {
         Object[] members = coerceArgumentsToContext(context, values);
         for (int i = 0; i < members.length; i++) {
             if (members[i] == null) {
-                if (members == values) {
-                    members = members.clone();
+                if (members == values || members.getClass() != Object[].class) {
+                    // the values may be a String[] (or another array type) passed as Object[], which
+                    // cannot hold the None Value
+                    members = Arrays.copyOf(members, members.length, Object[].class);
                 }
                 members[i] = PythonContextRuntime.none(context);
             }

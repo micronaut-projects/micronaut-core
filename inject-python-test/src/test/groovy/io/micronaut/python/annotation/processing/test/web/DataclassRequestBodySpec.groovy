@@ -15,10 +15,20 @@
  */
 package io.micronaut.python.annotation.processing.test.web
 
+import io.micronaut.context.python.PooledValueCoercible
+import io.micronaut.context.python.PythonCoercion
+import io.micronaut.context.python.PythonInvocation
+import io.micronaut.context.python.PythonPool
+import io.micronaut.context.python.ValueCoercible
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.client.HttpClient
 import io.micronaut.python.annotation.processing.test.AbstractPythonTypeElementSpec
 import io.micronaut.runtime.server.EmbeddedServer
+import org.graalvm.polyglot.Context
+import org.graalvm.polyglot.Value
+
+import java.util.concurrent.CompletionStage
+import java.util.concurrent.TimeUnit
 
 /**
  * A {@code @Serdeable @dataclass} request body is a dataclass instance in the route and in the
@@ -154,5 +164,235 @@ class OrderService:
 
         cleanup:
         context?.close()
+    }
+
+    private static final String ORDER = """
+import asyncio
+import dataclasses
+from dataclasses import dataclass, field
+
+from jakarta.inject import Singleton
+from micronaut.context.python.scope import ContextPooled
+from micronaut.serde.annotation import Serdeable
+
+
+@Serdeable
+@dataclass
+class Order:
+    name: str
+    count: int
+    note: str | None = None
+    tags: list[str] = field(default_factory=list)
+
+
+@Serdeable
+@dataclass(frozen=True)
+class Receipt:
+    name: str
+    note: str | None = None
+
+
+@Singleton
+class OrderService:
+    async def update_later(self, order: Order) -> str:
+        await asyncio.sleep(0.01)
+        order.count += 10
+        order.note = "late"
+        return "done"
+
+    def same(self, first: Order, second: Order) -> str:
+        first.count += 1
+        return f"{first is second}|{second.count}"
+
+    def touch(self, order) -> str:
+        order.count = 5
+        return str(type(order) is Order)
+
+    def describe(self, receipt: Receipt) -> str:
+        return f"{dataclasses.asdict(receipt)}|{type(receipt.note).__name__}"
+
+
+@ContextPooled
+class PooledOrderService:
+    def update(self, order: Order) -> str:
+        order.count += 1
+        order.note = "pooled"
+        return type(order).__name__
+
+    async def update_later(self, order: Order) -> str:
+        await asyncio.sleep(0.01)
+        order.count += 100
+        return "done"
+
+    def make(self, name: str) -> Order:
+        return Order(name, 1)
+
+    def describe(self, receipt: Receipt) -> str:
+        return f"{dataclasses.asdict(receipt)}|{type(receipt.note).__name__}"
+"""
+
+    private static Object newOrder(context, String name, int count) {
+        def orderClass = context.classLoader.loadClass("python.Order")
+        return orderClass.constructors.find { it.parameterCount == 4 }.newInstance(name, count, null, [])
+    }
+
+    void "test an async def method that assigns attributes after an await reaches the Java getters once its coroutine completes"() {
+        given:
+        def context = buildContext(ORDER)
+        def order = newOrder(context, "x", 1)
+        def service = context.getBean(context.classLoader.loadClass("python.OrderService"))
+
+        when:
+        CompletionStage<String> stage = service.update_later(order)
+
+        then:
+        stage.toCompletableFuture().get(10, TimeUnit.SECONDS) == "done"
+        order.count == 11
+        order.note == "late"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "test a pooled method running in the context of a dataclass argument writes its attributes back"() {
+        given: "a pool of one context, which creates the order and then runs the pooled bean"
+        def context = buildContext(ORDER, false, ["micronaut.python.pool.size": 1])
+        def service = context.getBean(context.classLoader.loadClass("python.PooledOrderService"))
+        def order = service.make("x")
+        Context home = ((ValueCoercible) order).asPolyglotValue().context
+
+        expect:
+        context.getBean(PythonPool).withContext { Context pooledContext -> pooledContext == home }
+        service.update(order) == "Order"
+        order.count == 2
+        order.note == "pooled"
+
+        when: "an async def of the pooled bean assigns an attribute after an await"
+        CompletionStage<String> stage = service.update_later(order)
+
+        then:
+        stage.toCompletableFuture().get(10, TimeUnit.SECONDS) == "done"
+        order.count == 102
+
+        cleanup:
+        context?.close()
+    }
+
+    void "test the same dataclass passed twice from another context is one object in the method"() {
+        given:
+        def context = buildContext(ORDER, false, ["micronaut.python.pool.size": 1])
+        def pooled = context.getBean(context.classLoader.loadClass("python.PooledOrderService"))
+        def service = context.getBean(context.classLoader.loadClass("python.OrderService"))
+        def order = pooled.make("x")
+
+        expect: "the order belongs to a pooled context, not to the context of the singleton"
+        ((ValueCoercible) order).asPolyglotValue().context != ((ValueCoercible) service).asPolyglotValue().context
+
+        and: "both arguments are the one copy, so an assignment through one is seen through the other"
+        service.same(order, order) == "True|2"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "test a wrapper generated without property names is still passed as the wrapper and its fields stay in sync"() {
+        given: "a wrapper as the previous processor generated it: no micronautValueCoerciblePropertyNames"
+        def context = buildContext(ORDER)
+        def service = context.getBean(context.classLoader.loadClass("python.OrderService"))
+        def wrapper = new PreviousProcessorWrapper(((ValueCoercible) newOrder(context, "x", 1)).asPolyglotValue())
+
+        when: "the bridge passes it to the Python method"
+        def result = PythonInvocation.invokePythonMethod(((ValueCoercible) service).asPolyglotValue(), "touch", [wrapper] as Object[])
+
+        then: "the method received the wrapper, whose assignment updated the field"
+        result.asString() == "False"
+        wrapper.count == 5
+
+        cleanup:
+        context?.close()
+    }
+
+    void "test a frozen dataclass reconstructed in another context has None for a null field"() {
+        given:
+        def context = buildContext(ORDER, false, ["micronaut.python.pool.size": 1])
+        def receiptClass = context.classLoader.loadClass("python.Receipt")
+        def receipt = receiptClass.constructors.find { it.parameterCount == 2 }.newInstance("r", null)
+        def pooled = context.getBean(context.classLoader.loadClass("python.PooledOrderService"))
+        Context home = ((ValueCoercible) receipt).asPolyglotValue().context
+
+        when:
+        String description = context.getBean(PythonPool).withContext { Context target ->
+            assert target != home
+            Value copy = ((PooledValueCoercible) receipt).asPolyglotValue(target)
+            target.getBindings("python").putMember("receipt_copy", copy)
+            target.eval("python", "f\"{__import__('dataclasses').asdict(receipt_copy)}|{type(receipt_copy.note).__name__}\"").asString()
+        }
+
+        then:
+        description == "{'name': 'r', 'note': None}|NoneType"
+        pooled.describe(receipt) == "{'name': 'r', 'note': None}|NoneType"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "test putMembers writes a null into a String array of values as None"() {
+        given:
+        def context = buildContext(ORDER)
+        Value target = ((ValueCoercible) newOrder(context, "x", 1)).asPolyglotValue()
+
+        when: "the values are a String[] holding a null"
+        PythonCoercion.putMembers(target, ["name", "note"] as String[], ["y", null] as String[])
+        target.context.getBindings("python").putMember("put_target", target)
+
+        then:
+        target.getMember("name").asString() == "y"
+        target.context.eval("python", "type(put_target.note).__name__").asString() == "NoneType"
+
+        cleanup:
+        context?.close()
+    }
+
+    /**
+     * A wrapper compiled by the processor before {@code micronautValueCoerciblePropertyNames} existed:
+     * it inherits the default and keeps its state in a field the assignment hook updates.
+     */
+    static class PreviousProcessorWrapper implements PooledValueCoercible, ValueCoercible.GeneratedPropertyMembers {
+        private final Value pythonValue
+        int count
+
+        PreviousProcessorWrapper(Value pythonValue) {
+            this.pythonValue = pythonValue
+            this.count = pythonValue.getMember("count").asInt()
+        }
+
+        @Override
+        Value asPolyglotValue() {
+            return pythonValue
+        }
+
+        @Override
+        Value asPolyglotValue(Context context) {
+            return pythonValue
+        }
+
+        @Override
+        String micronautValueCoercibleGetterPropertyName(String key) {
+            return null
+        }
+
+        @Override
+        String micronautValueCoercibleSetterPropertyName(String key) {
+            return null
+        }
+
+        @Override
+        boolean micronautValueCoerciblePutMember(String key, Value value) {
+            if (key == "count") {
+                count = value.asInt()
+                return true
+            }
+            return false
+        }
     }
 }

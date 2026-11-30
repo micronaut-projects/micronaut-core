@@ -63,15 +63,48 @@ public final class PythonInvocation {
      * @return The invocation result
      */
     public static Value invokePythonMethod(Value receiver, String name, Object @Nullable [] arguments) {
+        return invokePythonMethod(receiver, name, arguments == null ? EMPTY_ARGUMENTS : arguments, false);
+    }
+
+    /**
+     * Invoke a method of a pooled Python object with the arguments of a pooled bridge, which are
+     * converted to the context of the object here, in one conversion scope with the wrappers among
+     * them, so that a wrapper whose object belongs to that context is written back as it is for
+     * {@link #invokePythonMethod(Value, String, Object[])}.
+     *
+     * @param receiver The Python receiver
+     * @param name The method name
+     * @param arguments The Java arguments
+     * @return The invocation result
+     */
+    static Value invokePooledMethod(Value receiver, String name, Object[] arguments) {
+        return invokePythonMethod(receiver, name, arguments, true);
+    }
+
+    /**
+     * Execute a function of a pooled script with the arguments of a pooled bridge; see
+     * {@link #invokePooledMethod(Value, String, Object[])}.
+     *
+     * @param script The Python script (module)
+     * @param name The function name
+     * @param arguments The Java arguments
+     * @return The invocation result
+     */
+    static Value executePooledFunction(Value script, String name, Object[] arguments) {
+        Value function = script.getMember(name);
+        PythonObjectArguments pythonArguments = PythonObjectArguments.of(script.getContext(), arguments, true);
+        return pythonArguments.call(() -> function.execute(pythonArguments.arguments()));
+    }
+
+    private static Value invokePythonMethod(Value receiver, String name, Object[] args, boolean coerceArguments) {
         Context context = receiver.getContext();
-        Object[] args = arguments == null ? EMPTY_ARGUMENTS : arguments;
         return PythonContextRegistry.withExecutionFrame(context, () -> {
             Value member = receiver.getMember(name);
             if (member == null) {
                 throw new IllegalArgumentException("No Python member [" + name + "] found");
             }
-            PythonObjectArguments pythonArguments = PythonObjectArguments.of(context, args);
-            try {
+            PythonObjectArguments pythonArguments = PythonObjectArguments.of(context, args, coerceArguments);
+            return pythonArguments.call(() -> {
                 if (member.canExecute()) {
                     // Fast path: a bound method or any other callable attribute is invoked directly. The
                     // Python helper is only needed to bind raw descriptors that getattr does not resolve
@@ -79,9 +112,7 @@ public final class PythonInvocation {
                     return member.execute(pythonArguments.arguments());
                 }
                 return PythonContextRuntime.helper(context, INVOKE_METHOD).execute(receiver, name, pythonArguments.arguments());
-            } finally {
-                pythonArguments.syncWrappers();
-            }
+            });
         });
     }
 

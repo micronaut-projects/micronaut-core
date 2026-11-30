@@ -16,6 +16,7 @@
 package io.micronaut.context.python;
 
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.NonNull;
 import io.micronaut.core.graal.Boxed;
 import org.graalvm.polyglot.Value;
@@ -263,13 +264,19 @@ public interface ValueCoercible extends Boxed<Value>, ProxyObject {
          * <p>
          * A generated bridge that hands the Python object of a wrapper to a Python method, rather
          * than the wrapper, reads the attributes the method reassigned back into the fields.
+         * <p>
+         * A wrapper generated before this method existed inherits the default, {@code null}: its
+         * fields cannot be written back, so such a wrapper is still passed to Python methods as the
+         * wrapper, whose attribute writes go through {@link ValueCoercible#putMember(String, Value)}.
          *
-         * @return The attribute names, empty when the wrapper keeps no property fields
+         * @return The attribute names, empty when the wrapper keeps no property fields, or
+         * {@code null} when the wrapper was generated without them
          * @since 5.2.27
          */
+        @Internal
         @Transient
-        default String[] micronautValueCoerciblePropertyNames() {
-            return new String[0];
+        default String @Nullable [] micronautValueCoerciblePropertyNames() {
+            return null;
         }
     }
 

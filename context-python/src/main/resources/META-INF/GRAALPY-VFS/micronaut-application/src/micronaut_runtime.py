@@ -109,6 +109,21 @@ def __micronaut_import_package_of_member(name):
 __micronaut_none = None
 
 
+def __micronaut_sync_after(result, sync):
+    # the body of an async def has not run when the call returns its coroutine: sync once the coroutine completes
+    if inspect.iscoroutine(result):
+        return __micronaut_sync_after_coroutine(result, sync)
+    sync()
+    return result
+
+
+async def __micronaut_sync_after_coroutine(coroutine, sync):
+    try:
+        return await coroutine
+    finally:
+        sync()
+
+
 def __micronaut_put_member(target, name, value):
     setattr(target, name, value)
 
