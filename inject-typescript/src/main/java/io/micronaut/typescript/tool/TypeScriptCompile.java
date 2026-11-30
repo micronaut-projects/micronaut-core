@@ -1056,7 +1056,11 @@ public final class TypeScriptCompile {
         return functions;
     }
 
-    private static String digest(String text) {
+    /**
+     * @param text A text
+     * @return Its SHA-256 digest, in hexadecimal: what tells the text from another
+     */
+    static String digest(String text) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));
         } catch (NoSuchAlgorithmException e) {

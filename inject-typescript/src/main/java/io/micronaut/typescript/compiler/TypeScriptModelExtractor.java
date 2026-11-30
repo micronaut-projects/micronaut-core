@@ -381,7 +381,6 @@ final class TypeScriptModelExtractor {
         return params;
     }
 
-    /** The Java package of a file, from the directory it is in below the source root. */
     /**
      * @param value The value of a member of a union of string literals
      * @return The name of the constant of a Java enum that stands for it, or null if it has none
@@ -423,6 +422,7 @@ final class TypeScriptModelExtractor {
         return new TypeReference(type.name(), arguments, false, type.nullable(), type.keyed());
     }
 
+    // the Java package of a file, from the directory it is in below the source root
     private String packageOf(String fileName) {
         return packageOf(fileName, sourceRoot);
     }
