@@ -260,6 +260,43 @@ final class PyronautCompilerTest {
         assertPackageInitialisersHoldingOnlyADocstringAreAccepted(directory, true);
     }
 
+    @Test
+    void removingAPackageMarkerInAnIncrementalBuildRemovesItsPackageFromTheFilesList(@TempDir Path directory) throws Exception {
+        Path python = Files.createDirectories(directory.resolve("python"));
+        Path plugins = Files.createDirectories(python.resolve("plugins"));
+        Files.writeString(plugins.resolve("__init__.py"), "\"\"\"Plugins.\"\"\"\n");
+        Path extras = Files.createDirectories(python.resolve("extras"));
+        Files.writeString(extras.resolve("__init__.py"), "");
+        Path output = Files.createDirectories(directory.resolve("output"));
+        PyronautCompiler.Builder builder = PyronautCompiler.builder()
+            .pythonSrc(python.toString())
+            .targetDir(output.toFile())
+            .incremental(true)
+            .incrementalCacheDirectory(directory.resolve("cache").toFile());
+        builder.build().compile();
+        assertTrue(readFilesList(output).stream().anyMatch(entry -> entry.contains("extras/__init__.py")));
+
+        Files.delete(extras.resolve("__init__.py"));
+        Files.delete(extras);
+        builder.build().compile();
+
+        // the files list is rebuilt after the stale initialiser is deleted, so it names only files on disk
+        List<String> entries = readFilesList(output);
+        assertTrue(entries.stream().anyMatch(entry -> entry.contains("plugins/__init__.py")), entries::toString);
+        assertTrue(entries.stream().noneMatch(entry -> entry.contains("extras/")), entries::toString);
+        Path vfsRoot = output.resolve("META-INF/GRAALPY-VFS/micronaut-application");
+        for (String entry : entries) {
+            String relative = entry.replaceFirst("^/?META-INF/GRAALPY-VFS/micronaut-application/?", "").replaceFirst("^/", "");
+            assertTrue(Files.exists(vfsRoot.resolve(relative)), () -> "files list names a missing file: " + entry);
+        }
+    }
+
+    private static List<String> readFilesList(Path output) throws Exception {
+        return Files.readAllLines(output.resolve("META-INF/GRAALPY-VFS/micronaut-application/fileslist.txt")).stream()
+            .filter(line -> !line.isBlank())
+            .toList();
+    }
+
     private static void assertPackageInitialisersHoldingOnlyADocstringAreAccepted(Path directory, boolean incremental) throws Exception {
         Path python = Files.createDirectories(directory.resolve("python"));
         Path bookshelf = Files.createDirectories(python.resolve("bookshelf"));

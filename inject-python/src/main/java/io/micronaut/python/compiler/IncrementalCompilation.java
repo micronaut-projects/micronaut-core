@@ -314,6 +314,11 @@ final class IncrementalCompilation {
                 for (String staleOutput : stalePythonOutputs) {
                     deleteManagedOutput(staleOutput);
                 }
+                if (!stalePythonOutputs.isEmpty()) {
+                    // the file list was rebuilt from the outputs on disk before the stale ones (such
+                    // as the initialiser of a package whose marker was removed) were deleted
+                    rebuildPythonFilesList();
+                }
                 outputFiles = listOutputs();
             }
             pythonAggregatingOutputs.retainAll(outputFiles);
