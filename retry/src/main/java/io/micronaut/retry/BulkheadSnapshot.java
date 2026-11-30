@@ -25,7 +25,7 @@ import io.micronaut.core.annotation.Experimental;
  * @param active How many calls hold a place
  * @param waiting How many calls wait for one
  * @author Graeme Rocher
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Experimental
 public record BulkheadSnapshot(String name, int maxConcurrent, int active, int waiting) {

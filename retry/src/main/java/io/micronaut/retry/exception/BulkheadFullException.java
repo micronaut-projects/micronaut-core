@@ -22,7 +22,7 @@ import io.micronaut.core.annotation.Experimental;
  * Like a {@link CircuitOpenException} it says that the advice refused the call, not that the method failed.
  *
  * @author Graeme Rocher
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Experimental
 public class BulkheadFullException extends RetryException {

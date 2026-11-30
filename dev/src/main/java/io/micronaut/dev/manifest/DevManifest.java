@@ -617,6 +617,7 @@ public final class DevManifest {
      *
      * @param kind The language
      * @return Whether it is compiled at the start, {@code false} unless the manifest says so
+     * @since 5.4.0
      */
     public boolean isCompiledAtStart(SourceKind kind) {
         return compiledAtStart.getOrDefault(kind, false);

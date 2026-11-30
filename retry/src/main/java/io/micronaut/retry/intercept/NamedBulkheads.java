@@ -48,7 +48,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * once, when the application starts, as an error in the log.</p>
  *
  * @author Graeme Rocher
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Internal
 @Singleton

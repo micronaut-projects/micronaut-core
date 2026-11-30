@@ -51,7 +51,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * {@link TimeLimit} annotation gives it.
  *
  * @author Graeme Rocher
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Internal
 @Singleton

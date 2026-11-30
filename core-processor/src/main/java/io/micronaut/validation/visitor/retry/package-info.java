@@ -17,7 +17,7 @@
  * Validation of the retry module's advice.
  *
  * @author Graeme Rocher
- * @since 5.3.0
+ * @since 5.4.0
  */
 @NullMarked
 package io.micronaut.validation.visitor.retry;

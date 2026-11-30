@@ -48,6 +48,8 @@ public enum SourceKind {
     PYTHON("py"),
     /**
      * TypeScript sources: the modules, the files of declarations, {@code .d.ts}, and the test files.
+     *
+     * @since 5.4.0
      */
     TYPESCRIPT("ts");
 
