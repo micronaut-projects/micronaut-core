@@ -228,7 +228,8 @@ final class CommonJsModules {
             """);
         module.append(cases);
         module.append("        default: throw Object.assign(new Error(\"Cannot find module '\" + name + \"', required by ").append(path)
-            .append(": it is no package the build was given, and of the modules of Node.js only events, buffer, path, util and assert are there\"), ")
+            .append(": it is no package the build was given, and of the modules of Node.js only ").append(String.join(", ", new TreeSet<>(NodeTypings.MODULES)))
+            .append(" are there\"), ")
             .append("{ code: \"MODULE_NOT_FOUND\" });\n    }\n}\n");
         return module.append("export function __require() {\n    if (__module === undefined) {\n        __module = { exports: {}, id: ").append(literal(path)).append(", filename: ").append(literal(path))
             .append(", loaded: false };\n        try {\n            new Function(\"exports\", \"module\", \"require\", \"__filename\", \"__dirname\", \"global\", \"process\", ")

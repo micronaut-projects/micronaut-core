@@ -53,14 +53,23 @@ import java.util.stream.Stream;
 public final class JavadocReader {
 
     private static final Pattern BLOCK_TAGS = Pattern.compile("(?s)(^|\\n)\\s*@\\w+.*");
-    private static final Pattern INLINE_TAG = Pattern.compile("\\{@\\w+\\s+([^}]*)}");
+    // where a block tag starts, and its name and what follows it
+    private static final Pattern NEXT_TAG = Pattern.compile("\\n\\s*(?=@\\w)");
+    private static final Pattern TAG = Pattern.compile("(?s)^@(\\w+)\\s*(.*)");
+    private static final Pattern PARAMETER = Pattern.compile("(?s)^(\\S+)\\s*(.*)");
+    private static final Pattern INLINE_TAG = Pattern.compile("\\{@(\\w+)\\s+([^}]*)}");
+    // what stands for the brackets of code while the tags of HTML are taken out: List<String> is no tag
+    private static final char OPEN = '\u0001';
+    private static final char CLOSE = '\u0002';
     private static final Pattern HTML_TAG = Pattern.compile("<[^>]+>");
     private static final Pattern WHITESPACE = Pattern.compile("\\s+");
     private static final Pattern TYPE_ARGUMENTS = Pattern.compile("<[^<>]*>");
     private static final Pattern TYPE_ANNOTATION = Pattern.compile("@[\\w.]+(\\([^)]*\\))?\\s*");
     private static final int MAX_LENGTH = 400;
-    // a documented function that is declared several times over: an annotation, which is applied in more than one form
-    private static final Pattern DOCUMENTED_FUNCTION = Pattern.compile("(?m)^( *)(/\\*\\* .* \\*/)\\n\\1export function (\\w+)\\b.*\\n(?:\\1export function \\3\\b.*\\n)+");
+    // a documented function that is declared several times over: an annotation, which is applied in more than one form.
+    // The comment is on one line, or on lines of their own.
+    private static final Pattern DOCUMENTED_FUNCTION = Pattern.compile(
+        "(?m)^( *)(/\\*\\* .* \\*/|/\\*\\*\\n(?:\\1 \\*.*\\n)*?\\1 \\*/)\\n(\\1export function (\\w+)\\b.*\\n)((?:\\1export function \\4\\b.*\\n)+)");
 
     private JavadocReader() {
     }
@@ -172,10 +181,9 @@ public final class JavadocReader {
         StringBuilder all = new StringBuilder();
         while (documented.find()) {
             String comment = documented.group(1) + documented.group(2) + "\n";
-            String[] lines = documented.group().split("\n");
-            StringBuilder each = new StringBuilder(comment).append(lines[1]).append('\n');
-            for (int i = 2; i < lines.length; i++) {
-                each.append(comment).append(lines[i]).append('\n');
+            StringBuilder each = new StringBuilder(comment).append(documented.group(3));
+            for (String line : documented.group(5).split("\n")) {
+                each.append(comment).append(line).append('\n');
             }
             documented.appendReplacement(all, Matcher.quoteReplacement(each.toString()));
         }
@@ -213,11 +221,58 @@ public final class JavadocReader {
         return base.substring(base.lastIndexOf('.') + 1) + (dims < 0 ? "" : text.substring(dims));
     }
 
-    private static String describe(String comment) {
-        String text = BLOCK_TAGS.matcher(comment).replaceFirst("");
-        text = INLINE_TAG.matcher(text).replaceAll("$1");
+    /**
+     * @param comment A documentation comment of Java, without its stars
+     * @return Its description, on the first line, and on a line of its own each of the tags an editor shows, as
+     *     TypeScript writes them: {@code @param}, {@code @returns} and {@code @deprecated}
+     */
+    static String describe(String comment) {
+        Matcher tags = BLOCK_TAGS.matcher(comment);
+        boolean tagged = tags.find();
+        List<String> lines = new ArrayList<>();
+        String description = plain(tagged ? comment.substring(0, tags.start()) : comment);
+        if (!description.isEmpty()) {
+            lines.add(description);
+        }
+        for (String block : tagged ? NEXT_TAG.split(comment.substring(tags.start()).strip()) : new String[0]) {
+            Matcher tag = TAG.matcher(block.strip());
+            if (!tag.find()) {
+                continue;
+            }
+            String text = tag.group(2);
+            switch (tag.group(1)) {
+                case "param" -> {
+                    Matcher parameter = PARAMETER.matcher(text);
+                    // a type parameter, <T>, is none of a function
+                    if (parameter.find() && !parameter.group(1).startsWith("<")) {
+                        lines.add(("@param " + parameter.group(1) + " " + plain(parameter.group(2))).strip());
+                    }
+                }
+                case "return" -> lines.add(("@returns " + plain(text)).strip());
+                case "deprecated" -> lines.add(("@deprecated " + plain(text)).strip());
+                default -> {
+                    // what an editor does not show of a declaration of Java
+                }
+            }
+        }
+        return String.join("\n", lines);
+    }
+
+    // A text of a comment as a line of words: the text of each inline tag, without HTML, the code as it is written
+    private static String plain(String comment) {
+        Matcher inline = INLINE_TAG.matcher(comment);
+        StringBuilder replaced = new StringBuilder();
+        while (inline.find()) {
+            String text = inline.group(2);
+            if (inline.group(1).equals("code") || inline.group(1).equals("literal")) {
+                text = text.replace('<', OPEN).replace('>', CLOSE);
+            }
+            inline.appendReplacement(replaced, Matcher.quoteReplacement(text));
+        }
+        String text = inline.appendTail(replaced).toString();
         text = HTML_TAG.matcher(text).replaceAll(" ");
+        text = text.replace(OPEN, '<').replace(CLOSE, '>').replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
         text = WHITESPACE.matcher(text).replaceAll(" ").strip();
-        return text.length() > MAX_LENGTH ? text.substring(0, MAX_LENGTH).strip() + "…" : text;
+        return text.length() > MAX_LENGTH ? text.substring(0, MAX_LENGTH).strip() + "\u2026" : text;
     }
 }

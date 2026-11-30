@@ -1961,10 +1961,18 @@ public final class JavaApiTypings {
             return found == null ? ofType.get(name) : found;
         }
 
+        // a comment on one line, or one with a tag on each of the lines after its description
         private void line(String indent, @Nullable String documentation) {
-            if (documentation != null && !documentation.isBlank()) {
-                body.append(indent).append("/** ").append(documentation.replace("*/", "* /")).append(" */\n");
+            if (documentation == null || documentation.isBlank()) {
+                return;
             }
+            if (documentation.indexOf('\n') < 0) {
+                body.append(indent).append("/** ").append(documentation.replace("*/", "* /")).append(" */\n");
+                return;
+            }
+            body.append(indent).append("/**\n");
+            documentation.lines().forEach(each -> body.append(indent).append(" * ").append(each.replace("*/", "* /")).append('\n'));
+            body.append(indent).append(" */\n");
         }
 
         private static String arrayOf(String component) {

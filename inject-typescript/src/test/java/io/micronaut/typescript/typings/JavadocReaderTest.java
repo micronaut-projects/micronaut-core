@@ -78,14 +78,14 @@ class JavadocReaderTest {
 
         assertEquals("Finds items.", finder.get(""));
         assertEquals("Finds every item.", finder.get(JavadocReader.signatureKey("find", List.of())));
-        assertEquals("Finds an item by its name.", finder.get(JavadocReader.signatureKey("find", List.of("String"))));
+        assertEquals("Finds an item by its name.\n@param name The name\n@returns The item", finder.get(JavadocReader.signatureKey("find", List.of("String"))));
         assertEquals("Finds an item by its number.", finder.get(JavadocReader.signatureKey("find", List.of("int"))));
         // erased, with the simple name, and a variable number of arguments as an array
         assertEquals("Finds the items of the names, and more.", finder.get(JavadocReader.signatureKey("find", List.of("List", "String[]"))));
         assertEquals("Finds the items of a map.", finder.get(JavadocReader.signatureKey("find", List.of("Entry", "int[][]"))));
         // by the number of parameters, the first of that number
         assertEquals("Finds every item.", finder.get(JavadocReader.arityKey("find", 0)));
-        assertEquals("Finds an item by its name.", finder.get(JavadocReader.arityKey("find", 1)));
+        assertEquals("Finds an item by its name.\n@param name The name\n@returns The item", finder.get(JavadocReader.arityKey("find", 1)));
         // a type variable, which the class file erases to its bound, is found by the number
         assertEquals("Finds the item that is like one.", finder.get(JavadocReader.arityKey("like", 1)));
         // and by the name, the first overload, as before
@@ -121,6 +121,40 @@ class JavadocReaderTest {
         assertEquals("Holds books.", read.get("shop.Shelf").get(""));
         assertEquals("How many books it holds.", read.get("shop.Shelf").get("size"));
         assertEquals(1, read.size());
+    }
+
+    @Test
+    void theTagsAnEditorShowsAreKeptAndCodeKeepsItsBrackets() {
+        assertEquals("Reads a List<String> of names, a Map<K, V> of values as well.\n@param names The names\n@returns The count\n@deprecated Use #count instead",
+            JavadocReader.describe("Reads a {@code List<String>} of names, a {@literal Map<K, V>} of <b>values</b>\n as well.\n\n@param <T> The type\n@param names The\n   names\n"
+                + "@return The count\n@since 1.0\n@throws IllegalStateException never\n@deprecated Use {@link #count} instead"));
+        assertEquals("A List<String> is a List<String>.", JavadocReader.describe("A List&lt;String&gt; is a {@code List<String>}."));
+        assertEquals("@returns The item", JavadocReader.describe("@return The item"));
+    }
+
+    @Test
+    void eachFormOfADocumentedFunctionWithTagsHasItsDocumentation() {
+        String declared = """
+                /**
+                 * Marks a controller.
+                 * @deprecated Use another
+                 */
+                export function Controller(value: string): ClassDecorator;
+                export function Controller(members?: { value?: string }): ClassDecorator;
+            """;
+
+        assertEquals("""
+                /**
+                 * Marks a controller.
+                 * @deprecated Use another
+                 */
+                export function Controller(value: string): ClassDecorator;
+                /**
+                 * Marks a controller.
+                 * @deprecated Use another
+                 */
+                export function Controller(members?: { value?: string }): ClassDecorator;
+            """, JavadocReader.overloads(declared));
     }
 
     @Test
