@@ -208,17 +208,15 @@ final class PieceAccumulator implements Runnable {
         int ack = acknowledged;
         acknowledged = 0;
         if (currentSize > 0 || held != null) {
-            if (!mergeLast) {
-                output.writePiece(takeHeldBuffer(), false, ack);
-                ack = 0;
-            } else if (!last.isReadable()) {
+            if (mergeLast && !last.isReadable()) {
                 last.release();
                 last = takeHeldBuffer();
-            } else if (last.readableBytes() <= SMALL_PIECE_LIMIT
+            } else if (mergeLast && last.readableBytes() <= SMALL_PIECE_LIMIT
                 && currentSize + last.readableBytes() <= AGGREGATION_LIMIT) {
                 stageCombine(last);
                 last = takeStagedBuffer();
             } else {
+                // not to be combined, or too large to: what is held goes first
                 output.writePiece(takeHeldBuffer(), false, ack);
                 ack = 0;
             }
