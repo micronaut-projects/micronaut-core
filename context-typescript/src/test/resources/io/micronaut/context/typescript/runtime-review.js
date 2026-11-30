@@ -81,6 +81,8 @@ export class RuntimeReview {
         }
         const keys = [...headers.keys()];
         headers.set("a", "9");
+        // a pair that is changed changes nothing of the headers
+        headers.entries().next().value[1] = "changed";
         return JSON.stringify({ seen, keys, after: [...headers.entries()].map((pair) => pair.join("=")) });
     }
 
@@ -183,13 +185,26 @@ export class RuntimeReview {
             writer.write(new Uint8Array(3)).catch(() => undefined);
         }
         await tick(20);
+        // a queue that is read empty and filled again measures what it holds then
+        let refilled;
+        const refillReader = new ReadableStream({
+            start(controller) {
+                refilled = controller;
+                controller.enqueue("abc");
+            }
+        }, { highWaterMark: 10, size: (chunk) => chunk.length }).getReader();
+        await refillReader.read();
+        refilled.enqueue("de");
+        refilled.enqueue("f");
+        await refillReader.read();
         return JSON.stringify({
             pulls,
             desired: sized.desiredSize,
             thrown,
             failed,
             negative: failure(() => new ReadableStream({}, { highWaterMark: -1 })),
-            transformed
+            transformed,
+            refilled: refilled.desiredSize
         });
     }
 

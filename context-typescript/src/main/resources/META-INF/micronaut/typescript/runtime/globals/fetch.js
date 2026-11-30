@@ -191,7 +191,8 @@
             if (this.queue.length > 0) {
                 const value = this.queue.shift();
                 // as the standard has it, a sum that rounding leaves below nothing is nothing
-                this.queued = this.queue.length === 0 ? 0 : Math.max(0, this.queued - this.sizes.shift());
+                const size = this.sizes.shift();
+                this.queued = this.queue.length === 0 ? 0 : Math.max(0, this.queued - size);
                 if (this.closing && this.queue.length === 0) {
                     this.finish();
                 } else {

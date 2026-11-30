@@ -525,7 +525,8 @@
             }
 
             entries() {
-                return iterator(this.#pairs((pair) => pair));
+                // a pair of its own, since the pairs are kept
+                return iterator(this.#pairs(([key, value]) => [key, value]));
             }
 
             keys() {
