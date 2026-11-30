@@ -86,13 +86,18 @@ final class FunctionalInterfaces {
             if (!visited.add(current.thisClass().asInternalName())) {
                 continue;
             }
+            Set<String> own = new HashSet<>();
             for (MethodModel method : current.methods()) {
                 String name = method.methodName().stringValue();
                 if (method.flags().has(AccessFlag.STATIC) || name.startsWith("<") || OBJECT_METHODS.contains(overrideKey(method))) {
                     continue;
                 }
-                // by name and number of parameters, which a method that overrides one of a generic interface keeps
+                // by name and number of parameters, which a method that overrides one of a generic interface keeps.
+                // Overloads an interface declares itself are methods of their own: apply(String) and apply(Integer).
                 String key = name + "/" + method.methodTypeSymbol().parameterCount();
+                if (!own.add(key)) {
+                    key = overrideKey(method);
+                }
                 if (decided.add(key) && method.flags().has(AccessFlag.ABSTRACT)) {
                     methods.put(key, new Single(current, method, next.path()));
                 }

@@ -66,9 +66,11 @@ class HelperTypingsTest {
     void theHelperTypesSayWhatTheJavaTypesHave() {
         compiles("""
             import { Logger } from "micronaut";
-            import type { JavaOptional, JavaList, JavaMap, JavaThrowable } from "micronaut";
+            import type { JavaCollection, JavaOptional, JavaList, JavaMap, JavaThrowable } from "micronaut";
 
             export {};
+
+            declare function copyOf<E>(values: JavaCollection<E> | readonly E[]): E[];
 
             // what the model of the sources has no type for is not exported
             class Typed {
@@ -88,8 +90,10 @@ class HelperTypingsTest {
                     const counted: number = map.getOrDefault("a", 0);
                     map.putAll(new Map([["b", 2]]));
                     map.forEach((key, value) => log.debug(key + value));
+                    // the type of an element is inferred from a list where a collection is taken, as Set.copyOf takes one
+                    const copied: string[] = copyOf(list);
                     list.clear();
-                    return text + maybe + thrown + like.length + part.size() + counted;
+                    return text + maybe + thrown + like.length + part.size() + counted + copied.length;
                 }
             }
             """);

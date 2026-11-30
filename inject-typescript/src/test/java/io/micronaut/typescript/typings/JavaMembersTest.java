@@ -86,6 +86,8 @@ class JavaMembersTest {
 
         assertTrue(declared.contains("static upper(upper: Upper | ((value: string) => string) | Upper.Required): string;"), declared);
         assertTrue(declared.contains("static repeated(defaulted: Defaulted | ((count: int) => string) | Defaulted.Required): string;"), declared);
+        assertTrue(declared.contains("static overloaded(overloaded: Overloaded"), declared);
+        assertFalse(declared.contains("overloaded: Overloaded | (("), declared);
     }
 
     @Test

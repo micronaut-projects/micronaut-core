@@ -85,6 +85,10 @@ class NodeTypingsTest {
         assertTrue(NodeTypings.writeTo(directory.resolve("types"), nodeModules.getParent().getParent()));
         assertTrue(Files.exists(directory.resolve("types").resolve(NodeTypings.FILE)));
 
+        // named for another reason than a dependency of the project
+        Files.writeString(directory.resolve("package.json"), "{\"dependencies\": {\"pkg\": \"1.0.0\"}, \"overrides\": {\"@types/node\": \"^22.0.0\"}}");
+        assertTrue(NodeTypings.writeTo(directory.resolve("types"), nodeModules.getParent().getParent()));
+
         Files.writeString(directory.resolve("package.json"), "{\"devDependencies\": {\"@types/node\": \"^22.0.0\"}}");
         assertFalse(NodeTypings.writeTo(directory.resolve("types"), nodeModules.getParent().getParent()));
         assertFalse(Files.exists(directory.resolve("types").resolve(NodeTypings.FILE)));

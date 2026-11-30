@@ -162,6 +162,24 @@ class CatchClausesTest {
     }
 
     @Test
+    void aPatternIsBoundToANameTheFileDoesNotHave() {
+        String javaScript = emitted("""
+            export function run(task: () => void): string {
+                try {
+                    task();
+                    return "done";
+                } catch ({ message }: any) {
+                    const __micronautError = message;
+                    return __micronautError;
+                }
+            }
+            """);
+
+        assertTrue(javaScript.contains("catch (" + CatchClauses.PLACEHOLDER + "1) {"), javaScript);
+        assertTrue(javaScript.contains("const __micronautError = message;"), javaScript);
+    }
+
+    @Test
     void aClauseThatBindsNothingIsLeftAlone() {
         String javaScript = emitted("""
             export function quietly(task: () => void) {

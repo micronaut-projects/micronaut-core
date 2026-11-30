@@ -91,8 +91,9 @@ declare module "micronaut" {
         [index: number]: T;
         get(index: int): T;
         set(index: int, value: T): T;
-        add(value: T): boolean;
+        // the overload of the collection last, which the compiler infers the type of an element from
         add(index: int, value: T): void;
+        add(value: T): boolean;
         indexOf(value: any): int;
         lastIndexOf(value: any): int;
         subList(from: int, to: int): JavaList<T>;

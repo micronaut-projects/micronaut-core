@@ -35,4 +35,12 @@ public class TakesFunctions {
     public static String repeated(Defaulted defaulted) {
         return defaulted.repeat(2);
     }
+
+    /**
+     * @param overloaded What no function implements
+     * @return What it returns
+     */
+    public static String overloaded(Overloaded overloaded) {
+        return overloaded.apply("a");
+    }
 }

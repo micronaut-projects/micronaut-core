@@ -16,6 +16,9 @@
 package io.micronaut.typescript.typings;
 
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.type.Argument;
+import io.micronaut.json.JsonMapper;
+import io.micronaut.json.tree.JsonNode;
 import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
@@ -23,8 +26,8 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 /**
  * The declarations of what the run time has of Node.js: the {@code process} it defines, and the modules
@@ -52,8 +55,9 @@ public final class NodeTypings {
     public static final Set<String> MODULES = Set.of("async_hooks", "events", "buffer", "path", "path/posix", "util", "assert", "assert/strict");
 
     private static final String SCHEME = "node:";
-    // the package named as a key of package.json, as a dependency of any kind is
-    private static final Pattern NODE_TYPES = Pattern.compile("\"@types/node\"\\s*:");
+    private static final String NODE_TYPES = "@types/node";
+    // where package.json names what the project depends on
+    private static final List<String> DEPENDENCIES = List.of("dependencies", "devDependencies", "peerDependencies", "optionalDependencies");
 
     private NodeTypings() {
     }
@@ -69,7 +73,7 @@ public final class NodeTypings {
      */
     public static boolean writeTo(Path directory, @Nullable Path nodeModules) throws IOException {
         Path file = directory.resolve(FILE);
-        if (nodeModules != null && Files.isDirectory(nodeModules.resolve("@types/node")) && dependsOnNodeTypes(nodeModules)) {
+        if (nodeModules != null && Files.isDirectory(nodeModules.resolve(NODE_TYPES)) && dependsOnNodeTypes(nodeModules)) {
             Files.deleteIfExists(file);
             return false;
         }
@@ -91,7 +95,14 @@ public final class NodeTypings {
         if (manifest == null || !Files.isRegularFile(manifest)) {
             return true;
         }
-        return NODE_TYPES.matcher(Files.readString(manifest)).find();
+        JsonNode description = JsonMapper.createDefault().readValue(Files.readAllBytes(manifest), Argument.of(JsonNode.class));
+        for (String kind : DEPENDENCIES) {
+            JsonNode dependencies = description == null ? null : description.get(kind);
+            if (dependencies != null && dependencies.isObject() && dependencies.get(NODE_TYPES) != null) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // Writes declarations that are the same for every compilation of a release, unless the file has them: they are

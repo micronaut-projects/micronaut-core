@@ -48,7 +48,7 @@ final class CatchClauses {
 
     /** The function of the run time that what was caught goes through. */
     static final String FUNCTION = "__micronautCaught";
-    /** The name a clause with a pattern binds what it caught to. */
+    /** The name a clause with a pattern binds what it caught to, with a number after it where the file has the name. */
     static final String PLACEHOLDER = "__micronautError";
 
     // before what else is put where a block starts, such as what brings the context of a function back
@@ -79,6 +79,11 @@ final class CatchClauses {
         List<Wrap> wraps = new ArrayList<>();
         List<int[]> blanks = new ArrayList<>();
         String text = file.text();
+        // the name a pattern's clause binds, which nothing of the file is named
+        String placeholder = PLACEHOLDER;
+        for (int count = 1; text.contains(placeholder); count++) {
+            placeholder = PLACEHOLDER + count;
+        }
         for (int node = 1; node < file.nodeCount(); node++) {
             if (!file.is(node, "CatchClause")) {
                 continue;
@@ -100,8 +105,8 @@ final class CatchClauses {
             } else {
                 int start = JavaAnnotationDecorators.tokenStart(text, file.pos(declaration), file.end(declaration));
                 int end = file.end(declaration);
-                wraps.add(new Wrap(start, start, PLACEHOLDER + ") { let ", "", RANK));
-                wraps.add(new Wrap(end, end, " = " + FUNCTION + "(" + PLACEHOLDER + ");", "", RANK));
+                wraps.add(new Wrap(start, start, placeholder + ") { let ", "", RANK));
+                wraps.add(new Wrap(end, end, " = " + FUNCTION + "(" + placeholder + ");", "", RANK));
                 // the parenthesis that closes the clause and the brace of the block, which the prefix stands for
                 blanks.add(new int[] {end, brace + 1});
             }
