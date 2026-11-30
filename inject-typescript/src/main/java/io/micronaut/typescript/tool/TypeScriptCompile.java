@@ -416,10 +416,10 @@ public final class TypeScriptCompile {
             }
             Path project = Files.createDirectories(work).toRealPath();
             Session kept = session;
-            // the configuration of the project is the one this release writes, which a compiler that is kept has read
-            if (kept == null || !kept.serves(tsc, project, before.names())) {
-                Files.deleteIfExists(project.resolve("tsconfig.json"));
-            }
+            // the configuration of the project is the one this release writes, which a compiler that is kept has read.
+            // It is written again as the compiler starts, and not before: a run that finds nothing to compile starts none
+            // and leaves the configuration there
+            boolean configured = kept != null && kept.serves(tsc, project, before.names());
             // the compiler looks for a package in the node_modules directory of the project it compiles
             link(project.resolve("node_modules"), packages == null ? null : packages.toRealPath());
             Path declarations = project.resolve(".micronaut/types");
@@ -449,6 +449,13 @@ public final class TypeScriptCompile {
             TypeScriptCompiler[] started = new TypeScriptCompiler[1];
             Supplier<TypeScriptCompiler> compiler = () -> {
                 if (started[0] == null) {
+                    if (!configured) {
+                        try {
+                            Files.deleteIfExists(project.resolve("tsconfig.json"));
+                        } catch (IOException e) {
+                            throw new UncheckedIOException(e);
+                        }
+                    }
                     started[0] = kept == null ? TypeScriptCompiler.start(tsc, project, before.names()) : kept.compiler(tsc, project, before.names());
                     // a compiler that is kept for a session serves a compilation that asks otherwise as well
                     started[0].sourceMaps(sourceMaps ? this::sourceAddress : null);
@@ -918,7 +925,8 @@ public final class TypeScriptCompile {
             }
             try (Stream<Path> files = Files.walk(directory)) {
                 for (Path file : files.filter(candidate -> candidate.toString().endsWith(".ts")).sorted().toList()) {
-                    sources.put(directory.relativize(file).toString().replace(File.separatorChar, '/'), Files.readString(file));
+                    // of two directories with a source of the same path, the first has it, as a message names it
+                    sources.putIfAbsent(directory.relativize(file).toString().replace(File.separatorChar, '/'), Files.readString(file));
                 }
             }
         }
@@ -1053,7 +1061,14 @@ public final class TypeScriptCompile {
             if (Files.isRegularFile(sources)) {
                 digest.update((sources + " " + Files.size(sources) + " " + Files.getLastModifiedTime(sources).toMillis() + "\n").getBytes(StandardCharsets.UTF_8));
             } else if (Files.isDirectory(sources)) {
+                // each source of the directory, by its size and time: an edit of the documentation is another declaration
                 digest.update((sources + "\n").getBytes(StandardCharsets.UTF_8));
+                try (Stream<Path> files = Files.walk(sources)) {
+                    for (Path file : files.filter(candidate -> candidate.toString().endsWith(".java")).sorted().toList()) {
+                        digest.update((sources.relativize(file) + " " + Files.size(file) + " " + Files.getLastModifiedTime(file).toMillis() + "\n")
+                            .getBytes(StandardCharsets.UTF_8));
+                    }
+                }
             }
         }
         return HexFormat.of().formatHex(digest.digest());

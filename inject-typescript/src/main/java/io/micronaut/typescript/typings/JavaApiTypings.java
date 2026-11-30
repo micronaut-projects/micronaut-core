@@ -368,7 +368,7 @@ public final class JavaApiTypings {
             if (elsewhere.containsKey(outer)) {
                 byEntry.computeIfAbsent(elsewhere.get(outer), ignored -> new TreeSet<>()).add(outer);
                 // a nested type is a class file of its own, which a directory keeps apart
-                elsewhere.subMap(outer + "$", outer + "$￿")
+                elsewhere.subMap(outer + "$", outer + "$\uffff")
                     .forEach((nested, entry) -> byEntry.computeIfAbsent(entry, ignored -> new TreeSet<>()).add(nested));
             }
         }

@@ -636,12 +636,27 @@ public final class TypeScriptCompiler implements AutoCloseable {
         }
         Map<String, Object> params = second.params();
         params.put("files", List.copyOf(inferred.keySet()));
+        // a copy that does not parse is read as the source is, and the others with what was written into them
+        Set<String> unparsed = new HashSet<>();
         for (JsonNode diagnostic : client.request("getSyntacticDiagnostics", params).values()) {
+            JsonNode file = TscResponse.optional(diagnostic, "fileName");
             if (TscResponse.member(diagnostic, "category").getIntValue() == CATEGORY_ERROR) {
-                return null;
+                if (file == null || !inferred.containsKey(file.getStringValue())) {
+                    return null;
+                }
+                unparsed.add(file.getStringValue());
             }
         }
-        return second;
+        if (unparsed.isEmpty()) {
+            return second;
+        }
+        inferred.keySet().removeAll(unparsed);
+        if (inferred.isEmpty()) {
+            return null;
+        }
+        copy = new LinkedHashMap<>(all);
+        copy.putAll(inferred);
+        return open(copy);
     }
 
     // Asks the compiler for the JavaScript of the sources, and for their declarations. It writes both below the

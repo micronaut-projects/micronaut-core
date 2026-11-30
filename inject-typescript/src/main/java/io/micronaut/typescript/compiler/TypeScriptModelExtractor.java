@@ -1287,8 +1287,7 @@ final class TypeScriptModelExtractor {
 
         // an import clause or an import specifier that starts with the type keyword
         private boolean isTypeOnly(int node) {
-            String text = file.sourceText(node).strip();
-            return text.startsWith("type ") && !text.startsWith("type as ") && !text.startsWith("type,") && !text.startsWith("type from");
+            return ModuleMocks.isTypeOnly(file, node);
         }
 
         /** The variables of the module that a function assigns, other than the ones a function declares again. */
@@ -1546,6 +1545,10 @@ final class TypeScriptModelExtractor {
             String declared;
             if (qualified.startsWith("\"")) {
                 int end = qualified.lastIndexOf("\".");
+                if (end < 1) {
+                    // a module, and no type of one
+                    return null;
+                }
                 String declaringPackage = packageOf(qualified.substring(1, end));
                 declared = (declaringPackage.isEmpty() ? "" : declaringPackage + ".") + qualified.substring(end + 2);
             } else {
@@ -1848,7 +1851,7 @@ final class TypeScriptModelExtractor {
             } else if (qualified.startsWith("\"")) {
                 // a type of the application, exported by the module of another file or of this one
                 int end = qualified.lastIndexOf("\".");
-                if (isOfPackage(qualified.substring(1, end))) {
+                if (end < 1 || isOfPackage(qualified.substring(1, end))) {
                     // a type of an npm package, which Java has no type for
                     return null;
                 }
@@ -1981,7 +1984,7 @@ final class TypeScriptModelExtractor {
         private static String javaName(String qualified) {
             // "java:jakarta.inject".Singleton is jakarta.inject.Singleton
             int end = qualified.indexOf('"', JAVA_MODULE.length());
-            return qualified.substring(JAVA_MODULE.length(), end) + qualified.substring(end + 1);
+            return end < 0 ? qualified.substring(JAVA_MODULE.length()) : qualified.substring(JAVA_MODULE.length(), end) + qualified.substring(end + 1);
         }
     }
 }

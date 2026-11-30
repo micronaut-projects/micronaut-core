@@ -47,7 +47,9 @@ final class SinglePublisherAwaits {
     /** The function of the run time an operand goes through. */
     static final String FUNCTION = "__micronautSingle";
     private static final String SINGLE_PUBLISHER = "JavaSinglePublisher";
+    // the type in full, and an alias as the type it stands for
     private static final int NO_TRUNCATION = 1;
+    private static final int IN_TYPE_ALIAS = 0x800000;
     // inside what ContextAwaits puts around the same operand
     private static final int RANK = 2;
 
@@ -99,7 +101,7 @@ final class SinglePublisherAwaits {
             if (id != null && id.isNumber()) {
                 Map<String, Object> request = new LinkedHashMap<>(session);
                 request.put("type", id.getLongValue());
-                request.put("flags", NO_TRUNCATION);
+                request.put("flags", NO_TRUNCATION | IN_TYPE_ALIAS);
                 request.put("location", handles.get(i));
                 requests.add(new TscApiClient.Request("typeToString", request));
                 asked.add(i);
@@ -119,8 +121,43 @@ final class SinglePublisherAwaits {
         return marked;
     }
 
-    // a printed type that is a publisher of one result, also inside a union with null
+    // A printed type that is a publisher of one result, also in a union with null, by its name or by the module it is
+    // declared in: import("micronaut").JavaSinglePublisher<Book>. One that holds such a publisher, as a promise of
+    // one, is not.
     static boolean isSingle(@Nullable String printed) {
-        return printed != null && printed.contains(SINGLE_PUBLISHER);
+        if (printed == null) {
+            return false;
+        }
+        for (String member : unionOf(printed)) {
+            String type = member.strip();
+            if (type.startsWith("import(")) {
+                int named = type.indexOf(").");
+                type = named < 0 ? type : type.substring(named + 2);
+            }
+            if (type.equals(SINGLE_PUBLISHER) || type.startsWith(SINGLE_PUBLISHER + "<")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // the members of a union, at the bars that are in no brackets
+    private static List<String> unionOf(String printed) {
+        List<String> members = new ArrayList<>();
+        int depth = 0;
+        int start = 0;
+        for (int i = 0; i < printed.length(); i++) {
+            char c = printed.charAt(i);
+            if (c == '<' || c == '(' || c == '[' || c == '{') {
+                depth++;
+            } else if ((c == ')' || c == ']' || c == '}' || c == '>' && printed.charAt(i - 1) != '=') && depth > 0) {
+                depth--;
+            } else if (c == '|' && depth == 0) {
+                members.add(printed.substring(start, i));
+                start = i + 1;
+            }
+        }
+        members.add(printed.substring(start));
+        return members;
     }
 }

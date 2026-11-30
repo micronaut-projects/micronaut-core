@@ -122,6 +122,11 @@ public final class JavadocReader {
             return documentation;
         }
         JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+        if (compiler == null) {
+            // a Java runtime without the compiler, which parses the sources: the declarations are written without
+            // documentation
+            return documentation;
+        }
         try (StandardJavaFileManager files = compiler.getStandardFileManager(null, null, null)) {
             Iterable<? extends JavaFileObject> units = files.getJavaFileObjectsFromPaths(sources);
             JavacTask task = (JavacTask) compiler.getTask(null, files, diagnostic -> { }, List.of("-proc:none"), null, units);
@@ -160,7 +165,8 @@ public final class JavadocReader {
                     private void remember(String member, String comment) {
                         String text = comment == null ? "" : describe(comment);
                         if (!text.isEmpty() && !types.isEmpty()) {
-                            documentation.computeIfAbsent(packageName + "." + String.join(".", types), ignored -> new HashMap<>()).putIfAbsent(member, text);
+                            String type = String.join(".", types);
+                            documentation.computeIfAbsent(packageName.isEmpty() ? type : packageName + "." + type, ignored -> new HashMap<>()).putIfAbsent(member, text);
                         }
                     }
                 }.scan(unit, null);

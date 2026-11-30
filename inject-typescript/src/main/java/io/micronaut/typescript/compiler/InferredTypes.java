@@ -64,6 +64,7 @@ final class InferredTypes {
     // the properties of the types of JavaScript that count what is in them, and the files that declare those types
     private static final Set<String> LENGTHS = Set.of("length", "size");
     private static final Pattern LIBRARY = Pattern.compile("[/\\\\]lib\\.es[\\w.]*\\.d\\.ts$");
+    private static final Pattern LINE_BREAK = Pattern.compile("\\s*\\R\\s*");
     private static final String NUMBER = "number";
     private static final String PROMISE = "Promise<";
     private static final String PROMISED = PROMISE + NUMBER + ">";
@@ -475,24 +476,49 @@ final class InferredTypes {
      * @return What to write as the annotation, or null where what was printed cannot be written back
      */
     static @Nullable String annotation(String type, boolean returned) {
-        String text = type.trim();
+        // on one line, as it is written on the line of the declaration, which every line after keeps
+        String text = LINE_BREAK.matcher(type.trim()).replaceAll(" ");
+        // the type is read with the text of each literal type left out: "a)b" holds no bracket
+        String code = withoutLiterals(text);
         if (returned) {
             // (title: string) => Promise<Book | null>, with the type parameters of the method before it
-            int start = text.startsWith("<") ? closing(text, 0, '<', '>') + 1 : 0;
-            if (start <= 0 && text.startsWith("<") || start >= text.length() || text.charAt(start) != '(') {
+            int start = code.startsWith("<") ? closing(code, 0, '<', '>') + 1 : 0;
+            if (start <= 0 && code.startsWith("<") || start >= code.length() || code.charAt(start) != '(') {
                 return null;
             }
-            int end = closing(text, start, '(', ')');
-            if (end < 0 || !text.startsWith(" => ", end + 1)) {
+            int end = closing(code, start, '(', ')');
+            if (end < 0 || !code.startsWith(" => ", end + 1)) {
                 return null;
             }
             text = text.substring(end + 5).trim();
+            code = withoutLiterals(text);
         }
         // a type the compiler left a part of out, and anything that would not close what it opens
-        if (text.isEmpty() || elided(text) || !balanced(text)) {
+        if (text.isEmpty() || elided(code) || !balanced(code)) {
             return null;
         }
         return text;
+    }
+
+    // The text with what is between the quotes of each literal type, a string or a template, written as letters of
+    // the same number
+    private static String withoutLiterals(String text) {
+        char[] code = text.toCharArray();
+        char quote = 0;
+        for (int i = 0; i < code.length; i++) {
+            char c = code[i];
+            if (quote == 0) {
+                quote = c == '"' || c == '\'' || c == '`' ? c : 0;
+            } else if (c == quote) {
+                quote = 0;
+            } else {
+                if (c == '\\' && i + 1 < code.length) {
+                    code[i++] = 'x';
+                }
+                code[i] = 'x';
+            }
+        }
+        return new String(code);
     }
 
     // Whether the compiler left a part of a type out: three dots that are not those before the name of a parameter
