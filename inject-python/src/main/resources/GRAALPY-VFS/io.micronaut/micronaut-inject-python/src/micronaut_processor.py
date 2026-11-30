@@ -246,6 +246,8 @@ class MicronautAstVisitor(ast.NodeVisitor):
         self.current_class_attributes = []
         # attribute name -> source of a default that is not a literal (an enum member, a call, a name)
         self.current_class_unevaluated_defaults = {}
+        # names of the dataclass fields declared with field(init=False), which __init__ does not take
+        self.current_class_non_init_fields = set()
         self.current_class_properties = {}  # Track properties being built: name -> PropertyDef
         self.last_attribute = None  # Track last processed attribute for docstring handling
         self.in_function = False  # Track if we're inside a function definition
@@ -723,6 +725,7 @@ class MicronautAstVisitor(ast.NodeVisitor):
         previous_class = self.current_class
         previous_class_attributes = self.current_class_attributes
         previous_class_unevaluated_defaults = self.current_class_unevaluated_defaults
+        previous_class_non_init_fields = self.current_class_non_init_fields
         previous_class_properties = self.current_class_properties
         previous_nested_types = self.current_class_nested_types
         previous_last_attribute = self.last_attribute
@@ -765,6 +768,7 @@ class MicronautAstVisitor(ast.NodeVisitor):
             self.current_class = JavaClassDef(class_name, self.package_name, bases, decorators, type_params, [], [], [], None, frozen_dataclass, False, [], class_doc)
             self.current_class_attributes = []
             self.current_class_unevaluated_defaults = {}
+            self.current_class_non_init_fields = set()
             self.current_class_properties = {}
             self.last_attribute = None
 
@@ -786,7 +790,8 @@ class MicronautAstVisitor(ast.NodeVisitor):
                     for attr in self.current_class_attributes:
                         # Only annotated attributes are dataclass fields; an unannotated
                         # class attribute (typed from its literal) is a plain class variable
-                        if attr.annotation() is not None and attr.typeName() and attr.typeName() != "None":
+                        if attr.annotation() is not None and attr.typeName() and attr.typeName() != "None" \
+                                and attr.name() not in self.current_class_non_init_fields:
                             # Create argument with same name as attribute
                             # a default factory is called by Python: it is not a value the generated code can reproduce
                             default_value = DefaultFactoryDef(attr.defaultFactoryName()) if attr.defaultFactoryName() is not None else attr.value()
@@ -852,6 +857,7 @@ class MicronautAstVisitor(ast.NodeVisitor):
             self.current_class = previous_class
             self.current_class_attributes = previous_class_attributes
             self.current_class_unevaluated_defaults = previous_class_unevaluated_defaults
+            self.current_class_non_init_fields = previous_class_non_init_fields
             self.current_class_properties = previous_class_properties
             self.current_class_nested_types = previous_nested_types
             self.last_attribute = previous_last_attribute
@@ -939,9 +945,13 @@ class MicronautAstVisitor(ast.NodeVisitor):
                 if node.value:
                     self._track_current_class_constant(attr_name, node.value)
                 default_factory_name = self._dataclass_default_factory_name(node.value)
-                if node.value is not None and default_factory_name is None and not self._literal_constant_value(node.value)[0]:
+                # field(...) declares a default only through default= or default_factory=
+                has_default = node.value is not None and self._dataclass_field_has_default(node.value)
+                if self._is_dataclass_field_call(node.value) and self._dataclass_field_keyword_is_false(node.value, "init"):
+                    self.current_class_non_init_fields.add(attr_name)
+                if has_default and default_factory_name is None and not self._literal_constant_value(node.value)[0]:
                     self.current_class_unevaluated_defaults[attr_name] = ast.unparse(node.value)
-                attr_def = JavaAttributeDef(attr_name, annotation, type_name, value, node.value is not None, decorators, None, is_static, None, default_factory_name)
+                attr_def = JavaAttributeDef(attr_name, annotation, type_name, value, has_default, decorators, None, is_static, None, default_factory_name)
                 self.current_class_attributes.append(attr_def)
                 self.last_attribute = attr_def
 
@@ -972,11 +982,26 @@ class MicronautAstVisitor(ast.NodeVisitor):
             return TypeRef("set")
         return TypeRef("object")
 
+    def _is_dataclass_field_call(self, value_node):
+        return isinstance(value_node, ast.Call) and self._callable_name(value_node.func) in ("field", "dataclasses.field")
+
+    def _dataclass_field_has_default(self, value_node):
+        """
+        Whether an attribute initializer gives the field a default: any value does, except a dataclass
+        field(...) without default= or default_factory=, which leaves the field required.
+        """
+        if not self._is_dataclass_field_call(value_node):
+            return True
+        return any(keyword.arg in ("default", "default_factory") for keyword in value_node.keywords)
+
+    def _dataclass_field_keyword_is_false(self, value_node, name):
+        for keyword in value_node.keywords:
+            if keyword.arg == name:
+                return isinstance(keyword.value, ast.Constant) and keyword.value.value is False
+        return False
+
     def _dataclass_default_factory_name(self, value_node):
-        if not isinstance(value_node, ast.Call):
-            return None
-        function_name = self._callable_name(value_node.func)
-        if function_name not in ("field", "dataclasses.field"):
+        if not self._is_dataclass_field_call(value_node):
             return None
         for keyword in value_node.keywords:
             if keyword.arg != "default_factory":
@@ -1700,11 +1725,17 @@ class MicronautAstVisitor(ast.NodeVisitor):
             left = self._extract_type_name(type_node.left)
             right = self._extract_type_name(type_node.right)
             return left == 'None' or right == 'None'
+        elif isinstance(type_node, ast.Subscript) and self._is_typing_union_name(self._extract_type_name(type_node.value)):
+            # Union[str, None]
+            return any(self._is_nullable_union_type(arg) for arg in self._extract_subscript_args(type_node))
         elif isinstance(type_node, ast.Name):
             return type_node.id == 'None'
         elif isinstance(type_node, ast.Constant) and type_node.value is None:
             return True
         return False
+
+    def _is_typing_union_name(self, type_name):
+        return type_name in ("Union", "typing.Union")
 
     def _is_nullable_type_annotation(self, type_annotation):
         """
@@ -2116,6 +2147,9 @@ class MicronautAstVisitor(ast.NodeVisitor):
             type_args = self._extract_subscript_args(type_node)
             # Recursively parse each type argument
             type_arg_defs = [self._parse_type(arg) for arg in type_args]
+            if self._is_typing_union_name(base_name):
+                # Union[str, None] is str | None
+                return TypeRef.unionOf(type_arg_defs)
             return TypeRef(base_name, type_arg_defs)
         elif isinstance(type_node, ast.BinOp) and isinstance(type_node.op, ast.BitOr):
             # PEP 604 unions stay structured: TypeRef("|", [members...]), None included, so the Java

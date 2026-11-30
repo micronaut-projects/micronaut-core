@@ -1118,23 +1118,26 @@ public final class PythonContextRuntime {
 
     /**
      * Create a new instance through the constructor of the Python class, leaving out every defaulted
-     * argument that is {@code null}, wherever it is, so that Python applies its default. The required
-     * arguments are passed by position and the defaulted ones that have a value by name: a dataclass
-     * deserialized from a document that omits a field gets the default the class declares for it,
-     * whatever its kind (an enum member, a call, a {@code default_factory}), and its
-     * {@code __post_init__} runs.
+     * argument that is {@code null}, wherever it is, so that Python applies its default. Every argument
+     * is passed by name, so keyword-only parameters work too: a dataclass deserialized from a document
+     * that omits a field gets the default the class declares for it, whatever its kind (an enum member,
+     * a call, a {@code default_factory}), and its {@code __post_init__} runs.
+     *
+     * <p>A {@code null} argument means that there is no value: as a deserializer passes {@code null} both
+     * for a property the document omits and for an explicit {@code null}, a defaulted argument that is
+     * {@code null} gets the default, even where the default is not {@code None}.</p>
      *
      * @param classReference The Python class reference
-     * @param requiredArgCount The number of non-defaulted positional constructor arguments
      * @param parameterNames The names of the constructor parameters, in the order of the arguments
+     * @param defaulted Whether each constructor parameter declares a default, in the order of the arguments
      * @param args The arguments
      * @return The new instance
      * @since 5.2.27
      */
     @UsedByGeneratedCode
     public static Value newInstanceOmittingDefaultedNulls(PythonClassReference classReference,
-                                                          int requiredArgCount,
                                                           String[] parameterNames,
+                                                          boolean[] defaulted,
                                                           Object... args) {
         Context context = getContext();
         return PythonContextRegistry.withExecutionFrame(context, () -> {
@@ -1147,7 +1150,7 @@ public final class PythonContextRuntime {
                 Object[] helperArguments = new Object[constructorArguments.length + 3];
                 helperArguments[0] = pythonClass;
                 helperArguments[1] = parameterNames;
-                helperArguments[2] = requiredArgCount;
+                helperArguments[2] = defaulted;
                 System.arraycopy(constructorArguments, 0, helperArguments, 3, constructorArguments.length);
                 return helper(context, NEW_INSTANCE_OMITTING_DEFAULTS).execute(helperArguments);
             });
