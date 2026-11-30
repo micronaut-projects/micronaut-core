@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { Assertions } from "java:org.junit.jupiter.api";
 
 // Tests that fail, to see what JUnit is told. The build leaves the package out; VitestReportingTest runs the file.
 describe("failures", () => {
@@ -18,5 +19,9 @@ describe("failures", () => {
 
     it("passes", () => {
         expect(1 + 2).toBe(3);
+    });
+
+    it("fails an assertion of JUnit", () => {
+        Assertions.assertEquals("one", "two");
     });
 });
