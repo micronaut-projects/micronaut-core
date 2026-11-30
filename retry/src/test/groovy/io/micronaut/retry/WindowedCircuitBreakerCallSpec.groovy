@@ -328,7 +328,7 @@ class WindowedCircuitBreakerCallSpec extends Specification {
         CircuitBreakerOperations fast = registry.circuitBreaker("cancelled-publisher-retry", CircuitBreakerPolicy.builder()
             .resetTimeout(Duration.ofMillis(300)).maxAttempts(1).delay(Duration.ofMillis(1)).build(), window)
         CircuitBreakerOperations slow = registry.circuitBreaker("cancelled-publisher-retry", CircuitBreakerPolicy.builder()
-            .resetTimeout(Duration.ofMillis(300)).maxAttempts(3).delay(Duration.ofMillis(100)).build(), window)
+            .resetTimeout(Duration.ofMillis(300)).maxAttempts(3).delay(Duration.ofMillis(50)).build(), window)
         AtomicInteger attempts = new AtomicInteger()
 
         when: "a failure opens the circuit, and it half-opens"
@@ -353,7 +353,7 @@ class WindowedCircuitBreakerCallSpec extends Specification {
         registry.findState("cancelled-publisher-retry").get() == CircuitState.CLOSED
 
         when: "the time of the pending retries passes"
-        Thread.sleep(400)
+        Thread.sleep(150)
 
         then: "no further attempt ran"
         attempts.get() == 1

@@ -179,7 +179,8 @@ public final class DefaultRetryRunner {
             // not wrapped in a RetryExhaustedException
             return attemptPublisher(supplier)
                 .retryWhen(Retry.from(signals -> signals
-                    // the signal is transient: read its failure as it arrives
+                    // the signal is transient, but its failure changes only when the next attempt
+                    // starts, which waits for this decision
                     .map(Retry.RetrySignal::failure)
                     .concatMap(exception -> onAttemptFailure(exception, retryState, logContext, retryEventEmitter))))
                 .doOnNext(value -> emitted.set(true))
