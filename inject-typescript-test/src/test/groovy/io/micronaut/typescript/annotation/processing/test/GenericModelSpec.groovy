@@ -79,6 +79,29 @@ export class Test<T> {
         ]
     }
 
+    void "a type parameter that has a default is given what it is bound by where it is given no argument"() {
+        expect:
+        fieldTypes('''
+@Introspected
+export class Box<T, U extends CharSequence = string, V = number> {
+    t!: T;
+    u!: U;
+    v!: V;
+}
+
+@Introspected
+export class Test {
+    one!: Box<int>;
+    two!: Box<int, string>;
+    three!: Box<int, string, string>;
+}
+''') == [
+            one: "Box<Integer, CharSequence, Object>",
+            two: "Box<Integer, String, Object>",
+            three: "Box<Integer, String, String>"
+        ]
+    }
+
     void "the super type #superType and an interface of it"() {
         expect:
         buildClassElement("example", IMPORTS + """
