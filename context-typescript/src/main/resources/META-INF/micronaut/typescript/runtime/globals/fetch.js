@@ -692,6 +692,11 @@
 
         async formData() {
             const type = this.headers.get("content-type") ?? "";
+            // a body that is multipart is not read here, rather than read wrong
+            if (/^multipart\/form-data\s*(;|$)/i.test(type)) {
+                throw new TypeError("A form is not read from multipart/form-data in Micronaut, only from application/x-www-form-urlencoded: "
+                    + "read the parts with a route of Micronaut that takes them, or the bytes with arrayBuffer()");
+            }
             if (!/^application\/x-www-form-urlencoded\s*(;|$)/i.test(type)) {
                 throw new TypeError("A form is read from application/x-www-form-urlencoded, not from " + (type || "a body without a type"));
             }
