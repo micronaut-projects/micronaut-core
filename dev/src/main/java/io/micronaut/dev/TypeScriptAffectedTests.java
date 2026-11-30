@@ -309,8 +309,9 @@ final class TypeScriptAffectedTests {
 
     /**
      * The text of a source with its comments blanked out, and the contents of its strings and templates too unless
-     * they are kept: what is left keeps the lines and columns of the text. A regular expression literal is not told
-     * from a division, so one with a quote in it may hide what follows it on its line.
+     * they are kept: what is left keeps the lines and columns of the text. What a template interpolates is code. A
+     * regular expression literal is not told from a division, so one with a quote in it may hide what follows it on
+     * its line.
      *
      * @param text The text of a source
      * @param strings Whether the contents of the strings are kept
@@ -318,8 +319,16 @@ final class TypeScriptAffectedTests {
      */
     static String code(String text, boolean strings) {
         StringBuilder code = new StringBuilder(text);
+        scan(text, code, 0, strings, false);
+        return code.toString();
+    }
+
+    // Scans the code from an index to the end of the text, or in an interpolation of a template to the brace that ends
+    // it, and returns the index after what it scanned
+    private static int scan(String text, StringBuilder code, int from, boolean strings, boolean interpolation) {
         int length = text.length();
-        int i = 0;
+        int depth = 0;
+        int i = from;
         while (i < length) {
             char c = text.charAt(i);
             char next = i + 1 < length ? text.charAt(i + 1) : 0;
@@ -333,9 +342,9 @@ final class TypeScriptAffectedTests {
                 end = end < 0 ? length : end + 2;
                 blank(code, i, end);
                 i = end;
-            } else if (c == '"' || c == '\'' || c == '`') {
+            } else if (c == '"' || c == '\'') {
                 int end = i + 1;
-                while (end < length && text.charAt(end) != c && (c == '`' || text.charAt(end) != '\n')) {
+                while (end < length && text.charAt(end) != c && text.charAt(end) != '\n') {
                     end += text.charAt(end) == '\\' ? 2 : 1;
                 }
                 end = Math.min(end, length);
@@ -343,11 +352,53 @@ final class TypeScriptAffectedTests {
                     blank(code, i + 1, end);
                 }
                 i = end + 1;
+            } else if (c == '`') {
+                i = template(text, code, i, strings);
+            } else if (interpolation && c == '{') {
+                depth++;
+                i++;
+            } else if (interpolation && c == '}') {
+                if (depth == 0) {
+                    return i + 1;
+                }
+                depth--;
+                i++;
             } else {
                 i++;
             }
         }
-        return code.toString();
+        return length;
+    }
+
+    // Scans a template from its backtick: its text is blanked unless strings are kept, and what it interpolates is
+    // scanned as code
+    private static int template(String text, StringBuilder code, int start, boolean strings) {
+        int length = text.length();
+        int segment = start + 1;
+        int i = segment;
+        while (i < length) {
+            char c = text.charAt(i);
+            if (c == '\\') {
+                i += 2;
+            } else if (c == '`') {
+                if (!strings) {
+                    blank(code, segment, i);
+                }
+                return i + 1;
+            } else if (c == '$' && i + 1 < length && text.charAt(i + 1) == '{') {
+                if (!strings) {
+                    blank(code, segment, i);
+                }
+                i = scan(text, code, i + 2, strings, true);
+                segment = i;
+            } else {
+                i++;
+            }
+        }
+        if (!strings) {
+            blank(code, segment, length);
+        }
+        return length;
     }
 
     private static void blank(StringBuilder code, int from, int to) {

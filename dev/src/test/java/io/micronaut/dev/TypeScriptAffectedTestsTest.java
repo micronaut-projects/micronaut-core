@@ -156,6 +156,9 @@ class TypeScriptAffectedTestsTest {
         assertEquals(Set.of("shop.orders_test", "http.routes_test"), affected(Set.of(application.resolve("shop/prices.ts")), Set.of()));
         assertEquals(Set.of("shop.orders_test", "shop.greeter_test", "billing_spec", "http.routes_test", "shop.StockTest", "shop.commented_test"),
             affected(Set.of(), Set.of(tests.resolve("shop/helper.ts"))));
+        // what a template interpolates is code
+        write(tests, "shop/interpolated.test.ts", "import { it } from \"vitest\";\nit(\"calls\", async () => `${await fetch(\"/x\")} and ${`${\"}\"}`}`);\n");
+        assertEquals(Set.of("shop.orders_test", "http.routes_test", "shop.interpolated_test"), affected(Set.of(application.resolve("shop/prices.ts")), Set.of()));
     }
 
     @Test
