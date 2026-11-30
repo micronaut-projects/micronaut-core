@@ -84,7 +84,18 @@ final class TypeScriptAccessorPropertyElement extends AbstractTypeScriptElement 
 
     @Override
     public ClassElement getGenericType() {
-        return writer ? getType() : accessor.getGenericReturnType();
+        if (writer) {
+            // what the parameter of the writer is declared with, with its type arguments
+            ParameterElement[] parameters = accessor.getParameters();
+            return parameters.length == 0 ? PrimitiveElement.BOOLEAN : parameters[0].getGenericType();
+        }
+        return accessor.getGenericReturnType();
+    }
+
+    // the documentation of the property is that of its accessor, as a getter of Java has it
+    @Override
+    public Optional<String> getDocumentation(boolean parseContent) {
+        return accessor.getDocumentation(parseContent);
     }
 
     @Override

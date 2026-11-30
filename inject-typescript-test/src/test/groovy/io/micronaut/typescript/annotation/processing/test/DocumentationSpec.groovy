@@ -140,6 +140,32 @@ export interface Canvas {
         shape == [type: "A shape.", sides: "Its sides."]
     }
 
+    void "a property that an accessor reads has the documentation of the accessor"() {
+        given:
+        def documented = buildClassElement("app", '''\
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { JsonProperty } from "java:com.fasterxml.jackson.annotation";
+
+@Introspected
+export class Book {
+    constructor(readonly title: string) {
+    }
+
+    /** The title, as a shelf shows it. */
+    @JsonProperty("loud")
+    get loud(): string {
+        return this.title.toUpperCase();
+    }
+}
+''', "Book") { ClassElement type ->
+            def loud = type.beanProperties.find { it.name == "loud" }
+            [loud.documentation.orElse(null), loud.getDocumentation(true).orElse(null)]
+        }
+
+        expect:
+        documented == ["The title, as a shelf shows it.", "The title, as a shelf shows it."]
+    }
+
     void "a member of an enum has the documentation of its comment (BL66)"() {
         given:
         def read = buildClassElement("app", '''\
