@@ -18,6 +18,7 @@ package io.micronaut.context.typescript;
 import io.micronaut.context.polyglot.PolyglotValueConverter;
 import io.micronaut.context.polyglot.TargetTypeMapping;
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.UsedByGeneratedCode;
 import io.micronaut.core.async.publisher.Publishers;
 import io.micronaut.core.convert.ConversionService;
@@ -58,6 +59,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -86,6 +88,8 @@ public final class JsEventLoop implements AutoCloseable {
 
     // the prefix of the member an @EveryLoop method is kept as, which the run time calls on every loop
     static final String EVERY_LOOP_PREFIX = "__micronautEveryLoop$";
+    static final int ISOLATED = -1;
+
     // The loop a thread runs, for the life of the thread, or the worker it is in. It is no scoped value: a scoped
     // value is bound for the calls beneath a frame, and a thread of the server calls a bean with no frame of the run
     // time beneath the call. What the bean asks is which loop its own thread is, and only the thread can say.
@@ -160,6 +164,10 @@ public final class JsEventLoop implements AutoCloseable {
     private final String name;
     private final int index;
     private final Executor blockingExecutor;
+    private final @Nullable Runnable onClose;
+    private final AtomicBoolean closed = new AtomicBoolean();
+    // Bean instances owned by an isolated context (e.g. a Vitest file run), released when the isolated loop closes
+    private final @Nullable IdentityHashMap<JsBean, Value> isolatedBeans;
     private final Value promiseFactory;
     private final Value asyncIterator;
     private final Value asyncIterable;
@@ -203,11 +211,13 @@ public final class JsEventLoop implements AutoCloseable {
     // evaluates a script in the scope of a module of this context, where the modules can be patched
     private @Nullable Value modulePatcher;
 
-    private JsEventLoop(Engine engine, ScheduledExecutorService executor, JsModuleFileSystem modules, HostAccess hostAccess, int index, Executor blockingExecutor, @Nullable String name) {
+    private JsEventLoop(Engine engine, ScheduledExecutorService executor, JsModuleFileSystem modules, HostAccess hostAccess, int index, Executor blockingExecutor, @Nullable String name, @Nullable Runnable onClose) {
         this.executor = executor;
         this.modules = modules;
         this.index = index;
         this.blockingExecutor = blockingExecutor;
+        this.onClose = onClose;
+        this.isolatedBeans = index == ISOLATED ? new IdentityHashMap<>() : null;
         this.name = name != null ? name : "its event loop thread [" + Thread.currentThread().getName() + "]";
         this.engine = engine;
         this.hostAccess = hostAccess;
@@ -728,8 +738,12 @@ public final class JsEventLoop implements AutoCloseable {
 
     // Starts the creation of a context on the thread of an executor, so that the loops of a group are created together
     static CompletableFuture<JsEventLoop> start(Engine engine, ScheduledExecutorService executor, JsModuleFileSystem modules, HostAccess hostAccess, int index, @Nullable Executor blockingExecutor) {
+        return start(engine, executor, modules, hostAccess, index, blockingExecutor, null, null);
+    }
+
+    static CompletableFuture<JsEventLoop> start(Engine engine, ScheduledExecutorService executor, JsModuleFileSystem modules, HostAccess hostAccess, int index, @Nullable Executor blockingExecutor, @Nullable String name, @Nullable Runnable onClose) {
         Executor blocking = blockingExecutor != null ? blockingExecutor : VIRTUAL_THREADS;
-        return CompletableFuture.supplyAsync(() -> new JsEventLoop(engine, executor, modules, hostAccess, index, blocking, null), executor);
+        return CompletableFuture.supplyAsync(() -> new JsEventLoop(engine, executor, modules, hostAccess, index, blocking, name, onClose), executor);
     }
 
     /**
@@ -747,7 +761,26 @@ public final class JsEventLoop implements AutoCloseable {
      * @return The worker
      */
     static JsEventLoop worker(Engine engine, JsWorkerExecutor executor, JsModuleFileSystem modules, HostAccess hostAccess, int index, @Nullable Executor blockingExecutor, String name) {
-        return new JsEventLoop(engine, executor, modules, hostAccess, index, blockingExecutor != null ? blockingExecutor : VIRTUAL_THREADS, name);
+        return new JsEventLoop(engine, executor, modules, hostAccess, index, blockingExecutor != null ? blockingExecutor : VIRTUAL_THREADS, name, null);
+    }
+
+    boolean isIsolated() {
+        return index == ISOLATED;
+    }
+
+    @Nullable Value isolatedBean(JsBean bean) {
+        return isolatedBeans == null ? null : isolatedBeans.get(bean);
+    }
+
+    void holdIsolatedBean(JsBean bean, @Nullable Value object) {
+        if (isolatedBeans == null) {
+            return;
+        }
+        if (object == null) {
+            isolatedBeans.remove(bean);
+        } else {
+            isolatedBeans.put(bean, object);
+        }
     }
 
     // Says which worker the calling thread is in, or that it has left the one it was in
@@ -772,10 +805,23 @@ public final class JsEventLoop implements AutoCloseable {
         return executor == other;
     }
 
-    // Stops what runs in the contexts and closes them, from a thread that is not in them
-    void cancel() {
-        ownedContexts.forEach(owned -> owned.close(true));
-        context.close(true);
+    /**
+     * Stops what runs in the contexts and closes them, from a thread that is not in them.
+     */
+    @Internal
+    public void cancel() {
+        try {
+            ownedContexts.forEach(owned -> owned.close(true));
+            context.close(true);
+        } finally {
+            finishClose();
+        }
+    }
+
+    private void finishClose() {
+        if (closed.compareAndSet(false, true) && onClose != null) {
+            onClose.run();
+        }
     }
 
     static JsEventLoop await(CompletableFuture<JsEventLoop> created) {
@@ -1401,9 +1447,16 @@ public final class JsEventLoop implements AutoCloseable {
      */
     @Override
     public void close() {
+        if (closed.get()) {
+            return;
+        }
         Runnable close = () -> {
             timers.cancelAll();
             idleNow();
+            modules.removeStandIns();
+            if (isolatedBeans != null) {
+                isolatedBeans.clear();
+            }
             CURRENT.remove();
             try {
                 ownedContexts.forEach(owned -> owned.close(true));
@@ -1412,16 +1465,20 @@ public final class JsEventLoop implements AutoCloseable {
                 context.close();
             }
         };
-        if (inEventLoop()) {
-            close.run();
-            return;
-        }
         try {
-            CompletableFuture.runAsync(close, executor).join();
-        } catch (RejectedExecutionException e) {
-            // the executor has shut down, and the thread of the loop with it: the contexts are closed from here
-            idleNow();
-            cancel();
+            if (inEventLoop()) {
+                close.run();
+                return;
+            }
+            try {
+                CompletableFuture.runAsync(close, executor).join();
+            } catch (RejectedExecutionException e) {
+                // the executor has shut down, and the thread of the loop with it: the contexts are closed from here
+                idleNow();
+                cancel();
+            }
+        } finally {
+            finishClose();
         }
     }
 

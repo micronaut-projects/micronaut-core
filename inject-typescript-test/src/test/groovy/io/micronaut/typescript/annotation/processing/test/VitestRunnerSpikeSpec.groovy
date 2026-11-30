@@ -403,4 +403,54 @@ export class Top {
         cleanup:
         context?.close()
     }
+
+    void "each Vitest test file runs in an isolated JavaScript context without leaking mocks, module state, or globals"() {
+        given:
+        ApplicationContext context = buildContext(
+            [
+                "app/dep.ts": '''\
+export let calls = 0;
+export function label(): string {
+    calls++;
+    return `real-${calls}`;
+}
+''',
+                "app/first.test.ts": '''\
+import { expect, test } from "vitest";
+import { label } from "./dep";
+
+(globalThis as Record<string, unknown>).__leakedAcrossFiles = "from-first";
+
+test("uses the real module and increments its state", () => {
+    expect(label()).toBe("real-1");
+});
+''',
+                "app/second.test.ts": '''\
+import { expect, test, vi } from "vitest";
+import { label } from "./dep";
+
+vi.mock("./dep", () => ({
+    label: () => "mocked"
+}));
+
+test("can mock a module another file already imported and sees no leaked globals", () => {
+    expect((globalThis as Record<string, unknown>).__leakedAcrossFiles).toBeUndefined();
+    expect(label()).toBe("mocked");
+});
+'''
+            ],
+            [:],
+            [:])
+
+        when: "both files run in the same application context, and the first file runs a second time"
+        VitestReport combined = VitestRun.report(context, ["/app/first.test.js", "/app/second.test.js"])
+        VitestReport rerun = VitestRun.report(context, ["/app/first.test.js"])
+
+        then: "every test passes with fresh per-file isolation"
+        combined.tests()*.state == ["pass", "pass"]
+        rerun.tests()*.state == ["pass"]
+
+        cleanup:
+        context?.close()
+    }
 }

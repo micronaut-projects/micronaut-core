@@ -16,6 +16,7 @@
 package io.micronaut.context.typescript;
 
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.UsedByGeneratedCode;
 import org.graalvm.polyglot.Engine;
 import org.graalvm.polyglot.HostAccess;
@@ -30,10 +31,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -65,6 +69,9 @@ public final class JsEventLoopGroup implements AutoCloseable {
     private volatile Map<Class<?>, List<JsClassMapping<?>>> laterSubclasses = Map.of();
     // the worker contexts, for an application that has said where its executors are found
     private volatile @Nullable JsWorkers workers;
+    // short-lived isolated contexts (for example per-file Vitest runs) sharing this group's engine and beans
+    private final List<JsEventLoop> isolatedLoops = new CopyOnWriteArrayList<>();
+    private final AtomicInteger isolatedIds = new AtomicInteger();
     private volatile @Nullable JsHttpClient httpClient;
 
     private JsEventLoopGroup(List<JsEventLoop> loops, Engine engine, JsModuleFileSystem modules, HostAccess hostAccess, @Nullable Executor blockingExecutor) {
@@ -122,17 +129,55 @@ public final class JsEventLoopGroup implements AutoCloseable {
     }
 
     /**
-     * @return The event loops, and after them the worker contexts that have been created: every context that may
-     *     have an object of a bean
+     * @return The event loops, and after them the worker and isolated contexts that are currently open
      */
     List<JsEventLoop> contexts() {
         List<JsEventLoop> started = startedWorkers();
-        if (started.isEmpty()) {
+        if (started.isEmpty() && isolatedLoops.isEmpty()) {
             return loops;
         }
         List<JsEventLoop> all = new ArrayList<>(loops);
         all.addAll(started);
+        all.addAll(isolatedLoops);
         return all;
+    }
+
+    /**
+     * Starts an isolated event loop backed by this group's shared engine and modules, on a dedicated thread of its
+     * own. Each isolated loop has its own JavaScript context, module cache, and globals, while sharing compiled code
+     * and application beans with the group. Call {@link JsEventLoop#close()} when done to release its context and
+     * thread.
+     *
+     * @param name A label for the isolated loop and its thread
+     * @return The isolated event loop
+     */
+    @Internal
+    public JsEventLoop isolated(String name) {
+        int id = isolatedIds.incrementAndGet();
+        ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(1, task -> {
+            Thread thread = new Thread(task, "typescript-isolated-" + id);
+            thread.setDaemon(true);
+            return thread;
+        });
+        executor.setRemoveOnCancelPolicy(true);
+        AtomicReference<@Nullable JsEventLoop> ref = new AtomicReference<>();
+        Runnable onClose = () -> {
+            JsEventLoop created = ref.get();
+            if (created != null) {
+                isolatedLoops.remove(created);
+            }
+            executor.shutdownNow();
+        };
+        try {
+            JsEventLoop isolated = JsEventLoop.await(JsEventLoop.start(engine, executor, modules, hostAccess, JsEventLoop.ISOLATED, blockingExecutor, name, onClose));
+            ref.set(isolated);
+            adopt(isolated);
+            isolatedLoops.add(isolated);
+            return isolated;
+        } catch (RuntimeException | Error e) {
+            executor.shutdownNow();
+            throw e;
+        }
     }
 
     // Gives a worker that was just created what the loops were given
@@ -413,6 +458,17 @@ public final class JsEventLoopGroup implements AutoCloseable {
                 known.close();
             } catch (RuntimeException e) {
                 failed = e;
+            }
+        }
+        for (JsEventLoop isolated : List.copyOf(isolatedLoops)) {
+            try {
+                isolated.close();
+            } catch (RuntimeException e) {
+                if (failed == null) {
+                    failed = e;
+                } else {
+                    failed.addSuppressed(e);
+                }
             }
         }
         for (JsEventLoop loop : loops) {

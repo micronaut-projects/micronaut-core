@@ -426,6 +426,19 @@ public final class JsModuleFileSystem implements FileSystem {
     }
 
     /**
+     * Removes every module stand-in registered by the calling thread.
+     */
+    void removeStandIns() {
+        Thread current = Thread.currentThread();
+        for (String module : standIns.keySet()) {
+            standIns.computeIfPresent(module, (ignored, placed) -> {
+                placed.remove(current);
+                return placed.isEmpty() ? null : placed;
+            });
+        }
+    }
+
+    /**
      * @param path The absolute path of a module
      * @return The path the module itself is imported by where another stands in its place. What is imported by it is
      *     the module as it was emitted, and what that module imports are the modules every other import finds.

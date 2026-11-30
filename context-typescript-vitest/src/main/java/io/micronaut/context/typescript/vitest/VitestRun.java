@@ -130,8 +130,17 @@ public final class VitestRun {
             results.of(text(arguments[0], "id")).complete(readTest(arguments[0]));
             return null;
         });
-        CompletableFuture<Reported> run = start(context, List.of(module), snapshotDirectory(), updateMode(), ProxyObject.fromMap(events), VitestRun::readReported);
+        JsEventLoop loop = runtime.group().isolated("vitest " + module);
+        CompletableFuture<Reported> run;
+        try {
+            run = start(context, loop, List.of(module), snapshotDirectory(), updateMode(), ProxyObject.fromMap(events), VitestRun::readReported);
+        } catch (RuntimeException | Error e) {
+            loop.close();
+            throw e;
+        }
         run.whenComplete((reported, failure) -> {
+            // close the isolated context off the loop thread so GraalJS finishes unwinding the Promise callback first
+            Thread.startVirtualThread(loop::close);
             if (failure != null) {
                 collected.completeExceptionally(failure);
                 results.fail(failure);
@@ -145,7 +154,7 @@ public final class VitestRun {
                 + "to all to remove them", file, keys, UPDATE_PROPERTY));
         });
         Suite root = new Suite("");
-        for (Collected test : join(collected)) {
+        for (Collected test : join(collected, loop)) {
             Suite suite = root;
             for (String name : test.suites()) {
                 Suite inner = suite.suites.get(name);
@@ -157,18 +166,18 @@ public final class VitestRun {
                 suite = inner;
             }
             CompletableFuture<VitestReport.Test> result = results.of(test.id());
-            suite.nodes.add(DynamicTest.dynamicTest(test.name(), () -> end(runtime, join(result))));
+            suite.nodes.add(DynamicTest.dynamicTest(test.name(), () -> end(runtime, join(result, loop))));
         }
         // and once the tests have ended, what failed the file as a whole, which no test was collected for: a file that
         // cannot be imported, snapshots that no test checked where none may be written
-        Stream<DynamicNode> file = Stream.of(run).flatMap(ended -> join(ended).file().stream()
+        Stream<DynamicNode> file = Stream.of(run).flatMap(ended -> join(ended, loop).file().stream()
             .map(test -> DynamicTest.dynamicTest(test.name(), () -> end(runtime, test))));
-        return Stream.concat(root.children().stream(), file);
+        return Stream.concat(root.children().stream(), file).onClose(loop::close);
     }
 
     // Waits for what the loop gives, for as long as the build lets a run take: Vitest times out a test and a hook that
     // do not end, and this a run whose promise does not settle, as one whose loop is kept busy
-    private static <T> T join(CompletableFuture<T> future) {
+    private static <T> T join(CompletableFuture<T> future, JsEventLoop loop) {
         Duration timeout = timeout();
         try {
             return future.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
@@ -181,10 +190,12 @@ public final class VitestRun {
             }
             throw new CompletionException(e.getCause());
         } catch (TimeoutException e) {
+            loop.cancel();
             throw new VitestFailure("TimeoutError", "Vitest did not end the run within " + timeout + ". Set the system property " + TIMEOUT_PROPERTY
                 + " to wait longer");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            loop.cancel();
             throw new CompletionException(e);
         }
     }
@@ -226,18 +237,45 @@ public final class VitestRun {
      * @return The tests and the snapshot files that were written
      */
     public static VitestReport report(ApplicationContext context, List<String> modules, @Nullable Path snapshots, String update) {
-        return join(start(context, modules, snapshots, update, null, VitestRun::read));
+        if (!UPDATES.contains(update)) {
+            throw new IllegalArgumentException("Snapshots are updated by [" + update + "]: Vitest knows " + UPDATES);
+        }
+        if (modules.isEmpty()) {
+            return new VitestReport(List.of(), Map.of(), Map.of());
+        }
+        JsRuntime runtime = context.getBean(JsRuntime.class);
+        if (modules.size() == 1) {
+            JsEventLoop loop = runtime.group().isolated("vitest " + modules.get(0));
+            try {
+                return join(start(context, loop, modules, snapshots, update, null, VitestRun::read), loop);
+            } finally {
+                loop.close();
+            }
+        }
+        List<VitestReport.Test> allTests = new ArrayList<>();
+        Map<String, String> allSnapshots = new LinkedHashMap<>();
+        Map<String, List<String>> allObsolete = new LinkedHashMap<>();
+        for (String module : modules) {
+            JsEventLoop loop = runtime.group().isolated("vitest " + module);
+            try {
+                VitestReport each = join(start(context, loop, List.of(module), snapshots, update, null, VitestRun::read), loop);
+                allTests.addAll(each.tests());
+                allSnapshots.putAll(each.snapshots());
+                allObsolete.putAll(each.obsolete());
+            } finally {
+                loop.close();
+            }
+        }
+        return new VitestReport(List.copyOf(allTests), Map.copyOf(allSnapshots), Map.copyOf(allObsolete));
     }
 
-    // Starts a run on one loop of the run time, which tells the events of the run as they happen where it is given them
-    private static <T> CompletableFuture<T> start(ApplicationContext context, List<String> modules, @Nullable Path snapshots, String update,
+    // Starts a run on an isolated loop of the runtime, which tells the events of the run as they happen where it is given them
+    private static <T> CompletableFuture<T> start(ApplicationContext context, JsEventLoop loop, List<String> modules, @Nullable Path snapshots, String update,
                                                   @Nullable ProxyObject events, PolyglotValueConverter<T> read) {
         if (!UPDATES.contains(update)) {
             throw new IllegalArgumentException("Snapshots are updated by [" + update + "]: Vitest knows " + UPDATES);
         }
         JsRuntime runtime = context.getBean(JsRuntime.class);
-        // a run stays on one loop: the tests of a file share the variables of its module
-        JsEventLoop loop = runtime.group().next();
         ProxyExecutable beans = arguments -> bean(context, loop, arguments[0]);
         ProxyObject store = snapshotStore(snapshots, update);
         String name = System.getProperty(NAME_PROPERTY);

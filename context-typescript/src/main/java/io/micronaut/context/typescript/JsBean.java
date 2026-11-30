@@ -506,7 +506,10 @@ public final class JsBean {
     }
 
     // The object a loop or a worker has of the bean
-    private @Nullable Value held(JsEventLoop loop) {
+    @Nullable Value held(JsEventLoop loop) {
+        if (loop.isIsolated()) {
+            return loop.isolatedBean(this);
+        }
         int index = loop.index();
         @Nullable Value[] slots = instances;
         if (index < slots.length) {
@@ -519,6 +522,10 @@ public final class JsBean {
     private void hold(JsEventLoop loop, @Nullable Value object) {
         if (whereCreated && loop == home) {
             made = object != null;
+        }
+        if (loop.isIsolated()) {
+            loop.holdIsolatedBean(this, object);
+            return;
         }
         int index = loop.index();
         @Nullable Value[] slots = instances;
@@ -1251,8 +1258,8 @@ public final class JsBean {
 
     // On a loop's thread: the call, or nothing where only the loops that have an object are meant and this has none
     private @Nullable Value invoke(JsEventLoop loop, String method, Object[] arguments, boolean existing) {
-        // a worker is not given an object to be told something every object is told
-        return (existing || loop.worker() != null) && held(loop) == null ? null : invoke(loop, everyLoopMember(loop, method), arguments);
+        // a worker or an isolated test loop is not given an object to be told something every object is told
+        return (existing || loop.worker() != null || loop.isIsolated()) && held(loop) == null ? null : invoke(loop, everyLoopMember(loop, method), arguments);
     }
 
     // The member a method marked @EveryLoop is kept as, where the class has it: the method itself sends a call from
