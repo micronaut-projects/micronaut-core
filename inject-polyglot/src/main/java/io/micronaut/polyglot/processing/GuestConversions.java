@@ -69,29 +69,24 @@ public final class GuestConversions {
         BOXED,
         /** A string, or null for no value. */
         STRING,
-        /** {@code List}: its elements are converted by the type argument. */
+        /** A list: its elements are converted by the type argument. */
         LIST,
-        /** {@code Map}: its keys and values are converted by the type arguments. */
+        /** A map: its keys and values are converted by the type arguments. */
         MAP,
-        /** {@code Set}: its elements are converted by the type argument. */
+        /** A set: its elements are converted by the type argument. */
         SET,
         /** An optional: empty for no value, otherwise converted by the type argument. */
         OPTIONAL,
         /** A type generated for a type of the guest language: by its {@code fromPolyglotValue}. */
         GUEST,
-        /**
-         * Anything else, a type variable, an array and a class or another interface of a collection included: left
-         * to the run time of the language.
-         */
+        /** Anything else, a type variable and an array included: left to the run time of the language. */
         OTHER
     }
 
     /**
-     * Decides how a value becomes a declared type. A collection is one of the interfaces {@code List}, {@code Map}
-     * and {@code Set} itself: what the run time of a language converts it into is an object of the interface, and
-     * not of a class of it such as {@code ArrayList} or {@code TreeMap}, nor of an interface that extends it such as
-     * {@code SortedMap}. A language that has an object of such a class decides about it, as it decides about any
-     * other type.
+     * Decides how a value becomes a declared type. A collection is recognised before a generated type, so a
+     * generated type that is a list is converted as a list. A class of a collection, as {@code ArrayList}, is one
+     * too: each language decides whether what it converts into is an object of that class.
      *
      * @param type The declared type
      * @param isGuestType Whether a type is generated for a type of the guest language and has a
@@ -117,16 +112,16 @@ public final class GuestConversions {
                 // decided below
             }
         }
-        if (type.getName().equals(List.class.getName())) {
+        if (type.isAssignable(List.class)) {
             return Kind.LIST;
         }
-        if (type.getName().equals(Map.class.getName())) {
+        if (type.isAssignable(Map.class)) {
             return Kind.MAP;
         }
-        if (type.getName().equals(Set.class.getName())) {
+        if (type.isAssignable(Set.class)) {
             return Kind.SET;
         }
-        if (type.getName().equals(Optional.class.getName())) {
+        if (type.isAssignable(Optional.class)) {
             return Kind.OPTIONAL;
         }
         return isGuestType.test(type) ? Kind.GUEST : Kind.OTHER;

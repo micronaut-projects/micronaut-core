@@ -50,12 +50,15 @@ final class TypeScriptStubConversions {
     // the accessors of a polyglot value the run time has under the same name, answering for no value too
     private static final Set<String> NULL_SAFE_ACCESSORS = Set.of("asInt", "asLong", "asFloat", "asBoolean", "asDouble");
     // The Java types declared that the copy the run time makes of a list, a set and a map of JavaScript is an object
-    // of: an ArrayList, a LinkedHashSet and a LinkedHashMap. Any other class of a collection is left to the run time,
-    // which hands over a Java object of the class and fails for anything else.
-    private static final Set<String> LISTS = Set.of("java.util.ArrayList", "java.util.AbstractList", "java.util.AbstractCollection",
+    // of: an ArrayList, a LinkedHashSet and a LinkedHashMap. Any other class or interface of a collection, as a
+    // TreeMap or a SortedSet, is left to the run time, which hands over a Java object of the class and fails for
+    // anything else.
+    private static final Set<String> LISTS = Set.of("java.util.List", "java.util.ArrayList", "java.util.AbstractList", "java.util.AbstractCollection",
         "java.util.SequencedCollection", "java.util.Collection", "java.lang.Iterable");
-    private static final Set<String> SETS = Set.of("java.util.LinkedHashSet", "java.util.HashSet", "java.util.AbstractSet", "java.util.SequencedSet");
-    private static final Set<String> MAPS = Set.of("java.util.LinkedHashMap", "java.util.HashMap", "java.util.AbstractMap", "java.util.SequencedMap");
+    private static final Set<String> SETS = Set.of("java.util.Set", "java.util.LinkedHashSet", "java.util.HashSet", "java.util.AbstractSet",
+        "java.util.SequencedSet");
+    private static final Set<String> MAPS = Set.of("java.util.Map", "java.util.LinkedHashMap", "java.util.HashMap", "java.util.AbstractMap",
+        "java.util.SequencedMap");
 
     private final Predicate<ClassElement> handedOver;
 
@@ -152,22 +155,25 @@ final class TypeScriptStubConversions {
                 case "java.lang.Boolean" -> JS_CONVERSIONS.getStaticField("BOOLEAN", CONVERTER);
                 default -> runtimeConverter(type);
             };
-            case LIST -> JS_CONVERSIONS.invokeStatic("listOf", CONVERTER, argumentConverter(type, 0, depth));
-            case SET -> JS_CONVERSIONS.invokeStatic("setOf", CONVERTER, argumentConverter(type, 0, depth));
+            case LIST -> LISTS.contains(type.getName()) ? JS_CONVERSIONS.invokeStatic("listOf", CONVERTER, argumentConverter(type, 0, depth)) : runtimeConverter(type);
+            case SET -> SETS.contains(type.getName()) ? JS_CONVERSIONS.invokeStatic("setOf", CONVERTER, argumentConverter(type, 0, depth)) : runtimeConverter(type);
             case OPTIONAL -> JS_CONVERSIONS.invokeStatic("optionalOf", CONVERTER, argumentConverter(type, 0, depth));
-            case MAP -> JS_CONVERSIONS.invokeStatic("mapOf", CONVERTER, argumentConverter(type, 0, depth), argumentConverter(type, 1, depth));
-            // a Java collection that is no list, or a class of one that the copy is an object of, is copied as one
-            default -> {
-                if (isJavaType(type) && LISTS.contains(type.getName())) {
-                    yield JS_CONVERSIONS.invokeStatic("listOf", CONVERTER, argumentConverter(type, 0, depth));
-                } else if (isJavaType(type) && SETS.contains(type.getName())) {
-                    yield JS_CONVERSIONS.invokeStatic("setOf", CONVERTER, argumentConverter(type, 0, depth));
-                } else if (isJavaType(type) && MAPS.contains(type.getName())) {
-                    yield JS_CONVERSIONS.invokeStatic("mapOf", CONVERTER, argumentConverter(type, 0, depth), argumentConverter(type, 1, depth));
-                }
-                yield runtimeConverter(type);
-            }
+            case MAP -> MAPS.contains(type.getName())
+                ? JS_CONVERSIONS.invokeStatic("mapOf", CONVERTER, argumentConverter(type, 0, depth), argumentConverter(type, 1, depth)) : runtimeConverter(type);
+            // a Java collection that is no list is copied as one
+            default -> isJavaType(type) && LISTS.contains(type.getName())
+                ? JS_CONVERSIONS.invokeStatic("listOf", CONVERTER, argumentConverter(type, 0, depth))
+                : runtimeConverter(type);
         };
+    }
+
+    /**
+     * @param type A declared type
+     * @return Whether it is the interface List itself, which what the run time copies a list of strings and a list
+     *     of data into is given as
+     */
+    static boolean isList(ClassElement type) {
+        return !type.isArray() && !(type instanceof GenericPlaceholderElement) && type.getName().equals("java.util.List");
     }
 
     static boolean isDataType(ClassElement type) {

@@ -107,6 +107,8 @@ final class TypeScriptStubGenerator {
     private static final String READ_POLYGLOT_VALUE = "readPolyglotValue";
     private static final String RESULT_FIELD = "micronautResult";
     private static final String COPYING_FIELD = "micronautCopying";
+    private static final ClassTypeDef THREAD_LOCAL = ClassTypeDef.of(ThreadLocal.class);
+    private static final ClassTypeDef IDENTITY_MAP = ClassTypeDef.of(java.util.IdentityHashMap.class);
 
     private static final String CONVERTER_FIELD = "micronautConverter";
     private static final String BEAN = "micronautJsBean";
@@ -928,19 +930,25 @@ final class TypeScriptStubGenerator {
                     return StatementDef.multi(statements);
                 }));
         }
-        // The loop that copies the object for JavaScript, while it does: an object that holds itself, through the
-        // objects it holds, would be copied without end, and the copy says so instead. A loop copies on its own
-        // thread, so a loop finds only its own mark.
-        builder.addField(FieldDef.builder(COPYING_FIELD, JS_EVENT_LOOP).addModifiers(Modifier.PRIVATE, Modifier.TRANSIENT).build());
+        // The objects being copied for JavaScript, while they are: an object that holds itself, through the
+        // objects it holds, would be copied without end, and the copy says so instead. The objects of the class that a
+        // thread copies are kept by the thread: two event loops may copy one object at the same time.
+        ClassTypeDef owner = ClassTypeDef.of(element.getName());
+        builder.addField(FieldDef.builder(COPYING_FIELD, THREAD_LOCAL).addModifiers(Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL)
+            .initializer(THREAD_LOCAL.instantiate()).build());
         builder.addMethod(MethodDef.builder(AS_POLYGLOT_VALUE).addModifiers(Modifier.PUBLIC).addParameter("loop", JS_EVENT_LOOP).returns(VALUE)
-            .build((aThis, parameters) -> StatementDef.multi(
-                aThis.field(COPYING_FIELD, JS_EVENT_LOOP).compare(ExpressionDef.ComparisonOperation.OpType.EQUAL_TO, parameters.get(0)).doIf(
-                    ClassTypeDef.of(IllegalStateException.class).instantiate(ExpressionDef.constant("An object of [" + element.getName() + "] holds itself, through the "
-                        + "objects it holds, and is copied for JavaScript without end. Data is copied as it passes between Java and TypeScript: "
-                        + "keep the reference back out of the data")).doThrow()),
-                aThis.field(COPYING_FIELD, JS_EVENT_LOOP).assign(parameters.get(0)),
-                StatementDef.doTry(copyForJs(aThis, parameters.get(0), constructorParameters, byName, properties, given, type, modulePath, exportName, exception))
-                    .doFinally(aThis.field(COPYING_FIELD, JS_EVENT_LOOP).assign(ExpressionDef.nullValue())))));
+            .build((aThis, parameters) -> owner.getStaticField(COPYING_FIELD, THREAD_LOCAL).invoke("get", TypeDef.OBJECT).cast(IDENTITY_MAP)
+                .newLocal("copying", copying -> StatementDef.multi(
+                    // the first copy on the thread makes the map, and is made then
+                    copying.isNull().doIf(StatementDef.multi(
+                        owner.getStaticField(COPYING_FIELD, THREAD_LOCAL).invoke("set", TypeDef.VOID, IDENTITY_MAP.instantiate()),
+                        aThis.invoke(AS_POLYGLOT_VALUE, VALUE, parameters.get(0)).returning())),
+                    copying.invoke("put", TypeDef.OBJECT, aThis, aThis).isNonNull().doIf(
+                        ClassTypeDef.of(IllegalStateException.class).instantiate(ExpressionDef.constant("An object of [" + element.getName() + "] holds itself, through the "
+                            + "objects it holds, and is copied for JavaScript without end. Data is copied as it passes between Java and TypeScript: "
+                            + "keep the reference back out of the data")).doThrow()),
+                    StatementDef.doTry(copyForJs(aThis, parameters.get(0), constructorParameters, byName, properties, given, type, modulePath, exportName, exception))
+                        .doFinally(copying.invoke("remove", TypeDef.OBJECT, aThis))))));
         return builder.build();
     }
 
