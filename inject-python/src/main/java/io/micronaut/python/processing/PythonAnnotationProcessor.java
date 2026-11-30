@@ -57,6 +57,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -250,6 +251,8 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
     private boolean compilePythonBytecode;
     private PythonBytecodeCompiler bytecodeCompiler;
     private Set<String> incrementalSources;
+    // the source path each generated Java type is built from, as the parser resolved it
+    private final Map<String, String> generatedTypeSources = new LinkedHashMap<>();
     private boolean processAggregatingVisitors = true;
     private Path outputDirectory;
     private PythonProcessingSession processingSession;
@@ -295,6 +298,19 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
     @Internal
     public void setIncrementalSources(Set<String> incrementalSources) {
         this.incrementalSources = incrementalSources == null ? null : Set.copyOf(incrementalSources);
+    }
+
+    /**
+     * The path of the Python source each Java type the processing generates is built from, keyed by the
+     * qualified name of the type: the classes, and the modules that have a Java class of their own. Incremental
+     * compilation records each type's class files as outputs of that source, rather than of the source its text
+     * scan predicts declares the type.
+     *
+     * @return The source paths of the generated types, for every source the processing parsed
+     */
+    @Internal
+    public Map<String, String> generatedTypeSources() {
+        return Collections.unmodifiableMap(generatedTypeSources);
     }
 
     /**
@@ -444,6 +460,7 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
             boolean hasSrcDirs = srcDirs != null && srcDirs.length != 0;
             if (hasSrcDirs) {
                 environment = parseModel(transformedList, srcDirs, originatingElement);
+                generatedTypeSources.putAll(environment.typeSources());
             }
 
             StringBuilder filesList = new StringBuilder();
@@ -732,6 +749,7 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
                 environment.scripts(),
                 environment.decorators(),
                 environment.shadowedTypes(),
+                environment.typeSources(),
                 environment.context()
             );
         } catch (Exception e) {

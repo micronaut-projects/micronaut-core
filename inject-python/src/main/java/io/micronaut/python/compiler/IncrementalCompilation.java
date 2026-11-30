@@ -61,7 +61,7 @@ final class IncrementalCompilation {
     private static final int MAX_GLOBAL_FILE_DIGESTS = 8192;
     private static final Map<Path, FileDigest> GLOBAL_FILE_DIGESTS = new ConcurrentHashMap<>();
     private static final String STATE_FILE = "state.properties";
-    private static final String STATE_VERSION = "8";
+    private static final String STATE_VERSION = "9";
     private static final String SOURCE_PREFIX = "source.";
     private static final String JAVA_EXTENSION = ".java";
     private static final String CLASS_EXTENSION = ".class";
@@ -373,18 +373,27 @@ final class IncrementalCompilation {
     private static Map<String, SourceState> mergeCompilationTrace(Plan plan,
                                                                   IncrementalCompilationTrace compilationTrace) {
         Map<String, SourceState> result = new LinkedHashMap<>();
+        Map<String, Set<String>> emittedPythonTypes = emittedPythonTypes(compilationTrace.pythonTypeSources());
         for (SourceState source : plan.currentSources().values()) {
             Set<String> dependencies = new LinkedHashSet<>(source.dependencies());
             Set<String> types = new LinkedHashSet<>(source.types());
+            SourceState previous = plan.previous() == null ? null : plan.previous().sources().get(source.key());
+            boolean unchanged = previous != null && previous.hash().equals(source.hash());
             if (compilationTrace.analyzedSources().contains(source.key())) {
                 dependencies.addAll(compilationTrace.dependencies().getOrDefault(source.key(), Set.of()));
                 types.addAll(compilationTrace.declaredTypes().getOrDefault(source.key(), Set.of()));
-            } else if (plan.previous() != null) {
-                SourceState previous = plan.previous().sources().get(source.key());
-                if (previous != null && previous.hash().equals(source.hash())) {
-                    dependencies.addAll(previous.dependencies());
-                    types.addAll(previous.types());
-                }
+            } else if (unchanged) {
+                dependencies.addAll(previous.dependencies());
+                types.addAll(previous.types());
+            }
+            if (source.language() == Language.PYTHON) {
+                // the types of an unchanged source were settled by the processing that recorded them
+                types = pythonSourceTypes(
+                    source.key(),
+                    unchanged ? previous.types() : source.types(),
+                    emittedPythonTypes,
+                    compilationTrace.pythonTypeSources().keySet()
+                );
             }
             result.put(source.key(), new SourceState(
                 source.key(),
@@ -398,6 +407,49 @@ final class IncrementalCompilation {
             ));
         }
         return result;
+    }
+
+    /**
+     * The Java types Python processing generated, by the key of the source each is built from.
+     */
+    private static Map<String, Set<String>> emittedPythonTypes(Map<String, String> pythonTypeSources) {
+        Map<String, Set<String>> emitted = new HashMap<>();
+        pythonTypeSources.forEach((type, source) ->
+            emitted.computeIfAbsent(pythonSourceKey(source), ignored -> new LinkedHashSet<>()).add(type));
+        return emitted;
+    }
+
+    /**
+     * The types of a Python source. The processing knows which source each generated type is built from, and that
+     * is the source the class files of the type belong to: a type the text scan of the source predicts but the
+     * processing builds from another source ({@code WidgetModule}, predicted for a {@code widget.py} defining
+     * {@code Widget} but generated for {@code widget_module.py}) is dropped, and a type the processing builds from
+     * the source is added. The scan remains the prediction for the types the processing did not report, such as
+     * those of a compilation that did not run it.
+     *
+     * @param sourceKey The source
+     * @param predictedTypes The types the scan, or the state of an unchanged source, records for it
+     * @param emittedTypes The types the processing generated, by source
+     * @param emittedTypeNames The names of all the types the processing generated
+     * @return The types of the source
+     */
+    private static Set<String> pythonSourceTypes(String sourceKey,
+                                                 Set<String> predictedTypes,
+                                                 Map<String, Set<String>> emittedTypes,
+                                                 Set<String> emittedTypeNames) {
+        Set<String> emitted = emittedTypes.getOrDefault(sourceKey, Set.of());
+        Set<String> types = new LinkedHashSet<>(predictedTypes);
+        types.removeIf(type -> emittedTypeNames.contains(type) && !emitted.contains(type));
+        types.addAll(emitted);
+        return types;
+    }
+
+    private static String pythonSourceKey(String path) {
+        try {
+            return normalizeSourcePath(Path.of(path)).toString();
+        } catch (IOException | java.nio.file.InvalidPathException e) {
+            return Path.of(path).toAbsolutePath().normalize().toString();
+        }
     }
 
     void invalidate() {
@@ -885,6 +937,10 @@ final class IncrementalCompilation {
      * <p>The renamed {@code <Name>Module} type is recorded only when the module may generate a Java class of its
      * own ({@link #mayGenerateModuleClass}): a {@code widget.py} defining just {@code class Widget} has none, and
      * must not claim the {@code WidgetModule} class generated for a sibling {@code widget_module.py}.</p>
+     * <p>This is a prediction made before compiling, for the dependencies between the sources. Once Python
+     * processing has run, the types it reports generating from each source decide which source owns their class
+     * files ({@link #pythonSourceTypes}), so a type predicted for the wrong source does not take the outputs of
+     * the source that generates it.</p>
      *
      * @param content The source
      * @param relativePath The path of the source relative to its source root
@@ -895,7 +951,8 @@ final class IncrementalCompilation {
         Set<String> types = new LinkedHashSet<>();
         Matcher matcher = PYTHON_TYPE.matcher(content);
         while (matcher.find()) {
-            types.add(packageName + '.' + matcher.group(1));
+            // Python reads identifiers in NFKC form (class Ｗidget defines Widget), the name the processor gives the class
+            types.add(packageName + '.' + Normalizer.normalize(matcher.group(1), Normalizer.Form.NFKC));
         }
         String fileName = Path.of(relativePath).getFileName().toString();
         String scriptName = fileName.substring(0, fileName.length() - ".py".length());
@@ -922,44 +979,26 @@ final class IncrementalCompilation {
      * the body of a top-level function (the processor takes those as script attributes too), and any call
      * statement in the module body. An assignment without an annotation ({@code LIMIT = 10}) does not count,
      * as the processor drops untyped script attributes, and neither do names declared under {@code if},
-     * {@code try}, {@code for} or {@code with}, in a class body, or in a method.
+     * {@code try}, {@code for} or {@code with}, in a class body, or in a method. A body on the line of its
+     * header ({@code def make(): limit: int = 1}) is read as a statement of that block.
+     * <p>The answer only predicts the types of the source before compiling: a decorator the processor does not
+     * take as a script function (one defined in the module itself) still counts here, and the types the
+     * processing reports generating decide the owner of the class files afterwards.</p>
      *
      * @param statements The source with string literals and comments blanked ({@link #logicalStatements})
      * @return {@code false} when the module certainly has no Java class of its own
      */
     static boolean mayGenerateModuleClass(String statements) {
-        // the open blocks: their indentation and whether each is a function
-        ArrayDeque<PythonScope> blocks = new ArrayDeque<>();
-        boolean decorated = false;
+        ModuleClassScan scan = new ModuleClassScan();
         int depth = 0;
         for (String line : statements.lines().toList()) {
             int lineDepth = depth;
             depth = Math.max(0, depth + bracketDelta(line));
             String stripped = line.strip();
-            // continuation lines of a bracket, and the quotes left of a blanked string literal
-            if (lineDepth > 0 || stripped.isEmpty() || stripped.chars().allMatch(c -> c == '"' || c == '\'')) {
-                continue;
-            }
-            int indentation = line.length() - line.stripLeading().length();
-            while (!blocks.isEmpty() && indentation <= blocks.peek().indentation()) {
-                blocks.removeFirst();
-            }
-            boolean moduleBody = blocks.isEmpty();
-            boolean functionBody = !blocks.isEmpty() && blocks.stream().allMatch(PythonScope::function);
-            if (stripped.startsWith("@")) {
-                decorated = moduleBody;
-            } else if (isBlockHeader(stripped)) {
-                boolean function = stripped.startsWith("def") || stripped.startsWith("async") && stripped.substring(5).strip().startsWith("def");
-                if (function && moduleBody && decorated) {
-                    return true;
-                }
-                blocks.addFirst(new PythonScope(indentation, function));
-                decorated = false;
-            } else if ((moduleBody || functionBody) && PYTHON_PUBLIC_DECLARATION.matcher(stripped).lookingAt()
-                || moduleBody && PYTHON_CALL_STATEMENT.matcher(stripped).lookingAt()) {
+            // continuation lines of a bracket, and the quotes left of a blanked string literal, are not statements
+            boolean statement = lineDepth == 0 && !stripped.chars().allMatch(c -> c == '"' || c == '\'');
+            if (statement && scan.generatesModuleMember(line.length() - line.stripLeading().length(), stripped)) {
                 return true;
-            } else {
-                decorated = false;
             }
         }
         return false;
@@ -967,6 +1006,34 @@ final class IncrementalCompilation {
 
     private static boolean isBlockHeader(String statement) {
         return PYTHON_BLOCK_KEYWORD.matcher(statement).lookingAt() || PYTHON_SOFT_BLOCK_KEYWORD.matcher(statement).lookingAt();
+    }
+
+    private static boolean isFunctionHeader(String header) {
+        return header.startsWith("def") || (header.startsWith("async") && header.substring("async".length()).strip().startsWith("def"));
+    }
+
+    /**
+     * The index of the colon ending the header of a compound statement: the first colon outside brackets that is
+     * not the walrus operator, or {@code -1}.
+     *
+     * @param header The header, with string literals blanked
+     * @return The index of the colon
+     */
+    private static int headerEnd(String header) {
+        int depth = 0;
+        for (int i = 0; i < header.length(); i++) {
+            char c = header.charAt(i);
+            depth += switch (c) {
+                case '(', '[', '{' -> 1;
+                case ')', ']', '}' -> -1;
+                default -> 0;
+            };
+            boolean walrus = i + 1 < header.length() && header.charAt(i + 1) == '=';
+            if (c == ':' && depth == 0 && !walrus) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     private static String pythonPackage(String relativePath) {
@@ -1632,6 +1699,63 @@ final class IncrementalCompilation {
     }
 
     private record PythonScope(int indentation, boolean function) {
+    }
+
+    /**
+     * The statements of a module seen in order by {@link #mayGenerateModuleClass}: the open blocks, and whether
+     * the last statement was a decorator of the module body.
+     */
+    private static final class ModuleClassScan {
+        // the open blocks: their indentation and whether each is a function
+        private final ArrayDeque<PythonScope> blocks = new ArrayDeque<>();
+        private boolean decorated;
+
+        /**
+         * Whether a statement may give the module a Java class of its own.
+         *
+         * @param indentation The indentation of the statement
+         * @param statement The statement, stripped
+         * @return {@code true} when it may
+         */
+        boolean generatesModuleMember(int indentation, String statement) {
+            while (!blocks.isEmpty() && indentation <= blocks.peek().indentation()) {
+                blocks.removeFirst();
+            }
+            if (statement.startsWith("@")) {
+                decorated = blocks.isEmpty();
+                return false;
+            }
+            if (isBlockHeader(statement)) {
+                return blockHeader(indentation, statement);
+            }
+            decorated = false;
+            return isModuleMember(statement);
+        }
+
+        private boolean blockHeader(int indentation, String header) {
+            boolean function = isFunctionHeader(header);
+            if (function && decorated && blocks.isEmpty()) {
+                return true;
+            }
+            decorated = false;
+            blocks.addFirst(new PythonScope(indentation, function));
+            // a body on the line of its header (def make(): limit: int = 1) is a statement of the block just opened
+            int end = headerEnd(header);
+            String body = end == -1 ? "" : header.substring(end + 1).strip();
+            return !body.isEmpty() && isModuleMember(body);
+        }
+
+        /**
+         * Whether a simple statement of the current block is a member of the module's Java class: a public name
+         * declared with a type annotation in the module body or in the body of a function, or a call statement
+         * (which may be a module annotation) in the module body.
+         */
+        private boolean isModuleMember(String statement) {
+            boolean moduleBody = blocks.isEmpty();
+            boolean functionBody = !moduleBody && blocks.stream().allMatch(PythonScope::function);
+            return ((moduleBody || functionBody) && PYTHON_PUBLIC_DECLARATION.matcher(statement).lookingAt())
+                || (moduleBody && PYTHON_CALL_STATEMENT.matcher(statement).lookingAt());
+        }
     }
 
     private enum Language {

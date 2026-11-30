@@ -345,6 +345,8 @@ public final class PythonAstParser {
             }
         }
         Map<String, List<String>> shadowedTypes = new LinkedHashMap<>();
+        // the source each generated Java type is built from, which incremental compilation records as its owner
+        Map<String, String> typeSources = new LinkedHashMap<>();
         definitions.forEach((typeName, candidates) -> {
             String winningSource = resolveDefinition(typeName, candidates, decorators, visitorContext).source();
             for (Definition candidate : candidates) {
@@ -355,8 +357,12 @@ public final class PythonAstParser {
                     }
                 } else if (candidate.element() instanceof ClassDef classDef) {
                     classes.put(resolveQualifiedName(classDef.packageName(), classDef), classDef);
+                    typeSources.put(typeName, winningSource);
                 } else if (candidate.element() instanceof ScriptDef scriptDef) {
                     scripts.put(resolveScriptQualifiedName(scriptDef.packageName(), scriptDef), scriptDef);
+                    if (PythonEnvironment.generatesClass(scriptDef)) {
+                        typeSources.put(typeName, winningSource);
+                    }
                 }
             }
         });
@@ -365,6 +371,7 @@ public final class PythonAstParser {
             scripts,
             decorators,
             shadowedTypes,
+            typeSources,
             context
         );
     }

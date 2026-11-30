@@ -720,13 +720,17 @@ ${extra}"""
         "an annotated module-level name"              | "\nLIMIT: int = 10\n"                                                                                   | true
         "a local of a helper function"                | "\n\ndef make() -> Widget:\n    name = 'w'\n    return Widget(name=name)\n"                             | false
         "an annotated local of a helper function"     | "\n\ndef make() -> Widget:\n    name: str = 'w'\n    return Widget(name=name)\n"                        | true
+        "an annotated local in an inline body"        | "\n\ndef make(): limit: int = 1\n"                                                                    | true
+        "an untyped local in an inline body"          | "\n\ndef make(): limit = 1\n"                                                                         | false
+        "an annotated attribute in an inline class"   | "\n\nclass Gadget: limit: int = 1\n"                                                                  | false
         "a route"                                     | "\nfrom micronaut.http.annotation import Get\n\n\n@Get(\n    '/widgets'\n)\ndef show() -> str:\n    return 'w'\n" | true
     }
 
-    def "an incremental re-compile of a module defining only a class named like it keeps a sibling widget_module.py"() {
+    @Unroll
+    def "an incremental re-compile of a module defining only a class named like it keeps a sibling widget_module.py: #description"() {
         given: "widget.py has no module class, so WidgetModule is the class of widget_module.py alone"
         def cacheDir = File.createTempDir("python-silent-failure-cache", "")
-        writeSource("bookshelf/widget.py", WIDGET_CLASS_ONLY)
+        writeSource("bookshelf/widget.py", widget)
         writeSource("bookshelf/widget_module.py", '''
 from micronaut.http.annotation import Get
 
@@ -741,8 +745,10 @@ def module_route() -> str:
         def initial = new File(targetDir, "bookshelf/WidgetModule.class").isFile()
         def widgetOutputs = recordedOutputs(cacheDir, "bookshelf/widget.py")
         def widgetModuleOutputs = recordedOutputs(cacheDir, "bookshelf/widget_module.py")
-        writeSource("bookshelf/widget.py", WIDGET_CLASS_ONLY.replace("name: str", "name: str\n    size: int = 0"))
+        writeSource("bookshelf/widget.py", widget.replace("name: str", "name: str\n    size: int = 0"))
         compileIncrementally(cacheDir)
+        def editedWidgetOutputs = recordedOutputs(cacheDir, "bookshelf/widget.py")
+        def editedWidgetModuleOutputs = recordedOutputs(cacheDir, "bookshelf/widget_module.py")
         def classLoader = new URLClassLoader(targetDir.toURI().toURL())
         def context = ApplicationContext.builder()
             .classLoader(classLoader)
@@ -752,11 +758,16 @@ def module_route() -> str:
         def server = context.getBean(EmbeddedServer).start()
         def client = context.createBean(HttpClient, server.URL)
 
-        then: "the class file of WidgetModule is recorded as an output of widget_module.py, not of widget.py"
+        then: "the scan of widget.py predicts WidgetModule exactly as the case expects"
+        IncrementalCompilation.pythonTypes(widget, "bookshelf/widget.py").contains("bookshelf.WidgetModule") == scanPredictsModule
+
+        and: "the class file of WidgetModule is recorded as an output of widget_module.py, not of widget.py"
         initial
         widgetOutputs.any { it.startsWith("bookshelf/Widget.class") || it.startsWith("bookshelf/Widget\$") }
         !widgetOutputs.any { it.contains("WidgetModule") }
         widgetModuleOutputs.contains("bookshelf/WidgetModule.class")
+        !editedWidgetOutputs.any { it.contains("WidgetModule") }
+        editedWidgetModuleOutputs.contains("bookshelf/WidgetModule.class")
 
         and: "the class of widget_module.py and its route survive the edit of widget.py"
         new File(targetDir, "bookshelf/WidgetModule.class").isFile()
@@ -766,6 +777,44 @@ def module_route() -> str:
         client?.close()
         context?.close()
         classLoader?.close()
+        cacheDir?.deleteDir()
+
+        where:
+        description                                          | widget                         | scanPredictsModule
+        "the module defines only the class"                  | WIDGET_CLASS_ONLY              | false
+        // the scan cannot tell that the processor ignores a decorator defined in the module itself
+        "a helper with a decorator defined in the module"    | WIDGET_WITH_PASSTHROUGH_HELPER | true
+    }
+
+    def "incremental compilation records the class of a module spelled in a compatibility form under its NFKC name"() {
+        given: "widget.py defines the class Ｗidget, a fullwidth W, which Python reads as Widget"
+        def cacheDir = File.createTempDir("python-silent-failure-cache", "")
+        def source = '''
+from dataclasses import dataclass
+
+
+@dataclass
+class \uFF37idget:
+    name: str
+'''
+        writeSource("bookshelf/widget.py", source)
+
+        when:
+        compileIncrementally(cacheDir)
+        def types = IncrementalCompilation.pythonTypes(source, "bookshelf/widget.py")
+        def widgetOutputs = recordedOutputs(cacheDir, "bookshelf/widget.py")
+
+        then: "the processor generates the class as Widget"
+        new File(targetDir, "bookshelf/Widget.class").isFile()
+
+        and: "the scan records the class under the name the processor gives it"
+        types.contains("bookshelf.Widget")
+        !types.contains("bookshelf.\uFF37idget")
+
+        and: "the class file of Widget is an output of widget.py"
+        widgetOutputs.contains("bookshelf/Widget.class")
+
+        cleanup:
         cacheDir?.deleteDir()
     }
 
@@ -822,6 +871,25 @@ from dataclasses import dataclass
 @dataclass
 class Widget:
     name: str
+'''
+
+    // the processor takes make() as a script function only for the decorators it knows, not for one defined here
+    private static final String WIDGET_WITH_PASSTHROUGH_HELPER = '''
+from dataclasses import dataclass
+
+
+def passthrough(function):
+    return function
+
+
+@dataclass
+class Widget:
+    name: str
+
+
+@passthrough
+def make() -> Widget:
+    return Widget(name="w")
 '''
 
     private static final String WIDGET_IN_DOCSTRING = '''"""
