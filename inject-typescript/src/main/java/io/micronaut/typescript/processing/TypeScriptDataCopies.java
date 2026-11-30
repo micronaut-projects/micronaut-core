@@ -172,6 +172,8 @@ final class TypeScriptDataCopies {
             .append("    if (a === null || a === undefined) return null;\n")
             .append("    if (!Array.isArray(a)) return convert.convert(a);\n")
             .append("    const copy = copyOf(i);\n")
+            .append("    const batch = copy.many;\n")
+            .append("    if (batch !== undefined) return batch(a, each);\n")
             // where the class of the elements has it, the function that makes the Java object and adds it to the
             // list in one call
             .append("    const into = copy.into;\n")
@@ -229,6 +231,28 @@ final class TypeScriptDataCopies {
                 .append("    return true;\n")
                 .append("  };\n");
         }
+        if (flat != null) {
+            // Specialized batch loop for copying an array of this data class: hoists nested prototypes once outside
+            // the loop and calls Copy.micronautInto directly without per-element closure dispatch.
+            String given = String.join(", ", flat.arguments);
+            source.append("  const flatMany = (a, each) => {\n")
+                .append("    const len = a.length;\n")
+                .append("    const list = lists.copies(len);\n");
+            for (Integer nestedIndex : flat.hoistedNested) {
+                source.append("    const held").append(nestedIndex).append(" = heldBy(").append(nestedIndex).append(");\n");
+            }
+            source.append("    outer: for (let k = 0; k < len; k++) {\n")
+                .append("      const v = a[k];\n")
+                .append("      if (v == null) { list.put(null); continue; }\n")
+                .append("      if (typeof v !== 'object' || Object.getPrototypeOf(v) !== own) { list.put(copy(v) ?? each.convert(v)); continue; }\n");
+            for (String read : flat.batchReads) {
+                source.append("      ").append(read).append('\n');
+            }
+            source.append("      Copy.").append(INTO).append("(list").append(given.isEmpty() ? "" : ", ").append(given).append(");\n")
+                .append("    }\n")
+                .append("    return list;\n")
+                .append("  };\n");
+        }
         source.append("  const copy = function (v) {\n");
         if (flat != null) {
             source.append("    const made = flatOne(v);\n")
@@ -242,6 +266,7 @@ final class TypeScriptDataCopies {
             .append("  };\n");
         if (flat != null) {
             source.append("  copy.into = flatInto;\n");
+            source.append("  copy.many = flatMany;\n");
         }
         source.append("  return copy;\n")
             .append("})");
@@ -300,6 +325,8 @@ final class TypeScriptDataCopies {
      */
     private static final class Flat {
         final List<String> reads = new ArrayList<>();
+        final List<String> batchReads = new ArrayList<>();
+        final List<Integer> hoistedNested = new ArrayList<>();
         final List<String> arguments = new ArrayList<>();
         private final List<TypeDef> parameterTypes = new ArrayList<>();
         // for each parameter of the constructor, what makes its argument of the parameters of the method from an index on
@@ -313,6 +340,7 @@ final class TypeScriptDataCopies {
          */
         static @Nullable Flat of(ParameterElement[] parameters, Predicate<ClassElement> copiedByJs, Map<Integer, Integer> nestedOf) {
             Flat flat = new Flat();
+            String batchFallback = "{ list.put(copy(v) ?? each.convert(v)); continue outer; }";
             for (int i = 0; i < parameters.length; i++) {
                 ClassElement type = parameters[i].getType();
                 String local = "f" + i;
@@ -321,6 +349,7 @@ final class TypeScriptDataCopies {
                 ClassElement element = TypeScriptStubConversions.isList(type) ? type.getFirstTypeArgument().orElse(null) : null;
                 if (simple != null) {
                     flat.reads.add(simple[0]);
+                    flat.batchReads.add(simple[0].replace("return FALLBACK;", batchFallback));
                     flat.arguments.add(simple[1]);
                     flat.parameterTypes.add(JavaSignatures.sourceSignatureType(parameters[i].getGenericType()));
                     flat.made.add((given, from) -> given.get(from));
@@ -328,17 +357,34 @@ final class TypeScriptDataCopies {
                 } else if (element != null && element.getArrayDimensions() == 0 && "java.lang.String".equals(element.getName())) {
                     String count = "n" + i;
                     String rest = "r" + i;
-                    flat.reads.add("const " + local + " = " + member + "; let " + count + " = -1; let " + rest + " = null;");
-                    flat.reads.add("if (" + local + " != null) {");
-                    flat.reads.add("  if (!Array.isArray(" + local + ")) return FALLBACK;");
-                    flat.reads.add("  " + count + " = " + local + ".length;");
-                    flat.reads.add("  for (let k = 0; k < " + count + "; k++) { const e = " + local + "[k]; if (e != null && typeof e !== 'string') return FALLBACK; }");
-                    flat.reads.add("  if (" + count + " > " + STRINGS_IN_CALL + ") " + rest + " = strings(" + local + ");");
-                    flat.reads.add("}");
+                    String s0 = "s" + i + "_0";
+                    String s1 = "s" + i + "_1";
+                    String s2 = "s" + i + "_2";
+                    String s3 = "s" + i + "_3";
+                    List<String> lines = List.of(
+                        "const " + local + " = " + member + "; let " + count + " = -1; let " + s0 + " = null; let " + s1 + " = null; let " + s2 + " = null; let " + s3 + " = null; let " + rest + " = null;",
+                        "if (" + local + " != null) {",
+                        "  if (!Array.isArray(" + local + ")) return FALLBACK;",
+                        "  " + count + " = " + local + ".length;",
+                        "  if (" + count + " <= " + STRINGS_IN_CALL + ") {",
+                        "    if (" + count + " > 0) { const e = " + local + "[0]; if (e != null) { if (typeof e !== 'string') return FALLBACK; " + s0 + " = e; } }",
+                        "    if (" + count + " > 1) { const e = " + local + "[1]; if (e != null) { if (typeof e !== 'string') return FALLBACK; " + s1 + " = e; } }",
+                        "    if (" + count + " > 2) { const e = " + local + "[2]; if (e != null) { if (typeof e !== 'string') return FALLBACK; " + s2 + " = e; } }",
+                        "    if (" + count + " > 3) { const e = " + local + "[3]; if (e != null) { if (typeof e !== 'string') return FALLBACK; " + s3 + " = e; } }",
+                        "  } else {",
+                        "    for (let j = 0; j < " + count + "; j++) { const e = " + local + "[j]; if (e != null && typeof e !== 'string') return FALLBACK; }",
+                        "    " + rest + " = strings(" + local + ");",
+                        "  }",
+                        "}"
+                    );
+                    for (String line : lines) {
+                        flat.reads.add(line);
+                        flat.batchReads.add(line.replace("return FALLBACK;", batchFallback));
+                    }
                     flat.arguments.add(count);
                     flat.parameterTypes.add(TypeDef.primitive("int"));
-                    for (int k = 0; k < STRINGS_IN_CALL; k++) {
-                        flat.arguments.add("(" + count + " > " + k + " ? " + local + "[" + k + "] ?? null : null)");
+                    for (String s : List.of(s0, s1, s2, s3)) {
+                        flat.arguments.add(s);
                         flat.parameterTypes.add(STRING);
                     }
                     flat.arguments.add(rest);
@@ -347,15 +393,22 @@ final class TypeScriptDataCopies {
                         new ArrayList<ExpressionDef>(given.subList(from, from + STRINGS_IN_CALL + 2))));
                     flat.taken.add(STRINGS_IN_CALL + 2);
                 } else if (nestedOf.containsKey(i) && copiedByJs.test(type)) {
+                    int nestedIndex = nestedOf.get(i);
+                    if (!flat.hoistedNested.contains(nestedIndex)) {
+                        flat.hoistedNested.add(nestedIndex);
+                    }
                     ParameterElement[] held = widest(type);
                     flat.reads.add("const " + local + " = " + member + "; if (" + local + " == null || typeof " + local + " !== 'object' || Object.getPrototypeOf("
-                        + local + ") !== heldBy(" + nestedOf.get(i) + ")) return FALLBACK;");
+                        + local + ") !== heldBy(" + nestedIndex + ")) return FALLBACK;");
+                    flat.batchReads.add("const " + local + " = " + member + "; if (" + local + " == null || typeof " + local + " !== 'object' || Object.getPrototypeOf("
+                        + local + ") !== held" + nestedIndex + ") " + batchFallback);
                     for (int j = 0; j < held.length; j++) {
                         String[] inner = simple(held[j].getType(), local + "_" + j, local + "[" + quoted(held[j].getName()) + "]");
                         if (inner == null) {
                             return null;
                         }
                         flat.reads.add(inner[0]);
+                        flat.batchReads.add(inner[0].replace("return FALLBACK;", batchFallback));
                         flat.arguments.add(inner[1]);
                         flat.parameterTypes.add(JavaSignatures.sourceSignatureType(held[j].getGenericType()));
                     }
@@ -374,7 +427,7 @@ final class TypeScriptDataCopies {
         // The two methods of the generated type: one that makes the object, and one that adds it to a list as well
         void addMethods(ClassDef.ClassDefBuilder builder, ClassTypeDef thisType) {
             MethodDef.MethodDefBuilder one = MethodDef.builder(FLAT).addModifiers(Modifier.PUBLIC, Modifier.STATIC).returns(thisType);
-            MethodDef.MethodDefBuilder into = MethodDef.builder(INTO).addModifiers(Modifier.PUBLIC, Modifier.STATIC).returns(TypeDef.primitive("boolean"))
+            MethodDef.MethodDefBuilder into = MethodDef.builder(INTO).addModifiers(Modifier.PUBLIC, Modifier.STATIC).returns(TypeDef.VOID)
                 .addParameter("into", ARRAY_LIST);
             for (int i = 0; i < parameterTypes.size(); i++) {
                 one.addParameter("a" + i, parameterTypes.get(i));
@@ -382,7 +435,7 @@ final class TypeScriptDataCopies {
             }
             builder.addMethod(one.buildStatic(parameters -> thisType.instantiate(constructed(parameters, 0)).returning()));
             builder.addMethod(into.buildStatic(parameters ->
-                parameters.get(0).invoke("add", TypeDef.primitive("boolean"), thisType.instantiate(constructed(parameters, 1))).returning()));
+                parameters.get(0).invoke("add", TypeDef.primitive("boolean"), thisType.instantiate(constructed(parameters, 1)))));
         }
 
         private List<ExpressionDef> constructed(List<? extends ExpressionDef> parameters, int from) {

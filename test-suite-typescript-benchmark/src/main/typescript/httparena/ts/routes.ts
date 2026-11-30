@@ -6,7 +6,7 @@ import { MediaType } from "java:io.micronaut.http";
 import { Body, Controller, Get, PathVariable, Post, QueryValue } from "java:io.micronaut.http.annotation";
 import { Serdeable } from "java:io.micronaut.serde.annotation";
 import type { bytes, int, long } from "micronaut";
-import { Dataset, FlatItems, ItemsResponse as JavaItemsResponse, PricedItem as JavaPricedItem } from "java:httparena";
+import { Dataset, FlatItems, FlatJsonBytes, FlatSerdeItems, ItemsResponse as JavaItemsResponse, PricedItem as JavaPricedItem } from "java:httparena";
 import { ArrayList } from "java:java.util";
 
 @Serdeable
@@ -167,6 +167,38 @@ export class TsBenchmarkController {
         const parts: string[] = [];
         joinItemsResponse(this.json(count, m), parts);
         return parts.join("");
+    }
+
+    // an experiment: flat JS-to-Java transfer into columnar arrays + direct-to-Serde Serializer (zero intermediate DTOs)
+    @Get({ value: "/json-flat-serde/{count}", produces: MediaType.APPLICATION_JSON })
+    jsonFlatSerde(@PathVariable count: string, @QueryValue({ value: "m", defaultValue: "1" }) m: string): FlatSerdeItems {
+        const list = this.json(count, m).items;
+        const flat = new FlatSerdeItems(list.length);
+        for (let k = 0; k < list.length; k++) {
+            const item = list[k];
+            const tags = item.tags;
+            const rating = item.rating;
+            flat.item(item.id, item.name, item.category, item.price, item.quantity, item.active,
+                tags.length, tags[0] ?? "", tags[1] ?? "", tags[2] ?? "",
+                rating.score, rating.count, item.total);
+        }
+        return flat;
+    }
+
+    // an experiment: flat JS-to-Java transfer writing UTF-8 JSON bytes directly in Java (zero DTOs, single pass)
+    @Get({ value: "/json-flat-direct/{count}", produces: MediaType.APPLICATION_JSON })
+    jsonFlatDirect(@PathVariable count: string, @QueryValue({ value: "m", defaultValue: "1" }) m: string): bytes {
+        const list = this.json(count, m).items;
+        const writer = new FlatJsonBytes(list.length);
+        for (let k = 0; k < list.length; k++) {
+            const item = list[k];
+            const tags = item.tags;
+            const rating = item.rating;
+            writer.item(item.id, item.name, item.category, item.price, item.quantity, item.active,
+                tags.length, tags[0] ?? "", tags[1] ?? "", tags[2] ?? "",
+                rating.score, rating.count, item.total);
+        }
+        return writer.done();
     }
 }
 

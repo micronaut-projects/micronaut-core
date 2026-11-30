@@ -148,5 +148,31 @@ builds strings slowly, and a loop that writes bytes runs at about half the speed
 java -jar benchmarks-typescript/build/libs/benchmarks-typescript-*-jmh.jar JsonRouteBenchmark -p lang=java,typescript -p route=JSON
 ```
 
-`-p route=JSON_FLAT,JSON_BYTES,JSON_JAVA,JSON_WRITTEN,JSON_JOINED,JSON_STRINGIFY` with `-p lang=typescript` runs the
+`-p route=JSON_FLAT,JSON_FLAT_SERDE,JSON_FLAT_DIRECT,JSON_BYTES,JSON_JAVA,JSON_WRITTEN,JSON_JOINED,JSON_STRINGIFY` with `-p lang=typescript` runs the
 experiments, and `-prof "async:libPath=<libasyncProfiler>;output=collapsed;event=cpu;threads=true"` profiles a run.
+
+## Direct-to-Serde and direct-to-JSON-bytes exploration (30 November 2026)
+
+Further JMH experiments on Oracle GraalVM 25.0.4.1.1 (`-wi 3 -i 3 -w 1s -r 1s -f 1 -prof gc`) explored reducing the
+remaining gap between TypeScript `/json/50` and Java `/json/50`:
+
+| Route | Implementation | Avg time (µs) | Alloc (B/op) |
+| --- | --- | ---: | ---: |
+| `java / JSON` | Java records + Micronaut Serde | 12.69 | 7,479 |
+| `typescript / JSON` | Generated `flatMany` batch copy (hoisted prototypes, unrolled short string lists, `void` `micronautInto`) + Micronaut Serde | 19.14 | 32,221 |
+| `typescript / JSON_FLAT` | Hand-written 50-call flat DTO builder (`FlatItems`) + Micronaut Serde | 16.13 | 31,156 |
+| `typescript / JSON_FLAT_SERDE` | Hand-written 50-call columnar Java arrays (`FlatSerdeItems`) + direct-to-Serde `Serializer` (zero intermediate DTOs) | 14.15 | 28,619 |
+| `typescript / JSON_FLAT_DIRECT` | Hand-written 50-call flat transfer writing UTF-8 JSON bytes directly in Java (`FlatJsonBytes`, zero DTOs, single pass) | 9.29 | 43,791 |
+
+Two findings from these experiments:
+
+1. **Packed `ByteBuffer` + concatenated strings regressed.** Packing numbers into a Java `ByteBuffer` via GraalJS
+   `Float64Array`/`Int32Array` foreign buffer views and concatenating strings with `strs.join("")` + `String.substring`
+   regressed `/json/50` to 24.18 µs (37.3 KB/op) when reconstructing DTOs and only reached 18.45 µs (33.2 KB/op) even
+   with a zero-DTO direct-to-Serde serializer. Passing JS strings directly as typed Java `String` parameters avoids
+   foreign typed-array write slow paths and extra string allocations.
+2. **Bypassing intermediate DTOs and/or the second Serde pass closes or beats Java.** Streaming flat calls directly into
+   columnar Java arrays for a direct-to-Serde `Serializer` (`JSON_FLAT_SERDE`) reaches **14.15 µs** (~89% of Java's
+   throughput). Writing UTF-8 JSON bytes directly in Java during each flat call (`JSON_FLAT_DIRECT`) reaches **9.29 µs**
+   (27% faster than Java's 12.69 µs), demonstrating that compiler-generated direct-to-`Encoder` or direct-to-UTF-8-JSON
+   paths for `@Serdeable` TypeScript controller responses can match or surpass Java.

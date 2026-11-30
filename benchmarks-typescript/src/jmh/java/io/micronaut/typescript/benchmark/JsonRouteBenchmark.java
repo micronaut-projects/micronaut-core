@@ -188,6 +188,10 @@ public class JsonRouteBenchmark {
         JSON_WRITTEN("/json-written/50?m=1", "\"count\":50}"),
         /** An experiment: one call into Java for an item and what it holds. */
         JSON_FLAT("/json-flat/50?m=1", "\"count\":50}"),
+        /** An experiment: flat JS-to-Java transfer into columnar arrays with a direct-to-Serde Serializer. */
+        JSON_FLAT_SERDE("/json-flat-serde/50?m=1", "\"count\":50}"),
+        /** An experiment: flat JS-to-Java transfer writing UTF-8 JSON bytes directly in Java. */
+        JSON_FLAT_DIRECT("/json-flat-direct/50?m=1", "\"count\":50}"),
         /** An experiment: the response written as bytes by functions of TypeScript. */
         JSON_BYTES("/json-bytes/50?m=1", "\"count\":50}"),
         /** An experiment: the same, with the parts joined once. */
