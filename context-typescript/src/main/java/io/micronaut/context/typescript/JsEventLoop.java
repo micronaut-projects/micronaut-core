@@ -1388,8 +1388,10 @@ public final class JsEventLoop implements AutoCloseable {
         }
     }
 
-    // Whoever waits for the loop to finish what it had is told, on a loop that finishes nothing any more
+    // Whoever waits for the loop to finish what it had is told, on a loop that finishes nothing any more: it has
+    // nothing unfinished from now on, so that one who asks again is answered at once
     private void idleNow() {
+        unfinished.set(0);
         List<Runnable> waiters = new ArrayList<>(idleWaiters);
         idleWaiters.clear();
         waiters.forEach(Runnable::run);

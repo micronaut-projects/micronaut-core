@@ -201,9 +201,13 @@ class JsGracefulShutdownTest {
             return null;
         }).get(20, TimeUnit.SECONDS);
         CompletableFuture<Boolean> idle = loop.idle();
+        CompletableFuture<Void> groupIdle = group.idle();
         assertThrows(TimeoutException.class, () -> idle.get(300, TimeUnit.MILLISECONDS));
         loop.close();
         assertFalse(idle.get(20, TimeUnit.SECONDS));
+        // the group, which asks again, finds that the loop has nothing left
+        groupIdle.get(20, TimeUnit.SECONDS);
+        assertEquals(0, group.unfinished());
     }
 
     @Test
