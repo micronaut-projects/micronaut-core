@@ -89,6 +89,8 @@ import java.util.zip.ZipFile;
  * <p>The work happens in three steps. Declarations of the Java API of the class path are written for the TypeScript
  * compiler. The TypeScript compiler checks the sources and emits their JavaScript. The Java compiler then runs with
  * the processors of the class path and the one that turns the model of the TypeScript sources into Java.</p>
+ *
+ * @since 5.4.0
  */
 @Experimental
 public final class TypeScriptCompile {

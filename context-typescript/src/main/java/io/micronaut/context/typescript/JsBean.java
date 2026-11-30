@@ -18,6 +18,7 @@ package io.micronaut.context.typescript;
 import io.micronaut.context.event.BeanCreatedEvent;
 import io.micronaut.context.polyglot.PolyglotValueConverter;
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.UsedByGeneratedCode;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.util.ArrayUtils;
 import io.micronaut.core.util.StringUtils;
@@ -62,8 +63,11 @@ import java.util.function.Function;
  * when another thread calls it. That thread enters a worker context of the executor and runs the method there
  * itself, on the object the worker has of the bean, so that the method may block.</li>
  * </ul>
+ *
+ * @since 5.4.0
  */
 @Experimental
+@UsedByGeneratedCode
 public final class JsBean {
 
     /**

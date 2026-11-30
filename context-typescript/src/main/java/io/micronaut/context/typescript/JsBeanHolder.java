@@ -16,13 +16,17 @@
 package io.micronaut.context.typescript;
 
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.UsedByGeneratedCode;
 
 /**
  * Implemented by the Java type generated for a TypeScript class. Where such an object is handed to JavaScript, as an
  * argument or to the constructor of another class, JavaScript receives the object of the same event loop that stands
  * behind it, so that two TypeScript classes call each other directly.
+ *
+ * @since 5.4.0
  */
 @Experimental
+@UsedByGeneratedCode
 public interface JsBeanHolder {
 
     /**

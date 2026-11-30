@@ -49,6 +49,8 @@ import java.util.stream.Stream;
 /**
  * Reads the documentation comments of Java sources, for the declarations {@link JavaApiTypings} writes. The sources
  * are only parsed, by the Java compiler, so nothing they depend on has to be present.
+ *
+ * @since 5.4.0
  */
 @Experimental
 public final class JavadocReader {

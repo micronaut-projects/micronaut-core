@@ -16,6 +16,7 @@
 package io.micronaut.context.typescript;
 
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.UsedByGeneratedCode;
 import org.graalvm.polyglot.Value;
 
 /**
@@ -26,8 +27,10 @@ import org.graalvm.polyglot.Value;
  * calls {@code super()}, with what it passes.
  *
  * @param <T> The Java type of the class
+ * @since 5.4.0
  */
 @Experimental
+@UsedByGeneratedCode
 public interface JsJavaBaseMapping<T> extends JsClassMapping<T> {
 
     /**

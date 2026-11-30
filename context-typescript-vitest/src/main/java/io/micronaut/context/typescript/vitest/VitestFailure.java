@@ -20,6 +20,8 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * A test failed with an error that is no failed assertion: something it called threw, or it did not end in time.
+ *
+ * @since 5.4.0
  */
 @Experimental
 public final class VitestFailure extends RuntimeException {

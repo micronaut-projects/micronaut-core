@@ -63,6 +63,8 @@ import java.util.regex.Pattern;
  * decorator that does nothing, because the build already read it from the source, and that can be applied as it is
  * or called with its members; any other Java type is exported as the host class. The module {@code micronaut}
  * exports {@code annotation}, with which an application declares annotations of its own; those do nothing either.</p>
+ *
+ * @since 5.4.0
  */
 @Experimental
 public final class JsModuleFileSystem implements FileSystem {

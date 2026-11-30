@@ -32,6 +32,8 @@ import java.lang.annotation.Target;
  * lists a body of JSON was read as, the text of a query value, or nothing. The schema is given that value as plain
  * data, and what it answers is what the method is given. A value the schema refuses throws a
  * {@link SchemaValidationException}, which an HTTP server answers with the status 400.</p>
+ *
+ * @since 5.4.0
  */
 @Documented
 @Retention(RetentionPolicy.RUNTIME)

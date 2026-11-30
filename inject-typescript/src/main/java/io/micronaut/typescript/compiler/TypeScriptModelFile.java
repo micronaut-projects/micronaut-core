@@ -54,6 +54,8 @@ import java.util.function.Function;
  * compiler would make of the same source.
  *
  * <p>The file is JSON. A module is named by the path of its source below the source directory.</p>
+ *
+ * @since 5.4.0
  */
 @Experimental
 public final class TypeScriptModelFile {

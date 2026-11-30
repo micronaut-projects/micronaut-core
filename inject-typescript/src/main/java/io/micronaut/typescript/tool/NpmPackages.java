@@ -55,6 +55,8 @@ import java.util.stream.Stream;
  * at the top, is imported by its path: the loader of the run time is told the name of a package, and not which
  * module imports it, so the path is written into the modules of the package that is given it. A pattern of the {@code exports} of a package stands for every file it
  * matches, and an export that is {@code null} hides what it matches.</p>
+ *
+ * @since 5.4.0
  */
 @Experimental
 public final class NpmPackages {

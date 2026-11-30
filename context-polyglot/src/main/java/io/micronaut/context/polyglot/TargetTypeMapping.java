@@ -16,6 +16,7 @@
 package io.micronaut.context.polyglot;
 
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.UsedByGeneratedCode;
 import org.graalvm.polyglot.Value;
 
 /**
@@ -27,6 +28,7 @@ import org.graalvm.polyglot.Value;
  * @since 5.4.0
  */
 @Experimental
+@UsedByGeneratedCode
 public interface TargetTypeMapping<T> {
 
     /**

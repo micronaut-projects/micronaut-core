@@ -31,6 +31,8 @@ import java.lang.annotation.Target;
  * <p>A call from another loop is carried to the loop of the object and the calling loop waits for it, and a class on
  * another loop that is given the bean is given its Java object, whose methods do that. A bean whose class extends a
  * Java class has one object already.</p>
+ *
+ * @since 5.4.0
  */
 @Documented
 @Retention(RetentionPolicy.SOURCE)

@@ -31,6 +31,8 @@ import java.lang.annotation.Target;
  * <p>The method returns nothing, or a promise of nothing. A caller that is no event loop waits until every loop has
  * run it. An event loop runs its own call at once and does not wait for the others. A call made from TypeScript is an
  * ordinary call on the loop it is made on.</p>
+ *
+ * @since 5.4.0
  */
 @Documented
 @Retention(RetentionPolicy.SOURCE)

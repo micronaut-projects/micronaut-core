@@ -29,6 +29,8 @@ import java.lang.annotation.Target;
  * request handled by another loop did. The build points such fields out, and this annotation tells it that the field
  * is one: a cache, a prepared value, anything a loop can rebuild for itself. State that every request must see belongs
  * in a Java bean.
+ *
+ * @since 5.4.0
  */
 @Documented
 @Retention(RetentionPolicy.SOURCE)

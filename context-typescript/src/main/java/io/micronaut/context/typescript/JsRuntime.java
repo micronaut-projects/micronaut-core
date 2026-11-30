@@ -27,6 +27,7 @@ import io.micronaut.context.event.BeanPreDestroyEventListener;
 import io.micronaut.context.polyglot.TargetTypeMapping;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.annotation.UsedByGeneratedCode;
 import io.micronaut.inject.qualifiers.Qualifiers;
 import io.micronaut.runtime.graceful.GracefulShutdownCapable;
 import io.micronaut.scheduling.TaskExecutors;
@@ -51,10 +52,13 @@ import java.util.concurrent.ExecutorService;
  * TypeScript, or test files written in TypeScript, and an application without either never starts it. Starting waits for every event loop to create its
  * context, which an event loop cannot do: the first request would otherwise create the bean it is routed to, and the
  * runtime with it, on the loop that serves it.
+ *
+ * @since 5.4.0
  */
 @Context
 @Requires(condition = JsRuntimeCondition.class)
 @Experimental
+@UsedByGeneratedCode
 public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListener<JsBeanHolder>, GracefulShutdownCapable {
 
     // The applications of this JVM that run JavaScript. A static method has no bean to tell it which one it belongs to.

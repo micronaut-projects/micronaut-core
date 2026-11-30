@@ -17,6 +17,7 @@ package io.micronaut.context.typescript;
 
 import io.micronaut.context.polyglot.PolyglotValueConverter;
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.UsedByGeneratedCode;
 import io.micronaut.core.convert.ConversionService;
 import org.graalvm.polyglot.Value;
 import org.jspecify.annotations.Nullable;
@@ -39,8 +40,11 @@ import java.util.Set;
  * the generated type: a property or a result that is data calls the {@code fromPolyglotValue} of its Java type, and
  * a list, a set, a map or an optional is given the converter of what it holds. Nothing here looks a type up. Every
  * method runs on the thread of the loop the JavaScript value belongs to.</p>
+ *
+ * @since 5.4.0
  */
 @Experimental
+@UsedByGeneratedCode
 public final class JsConversions {
 
     /** Converts a string. */

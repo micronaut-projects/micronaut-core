@@ -21,6 +21,8 @@ import java.util.List;
 
 /**
  * The TypeScript sources do not compile, or say something the build cannot turn into Java.
+ *
+ * @since 5.4.0
  */
 @Experimental
 public final class TypeScriptCompilationException extends RuntimeException {

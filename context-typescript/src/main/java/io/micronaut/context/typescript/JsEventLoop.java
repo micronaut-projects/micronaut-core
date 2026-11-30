@@ -18,6 +18,7 @@ package io.micronaut.context.typescript;
 import io.micronaut.context.polyglot.PolyglotValueConverter;
 import io.micronaut.context.polyglot.TargetTypeMapping;
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.UsedByGeneratedCode;
 import io.micronaut.core.async.publisher.Publishers;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.propagation.PropagatedContext;
@@ -76,8 +77,11 @@ import java.util.function.Supplier;
  * executor: one of them is in it at a time, for a call that may block, and the next call may be made by another. What
  * says which thread runs a context is therefore not the thread it was created on but the one that has entered it,
  * which for an event loop is the same thread for its whole life.</p>
+ *
+ * @since 5.4.0
  */
 @Experimental
+@UsedByGeneratedCode
 public final class JsEventLoop implements AutoCloseable {
 
     // the prefix of the member an @EveryLoop method is kept as, which the run time calls on every loop

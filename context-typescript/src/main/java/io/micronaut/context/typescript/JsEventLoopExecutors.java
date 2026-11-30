@@ -24,6 +24,8 @@ import java.util.concurrent.ScheduledExecutorService;
  * Supplies the threads the JavaScript event loops of an application run on: one JavaScript context is created for
  * each. With the Netty server they are the event loops that serve requests, so that a request is answered by the
  * JavaScript of the loop it arrived on without changing threads. Without it they are threads of their own.
+ *
+ * @since 5.4.0
  */
 @Experimental
 @FunctionalInterface

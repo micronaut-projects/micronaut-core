@@ -15,6 +15,7 @@
  */
 package io.micronaut.typescript.compiler.api;
 
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.Experimental;
 import org.jspecify.annotations.Nullable;
 
@@ -33,6 +34,7 @@ import java.util.List;
  * nodes is itself a node, of the kind {@link #NODE_LIST}, whose children are the elements.</p>
  */
 @Experimental
+@Internal
 public final class TscSourceFile {
 
     /**

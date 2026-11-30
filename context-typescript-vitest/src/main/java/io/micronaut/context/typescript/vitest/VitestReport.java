@@ -28,6 +28,8 @@ import java.util.Map;
  * @param snapshots The snapshot files the run wrote, by their path
  * @param obsolete The snapshots that a test file keeps and none of its tests checked, by the TypeScript source of the
  *     file, where new snapshots are written. Vitest keeps them, and removes them where every snapshot is written again.
+ *
+ * @since 5.4.0
  */
 @Experimental
 public record VitestReport(List<Test> tests, Map<String, String> snapshots, Map<String, List<String>> obsolete) {

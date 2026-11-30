@@ -16,14 +16,18 @@
 package io.micronaut.context.typescript;
 
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.UsedByGeneratedCode;
 import org.jspecify.annotations.Nullable;
 
 /**
  * Implemented by the Java type generated for a TypeScript class that has fields Micronaut injects. Micronaut sets
  * the fields of the Java object, as it sets those of a Java class. The JavaScript object of an event loop is assigned
  * what they hold when the loop creates it, which is after the constructor of the class has run.
+ *
+ * @since 5.4.0
  */
 @Experimental
+@UsedByGeneratedCode
 public interface JsInjectedFields {
 
     /**

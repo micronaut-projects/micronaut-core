@@ -16,6 +16,7 @@
 package io.micronaut.context.typescript;
 
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.UsedByGeneratedCode;
 import org.jspecify.annotations.Nullable;
 
 import java.util.List;
@@ -28,8 +29,11 @@ import java.util.List;
  * <p>A method may return a Java object that hands out data in turn, as a repository returns a page. The build knows
  * the type the method declares, with its type arguments, so it numbers the methods of that type as well, and what
  * the method returned is given to TypeScript as a view of it.</p>
+ *
+ * @since 5.4.0
  */
 @Experimental
+@UsedByGeneratedCode
 public interface JsBlockingCalls {
 
     /**

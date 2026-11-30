@@ -81,6 +81,8 @@ import java.util.stream.Stream;
  *
  * <p>An annotation is declared in two forms, as it is for Python: called with its members,
  * {@code @Controller("/books")}, and, where no member is required, applied as it is, {@code @Singleton}.</p>
+ *
+ * @since 5.4.0
  */
 @Experimental
 public final class JavaApiTypings {

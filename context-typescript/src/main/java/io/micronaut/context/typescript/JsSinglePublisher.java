@@ -27,6 +27,7 @@ import org.reactivestreams.Subscriber;
  *
  * @param publisher The publisher the method returned
  * @param <T> The type of the item
+ * @since 5.4.0
  */
 @Experimental
 public record JsSinglePublisher<T>(Publisher<T> publisher) implements Publisher<T> {

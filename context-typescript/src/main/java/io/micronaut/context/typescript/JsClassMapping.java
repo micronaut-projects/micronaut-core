@@ -17,6 +17,7 @@ package io.micronaut.context.typescript;
 
 import io.micronaut.context.polyglot.TargetTypeMapping;
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.UsedByGeneratedCode;
 import io.micronaut.core.reflect.ReflectionUtils;
 import org.graalvm.polyglot.Value;
 
@@ -29,8 +30,10 @@ import org.graalvm.polyglot.Value;
  * and arrives as the Java type of the class and not as a view of the JavaScript object.</p>
  *
  * @param <T> The Java type of the class
+ * @since 5.4.0
  */
 @Experimental
+@UsedByGeneratedCode
 public interface JsClassMapping<T> extends TargetTypeMapping<T> {
 
     /**

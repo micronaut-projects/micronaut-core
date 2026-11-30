@@ -16,6 +16,7 @@
 package io.micronaut.context.typescript;
 
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.UsedByGeneratedCode;
 import org.graalvm.polyglot.Value;
 
 /**
@@ -24,8 +25,10 @@ import org.graalvm.polyglot.Value;
  * the generated type of its class without a class being looked up by its name.
  *
  * @param <T> The generated Java exception
+ * @since 5.4.0
  */
 @Experimental
+@UsedByGeneratedCode
 public interface JsExceptionMapping<T extends JsError> extends JsClassMapping<T> {
 
     /**

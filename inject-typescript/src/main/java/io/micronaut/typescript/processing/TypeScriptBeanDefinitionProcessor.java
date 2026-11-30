@@ -78,6 +78,8 @@ import java.util.function.Consumer;
  * it builds Micronaut's elements from the model of the sources and writes the Java type that stands for each
  * TypeScript type. The compiler compiles those, and in the second round the bean definition of each class is written
  * from its element, as the Java processor does for the elements of a Java source.
+ *
+ * @since 5.4.0
  */
 @Experimental
 public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnotationProcessor {

@@ -16,6 +16,7 @@
 package io.micronaut.context.typescript;
 
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.annotation.UsedByGeneratedCode;
 
 /**
  * What the Java type generated for a TypeScript class passes to the type it extends, to say that a subclass is being
@@ -23,6 +24,7 @@ import io.micronaut.core.annotation.Internal;
  * declares: a parameter of this type is one no TypeScript constructor has, so the two are never mistaken.
  */
 @Internal
+@UsedByGeneratedCode
 public enum JsConstruction {
 
     /**

@@ -24,6 +24,8 @@ import java.util.stream.Collectors;
 /**
  * Thrown where a schema of TypeScript refuses what a parameter marked {@link Checked} was given. It is thrown on the
  * event loop before the method runs, to Java and to TypeScript alike.
+ *
+ * @since 5.4.0
  */
 @Experimental
 public final class SchemaValidationException extends RuntimeException {

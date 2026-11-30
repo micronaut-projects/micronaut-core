@@ -17,6 +17,7 @@ package io.micronaut.context.typescript;
 
 import io.micronaut.context.polyglot.TargetTypeMapping;
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.UsedByGeneratedCode;
 
 /**
  * How a member of an {@code enum} of TypeScript, which is a string or a number in JavaScript, becomes the constant
@@ -24,7 +25,9 @@ import io.micronaut.core.annotation.Experimental;
  * {@code enum}.
  *
  * @param <T> The Java enum
+ * @since 5.4.0
  */
 @Experimental
+@UsedByGeneratedCode
 public interface JsEnumMapping<T> extends TargetTypeMapping<T> {
 }

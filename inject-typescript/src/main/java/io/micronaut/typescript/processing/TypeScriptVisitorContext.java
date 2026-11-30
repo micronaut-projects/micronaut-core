@@ -48,6 +48,8 @@ import java.util.Set;
 /**
  * The visitor context of a TypeScript compilation. The Java compilation that hosts it writes the classes and the
  * messages and knows the Java types; the TypeScript types and their annotation metadata come from the sources.
+ *
+ * @since 5.4.0
  */
 @Experimental
 public final class TypeScriptVisitorContext implements VisitorContext {

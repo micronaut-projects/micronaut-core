@@ -40,6 +40,8 @@ import java.util.Set;
  * @param library The Java types that were written for types of the sources compiled before, which a signature of
  *     these sources was the first to name: the qualified name of the type each was written for, by the name of the
  *     Java type. A type has its own Java type, and where it is data a mapping beside it.
+ *
+ * @since 5.4.0
  */
 @Experimental
 public record TypeScriptIncrement(Map<String, Module> sources, Map<String, Facts> kept, boolean modulesOnly, boolean everyClass, Map<String, String> library) {

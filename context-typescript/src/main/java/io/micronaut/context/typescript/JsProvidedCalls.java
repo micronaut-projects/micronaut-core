@@ -16,6 +16,7 @@
 package io.micronaut.context.typescript;
 
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.UsedByGeneratedCode;
 import org.graalvm.polyglot.Value;
 import org.jspecify.annotations.Nullable;
 
@@ -25,8 +26,11 @@ import org.jspecify.annotations.Nullable;
  * implementation. The build knows the type of every parameter, so it writes the call with each argument copied to
  * Java as the type says. The implementation is then handed Java objects that any thread may read, where the engine
  * alone would hand it a view of the JavaScript array or map, which is good on the event loop only.
+ *
+ * @since 5.4.0
  */
 @Experimental
+@UsedByGeneratedCode
 public interface JsProvidedCalls {
 
     /**

@@ -53,6 +53,8 @@ import java.util.stream.Stream;
  * <p>The compiler works in a project directory that holds the configuration and the declarations of the Java API,
  * under {@code .micronaut/types}. The sources are given to each compilation and need not be files. One compiler
  * process serves every compilation, so a compiler is used by one thread at a time.</p>
+ *
+ * @since 5.4.0
  */
 @Experimental
 public final class TypeScriptCompiler implements AutoCloseable {

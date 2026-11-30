@@ -16,6 +16,7 @@
 package io.micronaut.context.typescript;
 
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.UsedByGeneratedCode;
 
 /**
  * Implemented by the Java type generated for a TypeScript class the configuration is bound to. Such a class is data,
@@ -25,7 +26,10 @@ import io.micronaut.core.annotation.Experimental;
  * <p>An event loop therefore makes one copy of the object, which every class on the loop is given, and the copy is
  * brought up to date when Micronaut has injected the object again. A class that holds it sees the configuration as
  * it is, however it came to hold it.</p>
+ *
+ * @since 5.4.0
  */
 @Experimental
+@UsedByGeneratedCode
 public interface JsSharedData extends JsDataObject {
 }

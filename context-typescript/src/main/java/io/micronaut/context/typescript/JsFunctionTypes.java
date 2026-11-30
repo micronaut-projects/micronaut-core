@@ -16,6 +16,7 @@
 package io.micronaut.context.typescript;
 
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.UsedByGeneratedCode;
 
 
 /**
@@ -24,8 +25,11 @@ import io.micronaut.core.annotation.Experimental;
  *
  * <p>A function belongs to the event loop it was created on. Java may call it from any thread, so each of these
  * interfaces is given the function as an object that carries the call to that loop.</p>
+ *
+ * @since 5.4.0
  */
 @Experimental
+@UsedByGeneratedCode
 public interface JsFunctionTypes {
 
     /**

@@ -24,6 +24,8 @@ import java.util.Map;
 /**
  * What the build needs to know about the TypeScript sources of an application, read from the compiler: the types,
  * their decorators, constructors and methods, with every type already resolved to the Java type that stands for it.
+ *
+ * @since 5.4.0
  */
 @Experimental
 public final class TypeScriptModel {

@@ -16,6 +16,7 @@
 package io.micronaut.context.polyglot;
 
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.UsedByGeneratedCode;
 import org.graalvm.polyglot.Value;
 import org.jspecify.annotations.Nullable;
 
@@ -28,6 +29,7 @@ import org.jspecify.annotations.Nullable;
  */
 @FunctionalInterface
 @Experimental
+@UsedByGeneratedCode
 public interface PolyglotValueConverter<T> {
 
     /**

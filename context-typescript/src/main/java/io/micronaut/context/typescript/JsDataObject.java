@@ -16,6 +16,7 @@
 package io.micronaut.context.typescript;
 
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.UsedByGeneratedCode;
 import org.graalvm.polyglot.Value;
 
 /**
@@ -26,8 +27,11 @@ import org.graalvm.polyglot.Value;
  * <p>Both directions are written by the build, which knows the type of every property: the generated type has a
  * static {@code fromPolyglotValue(Value)} that reads a JavaScript object into a new Java object, and implements
  * {@link #asPolyglotValue(JsEventLoop)}.</p>
+ *
+ * @since 5.4.0
  */
 @Experimental
+@UsedByGeneratedCode
 public interface JsDataObject {
 
     /**

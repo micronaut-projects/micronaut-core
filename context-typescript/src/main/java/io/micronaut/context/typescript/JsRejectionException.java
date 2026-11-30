@@ -19,6 +19,8 @@ import io.micronaut.core.annotation.Experimental;
 
 /**
  * A JavaScript promise that was rejected, as the Java side of a call sees it.
+ *
+ * @since 5.4.0
  */
 @Experimental
 public final class JsRejectionException extends RuntimeException {

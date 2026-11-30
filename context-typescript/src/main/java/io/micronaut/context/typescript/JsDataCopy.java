@@ -17,6 +17,7 @@ package io.micronaut.context.typescript;
 
 import io.micronaut.context.polyglot.PolyglotValueConverter;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.annotation.UsedByGeneratedCode;
 import org.graalvm.polyglot.Value;
 import org.jspecify.annotations.Nullable;
 
@@ -34,6 +35,7 @@ import java.util.List;
  * is not an object of exactly that class, which the generated code then converts as before.</p>
  */
 @Internal
+@UsedByGeneratedCode
 public final class JsDataCopy {
 
     private final String module;

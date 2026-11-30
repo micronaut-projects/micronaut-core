@@ -56,6 +56,8 @@ import java.util.regex.Pattern;
  *
  * <p>It knows path variables, query values, a body of JSON, of text, of bytes, of a form or of a form with files, and
  * results of JSON, text or bytes, server-sent events and streams of JSON. A WebSocket is a function that opens it.</p>
+ *
+ * @since 5.4.0
  */
 @Experimental
 public final class BrowserClientVisitor implements TypeElementVisitor<Object, Object> {

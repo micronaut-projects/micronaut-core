@@ -15,6 +15,7 @@
  */
 package io.micronaut.typescript.compiler.api;
 
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.json.tree.JsonNode;
 import org.jspecify.annotations.Nullable;
@@ -23,6 +24,7 @@ import org.jspecify.annotations.Nullable;
  * Reads the parts of a response the protocol always sends, failing with the request's context when one is missing.
  */
 @Experimental
+@Internal
 public final class TscResponse {
 
     private TscResponse() {

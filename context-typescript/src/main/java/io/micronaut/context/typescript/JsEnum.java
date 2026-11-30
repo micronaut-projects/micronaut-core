@@ -16,13 +16,17 @@
 package io.micronaut.context.typescript;
 
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.UsedByGeneratedCode;
 
 /**
  * What the Java enum the build writes for an {@code enum} of TypeScript implements. A member of an {@code enum} is a
  * string or a number in JavaScript, and a constant in Java: the constant keeps that value, and is handed to
  * JavaScript as it.
+ *
+ * @since 5.4.0
  */
 @Experimental
+@UsedByGeneratedCode
 public interface JsEnum {
 
     /**

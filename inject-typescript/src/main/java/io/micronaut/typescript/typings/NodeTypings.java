@@ -40,6 +40,8 @@ import java.util.Set;
  * package it depends on needs it is given them: the configuration names no types, so the package is not read unless
  * the declarations of a package that is imported name it, and a source that imports a module the run time does not
  * have is otherwise told so.</p>
+ *
+ * @since 5.4.0
  */
 @Experimental
 public final class NodeTypings {

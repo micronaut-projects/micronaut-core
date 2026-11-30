@@ -15,6 +15,7 @@
  */
 package io.micronaut.typescript.compiler.api;
 
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.Experimental;
 import org.jspecify.annotations.Nullable;
 
@@ -22,6 +23,7 @@ import org.jspecify.annotations.Nullable;
  * A request the TypeScript compiler rejected, or a failure to talk to its process.
  */
 @Experimental
+@Internal
 public final class TscApiException extends RuntimeException {
 
     private final @Nullable String method;

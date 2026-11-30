@@ -16,6 +16,7 @@
 package io.micronaut.context.typescript;
 
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.UsedByGeneratedCode;
 import org.graalvm.polyglot.Value;
 import org.reactivestreams.Publisher;
 
@@ -41,8 +42,11 @@ import java.util.concurrent.Callable;
  * @param directMethods The methods that do not block and are given data or return it, by name
  * @param returning The names of the methods that return an object of the application which only the call names, as
  *     {@code getBean(Vehicle)} returns a bean
+ *
+ * @since 5.4.0
  */
 @Experimental
+@UsedByGeneratedCode
 public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<String, Method> directMethods, Set<String> returning) {
 
     /**

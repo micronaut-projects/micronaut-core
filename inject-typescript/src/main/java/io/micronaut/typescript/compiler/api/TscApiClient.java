@@ -15,6 +15,7 @@
  */
 package io.micronaut.typescript.compiler.api;
 
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.core.type.Argument;
 import io.micronaut.inject.utils.JsonWriter;
@@ -55,6 +56,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * to work with the compiler version it was written against, {@link #COMPILER_VERSION}.</p>
  */
 @Experimental
+@Internal
 public final class TscApiClient implements AutoCloseable {
 
     /**

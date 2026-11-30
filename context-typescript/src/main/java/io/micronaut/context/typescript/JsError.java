@@ -16,6 +16,7 @@
 package io.micronaut.context.typescript;
 
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.UsedByGeneratedCode;
 import org.graalvm.polyglot.Value;
 import org.jspecify.annotations.Nullable;
 
@@ -27,8 +28,11 @@ import org.jspecify.annotations.Nullable;
  *
  * <p>The exception remembers the object that was thrown. Handed back to TypeScript on the same loop, as the argument
  * of an error handler or the reason a promise is rejected with, it is that object again.</p>
+ *
+ * @since 5.4.0
  */
 @Experimental
+@UsedByGeneratedCode
 public class JsError extends RuntimeException {
 
     private @Nullable String thrownName;

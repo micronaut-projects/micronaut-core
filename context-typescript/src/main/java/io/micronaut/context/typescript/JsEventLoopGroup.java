@@ -16,6 +16,7 @@
 package io.micronaut.context.typescript;
 
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.UsedByGeneratedCode;
 import org.graalvm.polyglot.Engine;
 import org.graalvm.polyglot.HostAccess;
 import org.jspecify.annotations.Nullable;
@@ -41,8 +42,11 @@ import java.util.function.Function;
  * they share compiled code. The executors are meant to be the event loops that serve requests, so that a request is
  * answered by the JavaScript of the loop it arrived on, without changing threads. How many there are is decided by
  * whoever supplies them.
+ *
+ * @since 5.4.0
  */
 @Experimental
+@UsedByGeneratedCode
 public final class JsEventLoopGroup implements AutoCloseable {
 
     private final List<JsEventLoop> loops;

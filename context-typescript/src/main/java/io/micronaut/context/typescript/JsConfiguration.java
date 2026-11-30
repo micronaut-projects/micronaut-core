@@ -24,6 +24,8 @@ import java.util.List;
 
 /**
  * How the TypeScript of an application runs.
+ *
+ * @since 5.4.0
  */
 @ConfigurationProperties(JsConfiguration.PREFIX)
 @Experimental

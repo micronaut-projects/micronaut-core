@@ -15,6 +15,7 @@
  */
 package io.micronaut.typescript.compiler.api;
 
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.Experimental;
 import org.jspecify.annotations.Nullable;
 
@@ -34,6 +35,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * change between releases.
  */
 @Experimental
+@Internal
 public final class TscSyntax {
 
     private static final String[] NO_PROPERTIES = new String[0];
