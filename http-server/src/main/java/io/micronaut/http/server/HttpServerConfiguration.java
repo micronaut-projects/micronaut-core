@@ -27,6 +27,7 @@ import io.micronaut.http.context.ServerContextPathProvider;
 import io.micronaut.http.server.cors.CrossOriginEmbedderPolicy;
 import io.micronaut.http.server.cors.CrossOriginResourcePolicy;
 import io.micronaut.http.server.cors.CorsOriginConfiguration;
+import io.micronaut.http.server.cors.OriginCheck;
 import io.micronaut.http.server.util.locale.HttpLocaleResolutionConfiguration;
 import io.micronaut.runtime.ApplicationConfiguration;
 import io.micronaut.scheduling.executor.ThreadSelection;
@@ -1002,10 +1003,17 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
         public static final boolean DEFAULT_ENABLED = false;
         public static final boolean DEFAULT_SINGLE_HEADER = false;
         public static final boolean DEFAULT_LOCALHOST_PASS_THROUGH = false;
+        /**
+         * The default value of {@link #getOriginCheck()}.
+         *
+         * @since 5.3.0
+         */
+        public static final OriginCheck DEFAULT_ORIGIN_CHECK = OriginCheck.LOCALHOST;
 
         private boolean enabled = DEFAULT_ENABLED;
         private boolean singleHeader = DEFAULT_SINGLE_HEADER;
         private boolean localhostPassThrough = DEFAULT_LOCALHOST_PASS_THROUGH;
+        private OriginCheck originCheck = DEFAULT_ORIGIN_CHECK;
         private @Nullable CrossOriginEmbedderPolicy crossOriginEmbedderPolicy;
         private @Nullable CrossOriginResourcePolicy crossOriginResourcePolicy;
 
@@ -1027,6 +1035,31 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
          */
         public boolean isLocalhostPassThrough() {
             return localhostPassThrough;
+        }
+
+        /**
+         * @return Which requests are accepted only from their own origin. Defaults to {@code LOCALHOST}.
+         * @since 5.3.0
+         */
+        public OriginCheck getOriginCheck() {
+            return originCheck;
+        }
+
+        /**
+         * Sets which requests are accepted only from their own origin: a checked request that carries an
+         * {@code Origin} header is answered with 403 unless the origin names the host and port of the request, or a
+         * CORS configuration that applies to the request allows the origin by name or pattern, see
+         * {@link OriginCheck}. A browser sends a "simple" cross-origin request, such as a form post, without a
+         * preflight, so without the check such a request reaches the route and CORS only hides the response from the
+         * page. Default value {@code LOCALHOST}: the routes marked with
+         * {@link io.micronaut.http.annotation.SameOrigin}, such as the management endpoints, and the requests to a
+         * server bound to a loopback address, as in development mode.
+         *
+         * @param originCheck Which requests are checked
+         * @since 5.3.0
+         */
+        public void setOriginCheck(OriginCheck originCheck) {
+            this.originCheck = originCheck;
         }
 
         /**
@@ -1059,7 +1092,9 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
 
         /**
          * Sets whether localhost pass-through is enabled. Default value {@value #DEFAULT_LOCALHOST_PASS_THROUGH}.
-         * Setting this to true will allow requests to be made to localhost from any origin.
+         * Setting this to true turns off the drive-by localhost protection, which rejects requests to localhost from
+         * origins that are not local, and the {@code localhost} level of {@link #getOriginCheck()}. The routes marked
+         * with {@link io.micronaut.http.annotation.SameOrigin}, such as the management endpoints, are still checked.
          *
          * @param localhostPassThrough True if localhost pass-through is enabled
          * @since 3.8.5

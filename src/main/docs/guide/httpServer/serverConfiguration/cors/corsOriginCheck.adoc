@@ -1,0 +1,56 @@
+CORS decides whether a page of another origin may read a response. It does not stop the request: a browser sends a "simple" cross-origin request, such as a form that posts to the application, without a preflight, and the route runs before the browser hides the response from the page. A page of another site can use this to act on behalf of its visitor, for example with the visitor's cookies, or against an application on the visitor's machine that the site cannot reach itself.
+
+The CORS filter therefore answers some requests from other origins with `403 Forbidden` before they reach a route. A checked request that carries an `Origin` header is rejected unless:
+
+* the origin names the host and port of the request, or
+* a CORS configuration that applies to the request allows the origin by name or pattern: one of `micronaut.server.cors.configurations` while CORS is enabled, or the ann:http.server.cors.CrossOrigin[] annotation of the route. A configuration that allows any origin, such as the default configuration that `micronaut.server.cors.enabled: true` creates without any `configurations`, does not count.
+
+Browsers send `Origin` with cross-origin requests and with same-origin requests other than `GET` and `HEAD`, so the application's own pages keep working. Clients that are not browsers, such as `curl` or a monitoring agent, usually do not send it and are not affected. The opaque origin `null`, which sandboxed frames send, is rejected, unless the browser marks the request with `Sec-Fetch-Site: same-origin`, as it does for the own requests of a page with `Referrer-Policy: no-referrer`.
+
+Browsers send no `Origin` with cross-site `GET` and `HEAD` navigations and with the resources a page embeds, such as images, so these requests are not checked. A `GET` or `HEAD` route must not change state.
+
+The CORS preflight of a checked request is checked as well: a configuration that allows any origin does not grant it to another origin. Otherwise a page could have the browser send a header that <<hostResolution, Host Resolution>> reads the host from, such as `X-Forwarded-Host`, naming its own origin. Same-origin requests are never preflighted.
+
+Which requests are checked is set with `micronaut.server.cors.origin-check`:
+
+[cols="1,3"]
+|===
+|Value|Checked requests
+
+|`none`
+|None. The drive-by localhost protection still rejects requests to `localhost` from origins that are not local, unless `localhost-pass-through` is set.
+
+|`annotated`
+|The requests to routes marked with ann:http.annotation.SameOrigin[], such as the <<providedEndpoints, management endpoints>>.
+
+|`localhost` (default)
+|The requests of `annotated`, and every request to a server bound to a loopback address, such as `127.0.0.1` or `localhost`, unless `micronaut.server.cors.localhost-pass-through` is set. <<devMode, Development mode>> binds the server to `localhost` by default. A page served from another port of the same machine, such as a development server on `http://localhost:3000`, is another origin. A server bound to every interface, such as `0.0.0.0`, which is the default outside development mode, is not checked at this level.
+
+|`all`
+|Every request.
+|===
+
+The first request the check rejects is logged at `WARN` level with its origin and the host it was compared with; further rejections are logged at `DEBUG` level by `io.micronaut.http.server.cors.CorsFilter`.
+
+For example, to check every request and accept a front end on another origin:
+
+[configuration]
+----
+micronaut:
+  server:
+    cors:
+      origin-check: all
+      enabled: true
+      configurations:
+        web:
+          allowed-origins:
+            - https://app.example.com
+----
+
+Cross-origin requests that are part of a protocol, such as an identity provider that posts a login response to the application with `response_mode=form_post`, need a CORS configuration or ann:http.server.cors.CrossOrigin[] that allows that origin by name when they are checked.
+
+The host of the request is read from the `Host` header, or from the headers that <<hostResolution, Host Resolution>> configures behind a reverse proxy. Configure host resolution if the proxy rewrites the `Host` header, or drops its port, or the application's own pages are rejected. The scheme of the origin is not compared, so a proxy that terminates TLS does not need a protocol header for the check.
+
+Whether the server is bound to a loopback address is decided per listener, from the address the listener is bound to, not from the `Host` header of the request, which a page of another site can choose with DNS rebinding. The Netty server reports it; with a server that does not, the `localhost` level checks the annotated routes only.
+
+NOTE: The check does not protect against DNS rebinding, where a page of another site sends requests with a `Host` header and an `Origin` of a name that resolves to the server's address.

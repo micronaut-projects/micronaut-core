@@ -31,11 +31,14 @@ import io.micronaut.core.util.SupplierUtil;
 import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpMethod;
 import io.micronaut.http.HttpRequest;
+import io.micronaut.http.HttpRequestWrapper;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.HttpStatus;
 import io.micronaut.http.MutableHttpResponse;
+import io.micronaut.http.ServerHttpRequest;
 import io.micronaut.http.annotation.RequestFilter;
 import io.micronaut.http.annotation.ResponseFilter;
+import io.micronaut.http.annotation.SameOrigin;
 import io.micronaut.http.annotation.ServerFilter;
 import io.micronaut.http.filter.ConditionalFilter;
 import io.micronaut.http.filter.ServerFilterPhase;
@@ -43,6 +46,7 @@ import io.micronaut.http.server.HttpServerConfiguration;
 import io.micronaut.http.server.annotation.PreMatching;
 import io.micronaut.http.server.util.HttpHostResolver;
 import io.micronaut.web.router.RouteAttributes;
+import io.micronaut.web.router.RouteConditionContext;
 import io.micronaut.web.router.RouteInfo;
 import io.micronaut.web.router.RouteLocator;
 import io.micronaut.web.router.RouteMatch;
@@ -55,6 +59,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
@@ -68,6 +73,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -98,6 +104,9 @@ public class CorsFilter implements Ordered, ConditionalFilter {
 
     private static final Logger LOG = LoggerFactory.getLogger(CorsFilter.class);
     private static final String X_FORWARDED_HOST = "X-Forwarded-Host";
+    private static final String SEC_FETCH_SITE = "Sec-Fetch-Site";
+    private static final String SAME_ORIGIN = "same-origin";
+    private static final String NULL_ORIGIN = "null";
     private static final ArgumentConversionContext<HttpMethod> CONVERSION_CONTEXT_HTTP_METHOD = ImmutableArgumentConversionContext.of(HttpMethod.class);
 
     protected final HttpServerConfiguration.CorsConfiguration corsConfiguration;
@@ -118,6 +127,11 @@ public class CorsFilter implements Ordered, ConditionalFilter {
     private final Map<RouteInfo<?>, RouteCorsConfiguration> routeConfigurations = new ConcurrentHashMap<>();
 
     private final Supplier<Set<RouteInfo<?>>> registeredRoutes = SupplierUtil.memoized(this::collectRegisteredRoutes);
+
+    /**
+     * Whether a request the origin check refused was logged at WARN level, which only the first one is.
+     */
+    private final AtomicBoolean refusalLogged = new AtomicBoolean();
 
     /**
      * @param corsConfiguration The {@link CorsOriginConfiguration} instance
@@ -178,6 +192,9 @@ public class CorsFilter implements Ordered, ConditionalFilter {
         }
         CorsOriginConfiguration corsOriginConfiguration = getAnyConfiguration(request, routeMatches).orElse(null);
         if (corsOriginConfiguration != null) {
+            if (isAnyOrigin(corsOriginConfiguration) && shouldRejectCrossOriginPreflight(request, routeMatches)) {
+                return ExecutionFlow.just(crossOriginForbidden());
+            }
             return ExecutionFlow.just(handlePreflightRequest(request, corsOriginConfiguration, routeMatches));
         }
         return null; // proceed
@@ -192,6 +209,11 @@ public class CorsFilter implements Ordered, ConditionalFilter {
             LOG.trace("Http Header {} not present. Proceeding with the request.", HttpHeaders.ORIGIN);
             return null; // proceed
         }
+        if (NULL_ORIGIN.equals(origin) && SAME_ORIGIN.equalsIgnoreCase(request.getHeaders().get(SEC_FETCH_SITE))) {
+            // a same-origin request of a page that sends no referrer has the opaque origin null. It is no cross-origin
+            // request; Sec-Fetch-Site is set by the browser, a page cannot send it
+            return null; // proceed
+        }
         CorsOriginConfiguration corsOriginConfiguration = getConfiguration(request).orElse(null);
         if (corsOriginConfiguration != null) {
             // These validation might be configured on the actual route
@@ -202,10 +224,15 @@ public class CorsFilter implements Ordered, ConditionalFilter {
                 LOG.trace("The resolved configuration allows any origin. To prevent drive-by-localhost attacks the request is forbidden");
                 return forbidden();
             }
+            if (isAnyOrigin(corsOriginConfiguration) && shouldRejectCrossOrigin(request, origin)) {
+                return crossOriginForbidden();
+            }
             return null; // proceed
         } else if (shouldDenyToPreventDriveByLocalhostAttack(origin, request)) {
             LOG.trace("The request specifies an origin different than localhost. To prevent drive-by-localhost attacks the request is forbidden");
             return forbidden();
+        } else if (shouldRejectCrossOrigin(request, origin)) {
+            return crossOriginForbidden();
         }
         LOG.trace("CORS configuration not found for {} origin", origin);
         return null; // proceed
@@ -262,6 +289,144 @@ public class CorsFilter implements Ordered, ConditionalFilter {
             return false;
         }
         return !isOriginLocal(origin) && isTargetLocal(httpHostResolver, request);
+    }
+
+    /**
+     * Whether a request from an origin that no CORS configuration allows by name or pattern is rejected, see
+     * {@link OriginCheck}: when the request is checked and its origin does not name the host and the port of the
+     * request. The host is resolved by the {@link HttpHostResolver}, which reads a forwarded host only as
+     * {@code micronaut.server.host-resolution} configures it. A browser sends such a header to another origin only
+     * after a preflight, which {@link #shouldRejectCrossOriginPreflight} refuses when the request would be rejected
+     * here. The opaque origin {@code null} and a request with two origins are rejected.
+     *
+     * @param request The request, with an {@code Origin} header
+     * @param origin The origin
+     * @return Whether to answer with 403
+     */
+    private boolean shouldRejectCrossOrigin(HttpRequest<?> request, String origin) {
+        if (corsConfiguration.getOriginCheck() == OriginCheck.NONE) {
+            return false;
+        }
+        List<RouteMatch<?>> routeMatches = RouteAttributes.getRouteMatch(request)
+            .<List<RouteMatch<?>>>map(List::of)
+            .orElse(List.of());
+        return isOriginChecked(request, routeMatches) && !isOriginAccepted(request, origin, routeMatches);
+    }
+
+    /**
+     * Whether a preflight request whose origin only a configuration of any origin allows is rejected: when the request
+     * it asks for would be checked and rejected, see {@link #shouldRejectCrossOrigin(HttpRequest, String)}. Without
+     * this, such a configuration would grant a page of another origin a header that the host resolution reads the host
+     * from, such as {@code X-Forwarded-Host}, and the page could make the request name its own origin as the host. The
+     * routes are those that serve the requested method, the routes the preflight is answered for; the request is
+     * taken to be checked if any of them is. Same-origin requests are never preflighted, so this rejects only
+     * cross-origin requests that the check would reject anyway.
+     *
+     * @param request The preflight request
+     * @param routeMatches The routes of the path of the request
+     * @return Whether to answer with 403
+     */
+    private boolean shouldRejectCrossOriginPreflight(HttpRequest<?> request, List<UriRouteMatch<Object, Object>> routeMatches) {
+        String origin = request.getOrigin().orElse(null);
+        if (origin == null || corsConfiguration.getOriginCheck() == OriginCheck.NONE) {
+            return false;
+        }
+        HttpMethod methodToMatch = methodToMatch(request);
+        boolean anyRouteServesMethod = routeMatches.stream().anyMatch(routeMatch -> methodToMatch.equals(routeMatch.getHttpMethod()));
+        List<RouteMatch<?>> requested = routeMatches.stream()
+            .filter(routeMatch -> !anyRouteServesMethod || methodToMatch.equals(routeMatch.getHttpMethod()))
+            .<RouteMatch<?>>map(routeMatch -> routeMatch)
+            .toList();
+        return isOriginChecked(request, requested) && !isOriginAccepted(request, origin, requested);
+    }
+
+    /**
+     * Whether a checked request is accepted from its origin: the origin names the host and the port of the request,
+     * or a CORS configuration that applies to the request allows it by name or pattern.
+     */
+    private boolean isOriginAccepted(HttpRequest<?> request, String origin, List<RouteMatch<?>> routeMatches) {
+        HttpOrigin parsed = HttpOrigin.of(request);
+        String host = httpHostResolver != null ? httpHostResolver.resolve(request) : RouteConditionContext.fallback().host(request);
+        if (parsed != null && (parsed.isHostOf(host) || allowsByName(origin, routeMatches))) {
+            return true;
+        }
+        if (refusalLogged.compareAndSet(false, true)) {
+            // the first refusal is logged so that a 403 a legitimate page gets is easy to explain
+            LOG.warn("Refused a request to {} from the origin {}, which is not the host {} of the request. Allow the origin by "
+                    + "name in a CORS configuration (micronaut.server.cors.configurations.*.allowed-origins), or change "
+                    + "micronaut.server.cors.origin-check (currently {}). Further refusals are logged at DEBUG level.",
+                request.getPath(), origin, host, corsConfiguration.getOriginCheck());
+        } else {
+            LOG.debug("The origin {} is not the host {} of the request, and no CORS configuration allows it by name. The request is forbidden", origin, host);
+        }
+        return false;
+    }
+
+    private boolean isOriginChecked(HttpRequest<?> request, List<RouteMatch<?>> routeMatches) {
+        return switch (corsConfiguration.getOriginCheck()) {
+            case NONE -> false;
+            case ANNOTATED -> isSameOriginRoute(routeMatches);
+            case LOCALHOST -> isSameOriginRoute(routeMatches) || (!corsConfiguration.isLocalhostPassThrough()
+                && isLoopbackListener(request));
+            case ALL -> true;
+        };
+    }
+
+    /**
+     * Whether the listener that accepted the connection of the request is bound to a loopback address, as the
+     * development mode binds the server: the server is then not reachable from other machines through it, and any
+     * request with an origin comes from a page in a browser on the same machine. This is the bind address the server
+     * reports, not the {@code Host} the request names, which a page of another site controls, for example with DNS
+     * rebinding. A listener on the wildcard address, or one the server does not report, is not a loopback listener.
+     */
+    private static boolean isLoopbackListener(HttpRequest<?> request) {
+        // a filter may continue with a wrapper of the request the server created
+        HttpRequest<?> current = request;
+        while (!(current instanceof ServerHttpRequest<?>) && current instanceof HttpRequestWrapper<?> wrapper) {
+            current = wrapper.getDelegate();
+        }
+        return current instanceof ServerHttpRequest<?> serverRequest
+            && serverRequest.getListenerAddress() instanceof InetSocketAddress address
+            && address.getAddress() != null
+            && address.getAddress().isLoopbackAddress();
+    }
+
+    /**
+     * Whether one of the routes is marked with {@link SameOrigin}, such as the management endpoints.
+     */
+    private static boolean isSameOriginRoute(List<RouteMatch<?>> routeMatches) {
+        for (RouteMatch<?> routeMatch : routeMatches) {
+            if (routeMatch.getAnnotationMetadata().hasStereotype(SameOrigin.class)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether a CORS configuration that applies to the request allows the origin by name or pattern, not as any
+     * origin.
+     */
+    private boolean allowsByName(String origin, List<RouteMatch<?>> routeMatches) {
+        for (RouteMatch<?> routeMatch : routeMatches) {
+            CorsOriginConfiguration routeConfiguration = getCorsOriginConfiguration(routeMatch).orElse(null);
+            if (routeConfiguration != null && !isAnyOrigin(routeConfiguration) && matchesOrigin(routeConfiguration, origin)) {
+                return true;
+            }
+        }
+        if (!corsConfiguration.isEnabled()) {
+            return false;
+        }
+        for (CorsOriginConfiguration configuration : corsConfiguration.getConfigurations().values()) {
+            if (!isAnyOrigin(configuration) && matchesOrigin(configuration, origin)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isAnyOrigin(CorsOriginConfiguration configuration) {
+        return configuration.getAllowedOriginsRegex().isEmpty() && isAny(configuration.getAllowedOrigins());
     }
 
     /*
@@ -578,6 +743,14 @@ public class CorsFilter implements Ordered, ConditionalFilter {
 
     private static MutableHttpResponse<Object> forbidden() {
         return HttpResponse.status(HttpStatus.FORBIDDEN);
+    }
+
+    /**
+     * The answer to a request the origin check rejects. It depends on the {@code Origin} of the request, so a cache that
+     * keys on the URL alone must not serve it to other requests.
+     */
+    private static MutableHttpResponse<Object> crossOriginForbidden() {
+        return forbidden().header(HttpHeaders.CACHE_CONTROL, "no-store");
     }
 
     private void decorateResponseWithHeadersForPreflightRequest(HttpRequest<?> request,
