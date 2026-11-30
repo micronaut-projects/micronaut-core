@@ -35,10 +35,12 @@ import org.graalvm.python.embedding.GraalPyResources;
 import org.graalvm.python.embedding.VirtualFileSystem;
 import org.intellij.lang.annotations.Language;
 import org.jetbrains.annotations.NotNull;
+import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -76,19 +78,27 @@ public final class PythonAstParser {
     private static final Source PACKAGE_MARKER_SOURCE = Source.newBuilder(PYTHON, """
         import ast as _mn_marker_ast
 
-        def _mn_is_package_marker(source):
+        def _mn_package_marker_problem(source, filename):
+            # the bytes of the file (passed as a latin-1 string), decoded by Python itself so a coding
+            # declaration is honoured; compiling (without running) also rejects an unknown or misplaced
+            # __future__ feature, which parsing alone accepts
+            source = source.encode('latin-1')
             try:
-                body = _mn_marker_ast.parse(source).body
-            except SyntaxError:
-                return False
+                compile(source, filename, 'exec', dont_inherit=True)
+                body = _mn_marker_ast.parse(source, filename).body
+            except SyntaxError as error:
+                return 'is not valid Python: ' + str(error.msg) + ' (line ' + str(error.lineno) + ')'
             first = body[0] if body else None
             if (isinstance(first, _mn_marker_ast.Expr) and isinstance(first.value, _mn_marker_ast.Constant)
                     and isinstance(first.value.value, str)):
                 body = body[1:]
             # `pass` and `from __future__ import ...` change nothing a generated initialiser needs
-            return all(isinstance(statement, _mn_marker_ast.Pass)
-                       or (isinstance(statement, _mn_marker_ast.ImportFrom) and statement.module == "__future__")
-                       for statement in body)
+            if all(isinstance(statement, _mn_marker_ast.Pass)
+                   or (isinstance(statement, _mn_marker_ast.ImportFrom) and statement.module == '__future__'
+                       and statement.level == 0)
+                   for statement in body):
+                return None
+            return 'contains code'
         """, "micronaut-package-marker.py").cached(true).buildLiteral();
     // The driver snippets read their inputs from the context bindings, so one cached Source serves
     // every file: GraalPy parses a cached Source once per context instead of once per evaluation.
@@ -179,21 +189,27 @@ public final class PythonAstParser {
     }
 
     /**
-     * Whether the given source of a package {@code __init__.py} only marks its directory as a package:
+     * Checks whether the given package {@code __init__.py} only marks its directory as a package:
      * it holds no statement other than an optional docstring, {@code pass} and {@code from __future__}
-     * imports (blank lines and comments aside). The
-     * compiler generates the initialiser of every package itself, so such a file has nothing to add.
+     * imports (blank lines and comments aside). The compiler generates the initialiser of every package
+     * itself, so such a file has nothing to add (its docstring is discarded).
      *
-     * @param source The source of the initialiser
-     * @return Whether the initialiser holds nothing a generated initialiser would need
+     * <p>The file is decoded by Python, honouring a coding declaration, and compiled without being run,
+     * so an unknown or misplaced {@code __future__} feature is a syntax error.</p>
+     *
+     * @param source The bytes of the initialiser
+     * @param fileName The name of the initialiser reported by a syntax error
+     * @return {@code null} when the initialiser only marks its package, otherwise why it does not
+     * ({@code "contains code"} or {@code "is not valid Python: ..."})
      */
-    boolean isPackageMarker(CharSequence source) {
-        Value isMarker = context.getBindings(PYTHON).getMember("_mn_is_package_marker");
-        if (isMarker == null) {
+    @Nullable String packageMarkerProblem(byte[] source, String fileName) {
+        Value problem = context.getBindings(PYTHON).getMember("_mn_package_marker_problem");
+        if (problem == null) {
             context.eval(PACKAGE_MARKER_SOURCE);
-            isMarker = context.getBindings(PYTHON).getMember("_mn_is_package_marker");
+            problem = context.getBindings(PYTHON).getMember("_mn_package_marker_problem");
         }
-        return isMarker.execute(source.toString()).asBoolean();
+        Value result = problem.execute(new String(source, StandardCharsets.ISO_8859_1), fileName);
+        return result.isNull() ? null : result.asString();
     }
 
     PythonBytecodeCompiler bytecodeCompiler() {

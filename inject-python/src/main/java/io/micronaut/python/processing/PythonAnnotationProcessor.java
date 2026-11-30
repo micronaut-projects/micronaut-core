@@ -254,6 +254,8 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
     private PythonProcessingSession processingSession;
     private @Nullable CompilationProfiler profiler;
     private final Set<String> writtenVfsPaths = new LinkedHashSet<>();
+    // the packages (relative directories ending in '/') whose source __init__.py only marks the package
+    private final Set<String> markedPackages = new TreeSet<>();
 
     /**
      * Set the callback to be invoked for each class element created during processing.
@@ -407,6 +409,7 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
 
     private void processAnnotation(TypeElement element, PythonApplicationValues values) {
         writtenVfsPaths.clear();
+        markedPackages.clear();
         try {
             ClassElement originatingElement = javaVisitorContext.getRequiredClassElement(
                 element.getQualifiedName().toString(),
@@ -534,6 +537,14 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
                                 }
                                 membersContent.insert(0, memberModules.append("}\n").toString());
                                 writePackageMembers(filesList, APPLICATION_SRC_PATH + parent, root, new PackageContribution(membersContent, members), initialisedPackages, originatingElement);
+                            }
+                            // a package marked by its own __init__.py stays a package without a module
+                            // exporting a class (only functions, only subpackages, or nothing else at all)
+                            for (String markedPackage : markedPackages) {
+                                String initialiserPath = APPLICATION_SRC_PATH + markedPackage + "__init__.py";
+                                if (initialisedPackages.add(initialiserPath)) {
+                                    writePythonToVfs(filesList, initialiserPath, PACKAGE_INIT_SOURCE, originatingElement);
+                                }
                             }
                         }
                     }
@@ -805,10 +816,15 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
                                             // the compiler generates the initialiser of every package, which merges the
                                             // classes each compilation contributes to it; an initialiser holding nothing
                                             // but a docstring only marks the package and is left to the generated one
-                                            if (parser.isPackageMarker(Files.readString(file))) {
-                                                return FileVisitResult.CONTINUE;
+                                            String problem = parser.packageMarkerProblem(Files.readAllBytes(file), relative);
+                                            if (problem != null) {
+                                                throw new ProcessingException(originatingElement, customPackageInitialiserMessage(relative, problem));
                                             }
-                                            throw new ProcessingException(originatingElement, customPackageInitialiserMessage(relative));
+                                            int parentEnd = relative.lastIndexOf('/');
+                                            if (parentEnd > 0) {
+                                                markedPackages.add(relative.substring(0, parentEnd + 1));
+                                            }
+                                            return FileVisitResult.CONTINUE;
                                         }
                                         sources.add(Source.newBuilder(PYTHON_LANGUAGE, file.toFile()).build());
                                     }
@@ -838,10 +854,11 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
      * initialiser the compiler generates for the package.
      *
      * @param relative The path of the initialiser relative to its source directory
+     * @param problem Why the initialiser does not only mark its package ({@code "contains code"} or a syntax error)
      * @return The message
      */
-    static String customPackageInitialiserMessage(String relative) {
-        return "Custom __init__.py files are not supported in Pyronaut applications: [" + relative + "] contains code. " +
+    static String customPackageInitialiserMessage(String relative, String problem) {
+        return "Custom __init__.py files are not supported in Pyronaut applications: [" + relative + "] " + problem + ". " +
             "Micronaut generates the __init__.py of every package, which already exports each top-level class of the package's modules " +
             "(from pkg import Class works without an initialiser). An __init__.py that is empty or holds only a docstring, pass or from __future__ imports is accepted. " +
             "Move the code of [" + relative + "] into a module of the package, for example functions and constants into a module " +
