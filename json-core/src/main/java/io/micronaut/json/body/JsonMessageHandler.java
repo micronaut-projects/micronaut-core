@@ -190,6 +190,17 @@ public final class JsonMessageHandler<T> implements MessageBodyHandler<T>, Chunk
         return type == specificType ? specificMapper : jsonMapper;
     }
 
+    /**
+     * The mapper specialized for the given type: the one of this handler for its exact argument,
+     * otherwise a new one.
+     *
+     * @param type The type
+     * @return The specialized mapper
+     */
+    JsonMapper specificMapper(Argument<?> type) {
+        return type == specificType ? specificMapper : jsonMapper.createSpecific(type);
+    }
+
     @Override
     @Nullable
     public T read(Argument<T> type, @Nullable MediaType mediaType, Headers httpHeaders, ByteBuffer<?> byteBuffer) throws CodecException {
@@ -266,7 +277,7 @@ public final class JsonMessageHandler<T> implements MessageBodyHandler<T>, Chunk
     public PieceReader<T> openPieceReader(Argument<T> type, @Nullable MediaType mediaType, Headers httpHeaders, long maxElementSize) {
         JsonChunkedProcessor processor = new JsonChunkedProcessor(maxElementSize);
         processor.counter.unwrapTopLevelArray();
-        JsonMapper specific = type == specificType ? specificMapper : jsonMapper.createSpecific(type);
+        JsonMapper specific = specificMapper(type);
         return new JsonPieceReader<>(
             processor,
             value -> readValueWith(specific, type, value),

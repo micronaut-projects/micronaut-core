@@ -93,8 +93,8 @@ final class JsonPieceReader<T> implements PieceReader<T> {
         }
     }
 
-    private void addBatch(byte[] bytes, int offset, int length, int count, boolean arrayElements) {
-        values.add(new BatchEntry<>(bytes, offset, length, count, arrayElements));
+    private void addBatch(byte[] bytes, int offset, int length, int count, boolean arrayElements, boolean enclosed) {
+        values.add(new BatchEntry<>(bytes, offset, length, count, arrayElements, enclosed));
     }
 
     @Override
@@ -138,7 +138,7 @@ final class JsonPieceReader<T> implements PieceReader<T> {
         JsonValueBatchReader<T> reader = batch.reader;
         if (reader == null) {
             try {
-                reader = mapper.createBatchReader(batch.bytes, batch.offset, batch.length, batch.arrayElements, type);
+                reader = mapper.createBatchReader(batch.bytes, batch.offset, batch.length, batch.arrayElements, batch.enclosed, type);
             } catch (IOException e) {
                 values.poll();
                 batch.close();
@@ -218,7 +218,7 @@ final class JsonPieceReader<T> implements PieceReader<T> {
                 if (region != null && found++ == index) {
                     int start = batch.offset + Math.toIntExact(region.start() - base);
                     int length = Math.toIntExact(Math.min(region.end() - base, batch.length) - (region.start() - base));
-                    try (JsonValueBatchReader<T> alone = mapper.createBatchReader(batch.bytes, start, length, batch.arrayElements, type)) {
+                    try (JsonValueBatchReader<T> alone = mapper.createBatchReader(batch.bytes, start, length, batch.arrayElements, false, type)) {
                         alone.skip();
                         alone.hasNext();
                     }
@@ -263,6 +263,7 @@ final class JsonPieceReader<T> implements PieceReader<T> {
         final int offset;
         final int length;
         final boolean arrayElements;
+        final boolean enclosed;
         final int count;
         int remaining;
         @Nullable JsonValueBatchReader<T> reader;
@@ -271,13 +272,14 @@ final class JsonPieceReader<T> implements PieceReader<T> {
          */
         @Nullable Exception nextFailure;
 
-        BatchEntry(byte[] bytes, int offset, int length, int remaining, boolean arrayElements) {
+        BatchEntry(byte[] bytes, int offset, int length, int remaining, boolean arrayElements, boolean enclosed) {
             this.bytes = bytes;
             this.offset = offset;
             this.length = length;
             this.count = remaining;
             this.remaining = remaining;
             this.arrayElements = arrayElements;
+            this.enclosed = enclosed;
         }
 
         void close() {

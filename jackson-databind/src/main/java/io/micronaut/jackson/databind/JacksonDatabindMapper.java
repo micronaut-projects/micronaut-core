@@ -50,6 +50,7 @@ import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
 import tools.jackson.core.StreamReadConstraints;
 import tools.jackson.core.TokenStreamFactory;
+import tools.jackson.core.TokenStreamLocation;
 import tools.jackson.core.exc.StreamReadException;
 import tools.jackson.core.json.JsonFactory;
 import tools.jackson.core.json.JsonReadFeature;
@@ -467,9 +468,8 @@ public final class JacksonDatabindMapper implements JsonMapper {
     }
 
     @Override
-    public <T> JsonValueBatchReader<T> createBatchReader(byte[] bytes, int offset, int length, boolean arrayElements, Argument<T> type) throws IOException {
-        JsonFactory elementsFactory = batchElementsFactory;
-        if (elementsFactory == null) {
+    public <T> JsonValueBatchReader<T> createBatchReader(byte[] bytes, int offset, int length, boolean arrayElements, boolean enclosed, Argument<T> type) throws IOException {
+        if (batchElementsFactory == null) {
             throw new UnsupportedOperationException("Batch reading is not supported by the settings of this mapper");
         }
         BatchObjectReader reader = createBatchObjectReader(type);
@@ -480,7 +480,7 @@ public final class JacksonDatabindMapper implements JsonMapper {
         JsonParser parser;
         try {
             parser = arrayElements
-                ? elementsFactory.createParser(context, new ArrayWrappedInputStream(bytes, offset, length))
+                ? arrayParser(context, bytes, offset, length, enclosed)
                 : reader.createParser(context, bytes, offset, length);
         } catch (StreamReadException pe) {
             throw new JsonSyntaxException(pe);
@@ -497,6 +497,21 @@ public final class JacksonDatabindMapper implements JsonMapper {
             parser.close();
             throw e;
         }
+    }
+
+    /**
+     * The parser of the elements of a batch of array elements. When the brackets of the array
+     * enclose the batch, the parser reads the bytes in place, else it reads them with brackets
+     * added around. The bytes around a batch that is not enclosed are not read: they may be bytes
+     * of other buffers. The parser is created by {@link #batchElementsFactory}: the array is one
+     * level of nesting more than an element has on its own.
+     */
+    private JsonParser arrayParser(BatchObjectReader.ElementContext context, byte[] bytes, int offset, int length, boolean enclosed) {
+        JsonFactory factory = Objects.requireNonNull(batchElementsFactory);
+        if (enclosed) {
+            return factory.createParser(context, bytes, offset - 1, length + 2);
+        }
+        return factory.createParser(context, new ArrayWrappedInputStream(bytes, offset, length));
     }
 
     @Override
@@ -689,6 +704,11 @@ public final class JacksonDatabindMapper implements JsonMapper {
          */
         private boolean atValue;
         private boolean done;
+        /**
+         * In a JSON stream, the offset of the end of the last value if it was {@code true},
+         * {@code false} or {@code null}, else {@code -1}.
+         */
+        private long keywordEnd = -1;
 
         ParserBatchReader(BatchObjectReader reader, BatchObjectReader.ElementContext context, JsonParser parser, boolean arrayElements) {
             this.reader = reader;
@@ -701,8 +721,9 @@ public final class JacksonDatabindMapper implements JsonMapper {
          * Move the parser to the first token of the next value.
          *
          * @return Whether there is a next value
+         * @throws JsonSyntaxException If a value follows a top-level keyword without whitespace
          */
-        private boolean advance() {
+        private boolean advance() throws JsonSyntaxException {
             if (atValue) {
                 return true;
             }
@@ -714,8 +735,44 @@ public final class JacksonDatabindMapper implements JsonMapper {
                 done = true;
                 return false;
             }
+            if (!arrayElements) {
+                checkSeparated(token);
+            }
             atValue = true;
             return true;
+        }
+
+        /**
+         * The readers that split a JSON stream into values (JsonCounter) need whitespace after a
+         * top-level scalar. A parser checks it after a number itself, but takes a keyword as
+         * ended by any byte that cannot continue it, e.g. {@code true"false"} as two values.
+         */
+        private void checkSeparated(JsonToken token) throws JsonSyntaxException {
+            int keywordLength = switch (token) {
+                case VALUE_TRUE, VALUE_NULL -> 4;
+                case VALUE_FALSE -> 5;
+                default -> 0;
+            };
+            if (keywordEnd < 0 && keywordLength == 0) {
+                // the location is only needed around a keyword, and is allocated
+                return;
+            }
+            long start = tokenStart();
+            if (keywordEnd >= 0 && start == keywordEnd) {
+                throw new JsonSyntaxException("After top-level scalars, there must be whitespace before the next node");
+            }
+            keywordEnd = keywordLength == 0 || start < 0 ? -1 : start + keywordLength;
+        }
+
+        /**
+         * @return The offset of the current token in the bytes, or in the characters of a parser
+         * that decodes the bytes to characters, e.g. without canonicalized property names: those
+         * are bytes in a keyword
+         */
+        private long tokenStart() {
+            TokenStreamLocation location = parser.currentTokenLocation();
+            long start = location.getByteOffset();
+            return start < 0 ? location.getCharOffset() : start;
         }
 
         @Override

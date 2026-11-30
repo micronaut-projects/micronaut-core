@@ -212,6 +212,16 @@ class JsonPieceReaderTest {
     }
 
     @Test
+    void aBatchOfAStreamIsReadWhenTheArrayLentToTheScanIsGone() throws IOException {
+        PieceReader<Book> reader = new JsonStreamMessageHandler<Book>(MAPPER)
+            .openPieceReader(BOOK, MediaType.APPLICATION_JSON_STREAM_TYPE, new SimpleHttpHeaders(), 1024);
+        reader.read(new LentArrayReadBuffer(piece("{\"title\":\"a\"} {\"title\":\"b\"}\n{\"title\":\"c\"}")));
+        reader.complete();
+        assertEquals(List.of(new Book("a"), new Book("b"), new Book("c")), drain(reader));
+        reader.close();
+    }
+
+    @Test
     void aMalformedNumberThatEndsAnArrayFailsInABatchAsOnItsOwn() {
         // the number is the last element of the batch in the first two, and alone in the last
         for (List<String> pieces : List.of(List.of("[1,2x]"), List.of("[1,2,3x]"), List.of("[1,", "2x]"))) {

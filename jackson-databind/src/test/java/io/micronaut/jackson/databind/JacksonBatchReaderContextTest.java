@@ -90,7 +90,7 @@ class JacksonBatchReaderContextTest {
     private static <T> List<T> readAll(JacksonDatabindMapper mapper, String json, boolean arrayElements, Argument<T> type) throws IOException {
         byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
         List<T> values = new ArrayList<>();
-        try (JsonValueBatchReader<T> reader = mapper.createBatchReader(bytes, 0, bytes.length, arrayElements, type)) {
+        try (JsonValueBatchReader<T> reader = mapper.createBatchReader(bytes, 0, bytes.length, arrayElements, false, type)) {
             T value;
             while ((value = reader.next()) != null) {
                 values.add(value);
