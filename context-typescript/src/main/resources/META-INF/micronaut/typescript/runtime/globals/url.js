@@ -416,6 +416,57 @@
             return out;
         };
 
+        // The host, and with it the port, as the setters of the standard read them: what follows a /, ?, # or, in a
+        // special URL, \ is passed over, and a : outside the brackets of an IPv6 address ends the host. The setter
+        // of hostname leaves the URL as it was where one does; an invalid host, as one with an @, leaves it so too.
+        // A port that is too large is refused once the host is set, as the standard has it.
+        const setHost = (url, value, withPort) => {
+            if (url.opaque !== null) {
+                return;
+            }
+            const special = Object.hasOwn(SPECIAL, url.protocol);
+            let input = String(value).replace(/[\t\n\r]/g, "");
+            const end = input.search(special ? /[/?#\\]/ : /[/?#]/);
+            if (end >= 0) {
+                input = input.slice(0, end);
+            }
+            // a file URL has no port, and its host takes no :
+            let colon = -1;
+            for (let i = 0, inside = false; i < input.length && url.protocol !== "file:"; i++) {
+                if (input[i] === "[") {
+                    inside = true;
+                } else if (input[i] === "]") {
+                    inside = false;
+                } else if (input[i] === ":" && !inside) {
+                    colon = i;
+                    break;
+                }
+            }
+            if (colon >= 0 && !withPort) {
+                return;
+            }
+            const host = colon < 0 ? input : input.slice(0, colon);
+            let hostname;
+            if (host === "") {
+                if ((special && url.protocol !== "file:") || url.username !== "" || url.password !== "" || url.port !== "") {
+                    return;
+                }
+                hostname = "";
+            } else {
+                try {
+                    hostname = parseHost(host, special, value);
+                } catch (e) {
+                    return;
+                }
+            }
+            url.hostname = url.protocol === "file:" && hostname === "localhost" ? "" : hostname;
+            const digits = colon < 0 ? "" : /^[0-9]*/.exec(input.slice(colon + 1))[0];
+            if (digits !== "" && Number(digits) <= 65535) {
+                const number = String(Number(digits));
+                url.port = SPECIAL[url.protocol] === number ? "" : number;
+            }
+        };
+
         class URL {
             #url;
             #params = null;
@@ -511,14 +562,7 @@
             }
 
             set host(value) {
-                if (this.#url.opaque === null) {
-                    try {
-                        const parsed = parse(this.#url.protocol + "//" + String(value));
-                        Object.assign(this.#url, { hostname: parsed.hostname, port: parsed.port });
-                    } catch (e) {
-                        // an invalid host leaves the URL as it was
-                    }
-                }
+                setHost(this.#url, value, true);
             }
 
             get hostname() {
@@ -526,13 +570,7 @@
             }
 
             set hostname(value) {
-                if (this.#url.opaque === null) {
-                    try {
-                        this.#url.hostname = parse(this.#url.protocol + "//" + String(value).replace(/:.*$/, "")).hostname;
-                    } catch (e) {
-                        // an invalid host leaves the URL as it was
-                    }
-                }
+                setHost(this.#url, value, false);
             }
 
             get port() {
