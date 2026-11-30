@@ -21,6 +21,7 @@ import reactor.core.Disposable
 import reactor.core.Exceptions
 import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
+import reactor.core.scheduler.Scheduler
 import reactor.core.scheduler.Schedulers
 import spock.lang.AutoCleanup
 import spock.lang.Specification
@@ -29,7 +30,9 @@ import spock.util.concurrent.PollingConditions
 import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.function.Supplier
@@ -39,9 +42,14 @@ class DefaultRetryRunnerPublisherSpec extends Specification {
     private static final Duration TIMEOUT = Duration.ofSeconds(20)
     private static final RetrySleeper SLEEPER = { long millis -> Thread.sleep(millis) } as RetrySleeper
 
+    // what Reactor's scheduler tasks could not deliver, such as a StackOverflowError
+    List<Throwable> uncaught = new CopyOnWriteArrayList<>()
+
     @AutoCleanup('shutdownNow')
     ScheduledExecutorService smallStack = Executors.newSingleThreadScheduledExecutor { Runnable r ->
-        new Thread(null, r, "retry-small-stack", 256 * 1024)
+        Thread thread = new Thread(null, r, "retry-small-stack", 256 * 1024)
+        thread.uncaughtExceptionHandler = { Thread t, Throwable e -> uncaught << e } as Thread.UncaughtExceptionHandler
+        thread
     }
 
     @AutoCleanup('shutdownNow')
@@ -70,14 +78,15 @@ class DefaultRetryRunnerPublisherSpec extends Specification {
         try {
             outcome = Flux.from(runner.executePublisher(supplier, state, "small-stack", emitter))
                 .doOnEach { if (it.onComplete || it.onError) terminalThread = Thread.currentThread().name }
-                // 2000 retries without delay take milliseconds: a timeout means the stack overflowed
-                // on the small-stack thread, where Reactor throws the StackOverflowError
+                // retries without delay take milliseconds: a timeout means the stack overflowed on
+                // the small-stack thread, and the StackOverflowError is in uncaught
                 .blockLast(Duration.ofSeconds(5))
         } catch (Throwable e) {
             outcome = Exceptions.unwrap(e)
         }
 
         then: "the outcome is the supplier's own, not a timeout"
+        uncaught.isEmpty()
         expectedOutcome(outcome)
         calls.get() == retries + 1
         state.currentAttempt() == attempts
@@ -86,9 +95,9 @@ class DefaultRetryRunnerPublisherSpec extends Specification {
 
         where:
         retries | succeedAfter | attempts | expectedOutcome
-        2000    | 2000         | 2000     | { it == "ok" }
+        5000    | 5000         | 5000     | { it == "ok" }
         // the refused canRetry counts as an attempt too
-        2000    | 2001         | 2001     | { it instanceof IllegalStateException && it.message == "attempt 2001" }
+        5000    | 5001         | 5001     | { it instanceof IllegalStateException && it.message == "attempt 5001" }
     }
 
     void "each retry emits one event with the exception and the retry number, and a success closes once"() {
@@ -136,6 +145,22 @@ class DefaultRetryRunnerPublisherSpec extends Specification {
         state.closed.size() == 1
         state.closed[0].is(failures[2])
         state.cancels.get() == 0
+    }
+
+    void "each delay is the state's next delay, scheduled on the delay scheduler"() {
+        given:
+        RecordingScheduler scheduler = new RecordingScheduler(Schedulers.fromExecutorService(executor))
+        DefaultRetryRunner runner = new DefaultRetryRunner(executor, SLEEPER, scheduler)
+        SimpleRetry state = new SimpleRetry(3, 2, Duration.ofMillis(10), 0)
+        AtomicInteger calls = new AtomicInteger()
+        Supplier<Publisher<String>> supplier = {
+            int n = calls.incrementAndGet()
+            n <= 3 ? Mono.<String>error(new IllegalStateException("attempt " + n)) : Mono.just("ok")
+        } as Supplier<Publisher<String>>
+
+        expect:
+        Flux.from(runner.executePublisher(supplier, state, "exact-delays", emitter)).blockLast(TIMEOUT) == "ok"
+        scheduler.delays == [10L, 20L, 40L]
     }
 
     void "the delays between attempts grow by the multiplier and run on Reactor's parallel scheduler by default"() {
@@ -271,6 +296,79 @@ class DefaultRetryRunnerPublisherSpec extends Specification {
         failure.is(listenerFailure)
         failure.suppressed.any { it.is(attemptFailure) }
         calls.get() == 1
+
+        and: "as before #14627, the state is not ended"
+        state.closed.isEmpty()
+        state.cancels.get() == 0
+    }
+
+    void "an exception thrown by the retry state reaches the caller with the attempt's exception suppressed"() {
+        given:
+        DefaultRetryRunner runner = new DefaultRetryRunner(executor, SLEEPER)
+        IllegalStateException stateFailure = new IllegalStateException("canRetry")
+        RecordingRetry state = new RecordingRetry(3, Duration.ZERO) {
+            @Override
+            boolean canRetry(Throwable exception) {
+                throw stateFailure
+            }
+        }
+        IllegalArgumentException attemptFailure = new IllegalArgumentException("attempt 1")
+        AtomicInteger calls = new AtomicInteger()
+        Supplier<Publisher<String>> supplier = {
+            calls.incrementAndGet()
+            Mono.<String>error(attemptFailure)
+        } as Supplier<Publisher<String>>
+
+        when:
+        Throwable failure = failure(runner.executePublisher(supplier, state, "throwing-state", emitter))
+
+        then:
+        failure.is(stateFailure)
+        failure.suppressed.any { it.is(attemptFailure) }
+        calls.get() == 1
+        events.isEmpty()
+        state.closed.isEmpty()
+        state.cancels.get() == 0
+    }
+
+    void "a delay the scheduler rejects fails the call, and leaves the state as it was before #14627"() {
+        given: "a delay scheduler whose executor is shut down"
+        ScheduledExecutorService rejecting = Executors.newSingleThreadScheduledExecutor()
+        rejecting.shutdown()
+        DefaultRetryRunner runner = new DefaultRetryRunner(executor, SLEEPER, Schedulers.fromExecutorService(rejecting))
+        RecordingRetry state = new RecordingRetry(3, Duration.ZERO)
+        AtomicInteger calls = new AtomicInteger()
+        Supplier<Publisher<String>> supplier = {
+            calls.incrementAndGet()
+            Mono.<String>error(new IllegalStateException("down"))
+        } as Supplier<Publisher<String>>
+
+        when:
+        Throwable failure = failure(runner.executePublisher(supplier, state, "rejected", emitter))
+
+        then:
+        failure instanceof RejectedExecutionException
+        calls.get() == 1
+        events.size() == 1
+
+        and: "the state is not ended"
+        state.closed.isEmpty()
+        state.cancels.get() == 0
+    }
+
+    void "a subscriber that cancels after a value ends the state as a success"() {
+        given:
+        DefaultRetryRunner runner = new DefaultRetryRunner(executor, SLEEPER)
+        RecordingRetry state = new RecordingRetry(3, Duration.ZERO)
+        Supplier<Publisher<String>> supplier = {
+            Flux.concat(Flux.just("a"), Flux.<String>never())
+        } as Supplier<Publisher<String>>
+
+        expect:
+        Flux.from(runner.executePublisher(supplier, state, "cancel-after-value", emitter)).take(1).collectList().block(TIMEOUT) == ["a"]
+        state.closed == [null]
+        state.cancels.get() == 0
+        events.isEmpty()
     }
 
     void "a supplier that throws instead of returning a publisher is retried"() {
@@ -326,6 +424,40 @@ class DefaultRetryRunnerPublisherSpec extends Specification {
             return Exceptions.unwrap(e)
         }
         throw new AssertionError("the publisher did not fail")
+    }
+
+    /**
+     * A scheduler that records the delays it is asked for.
+     */
+    static class RecordingScheduler implements Scheduler {
+
+        final Scheduler delegate
+        final List<Long> delays = new CopyOnWriteArrayList<>()
+
+        RecordingScheduler(Scheduler delegate) {
+            this.delegate = delegate
+        }
+
+        @Override
+        Disposable schedule(Runnable task) {
+            delegate.schedule(task)
+        }
+
+        @Override
+        Disposable schedule(Runnable task, long delay, TimeUnit unit) {
+            delays << unit.toMillis(delay)
+            delegate.schedule(task, delay, unit)
+        }
+
+        @Override
+        Scheduler.Worker createWorker() {
+            delegate.createWorker()
+        }
+
+        @Override
+        void dispose() {
+            delegate.dispose()
+        }
     }
 
     /**
