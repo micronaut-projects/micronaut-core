@@ -99,7 +99,7 @@ final class JsInPlaceReloader implements InPlaceResourceReloader {
     @Override
     public Result reload(Set<String> changedResources) throws Exception {
         JsRuntime application = runtime.get();
-        JsModuleFileSystem modules = application.modules();
+        JsModuleFileSystem modules = application.moduleFileSystem();
         if (!modules.isPatchable()) {
             throw new IllegalStateException("The modules of the application do not hand over their scope: it was not started in development mode");
         }

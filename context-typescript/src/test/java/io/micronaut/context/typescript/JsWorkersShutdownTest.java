@@ -123,6 +123,18 @@ class JsWorkersShutdownTest {
         assertEquals(CLOSED, assertInstanceOf(IllegalStateException.class, refused.getCause()).getMessage());
     }
 
+    // A worker that is still busy as the contexts close starts no timer: the scheduler that would keep it is not
+    // made again once it has been shut down
+    @Test
+    void noTimerIsStartedOnceTheContextsAreClosed() throws Exception {
+        io.submit(() -> bean.call("where", String.class, new Object[0])).get(20, TimeUnit.SECONDS);
+        JsWorkerExecutor executor = java.util.Objects.requireNonNull(group.workers("io").workers().get(0).worker());
+
+        group.close();
+
+        assertThrows(RejectedExecutionException.class, () -> executor.schedule(() -> { }, 1, TimeUnit.MILLISECONDS));
+    }
+
     // A thread that waits for a worker as the application stops is not let into it: neither before the context is
     // closed, which would hold up the closing, nor after.
     @Test

@@ -17,6 +17,7 @@ package io.micronaut.context.polyglot;
 
 import io.micronaut.core.annotation.Experimental;
 import org.graalvm.polyglot.Value;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Converts a value of a guest language to a Java value. The conversion runs where the value can be read: for a
@@ -33,7 +34,9 @@ public interface PolyglotValueConverter<T> {
      * Converts the given value.
      *
      * @param value The value of the guest language
-     * @return The Java value
+     * @return The Java value, which may be {@code null} where the guest value is none, as {@code null} and
+     *     {@code undefined} of JavaScript are. A language whose conversions never give {@code null} says so where it
+     *     overrides this method.
      */
-    T convert(Value value);
+    @Nullable T convert(Value value);
 }

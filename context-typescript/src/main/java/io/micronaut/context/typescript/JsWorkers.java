@@ -26,6 +26,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -110,6 +111,10 @@ final class JsWorkers implements AutoCloseable {
     private ScheduledExecutorService timers() {
         creating.lock();
         try {
+            if (closed) {
+                // a worker that is still busy as the workers close: a scheduler made now would never be shut down
+                throw new RejectedExecutionException(JsWorkerExecutor.CLOSED);
+            }
             ScheduledThreadPoolExecutor scheduler = timers;
             if (scheduler == null) {
                 // it runs no JavaScript: it hands a timer that is due to the worker it belongs to

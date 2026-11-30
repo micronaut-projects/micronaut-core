@@ -21,6 +21,7 @@ import org.jspecify.annotations.Nullable;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.file.FileSystem;
+import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.ProviderMismatchException;
@@ -51,10 +52,16 @@ final class JsModulePath implements Path {
     }
 
     /**
-     * @param text The path, with slashes. A slash that follows another and one at the end are dropped.
+     * @param text The path, with slashes. A slash that follows another and one at the end are dropped. A backslash is
+     *     a character of a name, as it is in the URL a specifier of ECMAScript is: a path of the machine on Windows is
+     *     given with its separator, see {@link #of(String, String)}.
      * @return The path
+     * @throws InvalidPathException If the text holds a NUL character, which no file system takes in a name
      */
     static JsModulePath of(String text) {
+        if (text.indexOf('\0') >= 0) {
+            throw new InvalidPathException(text, "A path of a module holds no NUL character");
+        }
         int length = text.length();
         if (!text.contains("//") && (length < 2 || text.charAt(length - 1) != SEPARATOR)) {
             return new JsModulePath(text);

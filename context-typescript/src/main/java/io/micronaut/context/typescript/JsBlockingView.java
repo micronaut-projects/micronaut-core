@@ -15,6 +15,7 @@
  */
 package io.micronaut.context.typescript;
 
+import io.micronaut.core.annotation.Internal;
 import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.proxy.ProxyExecutable;
@@ -29,6 +30,7 @@ import java.util.Map;
  * arguments are converted on the loop's thread, the method runs on a thread that may block, and the promise settles
  * back on the loop. Any other member is the member of the Java object.
  */
+@Internal
 final class JsBlockingView implements ProxyObject {
 
     private final JsEventLoop loop;

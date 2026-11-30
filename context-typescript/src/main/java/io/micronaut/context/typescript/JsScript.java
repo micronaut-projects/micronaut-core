@@ -41,8 +41,9 @@ import java.nio.charset.StandardCharsets;
  * </ul>
  *
  * <p>A script is read when it is first asked for and kept: every context of every engine evaluates the same
- * {@link Source}, by which an engine finds the code it has compiled for another context. A native image has the files
- * with everything else under {@code META-INF/micronaut}.</p>
+ * {@link Source}, by which an engine finds the code it has compiled for another context. The event loops of a group
+ * start together, on threads of their own, and the first of them reads the file while the others wait for it. A
+ * native image has the files with everything else under {@code META-INF/micronaut}.</p>
  */
 @Internal
 enum JsScript {
@@ -77,6 +78,10 @@ enum JsScript {
      * {@code console} and the loggers of the module {@code micronaut}, see {@link JsConsole}.
      */
     CONSOLE("globals/console.js"),
+    /**
+     * The functions with which the Java of an event loop makes promises, objects and collections of JavaScript.
+     */
+    VALUES("loop/values.js"),
     /**
      * What makes a stage of Java awaitable and a publisher the subject of {@code for await}.
      */
@@ -155,7 +160,14 @@ enum JsScript {
      */
     String text() {
         String read = text;
-        if (read == null) {
+        if (read != null) {
+            return read;
+        }
+        synchronized (this) {
+            read = text;
+            if (read != null) {
+                return read;
+            }
             try (InputStream stream = JsScript.class.getResourceAsStream(RESOURCES + path)) {
                 if (stream == null) {
                     throw new IllegalStateException("The script [" + path + "] of the TypeScript run time is not among its resources");
@@ -165,8 +177,8 @@ enum JsScript {
                 throw new UncheckedIOException("The script [" + path + "] of the TypeScript run time cannot be read", e);
             }
             text = read;
+            return read;
         }
-        return read;
     }
 
     /**
@@ -174,10 +186,16 @@ enum JsScript {
      */
     Source source() {
         Source built = source;
-        if (built == null) {
-            built = Source.newBuilder("js", text(), NAME_PREFIX + path).buildLiteral();
-            source = built;
+        if (built != null) {
+            return built;
         }
-        return built;
+        synchronized (this) {
+            built = source;
+            if (built == null) {
+                built = Source.newBuilder("js", text(), NAME_PREFIX + path).buildLiteral();
+                source = built;
+            }
+            return built;
+        }
     }
 }

@@ -15,6 +15,7 @@
  */
 package io.micronaut.context.typescript;
 
+import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -33,6 +34,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * holds up every request of the loop. A thread of its own hands each loop a task that does nothing, and looks whether
  * the loop has run it. The loops themselves do nothing for it but run that task, so a call costs what it cost.
  */
+@Internal
 final class JsBlockedLoopWatch implements AutoCloseable {
 
     private static final Logger LOG = LoggerFactory.getLogger(JsBlockedLoopWatch.class);

@@ -26,10 +26,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.reactivestreams.Subscriber;
 import org.reactivestreams.Subscription;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
@@ -67,6 +70,18 @@ class JsGracefulShutdownTest {
             async *shipped(stage) {
                 yield 'first';
                 yield await stage;
+            }
+            // iterates a publisher of Java, and nobody awaits it
+            iterate(items) {
+                (async () => {
+                    for await (const item of items) {
+                        globalThis.iterated = item;
+                    }
+                })();
+                return 'iterating';
+            }
+            iterated() {
+                return String(globalThis.iterated);
             }
         }
         """;
@@ -127,6 +142,72 @@ class JsGracefulShutdownTest {
         sent.complete("sent");
         idle.get(20, TimeUnit.SECONDS);
         assertEquals("sent", loop.submit(() -> onFirst.call("begun", STRING)).get(20, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void anItemThatForAwaitAsksAPublisherOfJavaForIsWaitedFor() throws Exception {
+        JsEventLoop loop = group.first();
+        CompletableFuture<String> sent = new CompletableFuture<>();
+        JsBean onFirst = new JsBean(group, MODULE, "Orders");
+        assertEquals("iterating", loop.submit(() -> onFirst.call("iterate", STRING, Flux.from(Mono.fromFuture(sent)))).get(20, TimeUnit.SECONDS));
+        CompletableFuture<Void> idle = group.idle();
+        assertThrows(TimeoutException.class, () -> idle.get(300, TimeUnit.MILLISECONDS));
+        assertEquals(1, group.unfinished());
+        sent.complete("sent");
+        idle.get(20, TimeUnit.SECONDS);
+        assertEquals("sent", loop.submit(() -> onFirst.call("iterated", STRING)).get(20, TimeUnit.SECONDS));
+        assertEquals(0, group.unfinished());
+    }
+
+    // A stage that refuses to be told of, which rejects what awaits it: nothing is left unfinished
+    @Test
+    void aStageThatCannotBeAwaitedLeavesNothingUnfinished() throws Exception {
+        CompletableFuture<String> refusing = new CompletableFuture<>() {
+            @Override
+            public CompletableFuture<String> whenComplete(java.util.function.BiConsumer<? super String, ? super Throwable> action) {
+                throw new IllegalStateException("refused");
+            }
+        };
+        ExecutionException failed = assertThrows(ExecutionException.class, () -> bean.callAsync("placed", STRING, refusing).get(20, TimeUnit.SECONDS));
+        assertTrue(String.valueOf(failed.getCause().getMessage()).contains("refused"), String.valueOf(failed.getCause()));
+        group.idle().get(20, TimeUnit.SECONDS);
+        assertEquals(0, group.unfinished());
+    }
+
+    // What ends twice does not make the loop idle while something else is still unfinished
+    @Test
+    void whatEndsMoreOftenThanItBeganLeavesNothingBelowNothing() throws Exception {
+        JsEventLoop loop = group.first();
+        loop.submit(() -> {
+            loop.finished();
+            loop.began();
+            return null;
+        }).get(20, TimeUnit.SECONDS);
+        CompletableFuture<Boolean> idle = loop.idle();
+        assertThrows(TimeoutException.class, () -> idle.get(300, TimeUnit.MILLISECONDS));
+        loop.submit(() -> {
+            loop.finished();
+            return null;
+        }).get(20, TimeUnit.SECONDS);
+        assertFalse(idle.get(20, TimeUnit.SECONDS));
+    }
+
+    // A loop that closes finishes nothing any more: whoever waited for it is told
+    @Test
+    void whoWaitsForALoopThatClosesIsTold() throws Exception {
+        JsEventLoop loop = group.first();
+        loop.submit(() -> {
+            loop.began();
+            return null;
+        }).get(20, TimeUnit.SECONDS);
+        CompletableFuture<Boolean> idle = loop.idle();
+        CompletableFuture<Void> groupIdle = group.idle();
+        assertThrows(TimeoutException.class, () -> idle.get(300, TimeUnit.MILLISECONDS));
+        loop.close();
+        assertFalse(idle.get(20, TimeUnit.SECONDS));
+        // the group, which asks again, finds that the loop has nothing left
+        groupIdle.get(20, TimeUnit.SECONDS);
+        assertEquals(0, group.unfinished());
     }
 
     @Test

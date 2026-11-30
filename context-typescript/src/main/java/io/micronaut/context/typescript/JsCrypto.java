@@ -30,7 +30,6 @@ import javax.crypto.spec.SecretKeySpec;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.spec.AlgorithmParameterSpec;
-import java.util.concurrent.RejectedExecutionException;
 
 /**
  * {@code crypto.subtle} of the Web Crypto API, as far as it is written: digests, HMAC, AES in the GCM and CBC
@@ -45,6 +44,8 @@ final class JsCrypto {
     private static final int GCM_TAG_BITS_ARGUMENT = 5;
     private static final int PBKDF2_RESOLVE_ARGUMENT = 6;
     private static final int PBKDF2_REJECT_ARGUMENT = 7;
+    // how often the derivation of a key asks whether its thread was interrupted: every 4,096 iterations
+    private static final long INTERRUPTION_CHECKS = 4095;
 
     private JsCrypto() {
     }
@@ -112,46 +113,46 @@ final class JsCrypto {
 
     // PBKDF2 is made to take long, hundreds of milliseconds with the iterations that are advised: the bytes are read
     // on the loop, the key is derived on a thread that may block, and the loop, which serves its requests in the
-    // meantime, is told the result
+    // meantime, settles the promise of the caller with the result, which it has begun until then. That promise is
+    // the caller's own, made in the context it runs in.
     private static @Nullable Object pbkdf2Later(String hash, byte[] password, byte[] salt, long iterations, int length, Value resolve, Value reject) throws GeneralSecurityException {
         JsEventLoop loop = JsEventLoop.current();
         if (loop == null) {
             resolve.executeVoid((Object) pbkdf2(hash, password, salt, iterations, length));
             return null;
         }
-        // the promise of the loop is not the one that is awaited: the caller made its own, in the context it runs in
-        loop.blocking(() -> {
-            Runnable settled;
-            try {
-                byte[] derived = pbkdf2(hash, password, salt, iterations, length);
-                settled = () -> resolve.executeVoid((Object) derived);
-            } catch (GeneralSecurityException | RuntimeException | OutOfMemoryError e) {
-                String message = "The JDK cannot compute pbkdf2: " + e.getMessage();
-                settled = () -> reject.executeVoid(message);
+        loop.blocking(() -> pbkdf2(hash, password, salt, iterations, length), (derived, failure) -> {
+            if (failure == null) {
+                resolve.executeVoid((Object) derived);
+            } else {
+                reject.executeVoid("The JDK cannot compute pbkdf2: " + failure.getMessage());
             }
-            try {
-                loop.execute(settled);
-            } catch (RejectedExecutionException e) {
-                // the loop has ended, and whoever derived with it
-            }
-            return null;
         });
         return null;
     }
 
     // PBKDF2 of RFC 8018. The JDK has it for a password of characters, and the Web Crypto API derives from bytes.
+    // The thread that derives stops where it is interrupted, as an executor that is shut down at once interrupts a
+    // thread that runs: a count of iterations that the standard allows may take hours.
     private static byte[] pbkdf2(String hash, byte[] password, byte[] salt, long iterations, int length) throws GeneralSecurityException {
         Mac mac = mac(hash, password);
         byte[] derived = new byte[length];
         int size = mac.getMacLength();
+        byte[] last = new byte[size];
+        byte[] sum = new byte[size];
         for (int block = 1, offset = 0; offset < length; block++, offset += size) {
             mac.update(salt);
             mac.update(new byte[] {(byte) (block >>> 24), (byte) (block >>> 16), (byte) (block >>> 8), (byte) block});
-            byte[] last = mac.doFinal();
-            byte[] sum = last.clone();
+            mac.doFinal(last, 0);
+            System.arraycopy(last, 0, sum, 0, size);
             for (long i = 1; i < iterations; i++) {
-                last = mac.doFinal(last);
-                for (int j = 0; j < sum.length; j++) {
+                if ((i & INTERRUPTION_CHECKS) == 0 && Thread.currentThread().isInterrupted()) {
+                    throw new IllegalStateException("Interrupted while deriving a key with PBKDF2");
+                }
+                // the next block of the chain is written over the last one
+                mac.update(last);
+                mac.doFinal(last, 0);
+                for (int j = 0; j < size; j++) {
                     sum[j] ^= last[j];
                 }
             }

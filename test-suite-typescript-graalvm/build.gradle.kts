@@ -28,6 +28,8 @@ dependencies {
     implementation(projects.micronautRuntime)
     implementation(projects.micronautContextTypescript)
     implementation(projects.micronautHttpServerNetty)
+    // what fetch sends with
+    implementation(projects.micronautHttpClient)
     implementation("io.micronaut.serde:micronaut-serde-jackson:${libs.versions.micronaut.serde.get()}")
     implementation(platform(libs.test.boms.micronaut.validation))
     implementation(libs.micronaut.validation) {

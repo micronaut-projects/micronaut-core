@@ -75,7 +75,6 @@ public final class JsBean {
 
     private static final Logger LOG = LoggerFactory.getLogger(JsBean.class);
 
-    @SuppressWarnings("NullAway")
     private static final PolyglotValueConverter<Object> NOTHING = value -> null;
     // how the build names the call of an accessor, as JavaScript names the function of one
     private static final String GETTER = "get ";
@@ -118,8 +117,10 @@ public final class JsBean {
     // the Java object that holds what Micronaut injected into the fields of the class
     private @Nullable JsInjectedFields injectedFields;
     // The calls Micronaut made as it created the bean, before the bean had its loops: a method it injects, a method
-    // that runs after injection. Written by the thread that creates the bean, and read by the loops once it is bound.
-    private final List<CreationCall> creationCalls = new ArrayList<>();
+    // that runs after injection. Written by the thread that creates the bean, and read by the loops once it is bound,
+    // or as a scope hands over what it calls while a loop creates the object, as a bean of a request is handed the
+    // request: a list that can be read as it is written.
+    private final List<CreationCall> creationCalls = new java.util.concurrent.CopyOnWriteArrayList<>();
     // the Java object of a data class, for what calls one method of it on a JavaScript object created from it
     private @Nullable JsDataObject data;
     // the one loop that runs what other threads call, for an object that is not one per loop
@@ -130,7 +131,8 @@ public final class JsBean {
     private String[] executedOn = StringUtils.EMPTY_STRING_ARRAY;
     // the Java object that runs advice around methods of the class, and the names of those methods
     private @Nullable Object advisedBy;
-    private Map<String, Argument<?>[]> advisedMethods = Map.of();
+    // the parameters of each overload, by the name of the method
+    private Map<String, List<Argument<?>[]>> advisedMethods = Map.of();
     // for the object a method of a factory made: the factory, the method and what it was given
     private volatile @Nullable Producer producer;
     // The object each worker context has of the bean, read and written by the thread that is in the worker. The
@@ -348,8 +350,8 @@ public final class JsBean {
      */
     public JsBean advised(Object javaObject, Collection<? extends ExecutableMethod<?, ?>> methods) {
         this.advisedBy = javaObject;
-        Map<String, Argument<?>[]> named = new LinkedHashMap<>();
-        methods.forEach(method -> named.putIfAbsent(method.getMethodName(), method.getArguments()));
+        Map<String, List<Argument<?>[]>> named = new LinkedHashMap<>();
+        methods.forEach(method -> named.computeIfAbsent(method.getMethodName(), ignored -> new ArrayList<>()).add(method.getArguments()));
         this.advisedMethods = named;
         return this;
     }
@@ -362,19 +364,19 @@ public final class JsBean {
             return;
         }
         Value host = loop.context().asValue(advice);
-        advisedMethods.forEach((name, parameters) -> {
+        advisedMethods.forEach((name, overloads) -> {
             Value method = host.getMember(name);
             if (method != null && method.canExecute() && loop.inherits(instance, name)) {
-                instance.putMember(name, advice(loop, method, parameters));
+                instance.putMember(name, advice(loop, method, overloads));
             }
         });
     }
 
-    private static ProxyExecutable advice(JsEventLoop loop, Value method, Argument<?>[] parameters) {
+    private static ProxyExecutable advice(JsEventLoop loop, Value method, List<Argument<?>[]> overloads) {
         return given -> {
             Value result;
             try {
-                result = method.execute(passed(loop, given, parameters));
+                result = method.execute(passed(loop, given, parametersFor(overloads, given.length)));
             } catch (org.graalvm.polyglot.PolyglotException e) {
                 if (e.isHostException()) {
                     throw JsExceptions.sneak(e.asHostException());
@@ -385,14 +387,43 @@ public final class JsBean {
         };
     }
 
+    // The parameters of the overload a call goes to: the one that takes as many arguments as were given, or else the
+    // first whose defaults or rest parameter take them. The engine then chooses the Java method by what it is given.
+    private static Argument<?>[] parametersFor(List<Argument<?>[]> overloads, int given) {
+        Argument<?>[] fits = null;
+        for (Argument<?>[] parameters : overloads) {
+            if (parameters.length == given) {
+                return parameters;
+            }
+            if (fits == null && takes(parameters, given)) {
+                fits = parameters;
+            }
+        }
+        return fits != null ? fits : overloads.get(0);
+    }
+
+    // Whether the last parameter of a method is the one a rest parameter of TypeScript is
+    private static boolean collects(Argument<?>[] parameters) {
+        Argument<?> last = parameters.length == 0 ? null : parameters[parameters.length - 1];
+        return last != null && !last.isNullable() && (last.getType().isArray() || Collection.class.isAssignableFrom(last.getType()));
+    }
+
+    // Whether a method takes a number of arguments: those it does not take are what TypeScript left out, which have
+    // defaults, and those beyond its parameters are what a rest parameter takes
+    private static boolean takes(Argument<?>[] parameters, int given) {
+        int count = parameters.length;
+        boolean collects = collects(parameters);
+        int fixed = collects ? count - 1 : count;
+        return !(given < fixed && !parameters[given].isNullable() || given > count && !collects);
+    }
+
     // The arguments of a call as the Java method takes them: it has one parameter for what a rest parameter takes, and
     // takes every argument
     private static Object[] passed(JsEventLoop loop, Value[] given, Argument<?>[] parameters) {
         int count = parameters.length;
-        Argument<?> last = count == 0 ? null : parameters[count - 1];
-        boolean collects = last != null && !last.isNullable() && (last.getType().isArray() || Collection.class.isAssignableFrom(last.getType()));
+        boolean collects = collects(parameters);
         int fixed = collects ? count - 1 : count;
-        if (given.length < fixed && !parameters[given.length].isNullable() || given.length > count && !collects) {
+        if (!takes(parameters, given.length)) {
             return given;
         }
         if (given.length == count) {
@@ -693,8 +724,7 @@ public final class JsBean {
      * @param <T> The Java type of the result
      * @return The converted result
      */
-    @SuppressWarnings("NullAway") // a converter may give null, which the neutral interface does not say
-    public <T> T call(String method, PolyglotValueConverter<T> converter, Object... arguments) {
+    public <T> @Nullable T call(String method, PolyglotValueConverter<T> converter, Object... arguments) {
         JsEventLoop loop = group(arguments).current();
         if (loop != null && runsOn(loop)) {
             return converter.convert(invoke(loop, method, arguments));
@@ -970,7 +1000,7 @@ public final class JsBean {
      * @throws IllegalStateException On an event loop, which would wait for work only it can do
      */
     public void callAwaited(String method, Object[] arguments) {
-        if (group().current() != null) {
+        if (group(arguments).current() != null) {
             throw new IllegalStateException("The method [" + method + "] of the TypeScript class [" + exportName + "] of [" + module
                 + "] is waited for, which an event loop cannot do: it is called by a thread of its own, such as the one a test runs on");
         }
@@ -1018,7 +1048,6 @@ public final class JsBean {
      * @return The converted result
      * @throws IllegalStateException On an event loop, which would wait for work only it can do
      */
-    @SuppressWarnings("NullAway") // a converter may give null, which the neutral interface does not say
     public <T> T callWaited(String method, PolyglotValueConverter<T> converter, Object... arguments) {
         if (group(arguments).current() != null) {
             throw new IllegalStateException("The method [" + method + "] of the TypeScript class [" + exportName + "] of [" + module
@@ -1069,7 +1098,8 @@ public final class JsBean {
      * @return The converted result, completed on the loop's thread. The caller never waits, whichever thread it is.
      */
     public <T> CompletableFuture<T> callAsync(String method, PolyglotValueConverter<T> converter, Object... arguments) {
-        JsEventLoop loop = group().current();
+        // a listener for beans that are created, which may be async, is bound by the event it is told of
+        JsEventLoop loop = group(arguments).current();
         // The object of another loop is not called here. What arrives later can still be asked for: the call is
         // carried to the loop of the object, and nobody waits.
         if (loop != null && runsOn(loop)) {
@@ -1113,7 +1143,7 @@ public final class JsBean {
      */
     public <T> Publisher<T> callPublisher(String method, PolyglotValueConverter<T> converter, Object... arguments) {
         return subscriber -> {
-            JsEventLoop current = group().current();
+            JsEventLoop current = group(arguments).current();
             JsWorkers.Pool workers = current == null ? workers(method, arguments) : null;
             JsEventLoop loop = current != null && runsOn(current) ? current : workers != null ? workers.next() : assigned(arguments);
             loop.execute(() -> {
@@ -1339,13 +1369,13 @@ public final class JsBean {
                 }
                 throw new IllegalStateException("The proxy of the TypeScript class [" + exportName + "] of [" + module + "] has no bean of the class behind it");
             }, name -> {
-                Argument<?>[] parameters = advisedMethods.get(name);
-                if (host == null || parameters == null) {
+                List<Argument<?>[]> overloads = advisedMethods.get(name);
+                if (host == null || overloads == null) {
                     return null;
                 }
                 return advised.computeIfAbsent(name, ignored -> {
                     Value method = host.getMember(name);
-                    return method != null && method.canExecute() ? advice(loop, method, parameters) : given -> null;
+                    return method != null && method.canExecute() ? advice(loop, method, overloads) : given -> null;
                 });
             });
             hold(loop, instance);
@@ -1619,7 +1649,6 @@ public final class JsBean {
     }
 
     // A converter may give null, which the neutral interface does not say
-    @SuppressWarnings("NullAway")
     private static <T> PolyglotValueConverter<T> converter(Class<T> type) {
         return value -> convert(value, type);
     }

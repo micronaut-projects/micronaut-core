@@ -95,9 +95,24 @@ final class JsMain {
         if (loader != null) {
             builder.hostClassLoader(loader);
         }
-        // Left open: what the module handed to Java, as a function or an object, may be called for as long as the
-        // application runs
+        // Left open where the module goes on: what it handed to Java, as a function or an object, may be called for
+        // as long as the application runs. A module that failed, or that is done and gives the status the process
+        // ends with, has nothing that is called any more.
         Context context = builder.build();
+        Integer status;
+        try {
+            status = runIn(context, modules, args);
+        } catch (RuntimeException | Error e) {
+            context.close(true);
+            throw e;
+        }
+        if (status != null) {
+            context.close(true);
+        }
+        return status;
+    }
+
+    private static @Nullable Integer runIn(Context context, JsModuleFileSystem modules, String[] args) {
         Object[] settled = new Object[2];
         try {
             context.eval(JsScript.MAIN_COMPILED.source());

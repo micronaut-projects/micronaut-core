@@ -152,12 +152,17 @@ final class JsExceptions implements Consumer<PolyglotException> {
     private JsError toJava(Value thrown, @Nullable String description, int depth) {
         JsError error = null;
         if (JsEventLoop.current() != null && JsEventLoop.isObject(thrown)) {
+            // the mapping of the most derived class the error is of, as an object of a class is known by elsewhere:
+            // the conversion of a class hands an error of a class it knows extends it to that class, and the classes
+            // that are compiled later are among the mappings too
+            JsExceptionMapping<?> found = null;
             for (JsExceptionMapping<?> mapping : mappings) {
-                if (mapping.isInstance(thrown)) {
-                    // the conversion of a class hands an error of a class that extends it to that class
-                    error = mapping.convert(thrown);
-                    break;
+                if ((found == null || found.targetType().isAssignableFrom(mapping.targetType())) && mapping.isInstance(thrown)) {
+                    found = mapping;
                 }
+            }
+            if (found != null) {
+                error = found.convert(thrown);
             }
         }
         if (error == null) {
@@ -171,8 +176,12 @@ final class JsExceptions implements Consumer<PolyglotException> {
             if (cause != null && !cause.isNull()) {
                 Throwable javaCause = cause.isHostObject() && cause.asHostObject() instanceof Throwable host ? host
                     : cause.isException() ? toJava(cause, null, depth + 1) : null;
-                if (javaCause != null && javaCause != error) {
-                    error.initCause(javaCause);
+                if (javaCause != null && javaCause != error && error.getCause() == null) {
+                    try {
+                        error.initCause(javaCause);
+                    } catch (IllegalStateException e) {
+                        // the exception was given its cause as it was created, which stays
+                    }
                 }
             }
         }

@@ -42,6 +42,9 @@ public final class JsDataCopy {
     private final String source;
     private final Class<?>[] nested;
     private final PolyglotValueConverter<?>[] converters;
+    // The function as one source, which every loop evaluates: the engine finds by it what it compiled for another
+    // loop. Built when first evaluated; two loops that start at once may build one each, which are equal.
+    private volatile org.graalvm.polyglot.@Nullable Source compiled;
 
     /**
      * @param module The absolute path of the module of the class
@@ -103,7 +106,12 @@ public final class JsDataCopy {
         arguments[1] = javaType;
         arguments[2] = nested;
         System.arraycopy(converters, 0, arguments, 3, converters.length);
-        return loop.eval(source).execute(arguments);
+        org.graalvm.polyglot.Source function = compiled;
+        if (function == null) {
+            function = org.graalvm.polyglot.Source.newBuilder("js", source, "micronaut:data-copy/" + module + "#" + exportName).buildLiteral();
+            compiled = function;
+        }
+        return loop.eval(function).execute(arguments);
     }
 
     // The lists a function makes. A parameter that says String takes a string of JavaScript as it is, where the
