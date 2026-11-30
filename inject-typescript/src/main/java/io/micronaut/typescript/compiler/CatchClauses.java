@@ -31,12 +31,12 @@ import java.util.Set;
  * catches it expects an error of the class, and the function gives it one. A clause that binds a name is given one
  * assignment where its block starts:
  * <pre>{@code
- * catch (e) { e = __micronautCaught(e);
+ * catch (e) { e = __micronautCaught(e); report(e); }
  * }</pre>
  * <p>A clause that takes the error apart with a pattern binds a name of its own, and the pattern is given what the
  * function hands back, in the block:</p>
  * <pre>{@code
- * catch (__micronautError) { let { message } = __micronautCaught(__micronautError);
+ * catch (__micronautError) { let { message } = __micronautCaught(__micronautError); report(message); }
  * }</pre>
  *
  * <p>The clauses are found in the syntax tree of the source, so a method named {@code catch} is none. The change is
