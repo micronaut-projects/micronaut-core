@@ -46,6 +46,7 @@ import io.micronaut.python.processing.model.AttributeDef;
 import io.micronaut.python.processing.model.ClassDef;
 import io.micronaut.python.processing.model.DecoratorDef;
 import io.micronaut.python.processing.model.ElementDef;
+import io.micronaut.python.processing.model.ExcludedFromInitDef;
 import io.micronaut.python.processing.model.FunctionDef;
 import io.micronaut.python.processing.model.PropertyDef;
 import io.micronaut.python.processing.model.TypeRef;
@@ -462,8 +463,9 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
      * Completes the {@code __init__} the processor derived from the fields of a dataclass with the fields of its
      * dataclass bases. Python collects the fields of every dataclass in the method resolution order, walked from
      * the most distant base to the class itself, plain classes in between contributing nothing: the fields of the
-     * bases come first and a field declared again keeps the position of its first declaration. An explicit
-     * {@code __init__} is used as declared, as in Python.
+     * bases come first and a field declared again keeps the position of its first declaration but takes the
+     * declaration of the most derived class, so a field a subclass declares again as {@code field(init=False)} is
+     * not an argument of its {@code __init__}. An explicit {@code __init__} is used as declared, as in Python.
      *
      * @param constructor The constructor of the class definition, may be {@code null}
      * @return The constructor to use, may be {@code null}
@@ -472,7 +474,9 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
         if (!isDataclass() || (constructor != null && !hasDataclassDecorator(constructor.decorators()))) {
             return constructor;
         }
-        Map<String, ArgumentDef> fields = new LinkedHashMap<>();
+        // a null value marks a field that is not an __init__ argument (field(init=False)) but keeps its position
+        Map<String, @Nullable ArgumentDef> fields = new LinkedHashMap<>();
+        boolean inherited = false;
         List<PythonClassElement> mro = pythonMro();
         for (int i = mro.size() - 1; i >= 0; i--) {
             PythonClassElement base = mro.get(i);
@@ -485,9 +489,11 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
                 .orElse(List.of());
             for (ArgumentDef inheritedField : inheritedFields) {
                 fields.put(inheritedField.name(), inheritedField);
+                inherited = true;
             }
+            putFieldsExcludedFromInit(base.getNativeType(), fields);
         }
-        if (fields.isEmpty()) {
+        if (!inherited) {
             return constructor;
         }
         if (constructor != null) {
@@ -495,10 +501,17 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
                 fields.put(field.name(), field);
             }
         }
+        putFieldsExcludedFromInit(getNativeType(), fields);
+        List<ArgumentDef> arguments = new ArrayList<>(fields.size());
+        for (ArgumentDef field : fields.values()) {
+            if (field != null) {
+                arguments.add(field);
+            }
+        }
         FunctionDef template = constructor != null ? constructor : new FunctionDef(FunctionDef.CONSTRUCTOR_NAME, dataclassConstructorDecorators());
         return new FunctionDef(
             template.name(),
-            ArgumentsDef.of(List.copyOf(fields.values())),
+            ArgumentsDef.of(List.copyOf(arguments)),
             template.decorators(),
             template.returnType(),
             template.typeComment(),
@@ -512,6 +525,18 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
             null,
             template.superArguments()
         ).withClassDef(getNativeType());
+    }
+
+    /**
+     * Records the fields a dataclass declares {@code field(init=False)}: a field it declares again replaces the
+     * declaration of a base, so an inherited {@code __init__} argument of that name is dropped (its position kept).
+     */
+    private static void putFieldsExcludedFromInit(ClassDef classDef, Map<String, @Nullable ArgumentDef> fields) {
+        for (AttributeDef attribute : classDef.attributes()) {
+            if (attribute.value() instanceof ExcludedFromInitDef && attribute.annotation() != null && !attribute.isStatic()) {
+                fields.put(attribute.name(), null);
+            }
+        }
     }
 
     /**
