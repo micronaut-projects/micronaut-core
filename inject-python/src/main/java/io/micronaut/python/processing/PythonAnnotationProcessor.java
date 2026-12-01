@@ -984,7 +984,15 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
         StaticCompilationPlan plan = parser.staticPlan(processingEnvironment.visitorContext()).withTrace(configuration.trace());
         processingEnvironment.staticCompilationPlan().set(plan);
         // a module without a generated class gets one for the functions it compiles into static methods
-        parser.staticScripts().forEach(processingEnvironment::addScript);
+        for (ScriptDef script : parser.staticScripts()) {
+            processingEnvironment.addScript(script);
+            if (script.span() != null) {
+                // its class is built from the module, which incremental compilation records as the owner of its class files
+                String simpleName = script.javaSimpleName();
+                String typeName = StringUtils.isEmpty(script.packageName()) ? simpleName : script.packageName() + '.' + simpleName;
+                generatedTypeSources.putIfAbsent(typeName, script.span().path());
+            }
+        }
         boolean planned = configuration.mode() != StaticCompilationMode.OFF || !plan.decisions().isEmpty();
         if (!planned && plan.diagnostics().isEmpty()) {
             return;

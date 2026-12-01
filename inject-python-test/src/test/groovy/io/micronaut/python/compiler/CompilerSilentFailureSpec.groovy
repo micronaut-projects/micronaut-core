@@ -22,8 +22,12 @@ import io.micronaut.http.client.HttpClient
 import io.micronaut.runtime.server.EmbeddedServer
 import io.micronaut.context.python.PythonContextRuntime
 import io.micronaut.python.processing.PythonAnnotationProcessor
+import io.micronaut.python.processing.staticcompile.StaticCompilationDecision
+import io.micronaut.python.processing.staticcompile.StaticCompilationMode
 import spock.lang.Specification
 import spock.lang.Unroll
+
+import java.lang.reflect.Modifier
 
 /**
  * Failures of the Python compiler that used to be silent or opaque: a Python package coinciding
@@ -784,6 +788,47 @@ def module_route() -> str:
         "the module defines only the class"                  | WIDGET_CLASS_ONLY              | false
         // the scan cannot tell that the processor ignores a decorator defined in the module itself
         "a helper with a decorator defined in the module"    | WIDGET_WITH_PASSTHROUGH_HELPER | true
+    }
+
+    def "a function compiled statically in a module defining a class named like it goes to the Java class <Name>Module"() {
+        given: "widget.py has no module class of its own until static compilation gives its plain function one"
+        def cacheDir = File.createTempDir("python-silent-failure-cache", "")
+        def decisions = []
+        writeSource("bookshelf/widget.py", '''
+class Widget:
+    pass
+
+
+def doubled(n: int) -> int:
+    return n * 2
+''')
+
+        when:
+        PyronautCompiler.builder()
+            .pythonSrc(srcDir.absolutePath)
+            .targetDir(targetDir)
+            .staticCompilation(StaticCompilationMode.ALL)
+            .staticCompilationDecisionCallback { decisions << it }
+            .incremental(true)
+            .incrementalCacheDirectory(cacheDir)
+            .build()
+            .compile()
+        def classLoader = new URLClassLoader(targetDir.toURI().toURL())
+
+        then: "the function is compiled into a static method of WidgetModule, and the class keeps its name"
+        decisions.find { it.qualifiedName() == 'doubled' }.outcome() == StaticCompilationDecision.Outcome.COMPILED
+        new File(targetDir, "bookshelf/Widget.class").isFile()
+        def method = classLoader.loadClass("bookshelf.WidgetModule").getMethod("doubled", int)
+        Modifier.isStatic(method.modifiers)
+        method.invoke(null, 21) == 42
+
+        and: "the class file of WidgetModule is recorded as an output of widget.py, although the scan does not predict it"
+        !IncrementalCompilation.pythonTypes(new File(srcDir, "bookshelf/widget.py").text, "bookshelf/widget.py").contains("bookshelf.WidgetModule")
+        recordedOutputs(cacheDir, "bookshelf/widget.py").contains("bookshelf/WidgetModule.class")
+
+        cleanup:
+        classLoader?.close()
+        cacheDir?.deleteDir()
     }
 
     def "incremental compilation records the class of a module spelled in a compatibility form under its NFKC name"() {

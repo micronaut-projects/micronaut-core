@@ -81,7 +81,7 @@ public record ScriptDef(
     }
 
     /**
-     * Constructor for a script whose source defines no top-level classes yet; see {@link #withModuleClassNames(Collection)}.
+     * Constructor for a script whose source defines no top-level classes yet; see {@link #withModuleClassNames(List)}.
      *
      * @param name The script name
      * @param packageName The package name
@@ -139,11 +139,11 @@ public record ScriptDef(
     /**
      * The script with the names of the top-level classes defined in its source.
      *
-     * @param classNames The class names
+     * @param classNames The class names, a list so the static compilation planner can pass a Python list
      * @return The script
      */
     @Internal
-    public ScriptDef withModuleClassNames(Collection<String> classNames) {
+    public ScriptDef withModuleClassNames(List<String> classNames) {
         return new ScriptDef(name, packageName, functions, attributes, documentation, decorators, span, List.copyOf(classNames));
     }
 

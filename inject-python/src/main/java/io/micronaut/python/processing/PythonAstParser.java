@@ -456,7 +456,7 @@ public final class PythonAstParser {
      * {@code WidgetModule}, which must not be taken by another class of the module as well.
      */
     private static ScriptDef withModuleClassNames(ScriptDef script, Set<String> moduleClassNames, String source, VisitorContext visitorContext) {
-        ScriptDef scriptDef = script.withModuleClassNames(moduleClassNames);
+        ScriptDef scriptDef = script.withModuleClassNames(List.copyOf(moduleClassNames));
         String clashingClass = scriptDef.clashingClassName();
         if (clashingClass == null) {
             return scriptDef;
