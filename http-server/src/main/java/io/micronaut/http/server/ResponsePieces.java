@@ -28,9 +28,15 @@ import org.reactivestreams.Publisher;
 import org.reactivestreams.Subscriber;
 import org.reactivestreams.Subscription;
 
+import java.util.Collections;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * The pieces of a response whose body is a publisher, without Reactor operators. Each item of the
@@ -43,7 +49,8 @@ import java.util.function.Function;
  * piece fails the pieces once the pieces before it were taken.
  * <p>
  * A piece that cannot be taken, because the subscriber cancelled or the pieces failed, is closed.
- * A Reactor body sees a discard hook that closes the {@link CloseableByteBody} items it drops.
+ * An item of the body that is dropped without being written is released with the given discard
+ * action, and a Reactor body sees it as its discard hook.
  * When the pieces complete, fail or are cancelled, they end: the given callback runs once.
  *
  * @param <T> The type of an item of the body
@@ -52,11 +59,14 @@ import java.util.function.Function;
  */
 @Internal
 final class ResponsePieces<T> implements Subscriber<T>, Publisher<ByteBody>, Subscription {
-    private final Function<? super T, ? extends ExecutionFlow<? extends CloseableByteBody>> writer;
+    private final PieceEncoder<? super T> encoder;
     private final Runnable onEnd;
-    private final DelayedExecutionFlow<Publisher<ByteBody>> result = DelayedExecutionFlow.create();
+    private final Consumer<Object> discardItem;
 
     // all of the following are guarded by this
+    private @Nullable DelayedExecutionFlow<Publisher<ByteBody>> result;
+    private boolean resultSucceeded;
+    private @Nullable Throwable resultError;
     private @Nullable Subscription upstream;
     /**
      * A subscriber subscribed to the pieces; a later one is rejected.
@@ -124,9 +134,10 @@ final class ResponsePieces<T> implements Subscriber<T>, Publisher<ByteBody>, Sub
     private boolean draining;
     private boolean missed;
 
-    private ResponsePieces(Function<? super T, ? extends ExecutionFlow<? extends CloseableByteBody>> writer, Runnable onEnd) {
-        this.writer = writer;
+    private ResponsePieces(PieceEncoder<? super T> encoder, Runnable onEnd, Consumer<Object> discardItem) {
+        this.encoder = encoder;
         this.onEnd = onEnd;
+        this.discardItem = discardItem;
     }
 
     /**
@@ -142,18 +153,63 @@ final class ResponsePieces<T> implements Subscriber<T>, Publisher<ByteBody>, Sub
     static <T> ExecutionFlow<Publisher<ByteBody>> write(Publisher<T> body,
                                                         Function<? super T, ? extends ExecutionFlow<? extends CloseableByteBody>> writer,
                                                         Runnable onEnd) {
-        ResponsePieces<T> pieces = new ResponsePieces<>(writer, onEnd);
-        pieces.result.onCancel(pieces::abandon);
-        ReactorInterop.subscribe(body, pieces, null, ResponsePieces::discard);
-        return pieces.result;
+        return write(body, writer, onEnd, ResponsePieces::discard);
+    }
+
+    /**
+     * Write the items of a body to pieces, like {@link #write(Publisher, Function, Runnable)}.
+     *
+     * @param body        The body
+     * @param writer      Writes an item to a piece; a flow without a value writes no piece
+     * @param onEnd       Runs once when the pieces complete, fail or are cancelled
+     * @param discardItem Releases an item of the body that is dropped without being written
+     * @param <T>         The type of an item of the body
+     * @return A flow that completes with the publisher of the pieces once the first piece is
+     * written or the body ended without items, or that fails with a failure before the first piece
+     */
+    static <T> ExecutionFlow<Publisher<ByteBody>> write(Publisher<T> body,
+                                                        Function<? super T, ? extends ExecutionFlow<? extends CloseableByteBody>> writer,
+                                                        Runnable onEnd,
+                                                        Consumer<Object> discardItem) {
+        return writeDirect(body, writer::apply, onEnd, discardItem);
+    }
+
+    /**
+     * Write the items of a body to pieces using a {@link PieceEncoder} that may return a
+     * {@link CloseableByteBody} directly for synchronous writers.
+     */
+    static <T> ExecutionFlow<Publisher<ByteBody>> writeDirect(Publisher<T> body,
+                                                              PieceEncoder<? super T> encoder,
+                                                              Runnable onEnd,
+                                                              Consumer<Object> discardItem) {
+        ResponsePieces<T> pieces = new ResponsePieces<>(encoder, onEnd, discardItem);
+        ReactorInterop.subscribe(body, pieces, null, discardItem);
+        return pieces.createResultFlow();
+    }
+
+    private ExecutionFlow<Publisher<ByteBody>> createResultFlow() {
+        DelayedExecutionFlow<Publisher<ByteBody>> delayed;
+        synchronized (this) {
+            if (resultSucceeded) {
+                return new ImmediateFlow(this);
+            }
+            if (resultError != null) {
+                return ExecutionFlow.error(resultError);
+            }
+            delayed = DelayedExecutionFlow.create();
+            result = delayed;
+        }
+        delayed.onCancel(this::abandon);
+        return delayed;
     }
 
     /**
      * A response that is abandoned before anyone took its pieces cancels the body. The hook of a
      * flow also runs when the flow is cancelled after it completed: the pieces then belong to
-     * their subscriber.
+     * their subscriber. A caller that was given the pieces and does not subscribe to them abandons
+     * them too.
      */
-    private void abandon() {
+    void abandon() {
         synchronized (this) {
             if (claimed) {
                 return;
@@ -201,17 +257,23 @@ final class ResponsePieces<T> implements Subscriber<T>, Publisher<ByteBody>, Sub
             }
         }
         if (drop) {
-            discard(item);
+            discardItem.accept(item);
             return;
         }
-        ExecutionFlow<? extends CloseableByteBody> flow;
+        Object encoded;
         try {
-            flow = Objects.requireNonNull(writer.apply(item), "The writer returned a null flow");
+            encoded = Objects.requireNonNull(encoder.encode(item), "The writer returned a null flow");
         } catch (Throwable e) {
-            discard(item);
+            discardItem.accept(item);
             written(null, e);
             return;
         }
+        if (encoded instanceof CloseableByteBody piece) {
+            written(piece, null);
+            return;
+        }
+        @SuppressWarnings("unchecked")
+        ExecutionFlow<? extends CloseableByteBody> flow = (ExecutionFlow<? extends CloseableByteBody>) encoded;
         ImperativeExecutionFlow<? extends CloseableByteBody> complete = flow.tryComplete();
         if (complete != null) {
             written(complete.getValue(), complete.getError());
@@ -446,11 +508,28 @@ final class ResponsePieces<T> implements Subscriber<T>, Publisher<ByteBody>, Sub
                     Objects.requireNonNull(up).request(1);
                     return;
                 }
-                case COMPLETE_RESULT -> result.complete(this);
+                case COMPLETE_RESULT -> {
+                    DelayedExecutionFlow<Publisher<ByteBody>> flow;
+                    synchronized (this) {
+                        resultSucceeded = true;
+                        flow = result;
+                    }
+                    if (flow != null) {
+                        flow.complete(this);
+                    }
+                }
                 case FAIL_RESULT -> {
                     cancelBody(up);
                     end();
-                    result.completeExceptionally(Objects.requireNonNull(error));
+                    Throwable err = Objects.requireNonNull(error);
+                    DelayedExecutionFlow<Publisher<ByteBody>> flow;
+                    synchronized (this) {
+                        resultError = err;
+                        flow = result;
+                    }
+                    if (flow != null) {
+                        flow.completeExceptionally(err);
+                    }
                 }
                 case EMIT -> Objects.requireNonNull(s).onNext(Objects.requireNonNull(piece));
                 case FAIL -> {
@@ -571,5 +650,95 @@ final class ResponsePieces<T> implements Subscriber<T>, Publisher<ByteBody>, Sub
         COMPLETE,
         ABANDONED,
         BAD_REQUEST
+    }
+
+    /**
+     * Immediate flow returned when the first piece (or empty completion) is produced synchronously
+     * during {@link #write}, avoiding {@link DelayedExecutionFlow} overhead while still abandoning
+     * the pieces if the flow is cancelled before anyone subscribes to them.
+     */
+    private static final class ImmediateFlow implements ImperativeExecutionFlow<Publisher<ByteBody>> {
+        private final ResponsePieces<?> pieces;
+
+        ImmediateFlow(ResponsePieces<?> pieces) {
+            this.pieces = pieces;
+        }
+
+        @Override
+        public Publisher<ByteBody> getValue() {
+            return pieces;
+        }
+
+        @Override
+        public @Nullable Throwable getError() {
+            return null;
+        }
+
+        @Override
+        public Map<String, Object> getContext() {
+            return Collections.emptyMap();
+        }
+
+        @Override
+        public <R> ExecutionFlow<R> flatMap(Function<? super Publisher<ByteBody>, ? extends ExecutionFlow<? extends R>> transformer) {
+            return ExecutionFlow.just((Publisher<ByteBody>) pieces).flatMap(transformer);
+        }
+
+        @Override
+        public <R> ExecutionFlow<R> then(Supplier<? extends ExecutionFlow<? extends R>> supplier) {
+            return ExecutionFlow.just((Publisher<ByteBody>) pieces).then(supplier);
+        }
+
+        @Override
+        public <R> ExecutionFlow<R> map(Function<? super Publisher<ByteBody>, ? extends R> transformer) {
+            return ExecutionFlow.just((Publisher<ByteBody>) pieces).map(transformer);
+        }
+
+        @Override
+        public ExecutionFlow<Publisher<ByteBody>> onErrorResume(Function<? super Throwable, ? extends ExecutionFlow<? extends Publisher<ByteBody>>> fallback) {
+            return this;
+        }
+
+        @Override
+        public ExecutionFlow<Publisher<ByteBody>> putInContext(String key, Object value) {
+            return ExecutionFlow.just((Publisher<ByteBody>) pieces).putInContext(key, value);
+        }
+
+        @Override
+        public ExecutionFlow<Publisher<ByteBody>> putInContextIfAbsent(String key, Object value) {
+            return ExecutionFlow.just((Publisher<ByteBody>) pieces).putInContextIfAbsent(key, value);
+        }
+
+        @Override
+        public void onComplete(BiConsumer<? super @Nullable Publisher<ByteBody>, @Nullable Throwable> fn) {
+            fn.accept(pieces, null);
+        }
+
+        @Override
+        public void cancel() {
+            pieces.abandon();
+        }
+
+        @Override
+        public CompletableFuture<Publisher<ByteBody>> toCompletableFuture() {
+            return CompletableFuture.completedFuture(pieces);
+        }
+
+        @Override
+        public void completeTo(CompletableFuture<Publisher<ByteBody>> future) {
+            future.complete(pieces);
+        }
+    }
+
+    /**
+     * Encodes an item of a streamed response body into either a {@link CloseableByteBody}
+     * directly (when synchronous, avoiding an {@link ExecutionFlow} wrapper allocation per item)
+     * or an {@link ExecutionFlow} of {@link CloseableByteBody}.
+     *
+     * @param <T> The item type
+     */
+    @FunctionalInterface
+    interface PieceEncoder<T> {
+        Object encode(T item);
     }
 }

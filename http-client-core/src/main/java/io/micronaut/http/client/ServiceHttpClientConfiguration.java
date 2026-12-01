@@ -15,6 +15,7 @@
  */
 package io.micronaut.http.client;
 
+import io.micronaut.context.BeanProvider;
 import io.micronaut.context.annotation.ConfigurationProperties;
 import io.micronaut.context.annotation.EachProperty;
 import io.micronaut.context.annotation.Parameter;
@@ -78,6 +79,7 @@ public class ServiceHttpClientConfiguration extends HttpClientConfiguration impl
     private String healthCheckUri = DEFAULT_HEALTHCHECKURI;
     private boolean healthCheck = DEFAULT_HEALTHCHECK;
     private Duration healthCheckInterval = Duration.ofSeconds(DEFAULT_HEALTHCHECKINTERVAL_SECONDS);
+    private HealthCheckAllUnhealthy healthCheckAllUnhealthy = HealthCheckAllUnhealthy.USE_ALL;
     @Nullable
     private String path;
     @Nullable
@@ -265,7 +267,10 @@ public class ServiceHttpClientConfiguration extends HttpClientConfiguration impl
     }
 
     /**
-     * Whether the service health should be checked.
+     * Whether the service health should be checked: the load balancer of the service probes
+     * the {@link #getHealthCheckUri() health check URI} of each of its instances, configured
+     * with {@code urls} or found by a discovery client, and leaves out of the selection an
+     * instance that fails, unless every instance does.
      *
      * @return True if the health should be checked
      */
@@ -324,6 +329,18 @@ public class ServiceHttpClientConfiguration extends HttpClientConfiguration impl
         }
     }
 
+    /**
+     * Uses the TLS configuration of the connection to the HTTP proxy of this service, when
+     * configured. Otherwise the one of the default client applies.
+     *
+     * @param proxySslConfiguration The provider of the proxy TLS configuration, present when configured
+     * @since 5.3.0
+     */
+    @Inject
+    public void setServiceProxySslConfiguration(BeanProvider<ServiceProxySslClientConfiguration> proxySslConfiguration) {
+        proxySslConfiguration.ifPresent(this::setProxySslConfiguration);
+    }
+
     @Override
     public ConnectionPoolConfiguration getConnectionPoolConfiguration() {
         return connectionPoolConfiguration;
@@ -337,6 +354,32 @@ public class ServiceHttpClientConfiguration extends HttpClientConfiguration impl
     @Override
     public ServiceHttp2ClientConfiguration getHttp2Configuration() {
         return http2Configuration;
+    }
+
+    /**
+     * What the load balancer of the service does when the health check finds every instance
+     * unhealthy: use all of them anyway ({@link HealthCheckAllUnhealthy#USE_ALL}, the default),
+     * or none ({@link HealthCheckAllUnhealthy#NONE}), so that requests fail at once with no
+     * available instance.
+     *
+     * @return The policy
+     * @since 5.3.0
+     */
+    public HealthCheckAllUnhealthy getHealthCheckAllUnhealthy() {
+        return healthCheckAllUnhealthy;
+    }
+
+    /**
+     * Sets what the load balancer does when every instance is unhealthy. Default value
+     * {@link HealthCheckAllUnhealthy#USE_ALL}.
+     *
+     * @param healthCheckAllUnhealthy The policy, or {@code null} to keep the current one
+     * @since 5.3.0
+     */
+    public void setHealthCheckAllUnhealthy(@Nullable HealthCheckAllUnhealthy healthCheckAllUnhealthy) {
+        if (healthCheckAllUnhealthy != null) {
+            this.healthCheckAllUnhealthy = healthCheckAllUnhealthy;
+        }
     }
 
     /**
@@ -392,6 +435,25 @@ public class ServiceHttpClientConfiguration extends HttpClientConfiguration impl
     @Experimental
     public void setLoadBalancerKeyHeader(@Nullable String loadBalancerKeyHeader) {
         this.loadBalancerKeyHeader = loadBalancerKeyHeader;
+    }
+
+    /**
+     * What the load balancer of a service does when its health check finds every instance
+     * unhealthy, see {@link #getHealthCheckAllUnhealthy()}.
+     *
+     * @since 5.3.0
+     */
+    public enum HealthCheckAllUnhealthy {
+        /**
+         * Use every instance anyway, as the panic mode of Envoy does: requests are still tried
+         * rather than failing at once. The default.
+         */
+        USE_ALL,
+        /**
+         * Use no instance: requests fail at once with no available instance, as they did when
+         * the health check removed every configured URL.
+         */
+        NONE
     }
 
     /**
@@ -520,6 +582,78 @@ public class ServiceHttpClientConfiguration extends HttpClientConfiguration impl
         @SuppressWarnings("WeakerAccess")
         @ConfigurationProperties(SslConfiguration.TrustStoreConfiguration.PREFIX)
         public static class DefaultTrustStoreConfiguration extends SslConfiguration.TrustStoreConfiguration {
+        }
+    }
+
+    /**
+     * The TLS configuration of the connection to the HTTP proxy of this service, bound from
+     * {@code micronaut.http.services.<id>.proxy-ssl}. Configuring it enables TLS to the proxy,
+     * unless {@code enabled} is set to {@code false}.
+     *
+     * @since 5.3.0
+     */
+    @ConfigurationProperties("proxy-ssl")
+    public static class ServiceProxySslClientConfiguration extends AbstractClientSslConfiguration {
+
+        /**
+         * Creates the configuration, enabled by default.
+         */
+        public ServiceProxySslClientConfiguration() {
+            setEnabled(true);
+        }
+
+        /**
+         * Sets the key configuration.
+         *
+         * @param keyConfiguration The key configuration.
+         */
+        void setKey(@Nullable ProxyKeyConfiguration keyConfiguration) {
+            if (keyConfiguration != null) {
+                super.setKey(keyConfiguration);
+            }
+        }
+
+        /**
+         * Sets the key store.
+         *
+         * @param keyStoreConfiguration The key store configuration
+         */
+        void setKeyStore(@Nullable ProxyKeyStoreConfiguration keyStoreConfiguration) {
+            if (keyStoreConfiguration != null) {
+                super.setKeyStore(keyStoreConfiguration);
+            }
+        }
+
+        /**
+         * Sets trust store configuration.
+         *
+         * @param trustStore The trust store configuration
+         */
+        void setTrustStore(@Nullable ProxyTrustStoreConfiguration trustStore) {
+            if (trustStore != null) {
+                super.setTrustStore(trustStore);
+            }
+        }
+
+        /**
+         * The key configuration of the connection to the proxy.
+         */
+        @ConfigurationProperties(SslConfiguration.KeyConfiguration.PREFIX)
+        public static class ProxyKeyConfiguration extends SslConfiguration.KeyConfiguration {
+        }
+
+        /**
+         * The key store configuration of the connection to the proxy.
+         */
+        @ConfigurationProperties(SslConfiguration.KeyStoreConfiguration.PREFIX)
+        public static class ProxyKeyStoreConfiguration extends SslConfiguration.KeyStoreConfiguration {
+        }
+
+        /**
+         * The trust store configuration of the connection to the proxy.
+         */
+        @ConfigurationProperties(SslConfiguration.TrustStoreConfiguration.PREFIX)
+        public static class ProxyTrustStoreConfiguration extends SslConfiguration.TrustStoreConfiguration {
         }
     }
 }

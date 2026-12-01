@@ -1,6 +1,6 @@
 introduction:
   title: Introduction
-  whatsNew: What's New in Micronaut Framework 5.0.x
+  whatsNew: What's New in Micronaut Framework 5
   upgrading: Upgrading your Micronaut Application
 quickStart:
   title: Quick Start
@@ -244,6 +244,7 @@ httpServer:
     nettyServerPipeline: Configuring the Netty Server Pipeline
     nettyExtensions: Netty Transport and Codec Extensions
     listener: Advanced Listener Configuration
+    proxyProtocol: PROXY Protocol Support
     corsCrossOriginEmbedderPolicy: Cross-Origin-Embedder-Policy
     corsCrossOriginResourcePolicy: Cross-Origin-Resource-Policy
     cors:
@@ -281,6 +282,7 @@ httpClient:
     clientUploads: Multipart Client Uploads
     clientStreaming: Streaming JSON over HTTP
     clientConfiguration: Configuring HTTP clients
+    clientForwardProxy: Connecting Through a Forward Proxy
     lowLevelClientError: Error Responses
     bindErrors: Bind Errors
   proxyClient: Proxying Requests with ProxyHttpClient
@@ -339,10 +341,12 @@ messaging:
   nats: Nats.io Support
 devMode:
   title: Development Mode
-  devModeLaunch: Launching in Development Mode
+  devModeStart: Starting Development Mode
+  devModeLaunch: The Launcher and the Manifest
   devModeReload: What a Change Does
   devModeWatch: Watching Beans, Configuration and Resources
   devModeTest: Continuous Testing
+  devModeLimits: Supported Builds and Limitations
 commandLineApps:
   title: Standalone Command Line Applications
   picocli:
@@ -475,10 +479,7 @@ cli:
   commands: Commands
   reloading:
     title: Reloading
-    automaticRestart: Automatic Restart
-    jrebel: JRebel
-    gradleReload: Recompiling with Gradle
-    ideReload: Recompiling with an IDE
+    automaticRestart: Restarting the Application
   proxy: Proxy Configuration
 i18n:
   title: Internationalization
