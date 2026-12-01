@@ -2035,8 +2035,10 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             final boolean requiresPythonInstance = (extendsPythonClass && superConstructorParameterIndexes == null)
                 || runsHandwrittenInit;
             // A null for a parameter whose annotation admits None is a value the field-assigning constructor kept,
-            // so the handwritten __init__ receives it as None instead of its default.
-            final int keptConstructorArgumentCount = runsHandwrittenInit
+            // so a handwritten __init__ the class runs, its own or the nearest inherited one, receives it as None
+            // instead of its default. The __init__ a dataclass generates gets no trailing null, so that its
+            // defaults and default factories apply, even when a base it does not call has a handwritten one.
+            final int keptConstructorArgumentCount = hasHandwrittenInit(element)
                 ? keptConstructorArgumentCount(parameters, requiredConstructorParameterCount)
                 : requiredConstructorParameterCount;
             final boolean omitsTrailingNullArguments = keptConstructorArgumentCount < parameters.length;
@@ -3114,11 +3116,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
      * constructed as before.
      */
     private static boolean assignsConstructorArgumentsToFields(ClassElement type, ParameterElement[] parameters) {
-        MethodElement constructor = type.getPrimaryConstructor().orElse(null);
-        if (constructor instanceof ConstructorElement
-            && constructor.getParameters().length > 0
-            && constructor.getNativeType() instanceof FunctionDef function
-            && function.decorators().stream().noneMatch(decorator -> "dataclass".equals(decorator.name()) || "dataclasses.dataclass".equals(decorator.name()))) {
+        if (hasHandwrittenInit(type)) {
             return false;
         }
         ClassElement superType = type.getSuperType().orElse(null);
@@ -3135,6 +3133,18 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             superParameters[i] = parameters[superIndexes[i]];
         }
         return assignsConstructorArgumentsToFields(superType, superParameters);
+    }
+
+    /**
+     * Whether the effective {@code __init__} of the class, its own or the nearest one in its MRO, is written by hand
+     * and takes parameters, rather than being the {@code __init__} a dataclass generates.
+     */
+    private static boolean hasHandwrittenInit(ClassElement type) {
+        MethodElement constructor = type.getPrimaryConstructor().orElse(null);
+        return constructor instanceof ConstructorElement
+            && constructor.getParameters().length > 0
+            && constructor.getNativeType() instanceof FunctionDef function
+            && function.decorators().stream().noneMatch(decorator -> "dataclass".equals(decorator.name()) || "dataclasses.dataclass".equals(decorator.name()));
     }
 
     private static int indexOfParameter(ParameterElement[] parameters, String name) {

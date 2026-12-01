@@ -323,7 +323,7 @@ class Greeting:
     void "test a dataclass child of a class with a handwritten __init__ is constructed by the dataclass __init__"() {
         given:
         def pythonCode = '''
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from micronaut.serde.annotation import Serdeable
 
 
@@ -343,6 +343,8 @@ class Item:
 class Line(Item):
     product: str
     quantity: int = 1
+    tags: list[str] = field(default_factory=list)
+    note: str | None = None
 '''
 
         when:
@@ -350,10 +352,12 @@ class Line(Item):
         def mapper = context.getBean(JsonMapper)
         def lineClass = context.classLoader.loadClass("python.Line")
         def deserialized = mapper.readValue('{"product":"pen","quantity":2}', lineClass)
-        def constructed = lineClass.constructors.find { it.parameterCount == 2 }.newInstance("pen", 3)
+        def productOnly = mapper.readValue('{"product":"pen"}', lineClass)
+        def otherProductOnly = mapper.readValue('{"product":"ink"}', lineClass)
+        def constructed = lineClass.constructors.find { it.parameterCount == 4 }.newInstance("pen", 3, null, null)
 
         then: "the __init__ dataclass generates for Line runs, which does not call the __init__ of Item"
-        [deserialized, constructed].every { line ->
+        [deserialized, productOnly, constructed].every { line ->
             def value = line.asPolyglotValue()
             value.getMetaObject().getMetaSimpleName() == "Line"
                 && value.getMember("product").asString() == "pen"
@@ -367,6 +371,23 @@ class Line(Item):
         deserialized.quantity == 2
         deserialized.asPolyglotValue().getMember("quantity").asInt() == 2
         constructed.quantity == 3
+
+        and: "the omitted trailing fields are left to the dataclass __init__, which applies the default factory and default"
+        [productOnly, otherProductOnly, constructed].every { line ->
+            def value = line.asPolyglotValue()
+            line.tags == []
+                && value.getMember("tags").getArraySize() == 0
+                && line.note == null
+                && value.getMember("note").isNull()
+        }
+
+        when: "the list the default factory created for one instance is changed"
+        productOnly.asPolyglotValue().getMember("tags").invokeMember("append", "red")
+
+        then: "each instance has its own list"
+        productOnly.asPolyglotValue().getMember("tags").getArraySize() == 1
+        otherProductOnly.asPolyglotValue().getMember("tags").getArraySize() == 0
+        constructed.asPolyglotValue().getMember("tags").getArraySize() == 0
 
         cleanup:
         context?.close()
