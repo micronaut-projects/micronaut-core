@@ -279,4 +279,96 @@ class Greeting:
         cleanup:
         context?.close()
     }
+
+    void "test an explicit null for a parameter admitting None reaches a handwritten __init__ as None"() {
+        given:
+        def pythonCode = '''
+from micronaut.serde.annotation import Serdeable
+
+
+@Serdeable
+class Greeting:
+    name: str
+    text: str | None
+    tone: str
+
+    def __init__(self, name: str, text: str | None = "default", tone: str = "plain"):
+        self.name = name
+        self.text = text
+        self.tone = tone
+'''
+
+        when:
+        def context = buildContext(pythonCode, true)
+        def greetingClass = context.classLoader.loadClass("python.Greeting")
+        def greeting = greetingClass.getConstructor(String, String, String).newInstance("pen", null, null)
+
+        then: "the explicit null is passed as None and the omitted trailing argument takes its default"
+        greeting.text == null
+        greeting.asPolyglotValue().getMember("text").isNull()
+        greeting.tone == "plain"
+        greeting.asPolyglotValue().getMember("tone").asString() == "plain"
+
+        when:
+        def given = greetingClass.getConstructor(String, String, String).newInstance("pen", "hi", "loud")
+
+        then:
+        given.text == "hi"
+        given.tone == "loud"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "test a dataclass child of a class with a handwritten __init__ is constructed by the dataclass __init__"() {
+        given:
+        def pythonCode = '''
+from dataclasses import dataclass
+from micronaut.serde.annotation import Serdeable
+
+
+@Serdeable
+class Item:
+    product: str
+    initialized = []
+
+    def __init__(self, product: str):
+        self.product = product
+        self.audit = "item __init__ ran"
+        Item.initialized.append(product)
+
+
+@Serdeable
+@dataclass
+class Line(Item):
+    product: str
+    quantity: int = 1
+'''
+
+        when:
+        def context = buildContext(pythonCode, true)
+        def mapper = context.getBean(JsonMapper)
+        def lineClass = context.classLoader.loadClass("python.Line")
+        def deserialized = mapper.readValue('{"product":"pen","quantity":2}', lineClass)
+        def constructed = lineClass.constructors.find { it.parameterCount == 2 }.newInstance("pen", 3)
+
+        then: "the __init__ dataclass generates for Line runs, which does not call the __init__ of Item"
+        [deserialized, constructed].every { line ->
+            def value = line.asPolyglotValue()
+            value.getMetaObject().getMetaSimpleName() == "Line"
+                && value.getMember("product").asString() == "pen"
+                && !value.hasMember("audit")
+        }
+
+        and: "the __init__ of Item never ran"
+        deserialized.asPolyglotValue().getMetaObject().getMember("initialized").getArraySize() == 0
+
+        and:
+        deserialized.quantity == 2
+        deserialized.asPolyglotValue().getMember("quantity").asInt() == 2
+        constructed.quantity == 3
+
+        cleanup:
+        context?.close()
+    }
 }

@@ -94,6 +94,7 @@ import io.micronaut.python.processing.element.PythonParameterElement;
 import io.micronaut.python.processing.element.PythonPropertyElement;
 import io.micronaut.python.processing.element.PythonScriptElement;
 import io.micronaut.python.processing.model.ScriptDef;
+import io.micronaut.python.processing.model.TypeRef;
 import io.micronaut.sourcegen.generator.SourceGenerator;
 import io.micronaut.sourcegen.generator.SourceGenerators;
 import io.micronaut.sourcegen.model.ClassDef;
@@ -2030,8 +2031,15 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             // A handwritten __init__, the class's own or one of a base the generated constructor chains to, has to
             // run: it may compute an attribute or call super().__init__ with other arguments, which assigning the
             // arguments to the fields would skip.
+            final boolean runsHandwrittenInit = !assignsConstructorArgumentsToFields(element, parameters);
             final boolean requiresPythonInstance = (extendsPythonClass && superConstructorParameterIndexes == null)
-                || !assignsConstructorArgumentsToFields(element, parameters);
+                || runsHandwrittenInit;
+            // A null for a parameter whose annotation admits None is a value the field-assigning constructor kept,
+            // so the handwritten __init__ receives it as None instead of its default.
+            final int keptConstructorArgumentCount = runsHandwrittenInit
+                ? keptConstructorArgumentCount(parameters, requiredConstructorParameterCount)
+                : requiredConstructorParameterCount;
+            final boolean omitsTrailingNullArguments = keptConstructorArgumentCount < parameters.length;
                 builder.addMethod(
                 constructor.addModifiers(Modifier.PUBLIC).build(((aThis, methodParameters) -> {
                     if (constructsJavaBaseFirst(model, isAbstractIntroCtor)) {
@@ -2044,8 +2052,8 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                     if (isIntrospectedBean && (constructorParametersBackedByFields || hasDynamicBeanProperties)) {
                         if (hasConfigurationBuilderProperty || hasDynamicBeanProperties || requiresPythonInstance) {
                             List<ExpressionDef> arguments = new ArrayList<>(List.of(pythonClassReference(element, pythonClassReference)));
-                            if (hasDefaultedConstructorParameters) {
-                                arguments.add(ExpressionDef.constant(requiredConstructorParameterCount));
+                            if (omitsTrailingNullArguments) {
+                                arguments.add(ExpressionDef.constant(keptConstructorArgumentCount));
                             }
                             for (int i = 0; i < parameters.length; i++) {
                                 @NonNull ParameterElement parameter = parameters[i];
@@ -2055,7 +2063,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                                 arguments.set(lastArgIndex, arguments.get(lastArgIndex).cast(TypeDef.OBJECT));
                             }
                             ExpressionDef pythonInstance = PYTHON_CONTEXT_RUNTIME.invokeStatic(
-                                constructorFactoryMethod(isAbstractIntroCtor, hasDefaultedConstructorParameters),
+                                constructorFactoryMethod(isAbstractIntroCtor, omitsTrailingNullArguments),
                                 POLYGLOT_VALUE,
                                 arguments
                             );
@@ -3029,6 +3037,29 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             requiredParameterCount--;
         }
         return requiredParameterCount;
+    }
+
+    /**
+     * The number of leading constructor arguments always passed to a handwritten {@code __init__}: the required
+     * ones and those up to the last defaulted parameter whose annotation admits {@code None}, for which a null
+     * argument is the value {@code None} rather than an omitted argument. Trailing null arguments past it are
+     * omitted, so their defaults apply.
+     */
+    private static int keptConstructorArgumentCount(ParameterElement[] parameters, int requiredParameterCount) {
+        for (int i = parameters.length - 1; i >= requiredParameterCount; i--) {
+            if (admitsNone(parameters[i])) {
+                return i + 1;
+            }
+        }
+        return requiredParameterCount;
+    }
+
+    private static boolean admitsNone(ParameterElement parameter) {
+        if (!(parameter.getNativeType() instanceof ArgumentDef argumentDef) || argumentDef.typeAnnotation() == null) {
+            return false;
+        }
+        TypeRef type = argumentDef.typeAnnotation();
+        return type.isNullableUnion() || type.isNone() || "Optional".equals(type.name()) || "typing.Optional".equals(type.name());
     }
 
     private static boolean constructorParametersBackedByFields(ParameterElement[] parameters, Map<String, FieldDef> propertyFields) {
