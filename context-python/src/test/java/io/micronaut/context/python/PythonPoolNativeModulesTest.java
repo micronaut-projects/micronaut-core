@@ -21,6 +21,7 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import io.micronaut.context.ApplicationContext;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
 import org.slf4j.LoggerFactory;
 
 import java.util.List;
@@ -35,7 +36,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Without native module isolation GraalPy lets only one context of a process load C extensions, so a
  * pooled application with native access is warned at startup instead of failing some requests.
+ * <p>
+ * Isolated: the tests switch {@link NativeAccessGraalPyContextCustomizer} and the
+ * {@code polyglot.python.IsolateNativeModules} system property on for the whole JVM, which would leak into
+ * any test running at the same time if parallel execution were enabled.
  */
+@Isolated
 final class PythonPoolNativeModulesTest {
 
     private static final String NATIVE_ACCESS = GraalPyContextConfiguration.PREFIX + ".allow-native-access";
