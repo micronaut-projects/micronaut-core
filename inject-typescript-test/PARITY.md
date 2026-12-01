@@ -14,7 +14,7 @@ spec that is in no entry, for an entry whose answer does not exist, and where th
 
 | Corpus | Specs | Features | covered | partial | candidate | by-reference | not-applicable | unsupported |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Java | 448 | 2363 | 310 | 25 | 0 | 0 | 102 | 11 |
+| Java | 449 | 2367 | 311 | 25 | 0 | 0 | 102 | 11 |
 | Groovy | 159 | 754 | 13 | 0 | 0 | 137 | 9 | 0 |
 | Kotlin | 87 | 436 | 8 | 0 | 0 | 61 | 18 | 0 |
 | Python | 199 | 1025 | 126 | 10 | 0 | 0 | 53 | 10 |
@@ -500,6 +500,7 @@ work, the spec says so: `pending` marks a feature that asserts what Java does.
 - `reflection/src/test/groovy/io/micronaut/reflection/ReflectionExecutablesSpec.groovy` (15, P3) - not-applicable. java.lang.reflect methods and constructors resolved to executables of JVM classes.
 - `reflection/src/test/groovy/io/micronaut/reflection/ReflectionTypeRoundTripSpec.groovy` (16, P3) - not-applicable. java.lang.reflect types round-tripped: wildcards, arrays, raw types.
 - `reflection/src/test/groovy/io/micronaut/reflection/ReviewedGapsParitySpec.groovy` (21, P3) - not-applicable. Reflective introspection gaps against javac: creators, builders, accessor prefixes, private methods.
+- `retry/src/test/groovy/io/micronaut/retry/intercept/TimeLimitVisitorSpec.groovy` (4, P2) - covered: TimeLimitSpec. A time limit on a method that returns void, a number or a boolean is refused, also by a stereotype; a promise, a string and a publisher compile, and so do the private, static and @PostConstruct methods of a class with a time limit.
 - `test-suite-jakarta-inject-bean-import/src/test/groovy/io/micronaut/jakartainject/tck/beanimport/BeanClassImportSpec.groovy` (2, P3) - not-applicable. Imports the Java classes of the Jakarta inject TCK; counterparts are the ports of BeanImportSpec and MixinSpec.
 - `test-suite-jakarta-inject-bean-import/src/test/groovy/io/micronaut/jakartainject/tck/beanimport/BeanImportSpec.groovy` (1, P3) - not-applicable. Imports the Java classes of the Jakarta inject TCK; counterpart is the port of BeanImportSpec.
 - `test-suite/src/test/groovy/io/micronaut/docs/ioc/validation/ast/DurationPatternValidatorAstSpec.groovy` (1, P3) - covered: AnnotationMemberKindSpec. "a member of an annotation is validated by the build", with a constraint on a member of a Java annotation.

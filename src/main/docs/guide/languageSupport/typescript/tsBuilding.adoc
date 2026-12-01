@@ -2,7 +2,7 @@ Micronaut does not yet ship a build plugin for TypeScript applications. Instead,
 
 == Installing the TypeScript compiler
 
-The compile tool drives the native TypeScript 7 compiler directly through its API. Install the platform-specific compiler package from npm—`@typescript/typescript-<os>-<cpu>` (for example, `@typescript/typescript-darwin-arm64` or `@typescript/typescript-linux-x64`)—at version `7.1.0-beta`. Its executable is `lib/tsc` inside the package. No other Node.js runtime or tooling is required.
+The compile tool drives the native TypeScript 7 compiler directly through its API. Install the platform-specific compiler package from npm—`@typescript/typescript-<os>-<cpu>` (for example, `@typescript/typescript-darwin-arm64` or `@typescript/typescript-linux-x64`)—at version `{typescriptCompilerVersion}`. Its executable is `lib/tsc` inside the package. No other Node.js runtime or tooling is required.
 
 Because the compiler's internal protocol changes between releases, the compile tool checks the compiler version at startup and rejects mismatches. To experiment with another version anyway, pass `-Dmicronaut.typescript.compiler.any-version=true` to the JVM running the compile tool.
 

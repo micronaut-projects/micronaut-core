@@ -84,6 +84,14 @@ public record NpmPlatform(String os, String cpu, String libc) {
         return NpmLock.COMPILER_PREFIX + os + "-" + cpu + "/lib/" + (os.equals("win32") ? "tsc.exe" : "tsc");
     }
 
+    /**
+     * @return The executable of esbuild, relative to a {@code node_modules} directory: the package
+     * {@code @esbuild/<os>-<cpu>} has it in {@code bin}, and at its root on Windows
+     */
+    public String esbuildExecutable() {
+        return NpmLock.ESBUILD_PREFIX + os + "-" + cpu + (os.equals("win32") ? "/esbuild.exe" : "/bin/esbuild");
+    }
+
     // As npm reads a list: none of the entries with a "!" may be the value, and one of the others must be, where
     // there are others.
     private static boolean allows(List<String> list, String value) {

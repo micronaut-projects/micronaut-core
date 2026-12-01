@@ -31,6 +31,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.Reader;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -60,9 +61,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class TscApiClient implements AutoCloseable {
 
     /**
-     * The compiler release this client speaks the protocol of.
+     * The compiler release this client speaks the protocol of, such as {@code 7.1.0-beta}: the one the build of this
+     * module pins, which it writes to the resource {@code compiler.version} beside this class.
      */
-    public static final String COMPILER_VERSION = "7.1.0-beta";
+    public static final String COMPILER_VERSION = compilerVersion();
 
     /**
      * The system property that sets how many seconds a request may take before the process of the compiler is ended;
@@ -150,6 +152,22 @@ public final class TscApiClient implements AutoCloseable {
             throw e;
         }
         return client;
+    }
+
+    private static String compilerVersion() {
+        try (InputStream in = TscApiClient.class.getResourceAsStream("compiler.version")) {
+            if (in == null) {
+                throw new IllegalStateException("The resource compiler.version beside " + TscApiClient.class.getName()
+                    + " is missing: the build of micronaut-inject-typescript writes it from .github/typescript/package.json");
+            }
+            String version = new String(in.readAllBytes(), StandardCharsets.UTF_8).strip();
+            if (version.isEmpty()) {
+                throw new IllegalStateException("The resource compiler.version beside " + TscApiClient.class.getName() + " is empty");
+            }
+            return version;
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     /**

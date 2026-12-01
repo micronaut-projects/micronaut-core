@@ -48,6 +48,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ReactPageTest {
 
     private static final String BUNDLE = "views/ssr-components.mjs";
+    private static final String HOST_POLYFILLS = "io/micronaut/views/react/host-polyfills.js";
 
     private final HttpClient client;
     private final EventLoopReactContexts contexts;
@@ -117,6 +118,11 @@ class ReactPageTest {
                 }
             }
             """;
+        // As the React module of Micronaut Views does, the globals React's renderer reaches for when its module is
+        // evaluated, such as the MessageChannel of React 19's scheduler, are installed before the bundle
+        URL hostPolyfills = getClass().getClassLoader().getResource(HOST_POLYFILLS);
+        assertTrue(hostPolyfills != null, "Micronaut Views has no " + HOST_POLYFILLS);
+        Source polyfillSource = Source.newBuilder("js", hostPolyfills).build();
         Source bundleSource = Source.newBuilder("js", bundle).mimeType("application/javascript+module").build();
         Source renderSource = Source.newBuilder("js", script, "awaited-render.mjs").mimeType("application/javascript+module").build();
         JsEventLoop loop = runtime.group().loops().get(0);
@@ -124,6 +130,7 @@ class ReactPageTest {
 
         String html = loop.submit(() -> {
             Context context = contexts.context(loop);
+            context.eval(polyfillSource);
             Value exports = context.eval(bundleSource);
             Value global = context.getBindings("js");
             global.putMember("React", exports.getMember("React"));

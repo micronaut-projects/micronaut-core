@@ -40,6 +40,11 @@ public final class NpmLock {
      */
     public static final String COMPILER_PREFIX = "@typescript/typescript-";
 
+    /**
+     * What the name of a package of esbuild for a platform starts with, as {@code @esbuild/linux-x64}.
+     */
+    public static final String ESBUILD_PREFIX = "@esbuild/";
+
     private static final String NODE_MODULES = "node_modules/";
     // a version as semver writes it: numbers, and the names of a pre-release and of a build
     private static final Pattern VERSION = Pattern.compile("[0-9A-Za-z][0-9A-Za-z.+-]*");

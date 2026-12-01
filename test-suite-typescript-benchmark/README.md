@@ -27,7 +27,7 @@ github.com/MDA2AV/HttpArena (MIT licence) on 21 November 2026. The baseline prof
 ./gradlew :test-suite-typescript-benchmark:installDist -Pmicronaut.typescript.tsc=<path to tsc>
 ```
 
-`<path to tsc>` is the `lib/tsc` of the npm package `@typescript/typescript-<os>-<cpu>@7.1.0-beta`, as for
+`<path to tsc>` is the `lib/tsc` of the npm package `@typescript/typescript-<os>-<cpu>` at the version `.github/typescript/package.json` pins, as for
 `test-suite-typescript`. Run it on a GraalVM JDK: GraalJS compiles JavaScript only with the Graal compiler.
 
 ## Run

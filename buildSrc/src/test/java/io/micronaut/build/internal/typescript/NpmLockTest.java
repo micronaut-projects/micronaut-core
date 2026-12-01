@@ -34,6 +34,7 @@ class NpmLockTest {
     private static final NpmPlatform LINUX_X64 = new NpmPlatform("linux", "x64", "glibc");
     private static final NpmPlatform ALPINE_X64 = new NpmPlatform("linux", "x64", "musl");
     private static final NpmPlatform MAC_ARM64 = new NpmPlatform("darwin", "arm64", null);
+    private static final NpmPlatform LINUX_ARM64 = new NpmPlatform("linux", "arm64", "glibc");
     private static final NpmPlatform WINDOWS_X64 = new NpmPlatform("win32", "x64", null);
 
     private static final String PINNED = "\"version\": \"1.0.0\", \"resolved\": \"https://registry.npmjs.org/x/-/x-1.0.0.tgz\", \"integrity\": \"sha512-AAAA\"";
@@ -175,23 +176,33 @@ class NpmLockTest {
     }
 
     @Test
-    void theLockOfTheRepositoryPinsACompilerAndVitestForThePlatformsOfItsWorkflow() {
+    void theLockOfTheRepositoryPinsTheToolsForThePlatformsOfItsWorkflow() {
         NpmLock lock = NpmLock.read(new File(System.getProperty("micronaut.typescript.test.lock")));
 
-        for (NpmPlatform platform : List.of(LINUX_X64, MAC_ARM64)) {
+        List<NpmPlatform> platforms = List.of(LINUX_X64, MAC_ARM64, LINUX_ARM64, WINDOWS_X64);
+        for (NpmPlatform platform : platforms) {
             List<NpmLock.Package> packages = lock.packagesFor(platform);
             assertTrue(packages.contains(lock.compilerFor(platform)), platform.toString());
-            assertTrue(names(packages).contains("vitest"), platform.toString());
+            // esbuild, which bundles React for the tests that render a page
+            assertTrue(names(packages).contains(NpmLock.ESBUILD_PREFIX + platform.os() + "-" + platform.cpu()), platform.toString());
+            assertTrue(platform.esbuildExecutable().startsWith(NpmLock.ESBUILD_PREFIX + platform.os() + "-" + platform.cpu() + "/"), platform.toString());
+            for (String name : List.of("vitest", "react", "react-dom", "web-streams-polyfill")) {
+                assertTrue(names(packages).contains(name), platform + ": " + name);
+            }
             for (NpmLock.Package pkg : packages) {
                 assertTrue(pkg.integrity().startsWith("sha512-"), pkg.path());
                 assertTrue(pkg.resolved().startsWith(NpmLock.REGISTRY), pkg.path());
             }
-            // one compiler, and no binary of another platform
+            // one compiler and one esbuild, and no binary of another platform
             assertEquals(1, names(packages).stream().filter(name -> name.startsWith(NpmLock.COMPILER_PREFIX)).count());
-            String other = platform == LINUX_X64 ? "darwin" : "linux";
-            assertFalse(names(packages).stream().anyMatch(name -> name.contains("-" + other + "-")), names(packages).toString());
-            assertFalse(names(packages).stream().anyMatch(name -> name.contains("win32") || name.contains("musl") || name.contains("wasm32")),
-                names(packages).toString());
+            assertEquals(1, names(packages).stream().filter(name -> name.startsWith(NpmLock.ESBUILD_PREFIX)).count());
+            for (NpmPlatform other : platforms) {
+                if (!other.equals(platform)) {
+                    String binary = other.os() + "-" + other.cpu();
+                    assertFalse(names(packages).stream().anyMatch(name -> name.endsWith("-" + binary) || name.endsWith("/" + binary)), platform + ": " + names(packages));
+                }
+            }
+            assertFalse(names(packages).stream().anyMatch(name -> name.contains("musl") || name.contains("wasm32")), names(packages).toString());
         }
     }
 

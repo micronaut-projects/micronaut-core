@@ -1,3 +1,5 @@
+import io.micronaut.build.internal.typescript.TypeScriptToolVersions
+
 plugins {
     id("io.micronaut.build.internal.convention-library")
     id("io.micronaut.build.internal.convention-typescript")
@@ -47,4 +49,37 @@ tasks.withType<Test>().configureEach {
     testLogging {
         showStandardStreams = true
     }
+}
+
+// The release of the TypeScript compiler the client speaks the protocol of is the one .github/typescript/package.json
+// pins, which Renovate updates: TscApiClient.COMPILER_VERSION reads it from a resource written here. A release needs
+// the syntax tables of its own, which inject-typescript/generate-syntax-tables.mjs writes, so an update of the compiler
+// without them fails here, naming what to run.
+val compilerVersionResources = layout.buildDirectory.dir("generated/typescript-compiler-version")
+val writeCompilerVersion = tasks.register("writeTypeScriptCompilerVersion") {
+    description = "Writes the version of the TypeScript compiler that " + TypeScriptToolVersions.PACKAGE_FILE + " pins, for TscApiClient."
+    val packageFile = rootProject.layout.projectDirectory.file(TypeScriptToolVersions.PACKAGE_FILE)
+    val tables = layout.projectDirectory.dir("src/main/resources/io/micronaut/typescript/compiler/api")
+    val output = compilerVersionResources.map { it.file("io/micronaut/typescript/compiler/api/compiler.version") }
+    inputs.file(packageFile).withPropertyName("packageFile").withPathSensitivity(PathSensitivity.NONE)
+    inputs.dir(tables).withPropertyName("syntaxTables").withPathSensitivity(PathSensitivity.RELATIVE)
+    outputs.dir(compilerVersionResources).withPropertyName("resources")
+    doLast {
+        val version = TypeScriptToolVersions.read(packageFile.asFile).compiler()
+        val kinds = tables.dir("tsc-$version").file("syntax-kinds.properties").asFile
+        if (!kinds.isFile) {
+            throw GradleException("There are no syntax tables for TypeScript $version, which ${TypeScriptToolVersions.PACKAGE_FILE} pins: " +
+                "with a checkout of microsoft/TypeScript at the tag of that release, in inject-typescript run\n" +
+                "  mkdir -p src/main/resources/io/micronaut/typescript/compiler/api/tsc-$version\n" +
+                "  node generate-syntax-tables.mjs <TypeScript>/packages/typescript/src/enums/syntaxKind.enum.ts " +
+                "<TypeScript>/packages/typescript/src/api/node/protocol.generated.ts " +
+                "src/main/resources/io/micronaut/typescript/compiler/api/tsc-$version <tag>")
+        }
+        val file = output.get().asFile
+        file.parentFile.mkdirs()
+        file.writeText(version + "\n")
+    }
+}
+sourceSets.main {
+    resources.srcDir(writeCompilerVersion)
 }

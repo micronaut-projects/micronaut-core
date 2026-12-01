@@ -76,6 +76,10 @@ tasks.withType(PublishGuideTask).configureEach {
     // versions the guide shows in build examples, from the version catalog
     properties.put("kotlinVersion", libs.versions.managed.kotlin.asProvider())
     properties.put("kspVersion", libs.versions.managed.ksp)
+    // the release of the TypeScript compiler, which .github/typescript/package.json pins and Renovate updates
+    def typescriptPackage = layout.projectDirectory.file(io.micronaut.build.internal.typescript.TypeScriptToolVersions.PACKAGE_FILE)
+    inputs.file(typescriptPackage).withPropertyName("typescriptPackage").withPathSensitivity(PathSensitivity.NONE)
+    properties.put("typescriptCompilerVersion", providers.provider { io.micronaut.build.internal.typescript.TypeScriptToolVersions.read(typescriptPackage.asFile).compiler() })
 }
 
 tasks.named("updateVersionCatalogs") {
@@ -113,7 +117,9 @@ def typescriptTestProjects = [
         ":micronaut-context-typescript-vitest",
         ":micronaut-http-browser-client",
         ":test-suite-typescript",
-        ":test-suite-dev-typescript"
+        ":test-suite-dev-typescript",
+        // its tests on the JVM: the native ones run in a job of the TypeScript workflow of their own
+        ":test-suite-typescript-graalvm"
 ]
 
 if (System.getenv("SONAR_TOKEN") != null) {

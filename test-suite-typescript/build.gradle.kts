@@ -1,3 +1,7 @@
+import io.micronaut.build.internal.typescript.BundleWithEsbuild
+import io.micronaut.build.internal.typescript.NpmPlatform
+import io.micronaut.build.internal.typescript.TypeScriptTools
+
 plugins {
     id("io.micronaut.build.internal.convention-test-library")
     id("io.micronaut.build.internal.convention-typescript")
@@ -63,21 +67,48 @@ typescript {
 }
 
 // The tests that render a React page need a bundle of React and its components for the server, as a bundler writes
-// it. -Pmicronaut.typescript.react-bundle names the file; without it those tests are skipped.
+// it, at views/ssr-components.mjs on the class path. esbuild writes it from src/test/react with the react and
+// react-dom packages that .github/typescript/package-lock.json pins, which -Pmicronaut.typescript.provision installs
+// with esbuild itself. -Pmicronaut.typescript.react-bundle names a bundle written elsewhere instead. With neither, the
+// React tests are skipped.
+val namedReactBundle = providers.gradleProperty("micronaut.typescript.react-bundle")
 val reactResources = layout.buildDirectory.dir("react-bundle")
 val copyReactBundle = tasks.register<Copy>("copyReactBundle") {
-    description = "Puts the React server bundle where the React module of Micronaut Views looks for it."
+    description = "Puts a React server bundle named by -Pmicronaut.typescript.react-bundle where the React module of Micronaut Views looks for it."
     // values of the configuration of the task, which the configuration cache keeps, and not of the script
-    val reactBundle = providers.gradleProperty("micronaut.typescript.react-bundle")
     val projectDirectory = layout.projectDirectory.asFile
-    onlyIf { reactBundle.isPresent }
-    from(reactBundle.map { listOf(projectDirectory.resolve(it)) }.orElse(listOf()))
+    onlyIf { namedReactBundle.isPresent }
+    from(namedReactBundle.map { listOf(projectDirectory.resolve(it)) }.orElse(listOf()))
     into(reactResources.map { it.dir("views") })
     rename { "ssr-components.mjs" }
 }
+val typescriptTools = TypeScriptTools.of(project)
+val builtReactResources = layout.buildDirectory.dir("react-bundle-built")
+val bundleReact = tasks.register<BundleWithEsbuild>("bundleReact") {
+    description = "Bundles React and the page components of src/test/react for the server with esbuild."
+    val sources = layout.projectDirectory.dir("src/test/react")
+    entryPoint = sources.file("server.jsx")
+    this.sources.from(sources)
+    // React writes a stream of the type "bytes", which the ReadableStream of the run time does not support yet
+    injected.from(sources.file("streams.js"))
+    options.addAll("--format=esm", "--platform=browser", "--target=es2022", "--define:process.env.NODE_ENV=\"production\"")
+    nodeModules = typescriptTools.nodeModules
+    executable = NpmPlatform.host().esbuildExecutable()
+    // the packages the build installs have esbuild for every platform of the TypeScript workflow; a directory that is
+    // named may have none, and the React tests are skipped then
+    required = typescriptTools.isNodeModulesProvisioned
+    bundle = builtReactResources.map { it.file("views/ssr-components.mjs") }
+    val nodeModulesNamed = typescriptTools.nodeModules.map { true }.orElse(false)
+    onlyIf { nodeModulesNamed.get() }
+    typescriptTools.usedBy(this)
+}
 
 dependencies {
-    testRuntimeOnly(files(reactResources).builtBy(copyReactBundle))
+    if (namedReactBundle.isPresent) {
+        testRuntimeOnly(files(reactResources).builtBy(copyReactBundle))
+    } else {
+        testRuntimeOnly(files(builtReactResources).builtBy(bundleReact))
+    }
 }
 
 tasks.withType<Test>().configureEach {

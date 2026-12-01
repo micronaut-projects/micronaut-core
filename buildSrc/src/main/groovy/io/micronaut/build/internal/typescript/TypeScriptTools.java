@@ -55,6 +55,7 @@ public final class TypeScriptTools {
     private final Provider<String> nodeModules;
     private final RegularFile lockFile;
     private final boolean provisioned;
+    private final boolean nodeModulesProvisioned;
 
     private TypeScriptTools(Project root) {
         ProviderFactory providers = root.getProviders();
@@ -65,6 +66,7 @@ public final class TypeScriptTools {
         Provider<String> namedNodeModules = providers.gradleProperty(NODE_MODULES_PROPERTY);
         boolean provision = providers.gradleProperty(PROVISION_PROPERTY).map(value -> !value.equals("false")).getOrElse(false);
         this.provisioned = provision && !(namedTsc.isPresent() && namedNodeModules.isPresent());
+        this.nodeModulesProvisioned = provision && !namedNodeModules.isPresent();
         if (provision) {
             this.tsc = namedTsc.orElse(provisionedNodeModules.map(dir -> dir.file(NpmPlatform.host().compilerExecutable()).getAsFile().getPath()));
             this.nodeModules = namedNodeModules.orElse(provisionedNodeModules.map(dir -> dir.getAsFile().getPath()));
@@ -122,6 +124,14 @@ public final class TypeScriptTools {
      */
     public boolean isProvisioned() {
         return provisioned;
+    }
+
+    /**
+     * @return Whether the {@code node_modules} directory is the one the build installs from the lock, which has every
+     * package the lock pins for this platform, rather than one that is named
+     */
+    public boolean isNodeModulesProvisioned() {
+        return nodeModulesProvisioned;
     }
 
     /**
