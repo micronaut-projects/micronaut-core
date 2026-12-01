@@ -71,6 +71,8 @@ public final class JavadocReader {
     private static final int MAX_LENGTH = 400;
     // a documented function that is declared several times over: an annotation, which is applied in more than one form.
     // The comment is on one line, or on lines of their own.
+    // the name the declarations share is matched once, in the first, and referred to in those that follow
+    //noinspection RegExpSuspiciousBackref
     private static final Pattern DOCUMENTED_FUNCTION = Pattern.compile(
         "(?m)^( *)(/\\*\\* .* \\*/|/\\*\\*\\n(?:\\1 \\*.*\\n)*?\\1 \\*/)\\n(\\1export function (\\w+)\\b.*\\n)((?:\\1export function \\4\\b.*\\n)+)");
 
@@ -136,11 +138,11 @@ public final class JavadocReader {
             DocTrees docTrees = DocTrees.instance(task);
             for (CompilationUnitTree unit : task.parse()) {
                 String packageName = unit.getPackageName() == null ? "" : unit.getPackageName().toString();
-                new TreePathScanner<Void, Void>() {
+                new TreePathScanner<@Nullable Void, @Nullable Void>() {
                     private final Deque<String> types = new ArrayDeque<>();
 
                     @Override
-                    public Void visitClass(ClassTree node, Void unused) {
+                    public @Nullable Void visitClass(ClassTree node, @Nullable Void unused) {
                         if (node.getSimpleName().isEmpty()) {
                             return null;
                         }
@@ -152,7 +154,7 @@ public final class JavadocReader {
                     }
 
                     @Override
-                    public Void visitMethod(MethodTree node, Void unused) {
+                    public @Nullable Void visitMethod(MethodTree node, @Nullable Void unused) {
                         String name = node.getName().toString();
                         String comment = docTrees.getDocComment(getCurrentPath());
                         List<String> parameters = new ArrayList<>();
@@ -165,7 +167,7 @@ public final class JavadocReader {
                         return null;
                     }
 
-                    private void remember(String member, String comment) {
+                    private void remember(String member, @Nullable String comment) {
                         String text = comment == null ? "" : describe(comment);
                         if (!text.isEmpty() && !types.isEmpty()) {
                             String type = String.join(".", types);
@@ -303,6 +305,6 @@ public final class JavadocReader {
         text = HTML_TAG.matcher(text).replaceAll(" ");
         text = text.replace(OPEN, '<').replace(CLOSE, '>').replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
         text = WHITESPACE.matcher(text).replaceAll(" ").strip();
-        return text.length() > MAX_LENGTH ? text.substring(0, MAX_LENGTH).strip() + "\u2026" : text;
+        return text.length() > MAX_LENGTH ? text.substring(0, MAX_LENGTH).strip() + "…" : text;
     }
 }

@@ -174,7 +174,7 @@ final class PackageTypes {
 
     private static void collect(TscSourceFile file, int node, Set<String> packages, Set<String> checks, List<Named> named) {
         String kind = file.kindName(node);
-        if (kind == null || BODIES.contains(kind)) {
+        if (BODIES.contains(kind)) {
             return;
         }
         if (kind.equals("TypeReference") && packages.contains(rootName(file, file.child(node, "typeName")))) {
@@ -245,7 +245,7 @@ final class PackageTypes {
                 return null;
             }
             // each line stays the line it was: what follows the first line of the name goes with it
-            boolean operand = OPERATORS.contains(String.valueOf(file.kindName(owner(file, node))));
+            boolean operand = OPERATORS.contains(file.kindName(owner(file, node)));
             StringBuilder replaced = new StringBuilder(operand ? "(" + type + ")" : type);
             for (int i = start; i < file.end(node); i++) {
                 if (text.charAt(i) == '\n') {

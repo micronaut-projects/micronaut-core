@@ -31,6 +31,7 @@ import io.micronaut.sourcegen.model.ObjectDef;
 import io.micronaut.sourcegen.model.TypeDef;
 import io.micronaut.typescript.compiler.TypeScriptModel.Method;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
+import io.micronaut.typescript.compiler.TypeScriptModel.TypeKind;
 import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.SourceVersion;
@@ -250,12 +251,15 @@ final class TypeScriptStubGenerator {
             definitions.add(TypeScriptEnumStubs.converterType(type));
             return;
         }
-        definitions.add(switch (type.kind()) {
-            // an interface that is data by its shape is written as a data class is
-            case INTERFACE -> environment.isData(type) ? dataStubs.dataType(element) : interfaceType(element);
-            // an abstract class the configuration is bound to, whose methods the framework provides
-            default -> environment.isData(type) ? dataStubs.dataType(element) : environment.isConfigurationInterface(type) ? interfaceType(element) : classStubs.classType(element);
-        });
+        // An interface that is data by its shape is written as a data class is. An abstract class the configuration
+        // is bound to, whose methods the framework provides, is written as an interface is.
+        if (environment.isData(type)) {
+            definitions.add(dataStubs.dataType(element));
+        } else if (type.kind() == TypeKind.INTERFACE || environment.isConfigurationInterface(type)) {
+            definitions.add(interfaceType(element));
+        } else {
+            definitions.add(classStubs.classType(element));
+        }
         if (environment.isData(type)) {
             definitions.add(mappingStubs.mappingType(element));
         } else if (isHandedOver(element) && type.exportName() != null && !type.packageName().isEmpty() && !TypeScriptTestFiles.isConfiguration(type, environment)) {

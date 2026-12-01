@@ -99,12 +99,12 @@ public final class GuestTypeElementVisitors {
             .disableFork()
             .collectAll(visitor -> isUsable(visitor, warnings));
         for (TypeElementVisitor candidate : candidates) {
-            if (candidate != null) {
-                found.putIfAbsent(candidate.getClass(), candidate);
-            }
+            found.putIfAbsent(candidate.getClass(), candidate);
         }
         if (found.isEmpty()) {
             // a class loader the entries of Micronaut's own service files cannot be listed through
+            // the module has no module-info: it is loaded from the class path, where no service is declared
+            //noinspection Java9UndeclaredServiceUsage
             Iterator<ServiceLoader.Provider<TypeElementVisitor>> providers = ServiceLoader.load(TypeElementVisitor.class, classLoader).stream().iterator();
             while (providers.hasNext()) {
                 Class<? extends TypeElementVisitor> type = null;

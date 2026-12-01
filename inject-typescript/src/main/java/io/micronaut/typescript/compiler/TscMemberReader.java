@@ -151,7 +151,7 @@ final class TscMemberReader {
             return;
         }
         boolean negative = file.is(initializer, "PrefixUnaryExpression") && file.is(file.child(initializer, "operand"), "NumericLiteral")
-            && String.valueOf(file.sourceText(initializer)).strip().startsWith("-");
+            && file.sourceText(initializer).strip().startsWith("-");
         switch (negative ? "NumericLiteral" : file.kindName(initializer)) {
             case "StringLiteral", "NoSubstitutionTemplateLiteral", "NumericLiteral", "TrueKeyword", "FalseKeyword" -> values.put(name, decorators.value(scope, initializer));
             case "NewExpression" -> {

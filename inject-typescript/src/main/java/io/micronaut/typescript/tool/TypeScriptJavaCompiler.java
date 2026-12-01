@@ -102,6 +102,8 @@ final class TypeScriptJavaCompiler {
         if (increment == null || !increment.modulesOnly()) {
             // those of Micronaut's annotation processing write their class files to the output themselves, see DirectOutput
             Set<Path> created = new HashSet<>();
+            // the module has no module-info: it is loaded from the class path, where no service is declared
+            //noinspection Java9UndeclaredServiceUsage
             ServiceLoader.load(Processor.class, TypeScriptCompile.class.getClassLoader()).stream()
                 .forEach(found -> processors.add(DirectOutput.of(found.get(), found.type().getName(), into, created)));
         }

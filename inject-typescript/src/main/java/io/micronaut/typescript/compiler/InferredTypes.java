@@ -636,6 +636,12 @@ final class InferredTypes {
                 String number = from.number(types, declarations);
                 return awaited ? null : number;
             }
+            String declared = declared(types, declarations);
+            return declared != null && NUMBERS.contains(declared) ? declared : null;
+        }
+
+        // The type the value is declared as, once it is awaited. Null if it is not known yet.
+        private @Nullable String declared(@Nullable String[] types, Map<String, Integer> declarations) {
             Integer inferred = type == null && declaration != null ? declarations.get(declaration) : null;
             String declared = inferred == null ? type : types[inferred];
             if (declared != null && awaited && declared.startsWith(PROMISE) && declared.endsWith(">")) {
@@ -645,7 +651,7 @@ final class InferredTypes {
             if (declared != null && declared.startsWith(HELPER_IMPORT)) {
                 declared = declared.substring(HELPER_IMPORT.length());
             }
-            return declared != null && NUMBERS.contains(declared) ? declared : null;
+            return declared;
         }
     }
 

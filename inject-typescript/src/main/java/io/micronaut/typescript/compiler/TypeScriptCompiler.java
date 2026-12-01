@@ -422,14 +422,15 @@ public final class TypeScriptCompiler implements AutoCloseable {
         // Unless they declare an alias, which the model does not keep: an alias is another way to write a type, and
         // a signature that names it is read with the declaration of the alias at hand.
         String sourceRoot = compilerPath(project.resolve(SOURCE_DIRECTORY));
+        Path sourceRootPath = Path.of(sourceRoot);
         List<String> libraryFiles = new ArrayList<>(all.keySet());
         libraryFiles.removeAll(files.keySet());
         Map<String, TypeScriptModel.Module> keptModules = new HashMap<>();
         List<String> read = new ArrayList<>();
         for (String file : libraryFiles) {
-            TypeScriptModel.Module kept = compiledBefore.get(Path.of(sourceRoot).relativize(Path.of(file)).toString().replace(File.separatorChar, '/'));
+            TypeScriptModel.Module kept = compiledBefore.get(sourceRootPath.relativize(Path.of(file)).toString().replace(File.separatorChar, '/'));
             if (kept != null) {
-                keptModules.put(file, new TypeScriptModel.Module(compilerPath(Path.of(sourceRoot).resolve(kept.fileName())), kept.packageName(), kept.types(),
+                keptModules.put(file, new TypeScriptModel.Module(compilerPath(sourceRootPath.resolve(kept.fileName())), kept.packageName(), kept.types(),
                     kept.reassignedVariables(), kept.javaImports(), kept.lines(), kept.superArguments(), kept.documentation()));
             }
             if (kept == null || ALIAS.matcher(all.get(file)).find()) {

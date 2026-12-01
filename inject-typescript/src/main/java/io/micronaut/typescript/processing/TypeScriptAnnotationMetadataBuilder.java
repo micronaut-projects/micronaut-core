@@ -67,13 +67,13 @@ final class TypeScriptAnnotationMetadataBuilder extends JavaAnnotationMetadataBu
     @Override
     @SuppressWarnings("unchecked")
     protected <K extends java.lang.annotation.Annotation> List<AnnotationMapper<K>> getAnnotationMappers(String annotationName) {
-        return with(super.<K>getAnnotationMappers(annotationName), (List<AnnotationMapper<K>>) (List<?>) extensions.mappers(annotationName));
+        return with(super.getAnnotationMappers(annotationName), (List<AnnotationMapper<K>>) (List<?>) extensions.mappers(annotationName));
     }
 
     @Override
     @SuppressWarnings("unchecked")
     protected <K extends java.lang.annotation.Annotation> List<AnnotationTransformer<K>> getAnnotationTransformers(String annotationName) {
-        return with(super.<K>getAnnotationTransformers(annotationName), (List<AnnotationTransformer<K>>) (List<?>) extensions.transformers(annotationName));
+        return with(super.getAnnotationTransformers(annotationName), (List<AnnotationTransformer<K>>) (List<?>) extensions.transformers(annotationName));
     }
 
     @Override
@@ -91,7 +91,7 @@ final class TypeScriptAnnotationMetadataBuilder extends JavaAnnotationMetadataBu
      */
     List<Annotation> mapped(Annotation decorator, @Nullable Type declared) {
         List<AnnotationMapper<java.lang.annotation.Annotation>> mappers = getAnnotationMappers(decorator.name());
-        if (mappers == null || mappers.isEmpty()) {
+        if (mappers.isEmpty()) {
             return List.of();
         }
         Map<CharSequence, Object> members = new HashMap<>();
@@ -113,7 +113,6 @@ final class TypeScriptAnnotationMetadataBuilder extends JavaAnnotationMetadataBu
                 mapper.map(new AnnotationValue<>(decorator.name(), members, defaults), visitorContext).forEach(value -> added.add(new Annotation(value.getAnnotationName(), Map.of())));
             } catch (RuntimeException e) {
                 // it needs a member of another kind: it is asked again once the Java types are there
-                continue;
             }
         }
         return added;

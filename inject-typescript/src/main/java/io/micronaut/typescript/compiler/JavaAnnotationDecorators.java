@@ -145,15 +145,20 @@ final class JavaAnnotationDecorators {
                 continue;
             }
             if (file.is(bindings, "NamespaceImport")) {
-                names.add(file.text(file.child(bindings, "name")));
+                addName(names, file.text(file.child(bindings, "name")));
                 continue;
             }
             for (int element : file.list(bindings, "elements")) {
-                names.add(file.text(file.child(element, "name")));
+                addName(names, file.text(file.child(element, "name")));
             }
         }
-        names.remove(null);
         return names;
+    }
+
+    private static void addName(Set<String> names, @Nullable String name) {
+        if (name != null) {
+            names.add(name);
+        }
     }
 
     // the name an expression such as Introspected.Property({ ... }) starts with

@@ -37,7 +37,7 @@ final class SourceLines {
 
     private static final Pattern MAPPINGS = Pattern.compile("\"mappings\"\\s*:\\s*\"([^\"]*)\"");
     private static final String BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    private static final Pattern SOURCES = Pattern.compile("\"sources\"\\s*:\\s*\\[[^\\]]*]");
+    private static final Pattern SOURCES = Pattern.compile("\"sources\"\\s*:\\s*\\[[^]]*]");
     private static final Pattern SOURCE_ROOT = Pattern.compile("\"sourceRoot\"\\s*:\\s*\"[^\"]*\"");
     private static final String COMMENT = "//# sourceMappingURL=";
 

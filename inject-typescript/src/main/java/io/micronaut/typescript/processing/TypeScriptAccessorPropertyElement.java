@@ -19,7 +19,6 @@ import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.naming.NameUtils;
 import io.micronaut.inject.ast.ClassElement;
-import io.micronaut.inject.ast.FieldElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PrimitiveElement;
@@ -109,11 +108,6 @@ final class TypeScriptAccessorPropertyElement extends AbstractTypeScriptElement 
     }
 
     @Override
-    public Optional<FieldElement> getField() {
-        return Optional.empty();
-    }
-
-    @Override
     public Optional<MethodElement> getReadMethod() {
         return writer ? Optional.empty() : Optional.of(accessor);
     }
@@ -121,16 +115,6 @@ final class TypeScriptAccessorPropertyElement extends AbstractTypeScriptElement 
     @Override
     public Optional<MethodElement> getWriteMethod() {
         return writer ? Optional.of(accessor) : Optional.empty();
-    }
-
-    @Override
-    public AccessKind getReadAccessKind() {
-        return AccessKind.METHOD;
-    }
-
-    @Override
-    public AccessKind getWriteAccessKind() {
-        return AccessKind.METHOD;
     }
 
     @Override

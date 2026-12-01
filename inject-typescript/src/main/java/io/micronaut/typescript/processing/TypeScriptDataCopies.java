@@ -300,7 +300,7 @@ final class TypeScriptDataCopies {
     }
 
     private static ParameterElement[] widest(ClassElement type) {
-        ParameterElement[] widest = new ParameterElement[0];
+        ParameterElement[] widest = ParameterElement.ZERO_PARAMETER_ELEMENTS;
         for (ConstructorElement constructor : type.getEnclosedElements(ElementQuery.of(ConstructorElement.class))) {
             widest = constructor.getParameters().length >= widest.length ? constructor.getParameters() : widest;
         }

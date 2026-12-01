@@ -29,7 +29,7 @@ public final class Application {
     /**
      * @param args The arguments
      */
-    public static void main(String[] args) {
+    static void main(String[] args) {
         Micronaut.run(Application.class, args);
     }
 }

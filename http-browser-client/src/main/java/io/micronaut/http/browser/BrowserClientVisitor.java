@@ -33,6 +33,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -129,11 +130,6 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
     private boolean pending;
 
     @Override
-    public VisitorKind getVisitorKind() {
-        return VisitorKind.AGGREGATING;
-    }
-
-    @Override
     public Set<String> getSupportedAnnotationNames() {
         return Set.of(CONTROLLER, METHOD_MAPPING, SERVER_WEB_SOCKET);
     }
@@ -179,7 +175,7 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
             method = annotation.equals(CUSTOM_METHOD)
                 ? mapping.stringValue("method").orElse("GET").toUpperCase(Locale.ROOT)
                 : annotation.substring(annotation.lastIndexOf('.') + 1).toUpperCase(Locale.ROOT);
-            uri = mapping.stringValue().or(() -> List.of(mapping.stringValues("uris")).stream().findFirst()).orElse("/");
+            uri = mapping.stringValue().or(() -> Arrays.stream(mapping.stringValues("uris")).findFirst()).orElse("/");
             break;
         }
         if (method == null) {

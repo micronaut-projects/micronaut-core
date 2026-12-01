@@ -504,9 +504,9 @@ public final class JavaSignatures {
 
     private static boolean isDeclaredPlaceholderArgument(
         ClassElement typeArgument,
-        @Nullable GenericPlaceholderElement placeholder
+        GenericPlaceholderElement placeholder
     ) {
-        if (placeholder == null || !(typeArgument instanceof GenericPlaceholderElement argumentPlaceholder)) {
+        if (!(typeArgument instanceof GenericPlaceholderElement argumentPlaceholder)) {
             return false;
         }
         return samePlaceholder(argumentPlaceholder, placeholder);

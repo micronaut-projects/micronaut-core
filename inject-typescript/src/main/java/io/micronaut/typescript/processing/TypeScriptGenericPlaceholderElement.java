@@ -112,7 +112,8 @@ final class TypeScriptGenericPlaceholderElement implements GenericPlaceholderEle
     private ClassElement erasure(TypeReference declared) {
         TypeReference erased = declared;
         for (int depth = 0; erased.typeVariable() && depth < 64; depth++) {
-            erased = variables.get().get(erased.name()) instanceof TypeScriptGenericPlaceholderElement other && other.declaredBound() != null ? other.declaredBound() : TypeReference.OBJECT;
+            TypeReference bound = variables.get().get(erased.name()) instanceof TypeScriptGenericPlaceholderElement other ? other.declaredBound() : null;
+            erased = bound != null ? bound : TypeReference.OBJECT;
         }
         ClassElement raw = environment.resolve(TypeReference.of(erased.typeVariable() ? Object.class.getName() : erased.name()), Map.of(), true);
         if (raw.getTypeArguments().isEmpty()) {

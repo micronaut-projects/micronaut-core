@@ -214,8 +214,7 @@ final class CommonJsModules {
             warnings.add(subject + "ECMAScript modules in a block or after a condition (" + String.join(", ", hoisted) + "): they are imported when the file is loaded, "
                 + "whether or not the file comes to require them, and an error of one is not caught by the file");
         }
-        StringBuilder module = new StringBuilder(imports);
-        module.append("""
+        return imports + """
             // a variable and functions, which are there before the module runs: files that require each other need them
             var __module;
             // the process of the run time, with the NODE_ENV of a deployed package where the environment sets none
@@ -225,19 +224,19 @@ final class CommonJsModules {
             }
             function __load(name) {
                 switch (name) {
-            """);
-        module.append(cases);
-        module.append("        default: throw Object.assign(new Error(\"Cannot find module '\" + name + \"', required by ").append(path)
-            .append(": it is no package the build was given, and of the modules of Node.js only ").append(String.join(", ", new TreeSet<>(NodeTypings.MODULES)))
-            .append(" are there\"), ")
-            .append("{ code: \"MODULE_NOT_FOUND\" });\n    }\n}\n");
-        return module.append("export function __require() {\n    if (__module === undefined) {\n        __module = { exports: {}, id: ").append(literal(path)).append(", filename: ").append(literal(path))
-            .append(", loaded: false };\n        try {\n            new Function(\"exports\", \"module\", \"require\", \"__filename\", \"__dirname\", \"global\", \"process\", ")
-            .append(literal(source(file) + "\n//# sourceURL=" + path)).append(")\n                .call(__module.exports, __module.exports, __module, __load, ").append(literal(path)).append(", ")
-            .append(literal(path.substring(0, path.lastIndexOf('/')))).append(", globalThis, __process());\n")
+            """
+            + cases
+            + "        default: throw Object.assign(new Error(\"Cannot find module '\" + name + \"', required by " + path
+            + ": it is no package the build was given, and of the modules of Node.js only " + String.join(", ", new TreeSet<>(NodeTypings.MODULES))
+            + " are there\"), "
+            + "{ code: \"MODULE_NOT_FOUND\" });\n    }\n}\n"
+            + "export function __require() {\n    if (__module === undefined) {\n        __module = { exports: {}, id: " + literal(path) + ", filename: " + literal(path)
+            + ", loaded: false };\n        try {\n            new Function(\"exports\", \"module\", \"require\", \"__filename\", \"__dirname\", \"global\", \"process\", "
+            + literal(source(file) + "\n//# sourceURL=" + path) + ")\n                .call(__module.exports, __module.exports, __module, __load, " + literal(path) + ", "
+            + literal(path.substring(0, path.lastIndexOf('/'))) + ", globalThis, __process());\n"
             // a file that throws as it runs is run again by the next that requires it, as Node.js forgets it
-            .append("        } catch (error) {\n            __module = undefined;\n            throw error;\n        }\n")
-            .append("        __module.loaded = true;\n    }\n    return __module.exports;\n}\n").toString();
+            + "        } catch (error) {\n            __module = undefined;\n            throw error;\n        }\n"
+            + "        __module.loaded = true;\n    }\n    return __module.exports;\n}\n";
     }
 
     // What an ECMAScript module imports: the file is run, and what it exports has the names its source says

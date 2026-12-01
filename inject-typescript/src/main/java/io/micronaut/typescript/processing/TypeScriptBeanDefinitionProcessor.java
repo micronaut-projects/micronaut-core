@@ -611,16 +611,23 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
                 }
             }
         } catch (ProcessingException e) {
-            String message = e.getMessage();
-            if (message != null && classElement.getPackageName().isEmpty() && message.contains("default package")) {
-                // what a Java developer knows and a TypeScript developer does not: the directory is the package
-                message += ": the class " + classElement.getSimpleName() + " is in a file directly under the source directory. Move the file into a directory below it, "
-                    + "which is the package of its classes";
-            }
-            visitorContext.fail(message == null ? "Unknown error processing " + classElement.getName() : message,
-                e.getElement() != null ? e.getElement() : classElement);
+            visitorContext.fail(failure(e, classElement), e.getElement() != null ? e.getElement() : classElement);
         }
         return bean;
+    }
+
+    // what a class failed with, told the way a TypeScript developer understands it
+    private static String failure(ProcessingException e, ClassElement classElement) {
+        String message = e.getMessage();
+        if (message == null) {
+            return "Unknown error processing " + classElement.getName();
+        }
+        if (classElement.getPackageName().isEmpty() && message.contains("default package")) {
+            // what a Java developer knows and a TypeScript developer does not: the directory is the package
+            return message + ": the class " + classElement.getSimpleName() + " is in a file directly under the source directory. Move the file into a directory below it, "
+                + "which is the package of its classes";
+        }
+        return message;
     }
 
     private void write(OutputObjectDef output, VisitorContext visitorContext) {
@@ -628,7 +635,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         Element[] originatingElements = output.originatingElements().getOriginatingElements();
         Class<?> serviceClass = output.serviceClass();
         if (serviceClass != null && originatingElements.length == 0) {
-            visitorContext.visitServiceDescriptor(serviceClass, objectDef.getName());
+            visitorContext.visitServiceDescriptor(serviceClass.getName(), objectDef.getName());
         } else if (serviceClass != null) {
             visitorContext.visitServiceDescriptor(serviceClass, objectDef.getName(), originatingElements[0]);
         }

@@ -136,16 +136,6 @@ final class TypeScriptPropertyElement extends AbstractTypeScriptElement implemen
     }
 
     @Override
-    public AccessKind getReadAccessKind() {
-        return AccessKind.METHOD;
-    }
-
-    @Override
-    public AccessKind getWriteAccessKind() {
-        return AccessKind.METHOD;
-    }
-
-    @Override
     public boolean isReadOnly() {
         return writeMethod == null;
     }

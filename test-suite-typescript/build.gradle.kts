@@ -82,7 +82,7 @@ val copyReactBundle = tasks.register<Copy>("copyReactBundle") {
     into(reactResources.map { it.dir("views") })
     rename { "ssr-components.mjs" }
 }
-val typescriptTools = TypeScriptTools.of(project)
+val typescriptTools: TypeScriptTools = TypeScriptTools.of(project)
 val builtReactResources = layout.buildDirectory.dir("react-bundle-built")
 val bundleReact = tasks.register<BundleWithEsbuild>("bundleReact") {
     description = "Bundles React and the page components of src/test/react for the server with esbuild."

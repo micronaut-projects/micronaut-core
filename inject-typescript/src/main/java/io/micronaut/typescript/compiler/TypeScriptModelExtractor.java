@@ -381,6 +381,11 @@ final class TypeScriptModelExtractor {
                 if (!file.is(member, "Constructor") && !calledAtCreation && (has(member, "PrivateKeyword") || isProtected && !file.is(member, "MethodDeclaration"))) {
                     continue;
                 }
+                if (!isInterface && file.is(member, "MethodDeclaration") && file.child(member, "body") == 0 && !has(member, "AbstractKeyword")) {
+                    // an overload signature: what callers see of the method that follows it, which is the one the
+                    // class writes, and which stands for every Java method of its name the class implements
+                    continue;
+                }
                 if (file.is(member, "Constructor")) {
                     if (file.child(member, "body") == 0) {
                         // an overload signature, which is another constructor to Java where it leaves out parameters of the body
@@ -403,10 +408,6 @@ final class TypeScriptModelExtractor {
                             superArguments.put(name, passed);
                         }
                     }
-                } else if (!isInterface && file.is(member, "MethodDeclaration") && file.child(member, "body") == 0 && !has(member, "AbstractKeyword")) {
-                    // an overload signature: what callers see of the method that follows it, which is the one the
-                    // class writes, and which stands for every Java method of its name the class implements
-                    continue;
                 } else if (file.is(member, "MethodDeclaration") || file.is(member, "MethodSignature")) {
                     int methodName = file.child(member, "name");
                     String text = file.is(methodName, "Identifier") ? file.text(methodName) : null;

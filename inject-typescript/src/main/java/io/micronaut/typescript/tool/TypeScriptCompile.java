@@ -265,7 +265,7 @@ public final class TypeScriptCompile {
      * @return Whether the sources compiled
      */
     public boolean run(PrintStream messages) {
-        return run((Consumer<String>) messages::println);
+        return run(messages::println);
     }
 
     /**
@@ -289,7 +289,7 @@ public final class TypeScriptCompile {
                 List<String> tests = sources.keySet().stream().filter(TypeScriptCompile::isVitestFile).toList();
                 if (!tests.isEmpty()) {
                     messages.accept("warning: " + tests.size() + " test file(s) written against Vitest are not compiled, since no node_modules directory is named: " + tests);
-                    sources.keySet().removeAll(tests);
+                    tests.forEach(sources::remove);
                 }
             }
             if (sources.isEmpty()) {
@@ -344,9 +344,10 @@ public final class TypeScriptCompile {
             TypeScriptCompiler.Result compiled;
             // The compiler is a process, which a run that finds nothing to compile has no use for: it is started
             // when the first source is handed to it
-            TypeScriptCompiler[] started = new TypeScriptCompiler[1];
+            @Nullable TypeScriptCompiler[] started = new TypeScriptCompiler[1];
             Supplier<TypeScriptCompiler> compiler = () -> {
-                if (started[0] == null) {
+                TypeScriptCompiler running = started[0];
+                if (running == null) {
                     if (!configured) {
                         try {
                             Files.deleteIfExists(project.resolve("tsconfig.json"));
@@ -354,11 +355,12 @@ public final class TypeScriptCompile {
                             throw new UncheckedIOException(e);
                         }
                     }
-                    started[0] = kept == null ? TypeScriptCompiler.start(tsc, project, before.names()) : kept.compiler(tsc, project, before.names());
+                    running = kept == null ? TypeScriptCompiler.start(tsc, project, before.names()) : kept.compiler(tsc, project, before.names());
+                    started[0] = running;
                     // a compiler that is kept for a session serves a compilation that asks otherwise as well
-                    started[0].sourceMaps(sourceMaps ? this::sourceAddress : null);
+                    running.sourceMaps(sourceMaps ? this::sourceAddress : null);
                 }
-                return started[0];
+                return running;
             };
             try {
                 if (incremental) {
@@ -369,8 +371,9 @@ public final class TypeScriptCompile {
                 e.getErrors().forEach(error -> messages.accept(located(error, project, sourceDirectories)));
                 return false;
             } finally {
-                if (kept == null && started[0] != null) {
-                    started[0].close();
+                TypeScriptCompiler running = started[0];
+                if (kept == null && running != null) {
+                    running.close();
                 }
             }
             if (process(compiled, functionTypes, messages, output, classpath, null) == null) {
@@ -501,7 +504,7 @@ public final class TypeScriptCompile {
             return;
         }
         List<String> tests = sources.keySet().stream().filter(TypeScriptCompile::isVitestFile).toList();
-        sources.keySet().removeAll(tests);
+        tests.forEach(sources::remove);
         String warning = "";
         if (!tests.isEmpty()) {
             List<Path> files = tests.stream().map(path -> sourceDirectories.stream().map(directory -> directory.resolve(path))

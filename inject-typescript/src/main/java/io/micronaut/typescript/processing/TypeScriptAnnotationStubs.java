@@ -219,7 +219,7 @@ final class TypeScriptAnnotationStubs {
                 case "float" -> (Object) number.floatValue();
                 case "short" -> (Object) number.shortValue();
                 case "byte" -> (Object) number.byteValue();
-                default -> number instanceof Double && memberTypeName == null ? (Object) number : (Object) number.intValue();
+                default -> number instanceof Double && memberTypeName == null ? number : (Object) number.intValue();
             };
             case ClassValue type when isAnnotation(type, memberTypeName) -> annotation(new Annotation(type.name(), Map.of()));
             case ClassValue type -> ClassTypeDef.of(type.name());

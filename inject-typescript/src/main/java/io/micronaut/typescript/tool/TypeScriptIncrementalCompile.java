@@ -139,8 +139,8 @@ final class TypeScriptIncrementalCompile {
         Map<String, String> hashes = new LinkedHashMap<>();
         sources.forEach((path, text) -> hashes.put(path, digest(text)));
         Kept last = kept();
-        TypeScriptIncrementalRecord record = last == null ? null : last.record();
-        if (last != null && record != null && record.configuration().equals(configuration) && Files.isDirectory(output)) {
+        if (last != null && last.record().configuration().equals(configuration) && Files.isDirectory(output)) {
+            TypeScriptIncrementalRecord record = last.record();
             Set<String> changed = new LinkedHashSet<>();
             hashes.forEach((path, hash) -> {
                 TypeScriptIncrementalRecord.Source kept = record.sources().get(path);
@@ -257,8 +257,8 @@ final class TypeScriptIncrementalCompile {
         Map<String, Set<String>> imports = new HashMap<>();
         sources.forEach((path, text) -> imports.put(path, imports(path, text, known)));
         Set<String> batch = new LinkedHashSet<>(changed);
-        TypeScriptCompiler.Result compiled = null;
-        Map<String, TypeScriptModel.Module> fresh = Map.of();
+        TypeScriptCompiler.Result compiled;
+        Map<String, TypeScriptModel.Module> fresh;
         Map<String, String> signatures = new HashMap<>();
         Set<String> structural = new LinkedHashSet<>();
         while (true) {
@@ -322,7 +322,11 @@ final class TypeScriptIncrementalCompile {
             // the types of the sources that declare something else: those that changed, came or went
             Set<String> types = new LinkedHashSet<>();
             for (String path : different) {
-                String declarations = compiled.declarations().getOrDefault(path, sources.get(path));
+                String declarations = compiled.declarations().get(path);
+                if (declarations == null) {
+                    // a source that declares nothing of its own, or one that went
+                    declarations = sources.get(path);
+                }
                 String declared = keptDeclarations.get(path);
                 if (declarations != null && isGlobal(declarations) || declared != null && isGlobal(declared)) {
                     // what it declares, or declared, every source sees
@@ -566,7 +570,9 @@ final class TypeScriptIncrementalCompile {
     }
 
     // What the last compilation left: as the session of the compilation has it, where the record is the file it
-    // wrote, and otherwise as the work directory and the output have it. Null where there is no record.
+    // wrote, and otherwise as the work directory and the output have it. Null where there is no record. The session
+    // is the caller's, which closes it.
+    @SuppressWarnings("resource")
     private @Nullable Kept kept() throws IOException {
         TypeScriptCompile.Session session = compile.session();
         String stamp = TypeScriptIncrementalRecord.stamp(work);
@@ -592,6 +598,8 @@ final class TypeScriptIncrementalCompile {
         return new Kept(record, TypeScriptIncrementalRecord.models(work), declared, keys, "");
     }
 
+    // the session is the caller's, which closes it
+    @SuppressWarnings("resource")
     private void remember(TypeScriptIncrementalRecord record, Map<String, TypeScriptModel.Module> models, Map<String, String> declared, Map<String, String> keys) {
         TypeScriptCompile.Session session = compile.session();
         String stamp = TypeScriptIncrementalRecord.stamp(work);
