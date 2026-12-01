@@ -62,8 +62,8 @@ export class NestedConfig {
                 [name: "test", type: "app.MyProperties", description: "My Configuration description."],
                 [name: "test.nested", type: "app.NestedConfig", description: "The nested one."]],
             properties: [
-                [name: "test.name", type: "java.lang.String", sourceType: "app.MyProperties", description: "The name of the config"],
                 [name: "test.age", type: "int", sourceType: "app.MyProperties", description: "The age of the config"],
+                [name: "test.name", type: "java.lang.String", sourceType: "app.MyProperties", description: "The name of the config"],
                 [name: "test.nested.num", type: "int", sourceType: "app.NestedConfig", description: "The number."],
                 [name: "test.nested.plain", type: "java.lang.String", sourceType: "app.NestedConfig"]]]
     }
@@ -95,11 +95,11 @@ export class MyProperties {
 ''') == [
             groups    : [[name: "test", type: "app.MyProperties", description: "My Configuration description."]],
             properties: [
-                [name: "test.name", type: "java.lang.String", sourceType: "app.MyProperties", description: "The name, which is Fred if nothing says so."],
                 [name: "test.age", type: "int", sourceType: "app.MyProperties", description: "The age"],
                 [name: "test.age-in-years", type: "java.lang.Double", sourceType: "app.MyProperties"],
-                [name: "test.timeout", type: "java.time.Duration", sourceType: "app.MyProperties"],
-                [name: "test.names", type: "java.util.List", sourceType: "app.MyProperties"]]]
+                [name: "test.name", type: "java.lang.String", sourceType: "app.MyProperties", description: "The name, which is Fred if nothing says so."],
+                [name: "test.names", type: "java.util.List", sourceType: "app.MyProperties"],
+                [name: "test.timeout", type: "java.time.Duration", sourceType: "app.MyProperties"]]]
     }
 
     void "the provided getters of a configuration class, with the descriptions of their comments"() {
@@ -124,8 +124,8 @@ export abstract class MyProperties {
 ''') == [
             groups    : [[name: "test", type: "app.MyProperties"]],
             properties: [
-                [name: "test.name", type: "java.lang.String", sourceType: "app.MyProperties", description: "Get the name."],
-                [name: "test.age", type: "int", sourceType: "app.MyProperties", description: "The age"]]]
+                [name: "test.age", type: "int", sourceType: "app.MyProperties", description: "The age"],
+                [name: "test.name", type: "java.lang.String", sourceType: "app.MyProperties", description: "Get the name."]]]
     }
 
     @PendingFeature(reason = "ConfigurationMetadataWriterVisitor visits the builder of a property with a getter again for its field, as it does for such a Java class")
@@ -363,8 +363,8 @@ export class ChildConfig extends MyConfig {
             [name: "parent.foo.bar", type: "app.MyConfig"],
             [name: "parent.foo.bar.baz", type: "app.ChildConfig"]]
         metadata.get("properties") == [
-            [name: "parent.foo.bar.host", type: "java.lang.String", sourceType: "app.MyConfig"],
-            [name: "parent.foo.bar.baz.stuff", type: "java.lang.String", sourceType: "app.ChildConfig"]]
+            [name: "parent.foo.bar.baz.stuff", type: "java.lang.String", sourceType: "app.ChildConfig"],
+            [name: "parent.foo.bar.host", type: "java.lang.String", sourceType: "app.MyConfig"]]
     }
 
     void "the properties a configuration class has of a class that is data alone are its own"() {

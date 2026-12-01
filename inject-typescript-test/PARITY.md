@@ -14,7 +14,7 @@ spec that is in no entry, for an entry whose answer does not exist, and where th
 
 | Corpus | Specs | Features | covered | partial | candidate | by-reference | not-applicable | unsupported |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Java | 449 | 2367 | 311 | 25 | 0 | 0 | 102 | 11 |
+| Java | 451 | 2384 | 311 | 25 | 2 | 0 | 102 | 11 |
 | Groovy | 159 | 754 | 13 | 0 | 0 | 137 | 9 | 0 |
 | Kotlin | 87 | 436 | 8 | 0 | 0 | 61 | 18 | 0 |
 | Python | 199 | 1025 | 126 | 10 | 0 | 0 | 53 | 10 |
@@ -445,6 +445,8 @@ work, the spec says so: `pending` marks a feature that asserts what Java does.
 - `inject-java/src/test/groovy/io/micronaut/expressions/TypeExpressionsSpec.groovy` (2, P3) - covered: EvaluatedExpressionSpec. "the type of an expression on a class and on a method", and of a parameter and of this.
 - `inject-java/src/test/groovy/io/micronaut/expressions/TypeIdentifierExpressionsSpec.groovy` (2, P3) - covered: ExpressionContextSpec. Static methods of a TypeScript class and of Java classes by T(...), and a type as an argument.
 - `inject-java/src/test/groovy/io/micronaut/expressions/parser/ast/access/CandidateMethodSpec.groovy` (1, P3) - not-applicable. Overload choice between fixed and variable arity methods; TypeScript has no overloads.
+- `inject-java/src/test/groovy/io/micronaut/inject/annotation/EvaluatedAnnotationMetadataDeclaredSpec.groovy` (6, P3) - candidate. New on 5.3.x: the declared metadata of a method whose annotations have expressions narrows to the method and evaluates them, with placeholders, hierarchies and copies with arguments. EnvironmentAnnotationSpec has the layering of such a method; its declared metadata is not asserted yet.
+- `inject-java/src/test/groovy/io/micronaut/inject/annotation/EvaluatedAnnotationMetadataInterceptedSpec.groovy` (11, P3) - candidate. New on 5.3.x: an interceptor reads an evaluated expression where a placeholder is beside it, against the arguments of its invocation, for each prototype and each context. Advice on TypeScript runs through proxies made at run time, so the TypeScript form is an interceptor of AroundAdviceSpec reading such an expression.
 - `inject-java/src/test/groovy/io/micronaut/inject/annotation/EvaluatedAnnotationMetadataLayeringSpec.groovy` (3, P3) - covered: EnvironmentAnnotationSpec. "a method answers for itself where an unrelated decorator has an expression in it", with and without the expression.
 - `inject-java/src/test/groovy/io/micronaut/inject/annotation/EvaluatedExpressionsMetadataCopySpec.groovy` (2, P3) - covered: EnvironmentAnnotationSpec. "that a decorator has an expression in it is kept by a copy".
 - `inject-java/src/test/groovy/io/micronaut/inject/annotation/RuntimeRegisteredAnnotationTypesSpec.groovy` (1, P3) - covered: EnvironmentAnnotationSpec. "the classes written for a bean do not depend on the annotation types that code that ran in the JVM registered".
