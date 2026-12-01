@@ -65,14 +65,14 @@ public final class JsEventLoopGroup implements AutoCloseable {
     private final JsModuleFileSystem modules;
     private final HostAccess hostAccess;
     private final @Nullable Executor blockingExecutor;
-    private volatile List<JsJavaBaseMapping<?>> javaBases = List.of();
-    private volatile Map<Class<?>, List<JsClassMapping<?>>> laterSubclasses = Map.of();
+    private volatile List<JsJavaBaseMapping<?>> javaBases = List.of(); // NOSONAR an immutable value, replaced whole: the volatile write publishes it
+    private volatile Map<Class<?>, List<JsClassMapping<?>>> laterSubclasses = Map.of(); // NOSONAR an immutable value, replaced whole: the volatile write publishes it
     // the worker contexts, for an application that has said where its executors are found
-    private volatile @Nullable JsWorkers workers;
+    private final AtomicReference<@Nullable JsWorkers> workers = new AtomicReference<>();
     // short-lived isolated contexts (for example per-file Vitest runs) sharing this group's engine and beans
     private final List<JsEventLoop> isolatedLoops = new CopyOnWriteArrayList<>();
     private final AtomicInteger isolatedIds = new AtomicInteger();
-    private volatile @Nullable JsHttpClient httpClient;
+    private final AtomicReference<@Nullable JsHttpClient> httpClient = new AtomicReference<>();
 
     private JsEventLoopGroup(List<JsEventLoop> loops, Engine engine, JsModuleFileSystem modules, HostAccess hostAccess, @Nullable Executor blockingExecutor) {
         this.loops = List.copyOf(loops);
@@ -97,18 +97,18 @@ public final class JsEventLoopGroup implements AutoCloseable {
         if (most < 1) {
             throw new IllegalArgumentException("An executor needs at least one worker context");
         }
-        this.workers = new JsWorkers(this, engine, modules, hostAccess, blockingExecutor, executors, most);
+        this.workers.set(new JsWorkers(this, engine, modules, hostAccess, blockingExecutor, executors, most));
     }
 
     /**
      * @param client Sends what the loops fetch
      */
     void httpClient(JsHttpClient client) {
-        this.httpClient = client;
+        this.httpClient.set(client);
     }
 
     @Nullable JsHttpClient httpClient() {
-        return httpClient;
+        return httpClient.get();
     }
 
     /**
@@ -116,7 +116,7 @@ public final class JsEventLoopGroup implements AutoCloseable {
      * @return Its worker contexts, or {@code null} where the application has no executor of that name
      */
     JsWorkers.@Nullable Pool workers(String executor) {
-        JsWorkers known = workers;
+        JsWorkers known = workers.get();
         return known == null ? null : known.pool(executor);
     }
 
@@ -124,7 +124,7 @@ public final class JsEventLoopGroup implements AutoCloseable {
      * @return The worker contexts that have been created, of every executor
      */
     List<JsEventLoop> startedWorkers() {
-        JsWorkers known = workers;
+        JsWorkers known = workers.get();
         return known == null ? List.of() : known.started();
     }
 
@@ -458,7 +458,7 @@ public final class JsEventLoopGroup implements AutoCloseable {
     public void close() {
         // every context is closed, whichever fails to close: the first failure is thrown once all are
         RuntimeException failed = null;
-        JsWorkers known = workers;
+        JsWorkers known = workers.get();
         if (known != null) {
             try {
                 known.close();

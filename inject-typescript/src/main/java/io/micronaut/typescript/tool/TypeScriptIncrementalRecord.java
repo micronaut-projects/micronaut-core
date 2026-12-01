@@ -43,6 +43,7 @@ import java.util.TreeSet;
 @Internal
 final class TypeScriptIncrementalRecord {
 
+    private static final String CONFIGURATION_PREFIX = "configuration ";
     private static final String FILE = "incremental.record";
     private static final String MODEL = "incremental.model.json";
     // the form of the file: a record of another form says nothing
@@ -113,10 +114,10 @@ final class TypeScriptIncrementalRecord {
         }
         try {
             List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
-            if (lines.size() < 2 || !lines.get(0).equals(HEADER) || !lines.get(1).startsWith("configuration ")) {
+            if (lines.size() < 2 || !lines.get(0).equals(HEADER) || !lines.get(1).startsWith(CONFIGURATION_PREFIX)) {
                 return null;
             }
-            TypeScriptIncrementalRecord record = new TypeScriptIncrementalRecord(lines.get(1).substring("configuration ".length()));
+            TypeScriptIncrementalRecord record = new TypeScriptIncrementalRecord(lines.get(1).substring(CONFIGURATION_PREFIX.length()));
             Source source = null;
             List<Set<String>> facts = List.of();
             for (String line : lines.subList(2, lines.size())) {
@@ -215,7 +216,7 @@ final class TypeScriptIncrementalRecord {
         Files.writeString(work.resolve(MODEL), TypeScriptModelFile.write(models));
         List<String> lines = new ArrayList<>();
         lines.add(HEADER);
-        lines.add("configuration " + configuration);
+        lines.add(CONFIGURATION_PREFIX + configuration);
         aggregates.forEach((kind, files) -> files.forEach(file -> lines.add("aggregate " + kind + " " + file)));
         visited.forEach(file -> lines.add("visited " + file));
         libraryOutputs.forEach(file -> lines.add("library-output " + file));

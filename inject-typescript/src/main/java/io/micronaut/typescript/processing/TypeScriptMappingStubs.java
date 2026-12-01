@@ -42,6 +42,8 @@ import java.util.function.Predicate;
 @Internal
 final class TypeScriptMappingStubs {
 
+    private static final String IS_INSTANCE = "isInstance";
+    private static final String VALUE_PARAMETER = "value";
     private static final ClassTypeDef TARGET_TYPE_MAPPING = ClassTypeDef.of("io.micronaut.context.polyglot.TargetTypeMapping");
     private static final ClassTypeDef JS_EXCEPTION_MAPPING = ClassTypeDef.of(TypeScriptStubGenerator.RUNTIME_PACKAGE + "JsExceptionMapping");
     private static final ClassTypeDef JS_JAVA_BASE_MAPPING = ClassTypeDef.of(TypeScriptStubGenerator.RUNTIME_PACKAGE + "JsJavaBaseMapping");
@@ -84,8 +86,8 @@ final class TypeScriptMappingStubs {
         if (known) {
             // how the run time knows an object of the class: an error when one is thrown, and data that is handed to
             // a Java method which declares no type for it
-            mapping.addMethod(MethodDef.builder("isInstance").addModifiers(Modifier.PUBLIC).addParameter(ParameterDef.of("value", TypeScriptStubGenerator.VALUE)).returns(TypeDef.Primitive.BOOLEAN)
-                .build((aThis, parameters) -> TypeScriptStubGenerator.JS_CONVERSIONS.invokeStatic("isInstance", TypeDef.Primitive.BOOLEAN, parameters.get(0),
+            mapping.addMethod(MethodDef.builder(IS_INSTANCE).addModifiers(Modifier.PUBLIC).addParameter(ParameterDef.of(VALUE_PARAMETER, TypeScriptStubGenerator.VALUE)).returns(TypeDef.Primitive.BOOLEAN)
+                .build((aThis, parameters) -> TypeScriptStubGenerator.JS_CONVERSIONS.invokeStatic(IS_INSTANCE, TypeDef.Primitive.BOOLEAN, parameters.get(0),
                     ExpressionDef.constant(environment.modulePath(element.getName())),
                     ExpressionDef.constant(declared.exportName() != null ? declared.exportName() : element.getSimpleName())).returning()));
             TypeScriptLaterSubclasses.declare(mapping, declared, environment);
@@ -116,8 +118,8 @@ final class TypeScriptMappingStubs {
                 .addParameter(ParameterDef.of("object", TypeScriptStubGenerator.VALUE)).addParameter(ParameterDef.of("arguments", TypeScriptStubGenerator.VALUE)).returns(type)
                 .build((aThis, parameters) -> type.invokeStatic(TypeScriptStubGenerator.ADOPT, type, parameters.get(0), parameters.get(1)).returning()));
         }
-        mapping.addMethod(MethodDef.builder("isInstance").addModifiers(Modifier.PUBLIC).addParameter(ParameterDef.of("value", TypeScriptStubGenerator.VALUE)).returns(TypeDef.Primitive.BOOLEAN)
-            .build((aThis, parameters) -> TypeScriptStubGenerator.JS_CONVERSIONS.invokeStatic("isInstance", TypeDef.Primitive.BOOLEAN, parameters.get(0),
+        mapping.addMethod(MethodDef.builder(IS_INSTANCE).addModifiers(Modifier.PUBLIC).addParameter(ParameterDef.of(VALUE_PARAMETER, TypeScriptStubGenerator.VALUE)).returns(TypeDef.Primitive.BOOLEAN)
+            .build((aThis, parameters) -> TypeScriptStubGenerator.JS_CONVERSIONS.invokeStatic(IS_INSTANCE, TypeDef.Primitive.BOOLEAN, parameters.get(0),
                 ExpressionDef.constant(environment.modulePath(element.getName())),
                 ExpressionDef.constant(declared.exportName() != null ? declared.exportName() : element.getSimpleName())).returning()));
         Map<String, ClassElement> assignable = new LinkedHashMap<>();
@@ -149,7 +151,7 @@ final class TypeScriptMappingStubs {
         // An object of a class that extends a Java class is never without its Java object, so none is created here.
         boolean created = declared.kind() != TypeKind.ABSTRACT_CLASS && element.javaBase() == null;
         return MethodDef.builder(TypeScriptStubGenerator.FROM_POLYGLOT_VALUE).addModifiers(Modifier.PUBLIC, Modifier.STATIC)
-            .addParameter(ParameterDef.of("value", TypeScriptStubGenerator.VALUE)).returns(thisType)
+            .addParameter(ParameterDef.of(VALUE_PARAMETER, TypeScriptStubGenerator.VALUE)).returns(thisType)
             .buildStatic(parameters -> {
                 ExpressionDef value = parameters.get(0);
                 List<StatementDef> statements = new ArrayList<>();
@@ -162,7 +164,7 @@ final class TypeScriptMappingStubs {
                         continue;
                     }
                     ClassTypeDef subclassType = ClassTypeDef.of(subclass.getName());
-                    statements.add(TypeScriptStubGenerator.JS_CONVERSIONS.invokeStatic("isInstance", TypeDef.Primitive.BOOLEAN, value,
+                    statements.add(TypeScriptStubGenerator.JS_CONVERSIONS.invokeStatic(IS_INSTANCE, TypeDef.Primitive.BOOLEAN, value,
                             ExpressionDef.constant(environment.modulePath(subclass.getName())), ExpressionDef.constant(extending.exportName()))
                         .isTrue().doIf(subclassType.invokeStatic(TypeScriptStubGenerator.FROM_POLYGLOT_VALUE, subclassType, value).returning()));
                 }

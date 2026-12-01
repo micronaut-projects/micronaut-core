@@ -27,6 +27,7 @@ import java.nio.file.Path;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * The modules of Node.js the run time answers an import of. There is no Node.js: six modules that need nothing but
@@ -51,6 +52,8 @@ final class JsNodeModules {
         "assert", "assert.js",
         "assert/strict", "assert-strict.js");
     private static final String JAVA_API = "the Java API of Micronaut or of the JDK, imported with the java: scheme";
+    private static final String JAVA_NETWORKING = "the classes of java.net or of Netty, imported with the java: scheme";
+    private static final String HTTP_IN_MICRONAUT = "a controller of Micronaut to serve requests, and the global fetch or the HttpClient of Micronaut to send them";
     // the modules of Node.js that are not there, each with what an application uses in its place
     private static final Map<String, String> ABSENT = Map.ofEntries(
         Map.entry("child_process", "java.lang.ProcessBuilder, imported from java:java.lang"),
@@ -58,17 +61,17 @@ final class JsNodeModules {
         Map.entry("console", "the global console"),
         Map.entry("constants", JAVA_API),
         Map.entry("crypto", "the global crypto of the Web Crypto API, crypto.subtle included, or java.security, imported with the java: scheme"),
-        Map.entry("dgram", "the classes of java.net or of Netty, imported with the java: scheme"),
+        Map.entry("dgram", JAVA_NETWORKING),
         Map.entry("diagnostics_channel", JAVA_API),
         Map.entry("dns", "java.net.InetAddress, imported from java:java.net"),
         Map.entry("domain", JAVA_API),
         Map.entry("fs", "the ResourceLoader of Micronaut, imported from java:io.micronaut.core.io, or java.nio.file.Files, imported from java:java.nio.file"),
-        Map.entry("http", "a controller of Micronaut to serve requests, and the global fetch or the HttpClient of Micronaut to send them"),
-        Map.entry("http2", "a controller of Micronaut to serve requests, and the global fetch or the HttpClient of Micronaut to send them"),
-        Map.entry("https", "a controller of Micronaut to serve requests, and the global fetch or the HttpClient of Micronaut to send them"),
+        Map.entry("http", HTTP_IN_MICRONAUT),
+        Map.entry("http2", HTTP_IN_MICRONAUT),
+        Map.entry("https", HTTP_IN_MICRONAUT),
         Map.entry("inspector", JAVA_API),
         Map.entry("module", "an import, which the build resolves"),
-        Map.entry("net", "the classes of java.net or of Netty, imported with the java: scheme"),
+        Map.entry("net", JAVA_NETWORKING),
         Map.entry("os", "process.platform and process.arch, or java.lang.System, imported from java:java.lang"),
         Map.entry("perf_hooks", "the global performance"),
         Map.entry("process", "the global process, which has env, platform, arch, pid and cwd()"),
@@ -82,7 +85,7 @@ final class JsNodeModules {
         Map.entry("sys", JAVA_API),
         Map.entry("test", "Vitest, or a class of tests with the annotations of JUnit"),
         Map.entry("timers", "the global setTimeout, setInterval and setImmediate"),
-        Map.entry("tls", "the classes of java.net or of Netty, imported with the java: scheme"),
+        Map.entry("tls", JAVA_NETWORKING),
         Map.entry("trace_events", JAVA_API),
         Map.entry("tty", JAVA_API),
         Map.entry("url", "the global URL and URLSearchParams"),
@@ -93,7 +96,7 @@ final class JsNodeModules {
         Map.entry("zlib", "java.util.zip, imported with the java: scheme"));
 
     private static final Map<String, byte[]> SOURCES = new ConcurrentHashMap<>();
-    private static volatile @Nullable Source utilSource;
+    private static final AtomicReference<@Nullable Source> UTIL_SOURCE = new AtomicReference<>();
 
     private JsNodeModules() {
     }
@@ -181,7 +184,7 @@ final class JsNodeModules {
      *     modules writes what it logs with its functions
      */
     static Source utilSource() {
-        Source source = utilSource;
+        Source source = UTIL_SOURCE.get();
         if (source == null) {
             try {
                 source = Source.newBuilder("js", new String(content("util"), StandardCharsets.UTF_8), "node:util")
@@ -190,7 +193,7 @@ final class JsNodeModules {
             } catch (IOException e) {
                 throw new UncheckedIOException("The module node:util of the run time cannot be read", e);
             }
-            utilSource = source;
+            UTIL_SOURCE.set(source);
         }
         return source;
     }

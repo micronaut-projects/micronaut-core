@@ -117,19 +117,25 @@ final class JsWorkers implements AutoCloseable {
             }
             ScheduledThreadPoolExecutor scheduler = timers;
             if (scheduler == null) {
-                // it runs no JavaScript: it hands a timer that is due to the worker it belongs to
-                scheduler = new ScheduledThreadPoolExecutor(1, task -> {
-                    Thread thread = new Thread(task, "typescript-worker-timers");
-                    thread.setDaemon(true);
-                    return thread;
-                });
-                scheduler.setRemoveOnCancelPolicy(true);
+                scheduler = newTimers();
                 timers = scheduler;
             }
             return scheduler;
         } finally {
             creating.unlock();
         }
+    }
+
+    // The scheduler of the timers of the workers, which is kept until the workers close
+    private static ScheduledThreadPoolExecutor newTimers() {
+        // it runs no JavaScript: it hands a timer that is due to the worker it belongs to
+        ScheduledThreadPoolExecutor scheduler = new ScheduledThreadPoolExecutor(1, task -> {
+            Thread thread = new Thread(task, "typescript-worker-timers");
+            thread.setDaemon(true);
+            return thread;
+        });
+        scheduler.setRemoveOnCancelPolicy(true);
+        return scheduler;
     }
 
     /**
@@ -258,7 +264,7 @@ final class JsWorkers implements AutoCloseable {
                 if (workers.size() >= most) {
                     return null;
                 }
-                JsWorkerExecutor entered = new JsWorkerExecutor(executor, JsWorkers.this::timers);
+                JsWorkerExecutor entered = newExecutor();
                 entered.enter();
                 boolean created = false;
                 try {
@@ -279,6 +285,11 @@ final class JsWorkers implements AutoCloseable {
             } finally {
                 creating.unlock();
             }
+        }
+
+        // The executor of a new worker, which the worker keeps until it closes
+        private JsWorkerExecutor newExecutor() {
+            return new JsWorkerExecutor(executor, JsWorkers.this::timers);
         }
 
         private void requireOpen() {

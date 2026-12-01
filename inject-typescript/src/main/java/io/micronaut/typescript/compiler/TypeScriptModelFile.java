@@ -65,6 +65,13 @@ public final class TypeScriptModelFile {
      */
     public static final int VERSION = 1;
 
+    private static final String PACKAGE = "package";
+    private static final String REASSIGNED = "reassigned";
+    private static final String TYPE_PARAMETERS = "typeParameters";
+    private static final String STATIC = "static";
+    private static final String ANNOTATIONS = "annotations";
+    private static final String ANNOTATION = "annotation";
+
     private TypeScriptModelFile() {
     }
 
@@ -77,9 +84,9 @@ public final class TypeScriptModelFile {
         modules.forEach((path, module) -> {
             Map<String, Object> map = new LinkedHashMap<>();
             map.put("file", path);
-            map.put("package", module.packageName());
+            map.put(PACKAGE, module.packageName());
             map.put("types", list(module.types(), TypeScriptModelFile::type));
-            put(map, "reassigned", module.reassignedVariables());
+            put(map, REASSIGNED, module.reassignedVariables());
             put(map, "javaImports", list(module.javaImports(), imported -> List.of(imported.packageName(), imported.name())));
             put(map, "lines", module.lines());
             Map<String, Object> superArguments = new LinkedHashMap<>();
@@ -121,8 +128,8 @@ public final class TypeScriptModelFile {
             entries(module.get("lines")).forEach((name, line) -> lines.put(name, ((Number) line).intValue()));
             Map<String, String> documentation = new LinkedHashMap<>();
             entries(module.get("documentation")).forEach((name, text) -> documentation.put(name, String.valueOf(text)));
-            modules.put(path, new Module(path, text(module, "package"), read(module.get("types"), TypeScriptModelFile::type),
-                read(module.get("reassigned"), String.class::cast),
+            modules.put(path, new Module(path, text(module, PACKAGE), read(module.get("types"), TypeScriptModelFile::type),
+                read(module.get(REASSIGNED), String.class::cast),
                 read(module.get("javaImports"), imported -> new JavaImport(String.valueOf(((List<?>) imported).get(0)), String.valueOf(((List<?>) imported).get(1)))),
                 lines, superArguments, documentation));
         }
@@ -131,13 +138,13 @@ public final class TypeScriptModelFile {
 
     private static Map<String, Object> type(Type type) {
         Map<String, Object> map = new LinkedHashMap<>();
-        map.put("package", type.packageName());
+        map.put(PACKAGE, type.packageName());
         map.put("name", type.name());
         map.put("kind", type.kind().name());
-        put(map, "typeParameters", list(type.typeParameters(), TypeScriptModelFile::typeParameter));
+        put(map, TYPE_PARAMETERS, list(type.typeParameters(), TypeScriptModelFile::typeParameter));
         put(map, "superclass", type.superclass() == null ? null : reference(type.superclass()));
         put(map, "interfaces", list(type.interfaces(), TypeScriptModelFile::reference));
-        put(map, "annotations", list(type.annotations(), TypeScriptModelFile::value));
+        put(map, ANNOTATIONS, list(type.annotations(), TypeScriptModelFile::value));
         put(map, "constructor", type.constructor() == null ? null : method(type.constructor()));
         put(map, "methods", list(type.methods(), TypeScriptModelFile::method));
         put(map, "constants", type.enumConstants());
@@ -154,9 +161,9 @@ public final class TypeScriptModelFile {
         Object constructor = map.get("constructor");
         Map<String, Object> defaults = new LinkedHashMap<>();
         entries(map.get("defaults")).forEach((name, value) -> defaults.put(name, readValue(value)));
-        return new Type(text(map, "package"), text(map, "name"), typeKind(text(map, "kind")),
-            read(map.get("typeParameters"), TypeScriptModelFile::typeParameter), superclass == null ? null : reference(superclass),
-            read(map.get("interfaces"), TypeScriptModelFile::reference), read(map.get("annotations"), value -> (Annotation) readValue(value)),
+        return new Type(text(map, PACKAGE), text(map, "name"), typeKind(text(map, "kind")),
+            read(map.get(TYPE_PARAMETERS), TypeScriptModelFile::typeParameter), superclass == null ? null : reference(superclass),
+            read(map.get("interfaces"), TypeScriptModelFile::reference), read(map.get(ANNOTATIONS), value -> (Annotation) readValue(value)),
             constructor == null ? null : method(constructor), read(map.get("methods"), TypeScriptModelFile::method),
             read(map.get("constants"), String.class::cast), defaults, (String) map.get("export"), read(map.get("fields"), TypeScriptModelFile::field),
             read(map.get("otherConstructors"), TypeScriptModelFile::method));
@@ -166,39 +173,39 @@ public final class TypeScriptModelFile {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("name", field.name());
         map.put("type", reference(field.type()));
-        flag(map, "static", field.isStatic());
+        flag(map, STATIC, field.isStatic());
         flag(map, "readonly", field.readonly());
         flag(map, "public", field.isPublic());
-        flag(map, "reassigned", field.reassigned());
+        flag(map, REASSIGNED, field.reassigned());
         flag(map, "parameter", field.parameter());
-        put(map, "annotations", list(field.annotations(), TypeScriptModelFile::value));
+        put(map, ANNOTATIONS, list(field.annotations(), TypeScriptModelFile::value));
         return map;
     }
 
     private static Field field(Object written) {
         Map<?, ?> map = (Map<?, ?>) written;
-        return new Field(text(map, "name"), reference(map.get("type")), flag(map, "static"), flag(map, "readonly"), flag(map, "public"),
-            flag(map, "reassigned"), flag(map, "parameter"), read(map.get("annotations"), value -> (Annotation) readValue(value)));
+        return new Field(text(map, "name"), reference(map.get("type")), flag(map, STATIC), flag(map, "readonly"), flag(map, "public"),
+            flag(map, REASSIGNED), flag(map, "parameter"), read(map.get(ANNOTATIONS), value -> (Annotation) readValue(value)));
     }
 
     private static Map<String, Object> method(Method method) {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("name", method.name());
-        flag(map, "static", method.isStatic());
+        flag(map, STATIC, method.isStatic());
         flag(map, "abstract", method.isAbstract());
         flag(map, "protected", method.isProtected());
-        put(map, "typeParameters", list(method.typeParameters(), TypeScriptModelFile::typeParameter));
+        put(map, TYPE_PARAMETERS, list(method.typeParameters(), TypeScriptModelFile::typeParameter));
         put(map, "parameters", list(method.parameters(), parameter -> {
             Map<String, Object> written = new LinkedHashMap<>();
             written.put("name", parameter.name());
             written.put("type", reference(parameter.type()));
-            put(written, "annotations", list(parameter.annotations(), TypeScriptModelFile::value));
+            put(written, ANNOTATIONS, list(parameter.annotations(), TypeScriptModelFile::value));
             flag(written, "rest", parameter.rest());
             flag(written, "defaulted", parameter.defaulted());
             return written;
         }));
         map.put("returns", reference(method.returnType()));
-        put(map, "annotations", list(method.annotations(), TypeScriptModelFile::value));
+        put(map, ANNOTATIONS, list(method.annotations(), TypeScriptModelFile::value));
         put(map, "property", method.property());
         put(map, "thrown", method.thrown().isEmpty() ? null : method.thrown());
         return map;
@@ -206,12 +213,12 @@ public final class TypeScriptModelFile {
 
     private static Method method(Object written) {
         Map<?, ?> map = (Map<?, ?>) written;
-        return new Method(text(map, "name"), flag(map, "static"), flag(map, "abstract"), read(map.get("typeParameters"), TypeScriptModelFile::typeParameter),
+        return new Method(text(map, "name"), flag(map, STATIC), flag(map, "abstract"), read(map.get(TYPE_PARAMETERS), TypeScriptModelFile::typeParameter),
             read(map.get("parameters"), parameter -> {
                 Map<?, ?> read = (Map<?, ?>) parameter;
-                return new Parameter(text(read, "name"), reference(read.get("type")), read(read.get("annotations"), value -> (Annotation) readValue(value)), flag(read, "rest"),
+                return new Parameter(text(read, "name"), reference(read.get("type")), read(read.get(ANNOTATIONS), value -> (Annotation) readValue(value)), flag(read, "rest"),
                     flag(read, "defaulted"));
-            }), reference(map.get("returns")), read(map.get("annotations"), value -> (Annotation) readValue(value)), flag(map, "protected"),
+            }), reference(map.get("returns")), read(map.get(ANNOTATIONS), value -> (Annotation) readValue(value)), flag(map, "protected"),
             (String) map.get("property"), map.get("thrown") instanceof List<?> thrown ? thrown.stream().map(String::valueOf).toList() : List.of());
     }
 
@@ -286,7 +293,7 @@ public final class TypeScriptModelFile {
             }
             case Annotation annotation -> {
                 Map<String, Object> map = new LinkedHashMap<>();
-                map.put("annotation", annotation.name());
+                map.put(ANNOTATION, annotation.name());
                 map.put("members", values(annotation.members()));
                 yield map;
             }
@@ -302,10 +309,10 @@ public final class TypeScriptModelFile {
         if (!(written instanceof Map<?, ?> map)) {
             return written;
         }
-        if (map.containsKey("annotation")) {
+        if (map.containsKey(ANNOTATION)) {
             Map<String, Object> members = new LinkedHashMap<>();
             entries(map.get("members")).forEach((name, value) -> members.put(name, readValue(value)));
-            return new Annotation(text(map, "annotation"), members);
+            return new Annotation(text(map, ANNOTATION), members);
         }
         if (map.containsKey("enum")) {
             return new EnumValue(text(map, "enum"), text(map, "constant"));

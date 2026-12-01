@@ -47,6 +47,8 @@ import java.util.Map;
 @Internal
 final class TypeScriptStubCalls {
 
+    private static final String COPIED_METHOD = "copied";
+
     private TypeScriptStubCalls() {
     }
 
@@ -174,7 +176,7 @@ final class TypeScriptStubCalls {
             boolean holdsData = !(type instanceof TypeScriptClassElement) && TypeScriptStubGenerator.mentionsData(type, 0);
             // a Java exception that is declared is the exception, also where it stands for an error of JavaScript
             boolean thrown = !(type instanceof TypeScriptClassElement) && !type.isPrimitive() && type.isAssignable(Throwable.class);
-            given.add(holdsData ? TypeScriptStubGenerator.JS_BEAN.invokeStatic("copied", TypeDef.OBJECT, parameters.get(i))
+            given.add(holdsData ? TypeScriptStubGenerator.JS_BEAN.invokeStatic(COPIED_METHOD, TypeDef.OBJECT, parameters.get(i))
                 : thrown ? TypeScriptStubGenerator.JS_BEAN.invokeStatic("asJava", TypeDef.OBJECT, parameters.get(i)) : parameters.get(i));
         }
         return given;
@@ -183,8 +185,8 @@ final class TypeScriptStubCalls {
     // A value marked to be copied for JavaScript with what it holds, as the declared type says where it says more
     // than the value does
     static ExpressionDef copied(ExpressionDef value, @Nullable String plan) {
-        return plan == null ? TypeScriptStubGenerator.JS_BEAN.invokeStatic("copied", TypeDef.OBJECT, value)
-            : TypeScriptStubGenerator.JS_BEAN.invokeStatic("copied", TypeDef.OBJECT, value, ExpressionDef.constant(plan));
+        return plan == null ? TypeScriptStubGenerator.JS_BEAN.invokeStatic(COPIED_METHOD, TypeDef.OBJECT, value)
+            : TypeScriptStubGenerator.JS_BEAN.invokeStatic(COPIED_METHOD, TypeDef.OBJECT, value, ExpressionDef.constant(plan));
     }
 
     // Whether JavaScript uses the default value of a parameter where Java has none

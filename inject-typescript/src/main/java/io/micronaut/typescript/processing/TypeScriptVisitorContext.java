@@ -54,6 +54,10 @@ import java.util.Set;
 @Experimental
 public final class TypeScriptVisitorContext implements VisitorContext {
 
+    private static final String CLASS_SUFFIX = ".class";
+    private static final String META_INF = "META-INF/";
+    private static final String MICRONAUT_METADATA = "META-INF/micronaut/";
+
     private final TypeScriptProcessingEnvironment environment;
     private final JavaVisitorContext java;
     private final MutableConvertibleValues<Object> attributes = new MutableConvertibleValuesMap<>();
@@ -239,7 +243,7 @@ public final class TypeScriptVisitorContext implements VisitorContext {
     }
 
     private OutputStream classFile(Path directory, String classname) throws IOException {
-        return new java.io.BufferedOutputStream(Files.newOutputStream(file(directory, classname.replace('.', '/') + ".class")));
+        return new java.io.BufferedOutputStream(Files.newOutputStream(file(directory, classname.replace('.', '/') + CLASS_SUFFIX)));
     }
 
     // An entry of an index: a file that is named by the class, with nothing in it
@@ -249,7 +253,7 @@ public final class TypeScriptVisitorContext implements VisitorContext {
             return false;
         }
         try {
-            Files.write(file(directory, "META-INF/micronaut/" + type + "/" + classname), new byte[0]);
+            Files.write(file(directory, MICRONAUT_METADATA + type + "/" + classname), new byte[0]);
             return true;
         } catch (IOException e) {
             throw new java.io.UncheckedIOException("Unable to write the entry of " + classname + " for " + type, e);
@@ -265,7 +269,7 @@ public final class TypeScriptVisitorContext implements VisitorContext {
 
     @Override
     public OutputStream visitClass(String classname, @Nullable Element originatingElement) throws IOException {
-        wrote(classname.replace('.', '/') + ".class");
+        wrote(classname.replace('.', '/') + CLASS_SUFFIX);
         Path directory = output;
         if (directory != null) {
             return classFile(directory, classname);
@@ -275,7 +279,7 @@ public final class TypeScriptVisitorContext implements VisitorContext {
 
     @Override
     public OutputStream visitClass(String classname, Element... originatingElements) throws IOException {
-        wrote(classname.replace('.', '/') + ".class");
+        wrote(classname.replace('.', '/') + CLASS_SUFFIX);
         Path directory = output;
         if (directory != null) {
             return classFile(directory, classname);
@@ -285,7 +289,7 @@ public final class TypeScriptVisitorContext implements VisitorContext {
 
     @Override
     public void visitServiceDescriptor(String type, String classname) {
-        wrote("META-INF/micronaut/" + type + "/" + classname);
+        wrote(MICRONAUT_METADATA + type + "/" + classname);
         if (serviceEntry(type, classname)) {
             return;
         }
@@ -294,7 +298,7 @@ public final class TypeScriptVisitorContext implements VisitorContext {
 
     @Override
     public void visitServiceDescriptor(String type, String classname, Element originatingElement) {
-        wrote("META-INF/micronaut/" + type + "/" + classname);
+        wrote(MICRONAUT_METADATA + type + "/" + classname);
         if (serviceEntry(type, classname)) {
             return;
         }
@@ -303,11 +307,11 @@ public final class TypeScriptVisitorContext implements VisitorContext {
 
     @Override
     public Optional<GeneratedFile> visitMetaInfFile(String path, Element... originatingElements) {
-        wrote("META-INF/" + path);
+        wrote(META_INF + path);
         Path directory = output;
         if (directory != null) {
             try {
-                return Optional.of(new WrittenFile(file(directory, "META-INF/" + path), "META-INF/" + path));
+                return Optional.of(new WrittenFile(file(directory, META_INF + path), META_INF + path));
             } catch (IOException e) {
                 throw new java.io.UncheckedIOException("Unable to write META-INF/" + path, e);
             }

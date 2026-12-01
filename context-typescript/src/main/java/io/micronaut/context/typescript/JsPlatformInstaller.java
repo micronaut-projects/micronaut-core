@@ -56,6 +56,9 @@ final class JsPlatformInstaller {
     private static final String CHECK_FAILED_FUNCTION = "__micronautCheckFailed";
     // what the build calls with the prototype of a class and the methods it marks @EveryLoop
     private static final String EVERY_LOOP_FUNCTION = "__micronautEveryLoop";
+    private static final String GLOBAL_THIS = "globalThis.";
+    // one generator for every context, which any loop's thread may use
+    private static final SecureRandom RANDOM = new SecureRandom();
 
     private JsPlatformInstaller() {
     }
@@ -100,7 +103,7 @@ final class JsPlatformInstaller {
         target.eval("js", "globalThis.queueMicrotask = (callback) => { Promise.resolve().then(callback); };");
         Value modulePatcher = modules.isPatchable() && isPrimary ? target.eval(JsScript.MODULE_PATCHES.source()) : null;
         // Names the Java type of an annotation that TypeScript declares: the build writes the call into its module
-        target.eval("js", "globalThis." + JsModuleFileSystem.JAVA_TYPE_MEMBER + " = (annotation, type) => { if (typeof annotation === 'function') { "
+        target.eval("js", GLOBAL_THIS + JsModuleFileSystem.JAVA_TYPE_MEMBER + " = (annotation, type) => { if (typeof annotation === 'function') { "
             + "Object.defineProperty(annotation, '" + JsModuleFileSystem.JAVA_TYPE_MEMBER + "', { get: () => Java.type(type), configurable: true }); "
             // it is the class of the annotation where Java takes one, and answers what TypeScript may ask a class
             + "annotation.getName = () => type; annotation.getSimpleName = () => type.substring(Math.max(type.lastIndexOf('.'), type.lastIndexOf('$')) + 1); } };");
@@ -113,7 +116,7 @@ final class JsPlatformInstaller {
             loop.adopt(arguments[0], arguments[1], arguments[2]);
             return null;
         });
-        target.eval("js", "globalThis." + JAVA_BASE_FUNCTION + " = () => function (...args) { " + ADOPT_FUNCTION + "(this, new.target, args); };");
+        target.eval("js", GLOBAL_THIS + JAVA_BASE_FUNCTION + " = () => function (...args) { " + ADOPT_FUNCTION + "(this, new.target, args); };");
         // What a catch block caught. A Java method that throws hands JavaScript the Java exception, whatever it is.
         // The exception of an error class of TypeScript stands for an error: the one that was thrown, if it was
         // thrown on this loop, and otherwise a new error of the class. Anything else is what it was.
@@ -144,7 +147,7 @@ final class JsPlatformInstaller {
         // that answers its first argument, which is there for the order its arguments are evaluated in
         global.putMember(CONTEXT_FUNCTION, (ProxyExecutable) arguments -> JsPropagation.current());
         global.putMember(RESUME_FUNCTION, (ProxyExecutable) arguments -> JsPropagation.resume(arguments[0]));
-        target.eval("js", "globalThis." + VALUE_FUNCTION + " = (value) => value;");
+        target.eval("js", GLOBAL_THIS + VALUE_FUNCTION + " = (value) => value;");
         // What the module node:async_hooks keeps a store with, see JsAsyncStorage
         global.putMember(STORE_KEY_FUNCTION, (ProxyExecutable) arguments -> JsAsyncStorage.key());
         global.putMember(STORE_RUN_FUNCTION, (ProxyExecutable) arguments -> JsAsyncStorage.run(arguments[0], arguments[1], arguments[2]));
@@ -179,8 +182,6 @@ final class JsPlatformInstaller {
             return null;
         }));
         long created = System.nanoTime();
-        // one generator for each context, used on the loop's thread
-        SecureRandom random = new SecureRandom();
         target.eval(JsScript.WEB_APIS.source()).executeVoid(
             (ProxyExecutable) arguments -> (System.nanoTime() - created) / 1_000_000d,
             (ProxyExecutable) arguments -> JsEventLoop.toJsBytes(arguments[0].asString().getBytes(StandardCharsets.UTF_8)),
@@ -188,7 +189,7 @@ final class JsPlatformInstaller {
             (ProxyExecutable) arguments -> arguments[0].isHostObject() || arguments[0].isProxyObject(),
             (ProxyExecutable) arguments -> {
                 byte[] bytes = new byte[arguments[0].asInt()];
-                random.nextBytes(bytes);
+                RANDOM.nextBytes(bytes);
                 return JsEventLoop.toJsBytes(bytes);
             });
         target.eval(JsScript.URL.source()).executeVoid(

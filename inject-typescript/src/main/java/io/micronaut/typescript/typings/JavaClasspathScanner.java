@@ -60,6 +60,7 @@ import java.util.stream.Stream;
 @Internal
 final class JavaClasspathScanner {
 
+    private static final String CLASS_SUFFIX = ".class";
     // import { A, type B, C as D } from "java:java.util", of a package of the JDK
     private static final Pattern JDK_IMPORT = Pattern.compile("import\\s+(?:type\\s+)?\\{([^}]*)}\\s*from\\s*[\"']java:(javax?\\.[\\w.]+)[\"']");
     // a string that names a Java package as a module, wherever a source imports or exports it
@@ -103,7 +104,7 @@ final class JavaClasspathScanner {
             if (classFiles.containsKey(name)) {
                 continue;
             }
-            try (InputStream stream = ClassLoader.getSystemResourceAsStream(name.replace('.', '/') + ".class")) {
+            try (InputStream stream = ClassLoader.getSystemResourceAsStream(name.replace('.', '/') + CLASS_SUFFIX)) {
                 if (stream != null) {
                     byte[] bytes = stream.readAllBytes();
                     classFiles.put(name, bytes);
@@ -163,7 +164,7 @@ final class JavaClasspathScanner {
                 || JavaApiModel.JDK_FUNCTIONS.containsKey(name) || JDK_ROOTS.contains(name.replace('.', '/')) || JDK_UNDECLARED.contains(name)) {
                 continue;
             }
-            try (InputStream stream = ClassLoader.getSystemResourceAsStream(name.replace('.', '/') + ".class")) {
+            try (InputStream stream = ClassLoader.getSystemResourceAsStream(name.replace('.', '/') + CLASS_SUFFIX)) {
                 if (stream != null) {
                     accept(stream.readAllBytes());
                 }
@@ -198,7 +199,7 @@ final class JavaClasspathScanner {
             }
             try (JarFile jar = new JarFile(entry.getKey().toFile())) {
                 for (String name : entry.getValue()) {
-                    JarEntry classFile = jar.getJarEntry(name.replace('.', '/') + ".class");
+                    JarEntry classFile = jar.getJarEntry(name.replace('.', '/') + CLASS_SUFFIX);
                     if (classFile != null) {
                         try (InputStream stream = jar.getInputStream(classFile)) {
                             accept(stream.readAllBytes(), null, true);
@@ -236,7 +237,7 @@ final class JavaClasspathScanner {
     }
 
     private boolean isOfTheJdk(String name) {
-        return ofTheJdk.computeIfAbsent(name, type -> ClassLoader.getPlatformClassLoader().getResource(type.replace('.', '/') + ".class") != null);
+        return ofTheJdk.computeIfAbsent(name, type -> ClassLoader.getPlatformClassLoader().getResource(type.replace('.', '/') + CLASS_SUFFIX) != null);
     }
 
     // The classes the public and protected members of the declared types name, and those they extend, that the given
@@ -291,7 +292,7 @@ final class JavaClasspathScanner {
                 if (classes.containsKey(supertype.replace('/', '.'))) {
                     continue;
                 }
-                try (InputStream stream = ClassLoader.getSystemResourceAsStream(supertype + ".class")) {
+                try (InputStream stream = ClassLoader.getSystemResourceAsStream(supertype + CLASS_SUFFIX)) {
                     if (stream != null) {
                         accept(stream.readAllBytes());
                         ClassModel added = classes.get(supertype.replace('/', '.'));
@@ -319,7 +320,7 @@ final class JavaClasspathScanner {
     private void read(Path entry) throws IOException {
         if (Files.isDirectory(entry)) {
             try (Stream<Path> files = Files.walk(entry)) {
-                for (Path file : (Iterable<Path>) files.filter(f -> f.toString().endsWith(".class"))::iterator) {
+                for (Path file : (Iterable<Path>) files.filter(f -> f.toString().endsWith(CLASS_SUFFIX))::iterator) {
                     if (!elsewhere(entry.relativize(file).toString().replace(File.separatorChar, '/'), file)) {
                         accept(Files.readAllBytes(file), file, false);
                     }
@@ -328,7 +329,7 @@ final class JavaClasspathScanner {
         } else if (entry.toString().endsWith(".jar") && Files.isRegularFile(entry)) {
             try (JarFile jar = new JarFile(entry.toFile())) {
                 for (JarEntry jarEntry : (Iterable<JarEntry>) jar.stream()::iterator) {
-                    if (jarEntry.getName().endsWith(".class") && !jarEntry.getName().startsWith("META-INF/") && !elsewhere(jarEntry.getName(), entry)) {
+                    if (jarEntry.getName().endsWith(CLASS_SUFFIX) && !jarEntry.getName().startsWith("META-INF/") && !elsewhere(jarEntry.getName(), entry)) {
                         try (InputStream stream = jar.getInputStream(jarEntry)) {
                             accept(stream.readAllBytes(), entry, false);
                         }
@@ -341,7 +342,7 @@ final class JavaClasspathScanner {
     // Remembers a class of a package that is not selected where it was read from, by the path of its class file, which
     // is that of its package: it is parsed if a member of the declared API names it, and not before
     private boolean elsewhere(String path, Path location) {
-        String name = path.substring(0, path.length() - ".class".length()).replace('/', '.');
+        String name = path.substring(0, path.length() - CLASS_SUFFIX.length()).replace('/', '.');
         String packageName = JavaApiModel.packageOf(name);
         if (packages.test(packageName)) {
             return false;

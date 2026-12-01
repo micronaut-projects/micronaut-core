@@ -65,7 +65,7 @@ final class JsConsole {
      * What a context has for a {@code Logger} of the module {@code micronaut}: an object with what finds a logger
      * by its name, what tells whether a level is on for it, and what logs a line with its fields and its error.
      */
-    static final String LOG = "__micronautLog";
+    static final String LOG_OBJECT = "__micronautLog";
 
     // an object is written into a field of a line as maps and lists to this depth, and as its text beyond it
     private static final int DEPTH = 6;

@@ -59,6 +59,9 @@ import java.util.zip.ZipFile;
 @Internal
 final class TypeScriptLibraryReader {
 
+    private static final String AND = " and ";
+    private static final String CLASS_SUFFIX = ".class";
+    private static final String PACKAGE_JSON = "package.json";
     // The classes of the JDK that are declared beside those of the class path, which cannot be listed for the JDK
     private static final List<String> JDK_CLASSES = List.of("java.lang.Runnable", "java.util.function.Function",
         "java.lang.Throwable", "java.lang.Exception", "java.lang.RuntimeException", "java.lang.IllegalStateException");
@@ -114,11 +117,11 @@ final class TypeScriptLibraryReader {
         Files.createDirectories(file.getParent());
         Files.writeString(file, TypeScriptModelFile.write(model));
         if (name != null) {
-            Files.writeString(output.resolve(TypeScriptCompile.NAME), name);
+            Files.writeString(output.resolve(TypeScriptCompile.LIBRARY_NAME), name);
             // where the run time finds the module behind each name
             StringBuilder imports = new StringBuilder();
             names(name, compiled.declarations().keySet()).forEach((imported, path) -> imports.append(imported).append(" /").append(path).append(".js\n"));
-            Files.writeString(output.resolve(NpmPackages.IMPORTS), imports);
+            Files.writeString(output.resolve(NpmPackages.IMPORTS_FILE), imports);
         }
     }
 
@@ -172,8 +175,8 @@ final class TypeScriptLibraryReader {
                     unlike.computeIfAbsent(first.entry(), ignored -> new ArrayList<>()).add(type.name());
                 }
             }
-            unlike.forEach((first, names) -> warnings.add(first.getFileName() + " and " + entry.getFileName() + " both have the Java type " + names.get(0)
-                + (names.size() > 1 ? " and " + (names.size() - 1) + " more" : "") + ", and not the same: the one of " + first.getFileName()
+            unlike.forEach((first, names) -> warnings.add(first.getFileName() + AND + entry.getFileName() + " both have the Java type " + names.get(0)
+                + (names.size() > 1 ? AND + (names.size() - 1) + " more" : "") + ", and not the same: the one of " + first.getFileName()
                 + " is loaded, which is first on the class path. Compile both with one release of Micronaut"));
             // the model is written by the path of a source, and the declarations of books.ts are in books.d.ts
             Map<String, TypeScriptModel.Module> modules = new LinkedHashMap<>();
@@ -196,8 +199,8 @@ final class TypeScriptLibraryReader {
                     different.computeIfAbsent(origins.get(path), ignored -> new ArrayList<>()).add(path);
                 }
             });
-            different.forEach((first, paths) -> warnings.add(first.getFileName() + " and " + entry.getFileName() + " both have the TypeScript declarations "
-                + paths.get(0) + (paths.size() > 1 ? " and " + (paths.size() - 1) + " more" : "") + ", and not the same: those of " + first.getFileName()
+            different.forEach((first, paths) -> warnings.add(first.getFileName() + AND + entry.getFileName() + " both have the TypeScript declarations "
+                + paths.get(0) + (paths.size() > 1 ? AND + (paths.size() - 1) + " more" : "") + ", and not the same: those of " + first.getFileName()
                 + " are read, which is first on the class path"));
         }
         return new TypeScriptCompile.Library(found, model, packageNames);
@@ -213,16 +216,16 @@ final class TypeScriptLibraryReader {
             Path model = entry.resolve(TypeScriptCompile.MODEL);
             List<JavaType> javaTypes = new ArrayList<>();
             try (Stream<Path> files = Files.walk(entry)) {
-                for (Path file : files.filter(candidate -> candidate.toString().endsWith(".class")).sorted().toList()) {
+                for (Path file : files.filter(candidate -> candidate.toString().endsWith(CLASS_SUFFIX)).sorted().toList()) {
                     String name = entry.relativize(file).toString().replace(File.separatorChar, '/');
                     if (!name.startsWith("META-INF/")) {
                         CRC32 checksum = new CRC32();
                         checksum.update(Files.readAllBytes(file));
-                        javaTypes.add(new JavaType(name.substring(0, name.length() - ".class".length()).replace('/', '.'), entry, checksum.getValue()));
+                        javaTypes.add(new JavaType(name.substring(0, name.length() - CLASS_SUFFIX.length()).replace('/', '.'), entry, checksum.getValue()));
                     }
                 }
             }
-            Path named = entry.resolve(TypeScriptCompile.NAME);
+            Path named = entry.resolve(TypeScriptCompile.LIBRARY_NAME);
             return new Kept(sources(List.of(kept)), Files.isRegularFile(model) ? TypeScriptModelFile.read(Files.readString(model)) : Map.of(), javaTypes,
                 Files.isRegularFile(named) ? Files.readString(named).strip() : null);
         }
@@ -237,9 +240,9 @@ final class TypeScriptLibraryReader {
             if (jar.getEntry(TypeScriptCompile.MODEL) == null && jar.stream().noneMatch(candidate -> candidate.getName().startsWith(TypeScriptCompile.DECLARATIONS))) {
                 return Kept.NONE;
             }
-            for (ZipEntry file : jar.stream().filter(candidate -> candidate.getName().endsWith(".class") && !candidate.getName().startsWith("META-INF/")).toList()) {
+            for (ZipEntry file : jar.stream().filter(candidate -> candidate.getName().endsWith(CLASS_SUFFIX) && !candidate.getName().startsWith("META-INF/")).toList()) {
                 String name = file.getName();
-                javaTypes.add(new JavaType(name.substring(0, name.length() - ".class".length()).replace('/', '.'), entry, file.getCrc()));
+                javaTypes.add(new JavaType(name.substring(0, name.length() - CLASS_SUFFIX.length()).replace('/', '.'), entry, file.getCrc()));
             }
             for (ZipEntry file : jar.stream().filter(candidate -> !candidate.isDirectory() && candidate.getName().startsWith(TypeScriptCompile.DECLARATIONS)
                 && candidate.getName().endsWith(".ts")).sorted(Comparator.comparing(ZipEntry::getName)).toList()) {
@@ -253,7 +256,7 @@ final class TypeScriptLibraryReader {
                     model = TypeScriptModelFile.read(new String(stream.readAllBytes(), StandardCharsets.UTF_8));
                 }
             }
-            ZipEntry named = jar.getEntry(TypeScriptCompile.NAME);
+            ZipEntry named = jar.getEntry(TypeScriptCompile.LIBRARY_NAME);
             if (named != null) {
                 try (InputStream stream = jar.getInputStream(named)) {
                     libraryName = new String(stream.readAllBytes(), StandardCharsets.UTF_8).strip();
@@ -365,7 +368,7 @@ final class TypeScriptLibraryReader {
             digest.update((entry + "\n").getBytes(StandardCharsets.UTF_8));
             if (Files.isDirectory(entry)) {
                 try (Stream<Path> files = Files.walk(entry)) {
-                    for (Path file : files.filter(candidate -> candidate.toString().endsWith(".class")).sorted().toList()) {
+                    for (Path file : files.filter(candidate -> candidate.toString().endsWith(CLASS_SUFFIX)).sorted().toList()) {
                         digest.update((entry.relativize(file) + "\n").getBytes(StandardCharsets.UTF_8));
                         digest.update(ClassDeclarations.of(Files.readAllBytes(file)));
                     }
@@ -472,10 +475,10 @@ final class TypeScriptLibraryReader {
                 if (name.startsWith("@")) {
                     // the packages of a scope
                     for (Path scoped : listed(entry)) {
-                        TypeScriptJavaCompiler.stampFile(scoped.resolve("package.json"), name + "/" + scoped.getFileName(), installed);
+                        TypeScriptJavaCompiler.stampFile(scoped.resolve(PACKAGE_JSON), name + "/" + scoped.getFileName(), installed);
                     }
                 } else if (!name.startsWith(".")) {
-                    TypeScriptJavaCompiler.stampFile(entry.resolve("package.json"), name, installed);
+                    TypeScriptJavaCompiler.stampFile(entry.resolve(PACKAGE_JSON), name, installed);
                 }
             }
         } catch (IOException e) {
@@ -499,7 +502,7 @@ final class TypeScriptLibraryReader {
      * @throws IOException If the description cannot be read
      */
     static @Nullable String vitestVersion(Path vitest) throws IOException {
-        Path description = vitest.resolve("package.json");
+        Path description = vitest.resolve(PACKAGE_JSON);
         if (!Files.isRegularFile(description)) {
             return null;
         }

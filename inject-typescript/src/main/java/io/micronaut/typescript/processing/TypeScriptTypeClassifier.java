@@ -41,22 +41,24 @@ import java.util.Set;
 @Internal
 final class TypeScriptTypeClassifier {
 
+    private static final String INJECT = "jakarta.inject.Inject";
+    private static final String PROPERTY = "io.micronaut.context.annotation.Property";
+    private static final String PARAMETER = "io.micronaut.context.annotation.Parameter";
     private static final String JUNIT = "org.junit.jupiter.";
     private static final String INTROSPECTED = "io.micronaut.core.annotation.Introspected";
     // a class the configuration is bound to keeps its values where the framework sets them, in Java
     private static final String CONFIGURATION_READER = "io.micronaut.context.annotation.ConfigurationReader";
     private static final Set<String> DATA_STEREOTYPES = Set.of(INTROSPECTED, CONFIGURATION_READER);
     private static final String POST_CONSTRUCT = "jakarta.annotation.PostConstruct";
-    private static final Set<String> PARAMETER_INJECTION_STEREOTYPES = Set.of("jakarta.inject.Inject", "jakarta.inject.Qualifier",
-        "io.micronaut.context.annotation.Value", "io.micronaut.context.annotation.Property", "io.micronaut.context.annotation.Parameter");
+    private static final Set<String> PARAMETER_INJECTION_STEREOTYPES = Set.of(INJECT, "jakarta.inject.Qualifier",
+        "io.micronaut.context.annotation.Value", PROPERTY, PARAMETER);
     private static final String FACTORY = "io.micronaut.context.annotation.Factory";
     private static final String BEAN = "io.micronaut.context.annotation.Bean";
     private static final String PRE_DESTROY = "jakarta.annotation.PreDestroy";
     private static final String CONFIGURATION_INJECT = "io.micronaut.context.annotation.ConfigurationInject";
-    private static final String PARAMETER = "io.micronaut.context.annotation.Parameter";
     private static final String BINDABLE = "io.micronaut.core.bind.annotation.Bindable";
     // what makes a method one that Micronaut calls while it creates a bean
-    private static final Set<String> CREATION_STEREOTYPES = Set.of("jakarta.inject.Inject", POST_CONSTRUCT);
+    private static final Set<String> CREATION_STEREOTYPES = Set.of(INJECT, POST_CONSTRUCT);
     // the methods every Java object has that a method of TypeScript cannot stand in for, those the build writes for
     // data, and those of an exception
     private static final Set<String> OBJECT_METHODS = Set.of("getClass", "notify", "notifyAll", "wait", "finalize", "hashCode");
@@ -69,8 +71,8 @@ final class TypeScriptTypeClassifier {
     private static final Set<String> THROWABLE_METHODS = Set.of("getMessage", "getLocalizedMessage", "getCause", "initCause", "toString", "printStackTrace",
         "fillInStackTrace", "getStackTrace", "setStackTrace", "addSuppressed", "getSuppressed", "getName", "micronautThrown", "micronautMessage");
     // what makes a field of a Java class one that Micronaut injects
-    private static final Set<String> INJECTED_STEREOTYPES = Set.of("jakarta.inject.Inject", "jakarta.inject.Qualifier",
-        "io.micronaut.context.annotation.Value", "io.micronaut.context.annotation.Property");
+    private static final Set<String> INJECTED_STEREOTYPES = Set.of(INJECT, "jakarta.inject.Qualifier",
+        "io.micronaut.context.annotation.Value", PROPERTY);
     // what the configuration is bound to an interface of getters by
     private static final Set<String> ALLOWS_REFLECTION = Set.of("io.micronaut.core.annotation.AllowsReflection");
     private static final Set<String> CONFIGURATION_INTERFACES = Set.of("io.micronaut.context.annotation.ConfigurationProperties", "io.micronaut.context.annotation.EachProperty");
@@ -182,7 +184,7 @@ final class TypeScriptTypeClassifier {
      */
     static boolean isReadFromTestClass(String annotation) {
         return annotation.startsWith("org.junit.") || annotation.startsWith("io.micronaut.test.")
-            || annotation.equals("io.micronaut.context.annotation.Property") || annotation.equals("io.micronaut.context.annotation.PropertySource");
+            || annotation.equals(PROPERTY) || annotation.equals("io.micronaut.context.annotation.PropertySource");
     }
 
     /**

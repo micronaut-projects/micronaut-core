@@ -43,6 +43,21 @@ import java.util.regex.Pattern;
 @Internal
 final class TscDecoratorReader {
 
+    private static final String STATEMENTS = "statements";
+    private static final String INITIALIZER = "initializer";
+    private static final String EXPRESSION = "expression";
+    private static final String ARGUMENTS = "arguments";
+    private static final String TYPE_ARGUMENTS = "typeArguments";
+    private static final String ELEMENTS = "elements";
+    private static final String MEMBERS = "members";
+    private static final String CALL_EXPRESSION = "CallExpression";
+    private static final String IDENTIFIER = "Identifier";
+    private static final String INTERFACE_DECLARATION = "InterfaceDeclaration";
+    private static final String JSDOC = "JSDoc";
+    private static final String JAVA_STRING = "java.lang.String";
+    private static final String DOUBLE = "double";
+    private static final String BOOLEAN = "boolean";
+
     // a tag of a documentation comment that names what a method throws, in braces as JSDoc writes it or bare as TSDoc does
     private static final Pattern THROWS_TAG = Pattern.compile("(?m)^@throws\\s+(?:\\{\\s*([A-Za-z_$][\\w$.]*)\\s*}|([A-Za-z_$][\\w$.]*))");
     private static final Pattern LOOP_LOCAL_TAG = Pattern.compile("@LoopLocal\\b");
@@ -61,17 +76,17 @@ final class TscDecoratorReader {
 
     void findAnnotationDeclarations(TscSourceFile file, String packageName, Map<String, Integer> annotationDeclarations,
                                     Map<String, Integer> interfaceDeclarations, Map<String, Integer> memberClasses) {
-        for (int statement : file.list(file.root(), "statements")) {
+        for (int statement : file.list(file.root(), STATEMENTS)) {
             if (!file.is(statement, "VariableStatement")) {
                 continue;
             }
             for (int declaration : file.list(file.child(statement, "declarationList"), "declarations")) {
                 String name = file.text(file.child(declaration, "name"));
-                int initializer = file.child(declaration, "initializer");
-                if (name == null || !file.is(initializer, "CallExpression")) {
+                int initializer = file.child(declaration, INITIALIZER);
+                if (name == null || !file.is(initializer, CALL_EXPRESSION)) {
                     continue;
                 }
-                TscSymbolResolver.Resolved callee = symbols.resolved(file, file.child(initializer, "expression"));
+                TscSymbolResolver.Resolved callee = symbols.resolved(file, file.child(initializer, EXPRESSION));
                 if (callee != null && callee.qualifiedName().equals(TscSymbolResolver.HELPER_MODULE + TscSymbolResolver.JAVA_INTERFACE_FUNCTION)) {
                     interfaceDeclarations.put(name, initializer);
                     continue;
@@ -79,8 +94,8 @@ final class TscDecoratorReader {
                 if (callee != null && callee.qualifiedName().equals(TscSymbolResolver.HELPER_MODULE + TscSymbolResolver.ANNOTATION_FUNCTION)) {
                     annotationDeclarations.put(name, initializer);
                     declaredAnnotations.add(packageName.isEmpty() ? name : packageName + "." + name);
-                    List<Integer> arguments = file.list(initializer, "arguments");
-                    int members = arguments.size() == 1 && file.is(arguments.get(0), "Identifier") ? classDeclaration(file, file.text(arguments.get(0))) : 0;
+                    List<Integer> arguments = file.list(initializer, ARGUMENTS);
+                    int members = arguments.size() == 1 && file.is(arguments.get(0), IDENTIFIER) ? classDeclaration(file, file.text(arguments.get(0))) : 0;
                     if (members != 0) {
                         memberClasses.put(name, members);
                     }
@@ -91,7 +106,7 @@ final class TscDecoratorReader {
 
     /** The class a file declares under a name, or 0. */
     private static int classDeclaration(TscSourceFile file, @Nullable String name) {
-        for (int statement : file.list(file.root(), "statements")) {
+        for (int statement : file.list(file.root(), STATEMENTS)) {
             if (file.is(statement, "ClassDeclaration") && name != null && name.equals(file.text(file.child(statement, "name")))) {
                 return statement;
             }
@@ -106,10 +121,10 @@ final class TscDecoratorReader {
      */
     void findShapeAnnotations(TscTypeReader.FileScope scope) {
         TscSourceFile file = scope.file();
-        for (int statement : file.list(file.root(), "statements")) {
-            int call = file.is(statement, "ExpressionStatement") ? file.child(statement, "expression") : 0;
-            TscSymbolResolver.Resolved callee = file.is(call, "CallExpression") ? symbols.resolved(file, file.child(call, "expression")) : null;
-            List<Integer> typeArguments = file.list(call, "typeArguments");
+        for (int statement : file.list(file.root(), STATEMENTS)) {
+            int call = file.is(statement, "ExpressionStatement") ? file.child(statement, EXPRESSION) : 0;
+            TscSymbolResolver.Resolved callee = file.is(call, CALL_EXPRESSION) ? symbols.resolved(file, file.child(call, EXPRESSION)) : null;
+            List<Integer> typeArguments = file.list(call, TYPE_ARGUMENTS);
             if (callee == null || !callee.qualifiedName().equals(TscSymbolResolver.HELPER_MODULE + TscSymbolResolver.ANNOTATED_FUNCTION) || typeArguments.size() != 1
                 || !file.is(typeArguments.get(0), "TypeReference")) {
                 continue;
@@ -119,13 +134,13 @@ final class TscDecoratorReader {
                 continue;
             }
             String kind = declaredKind(file, name);
-            if (!"InterfaceDeclaration".equals(kind) && !"TypeAliasDeclaration".equals(kind)) {
+            if (!INTERFACE_DECLARATION.equals(kind) && !"TypeAliasDeclaration".equals(kind)) {
                 throw new TypeScriptCompilationException(List.of(file.fileName() + ": annotated() puts annotations on an interface or an alias that the same module declares, and ["
                     + name + "] is " + (kind == null ? "declared by another: call it there" : "a class, which carries its annotations as decorators") + ": " + file.sourceText(call).strip()));
             }
             List<Annotation> ofType = new ArrayList<>();
             Map<String, List<Annotation>> ofProperties = new LinkedHashMap<>();
-            for (int argument : file.list(call, "arguments")) {
+            for (int argument : file.list(call, ARGUMENTS)) {
                 if (!file.is(argument, "ObjectLiteralExpression")) {
                     ofType.addAll(annotationsOf(scope, argument));
                     continue;
@@ -133,7 +148,7 @@ final class TscDecoratorReader {
                 for (int property : file.list(argument, "properties")) {
                     String propertyName = file.is(property, "PropertyAssignment") ? file.text(file.child(property, "name")) : null;
                     if (propertyName != null) {
-                        ofProperties.computeIfAbsent(propertyName, ignored -> new ArrayList<>()).addAll(annotationsOf(scope, file.child(property, "initializer")));
+                        ofProperties.computeIfAbsent(propertyName, ignored -> new ArrayList<>()).addAll(annotationsOf(scope, file.child(property, INITIALIZER)));
                     }
                 }
             }
@@ -149,9 +164,9 @@ final class TscDecoratorReader {
 
     // What declares a name at the top of the module, or null where nothing does
     private static @Nullable String declaredKind(TscSourceFile file, String name) {
-        for (int statement : file.list(file.root(), "statements")) {
+        for (int statement : file.list(file.root(), STATEMENTS)) {
             String kind = file.kindName(statement);
-            if (Set.of("InterfaceDeclaration", "TypeAliasDeclaration", "ClassDeclaration").contains(kind) && name.equals(file.text(file.child(statement, "name")))) {
+            if (Set.of(INTERFACE_DECLARATION, "TypeAliasDeclaration", "ClassDeclaration").contains(kind) && name.equals(file.text(file.child(statement, "name")))) {
                 return kind;
             }
         }
@@ -162,7 +177,7 @@ final class TscDecoratorReader {
     private List<Annotation> annotationsOf(TscTypeReader.FileScope scope, int expression) {
         TscSourceFile file = scope.file();
         List<Annotation> annotations = new ArrayList<>();
-        for (int written : file.is(expression, "ArrayLiteralExpression") ? file.list(expression, "elements") : List.of(expression)) {
+        for (int written : file.is(expression, "ArrayLiteralExpression") ? file.list(expression, ELEMENTS) : List.of(expression)) {
             Annotation annotation = annotation(scope, written);
             if (annotation != null) {
                 annotations.add(annotation);
@@ -188,7 +203,7 @@ final class TscDecoratorReader {
             if (!file.is(modifier, "Decorator")) {
                 continue;
             }
-            int expression = file.child(modifier, "expression");
+            int expression = file.child(modifier, EXPRESSION);
             Annotation annotation = annotation(scope, expression);
             if (annotation != null) {
                 annotations.add(annotation);
@@ -202,14 +217,14 @@ final class TscDecoratorReader {
     // A constant that holds an annotation called with its members, const MAIN = Named("main"), runs as a decorator and
     // says nothing to the build, which reads annotations where they are written
     private void refuseBoundAnnotation(TscSourceFile file, String packageName, int expression) {
-        String name = file.is(expression, "Identifier") ? file.text(expression) : null;
+        String name = file.is(expression, IDENTIFIER) ? file.text(expression) : null;
         if (name == null) {
             return;
         }
-        for (int statement : file.list(file.root(), "statements")) {
+        for (int statement : file.list(file.root(), STATEMENTS)) {
             for (int declaration : file.is(statement, "VariableStatement") ? file.list(file.child(statement, "declarationList"), "declarations") : List.<Integer>of()) {
-                int initializer = file.child(declaration, "initializer");
-                String called = file.is(initializer, "CallExpression") ? file.text(file.child(initializer, "expression")) : null;
+                int initializer = file.child(declaration, INITIALIZER);
+                String called = file.is(initializer, CALL_EXPRESSION) ? file.text(file.child(initializer, EXPRESSION)) : null;
                 TscSymbolResolver.Resolved callee = name.equals(file.text(file.child(declaration, "name"))) && called != null ? symbols.typeWithoutValue(file, called) : null;
                 if (callee != null && annotationName(callee.qualifiedName(), packageName, sourceRoot, declaredAnnotations) != null) {
                     throw new TypeScriptCompilationException(List.of(file.fileName() + ": the decorator @" + name + " is an annotation that is bound to a name, which the build does "
@@ -222,8 +237,8 @@ final class TscDecoratorReader {
     /** The annotation an expression applies: its name alone, or a call with its members. Null for any other decorator. */
     @Nullable Annotation annotation(TscTypeReader.FileScope scope, int expression) {
         TscSourceFile file = scope.file();
-        boolean called = file.is(expression, "CallExpression");
-        TscSymbolResolver.Resolved callee = symbols.resolved(file, called ? file.child(expression, "expression") : expression);
+        boolean called = file.is(expression, CALL_EXPRESSION);
+        TscSymbolResolver.Resolved callee = symbols.resolved(file, called ? file.child(expression, EXPRESSION) : expression);
         String name = callee == null ? null : annotationName(callee.qualifiedName(), scope.packageName(), sourceRoot, declaredAnnotations);
         if (name == null) {
             // a decorator of the application itself: it runs, and says nothing to the build
@@ -231,12 +246,12 @@ final class TscDecoratorReader {
         }
         Map<String, Object> members = new LinkedHashMap<>();
         if (called) {
-            List<Integer> arguments = file.list(expression, "arguments");
+            List<Integer> arguments = file.list(expression, ARGUMENTS);
             if (arguments.size() == 1 && file.is(arguments.get(0), "ObjectLiteralExpression")) {
                 for (int property : file.list(arguments.get(0), "properties")) {
                     String member = file.is(property, "PropertyAssignment") ? file.text(file.child(property, "name")) : null;
                     if (member != null) {
-                        members.put(member, value(scope, file.child(property, "initializer")));
+                        members.put(member, value(scope, file.child(property, INITIALIZER)));
                     }
                 }
             } else if (!arguments.isEmpty()) {
@@ -279,7 +294,7 @@ final class TscDecoratorReader {
             return annotationType(scope, name, membersClass, annotations(scope, membersClass));
         }
         List<Annotation> stereotypes = new ArrayList<>();
-        for (int argument : file.list(call, "arguments")) {
+        for (int argument : file.list(call, ARGUMENTS)) {
             Annotation stereotype = annotation(scope, argument);
             if (stereotype == null) {
                 throw new TypeScriptCompilationException(List.of(file.fileName() + ": the annotation " + name
@@ -289,14 +304,14 @@ final class TscDecoratorReader {
         }
         List<Method> members = new ArrayList<>();
         Map<String, Object> defaults = new LinkedHashMap<>();
-        List<Integer> typeArguments = file.list(call, "typeArguments");
+        List<Integer> typeArguments = file.list(call, TYPE_ARGUMENTS);
         for (int signature : typeArguments.isEmpty() ? List.<Integer>of() : memberSignatures(file, typeArguments.get(0))) {
             String member = file.is(signature, "PropertySignature") ? file.text(file.child(signature, "name")) : null;
             if (member == null) {
                 continue;
             }
             int declaredType = file.child(signature, "type");
-            TypeReference type = declaredType == 0 ? TypeReference.of("java.lang.String") : types.type(scope, declaredType);
+            TypeReference type = declaredType == 0 ? TypeReference.of(JAVA_STRING) : types.type(scope, declaredType);
             if (file.child(signature, "postfixToken") != 0) {
                 // a member that may be left out has a default in Java
                 Object empty = emptyValue(type);
@@ -319,13 +334,13 @@ final class TscDecoratorReader {
         TscSourceFile file = scope.file();
         List<Method> members = new ArrayList<>();
         Map<String, Object> defaults = new LinkedHashMap<>();
-        for (int property : file.list(membersClass, "members")) {
+        for (int property : file.list(membersClass, MEMBERS)) {
             String member = file.is(property, "PropertyDeclaration") ? file.text(file.child(property, "name")) : null;
             if (member == null) {
                 throw new TypeScriptCompilationException(List.of(file.fileName() + ": the class that declares the annotation " + name
                     + " can only have properties: " + file.sourceText(property).strip()));
             }
-            int initializer = file.child(property, "initializer");
+            int initializer = file.child(property, INITIALIZER);
             Object defaultValue = initializer == 0 ? null : value(scope, initializer);
             int declaredType = file.child(property, "type");
             TypeReference type = declaredType != 0 ? types.type(scope, declaredType) : literalType(defaultValue);
@@ -345,19 +360,19 @@ final class TscDecoratorReader {
     }
 
     private static TypeReference literalType(@Nullable Object value) {
-        return TypeReference.of(value instanceof Boolean ? "boolean" : value instanceof Number ? "double" : "java.lang.String");
+        return TypeReference.of(value instanceof Boolean ? BOOLEAN : value instanceof Number ? DOUBLE : JAVA_STRING);
     }
 
     /** The members of a type literal, or of an interface of this file that a type names. */
     private static List<Integer> memberSignatures(TscSourceFile file, int typeNode) {
         if (file.is(typeNode, "TypeLiteral")) {
-            return file.list(typeNode, "members");
+            return file.list(typeNode, MEMBERS);
         }
         if (file.is(typeNode, "TypeReference")) {
             String name = file.text(file.child(typeNode, "typeName"));
-            for (int statement : file.list(file.root(), "statements")) {
-                if (file.is(statement, "InterfaceDeclaration") && name != null && name.equals(file.text(file.child(statement, "name")))) {
-                    return file.list(statement, "members");
+            for (int statement : file.list(file.root(), STATEMENTS)) {
+                if (file.is(statement, INTERFACE_DECLARATION) && name != null && name.equals(file.text(file.child(statement, "name")))) {
+                    return file.list(statement, MEMBERS);
                 }
             }
         }
@@ -367,9 +382,9 @@ final class TscDecoratorReader {
 
     private static @Nullable Object emptyValue(TypeReference type) {
         return switch (type.name()) {
-            case "java.lang.String" -> "";
-            case "int", "long", "double" -> 0L;
-            case "boolean" -> false;
+            case JAVA_STRING -> "";
+            case "int", "long", DOUBLE -> 0L;
+            case BOOLEAN -> false;
             case "java.util.List" -> List.of();
             default -> null;
         };
@@ -377,7 +392,7 @@ final class TscDecoratorReader {
 
     Object value(TscTypeReader.FileScope scope, int node) {
         TscSourceFile file = scope.file();
-        if (file.is(node, "CallExpression")) {
+        if (file.is(node, CALL_EXPRESSION)) {
             // another annotation with its members, as a member of Java takes one
             Annotation nested = annotation(scope, node);
             if (nested != null) {
@@ -416,7 +431,7 @@ final class TscDecoratorReader {
             }
             case "ArrayLiteralExpression" -> {
                 List<Object> elements = new ArrayList<>();
-                for (int element : file.list(node, "elements")) {
+                for (int element : file.list(node, ELEMENTS)) {
                     elements.add(value(scope, element));
                 }
                 return elements;
@@ -424,7 +439,7 @@ final class TscDecoratorReader {
             case "PropertyAccessExpression" -> {
                 // a constant of a TypeScript class is its value. A member of an enum has a value too, and is
                 // the constant of the Java enum: what the annotation takes is decided where its type is known.
-                TscSymbolResolver.Resolved owner = symbols.resolved(file, file.child(node, "expression"));
+                TscSymbolResolver.Resolved owner = symbols.resolved(file, file.child(node, EXPRESSION));
                 Object literal = owner == null || (owner.flags() & TscSymbolResolver.SYMBOL_ENUM) != 0 ? null : symbols.literal(file.handle(file.child(node, "name")));
                 if (literal != null) {
                     return literal instanceof Number number && number.doubleValue() == Math.rint(number.doubleValue()) ? (Object) number.longValue() : literal;
@@ -440,7 +455,7 @@ final class TscDecoratorReader {
                     }
                 }
                 // a constant of an enum, or of a Java type
-                String type = types.typeName(scope, file.child(node, "expression"));
+                String type = types.typeName(scope, file.child(node, EXPRESSION));
                 String constant = file.text(file.child(node, "name"));
                 if (type != null && constant != null) {
                     // a member of an enum of the sources is the constant of Java that is named after it
@@ -449,7 +464,7 @@ final class TscDecoratorReader {
                     return new EnumValue(type, named == null ? constant : named);
                 }
             }
-            case "Identifier" -> {
+            case IDENTIFIER -> {
                 Object literal = symbols.literal(file.handle(node));
                 if (literal != null) {
                     return literal instanceof Number number && number.doubleValue() == Math.rint(number.doubleValue()) ? (Object) number.longValue() : literal;
@@ -474,11 +489,11 @@ final class TscDecoratorReader {
     // The call of the decorator of the helper module that has a schema check a parameter, @Checked(Draft), or zero
     int check(TscSourceFile file, int parameter) {
         for (int modifier : file.list(parameter, "modifiers")) {
-            int expression = file.is(modifier, "Decorator") ? file.child(modifier, "expression") : 0;
-            if (expression == 0 || !file.is(expression, "CallExpression")) {
+            int expression = file.is(modifier, "Decorator") ? file.child(modifier, EXPRESSION) : 0;
+            if (expression == 0 || !file.is(expression, CALL_EXPRESSION)) {
                 continue;
             }
-            TscSymbolResolver.Resolved callee = symbols.resolved(file, file.child(expression, "expression"));
+            TscSymbolResolver.Resolved callee = symbols.resolved(file, file.child(expression, EXPRESSION));
             if (callee != null && callee.qualifiedName().equals(TscSymbolResolver.HELPER_MODULE + PackageTypes.CHECKED)) {
                 return expression;
             }
@@ -490,10 +505,10 @@ final class TscDecoratorReader {
     // which the build writes where the source leaves it to the compiler. A visitor that describes the
     // application reads it from the annotation.
     Map<String, Object> checkedInput(TscTypeReader.FileScope scope, int check) {
-        List<Integer> typeArguments = scope.file().list(check, "typeArguments");
+        List<Integer> typeArguments = scope.file().list(check, TYPE_ARGUMENTS);
         TypeReference input = typeArguments.isEmpty() ? TypeReference.OBJECT : types.type(scope, typeArguments.get(0));
         boolean named = !input.typeVariable() && input.arguments().isEmpty() && !input.equals(TypeReference.OBJECT) && !input.equals(TypeReference.OBJECT.asNullable())
-            && input.name().indexOf('[') < 0 && !Set.of("double", "boolean", "int", "long", "void").contains(input.name());
+            && input.name().indexOf('[') < 0 && !Set.of(DOUBLE, BOOLEAN, "int", "long", "void").contains(input.name());
         return named ? Map.of("input", new ClassValue(input.name())) : Map.of();
     }
 
@@ -503,7 +518,7 @@ final class TscDecoratorReader {
     static List<String> thrown(TscSourceFile file, int member, Supplier<Map<String, String>> javaNames) {
         List<String> thrown = new ArrayList<>();
         for (int child : file.children(member)) {
-            if (!file.is(child, "JSDoc")) {
+            if (!file.is(child, JSDOC)) {
                 continue;
             }
             Matcher tag = THROWS_TAG.matcher(TypeScriptDocumentation.clean(file.sourceText(child)));
@@ -523,13 +538,13 @@ final class TscDecoratorReader {
     // imported as a type only, which is how a type named in a comment alone is imported
     static Map<String, String> javaNames(TscSourceFile file) {
         Map<String, String> names = new HashMap<>();
-        for (int statement : file.list(file.root(), "statements")) {
+        for (int statement : file.list(file.root(), STATEMENTS)) {
             String specifier = file.is(statement, "ImportDeclaration") ? file.text(file.child(statement, "moduleSpecifier")) : null;
             int clause = file.child(statement, "importClause");
             if (specifier == null || !specifier.startsWith(TscSymbolResolver.JAVA_SCHEME) || clause == 0) {
                 continue;
             }
-            for (int element : file.list(file.child(clause, "namedBindings"), "elements")) {
+            for (int element : file.list(file.child(clause, "namedBindings"), ELEMENTS)) {
                 int imported = file.child(element, "propertyName");
                 String importedName = file.text(imported != 0 ? imported : file.child(element, "name"));
                 String localName = file.text(file.child(element, "name"));
@@ -546,7 +561,7 @@ final class TscDecoratorReader {
     static void document(TscSourceFile file, Map<String, String> documentation, String key, int node) {
         int comment = 0;
         for (int child : node == 0 ? List.<Integer>of() : file.children(node)) {
-            if (file.is(child, "JSDoc")) {
+            if (file.is(child, JSDOC)) {
                 comment = child;
             }
         }
@@ -563,7 +578,7 @@ final class TscDecoratorReader {
         document(file, documentation, key, member);
         for (int parameter : file.list(member, "parameters")) {
             int name = file.child(parameter, "name");
-            if (file.is(name, "Identifier")) {
+            if (file.is(name, IDENTIFIER)) {
                 document(file, documentation, key + "(" + file.text(name) + ")", parameter);
             }
         }
@@ -572,7 +587,7 @@ final class TscDecoratorReader {
     // Whether the documentation comment of a declaration carries the tag @LoopLocal
     static boolean isLoopLocal(TscSourceFile file, int node) {
         for (int child : file.children(node)) {
-            if (file.is(child, "JSDoc") && LOOP_LOCAL_TAG.matcher(file.sourceText(child)).find()) {
+            if (file.is(child, JSDOC) && LOOP_LOCAL_TAG.matcher(file.sourceText(child)).find()) {
                 return true;
             }
         }

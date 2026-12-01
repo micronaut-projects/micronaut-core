@@ -51,14 +51,20 @@ import java.util.regex.Pattern;
 @Internal
 final class InferredTypes {
 
+    private static final String EXPRESSION = "expression";
+    private static final String IDENTIFIER = "Identifier";
+    private static final String METHOD_DECLARATION = "MethodDeclaration";
+    private static final String GET_ACCESSOR = "GetAccessor";
+    private static final String PROPERTY_DECLARATION = "PropertyDeclaration";
+
     // an initializer that says its type itself, which the model reads without the checker
     private static final Set<String> LITERALS = Set.of("StringLiteral", "NoSubstitutionTemplateLiteral", "TemplateExpression", "NumericLiteral", "TrueKeyword",
         "FalseKeyword");
     // a function or a class within a method, whose return statements are not those of the method
-    private static final Set<String> SCOPES = Set.of("FunctionDeclaration", "FunctionExpression", "ArrowFunction", "MethodDeclaration", "GetAccessor",
+    private static final Set<String> SCOPES = Set.of("FunctionDeclaration", "FunctionExpression", "ArrowFunction", METHOD_DECLARATION, GET_ACCESSOR,
         "SetAccessor", "Constructor", "ClassDeclaration", "ClassExpression");
     // the declarations that say the type of what they declare
-    private static final Set<String> TYPED = Set.of("PropertyDeclaration", "PropertySignature", "Parameter", "VariableDeclaration", "GetAccessor");
+    private static final Set<String> TYPED = Set.of(PROPERTY_DECLARATION, "PropertySignature", "Parameter", "VariableDeclaration", GET_ACCESSOR);
     // the numbers of Java that are a number to TypeScript, as the helper module names them
     private static final Set<String> NUMBERS = Set.of("int", "long");
     // the properties of the types of JavaScript that count what is in them, and the files that declare those types
@@ -215,7 +221,7 @@ final class InferredTypes {
             for (Origin origin : pending) {
                 if (origin.file.is(origin.expression, "CallExpression")) {
                     calls.add(origin);
-                } else if (origin.file.is(origin.expression, "Identifier") || origin.file.is(origin.expression, "PropertyAccessExpression")) {
+                } else if (origin.file.is(origin.expression, IDENTIFIER) || origin.file.is(origin.expression, "PropertyAccessExpression")) {
                     names.add(origin);
                 }
             }
@@ -260,9 +266,9 @@ final class InferredTypes {
             int inner = 0;
             if (file.is(expression, "ParenthesizedExpression") || file.is(expression, "NonNullExpression")) {
                 // brackets and an exclamation mark say nothing of where a value is from
-                inner = file.child(expression, "expression");
+                inner = file.child(expression, EXPRESSION);
             } else if (file.is(expression, "AwaitExpression")) {
-                inner = file.child(expression, "expression");
+                inner = file.child(expression, EXPRESSION);
                 awaited = inner != 0;
             }
             if (inner == 0) {
@@ -401,7 +407,7 @@ final class InferredTypes {
     private static boolean returned(TscSourceFile file, int node, List<Integer> values) {
         for (int child : file.children(node)) {
             if (file.is(child, "ReturnStatement")) {
-                int value = file.child(child, "expression");
+                int value = file.child(child, EXPRESSION);
                 if (value == 0) {
                     return false;
                 }
@@ -429,19 +435,19 @@ final class InferredTypes {
             int body = file.child(member, "body");
             boolean typed = file.child(member, TYPE) != 0;
             // a private method is none Java knows of, so what it returns and takes is of no interest to the model
-            if (!file.is(member, "PropertyDeclaration") && has(file, member, "PrivateKeyword")) {
+            if (!file.is(member, PROPERTY_DECLARATION) && has(file, member, "PrivateKeyword")) {
                 continue;
             }
             if (file.is(member, "SetAccessor")) {
                 // what an accessor is assigned is, where it does not say, what the accessor of the same name reads
                 List<Integer> parameters = file.list(member, "parameters");
                 int assigned = parameters.size() == 1 ? file.child(parameters.get(0), "name") : 0;
-                if (assigned != 0 && file.is(assigned, "Identifier") && file.child(parameters.get(0), TYPE) == 0) {
+                if (assigned != 0 && file.is(assigned, IDENTIFIER) && file.child(parameters.get(0), TYPE) == 0) {
                     missing.add(new Missing(file, assigned, file.end(assigned), Kind.SETTER, parameters.get(0), 0));
                 }
                 continue;
             }
-            if (file.is(member, "MethodDeclaration") || file.is(member, "Constructor")) {
+            if (file.is(member, METHOD_DECLARATION) || file.is(member, "Constructor")) {
                 for (int parameter : file.list(member, "parameters")) {
                     collectVariable(file, parameter, missing, Kind.PARAMETER);
                 }
@@ -449,11 +455,11 @@ final class InferredTypes {
             if (name == 0) {
                 continue;
             }
-            if (file.is(member, "MethodDeclaration") && !typed && body != 0) {
+            if (file.is(member, METHOD_DECLARATION) && !typed && body != 0) {
                 missing.add(new Missing(file, name, file.pos(body), Kind.RETURN, member, body));
-            } else if (file.is(member, "GetAccessor") && !typed && body != 0) {
+            } else if (file.is(member, GET_ACCESSOR) && !typed && body != 0) {
                 missing.add(new Missing(file, name, file.pos(body), Kind.GETTER, member, body));
-            } else if (file.is(member, "PropertyDeclaration")) {
+            } else if (file.is(member, PROPERTY_DECLARATION)) {
                 collectVariable(file, member, missing, Kind.PROPERTY);
             }
         }
@@ -463,7 +469,7 @@ final class InferredTypes {
     private static void collectVariable(TscSourceFile file, int declaration, List<Missing> missing, Kind kind) {
         int name = file.child(declaration, "name");
         int initializer = file.child(declaration, "initializer");
-        if (file.child(declaration, TYPE) != 0 || initializer == 0 || !file.is(name, "Identifier") && !file.is(name, "PrivateIdentifier")
+        if (file.child(declaration, TYPE) != 0 || initializer == 0 || !file.is(name, IDENTIFIER) && !file.is(name, "PrivateIdentifier")
             || LITERALS.contains(file.kindName(initializer)) || file.child(declaration, "questionToken") != 0 || file.child(declaration, "postfixToken") != 0) {
             return;
         }

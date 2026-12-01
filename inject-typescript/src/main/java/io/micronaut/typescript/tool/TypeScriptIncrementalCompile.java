@@ -68,6 +68,8 @@ import java.util.stream.Stream;
 @Internal
 final class TypeScriptIncrementalCompile {
 
+    private static final String FUNCTIONS = "functions";
+    private static final String DECLARATION_ENDING = ".d.ts";
     private static final String STAGE = "incremental-stage";
     private static final String MODULES = "META-INF/micronaut/typescript/modules/";
     private static final String CLASS_SUFFIX = ".class";
@@ -76,7 +78,7 @@ final class TypeScriptIncrementalCompile {
     private static final String AGGREGATE = "#";
     private static final String KEPT = "#kept";
     private static final String LIBRARY = "#library";
-    private static final List<String> AGGREGATES = List.of("imports", "tests", "native", "functions");
+    private static final List<String> AGGREGATES = List.of("imports", "tests", "native", FUNCTIONS);
     // a specifier a source imports from: after from, import, import( and require(, and a referenced path
     private static final Pattern SPECIFIER = Pattern.compile("(?:\\bfrom\\s*|\\bimport\\s*\\(?\\s*|\\brequire\\s*\\(\\s*|\\bpath\\s*=\\s*)([\"'])([^\"'\\n]+)\\1");
     // declarations that say what they export or import are a module, whose names only those that import it see
@@ -207,9 +209,9 @@ final class TypeScriptIncrementalCompile {
         outcome.owners().forEach(owners::add);
         outcome.library().keySet().forEach(name -> owners.add(name, LIBRARY));
         record.libraryStubs().putAll(outcome.library());
-        String functions = outcome.aggregates().get("functions");
+        String functions = outcome.aggregates().get(FUNCTIONS);
         if (functions != null) {
-            owners.add(functions, AGGREGATE + "functions");
+            owners.add(functions, AGGREGATE + FUNCTIONS);
         }
         own.forEach((path, module) -> record.sources().put(path, new TypeScriptIncrementalRecord.Source(hashes.getOrDefault(path, ""), signature(path, compiled.declarations(), module),
             new TreeSet<>(), outcome.facts().getOrDefault(path, TypeScriptIncrement.Facts.NONE))));
@@ -421,9 +423,9 @@ final class TypeScriptIncrementalCompile {
         record.libraryStubs().keySet().forEach(name -> owners.add(name, LIBRARY));
         outcome.owners().forEach(owners::add);
         outcome.library().keySet().forEach(name -> owners.add(name, LIBRARY));
-        String functions = outcome.aggregates().get("functions");
+        String functions = outcome.aggregates().get(FUNCTIONS);
         if (functions != null) {
-            owners.add(functions, AGGREGATE + "functions");
+            owners.add(functions, AGGREGATE + FUNCTIONS);
         }
         Map<String, Set<String>> written = new LinkedHashMap<>();
         Set<String> visited = new TreeSet<>();
@@ -532,7 +534,7 @@ final class TypeScriptIncrementalCompile {
                 continue;
             }
             model.put(path, source.getValue());
-            if (!path.endsWith(".d.ts")) {
+            if (!path.endsWith(DECLARATION_ENDING)) {
                 imported.add(path);
             }
             if (compiled.contains(path)) {
@@ -549,10 +551,10 @@ final class TypeScriptIncrementalCompile {
         Files.writeString(file, TypeScriptModelFile.write(model));
         String name = compile.name();
         if (name != null) {
-            Files.writeString(stage.resolve(TypeScriptCompile.NAME), name);
+            Files.writeString(stage.resolve(TypeScriptCompile.LIBRARY_NAME), name);
             StringBuilder imports = new StringBuilder();
             TypeScriptCompile.names(name, imported).forEach((from, path) -> imports.append(from).append(" /").append(path).append(".js\n"));
-            Files.writeString(stage.resolve(NpmPackages.IMPORTS), imports);
+            Files.writeString(stage.resolve(NpmPackages.IMPORTS_FILE), imports);
         }
     }
 
@@ -611,7 +613,7 @@ final class TypeScriptIncrementalCompile {
     // The source a file of the output was written for, or what it is where it is written from every source; null
     // for a file that is neither
     private @Nullable String owner(String file, Owners owners, Map<String, String> aggregates) {
-        if (file.equals(TypeScriptCompile.MODEL) || file.equals(TypeScriptCompile.NAME) || file.equals(NpmPackages.IMPORTS)) {
+        if (file.equals(TypeScriptCompile.MODEL) || file.equals(TypeScriptCompile.LIBRARY_NAME) || file.equals(NpmPackages.IMPORTS_FILE)) {
             return KEPT;
         }
         for (String kind : AGGREGATES) {
@@ -627,7 +629,7 @@ final class TypeScriptIncrementalCompile {
         }
         if (file.startsWith(TypeScriptCompile.DECLARATIONS)) {
             String kept = file.substring(TypeScriptCompile.DECLARATIONS.length());
-            String source = kept.endsWith(".d.ts") ? kept.substring(0, kept.length() - ".d.ts".length()) + ".ts" : kept;
+            String source = kept.endsWith(DECLARATION_ENDING) ? kept.substring(0, kept.length() - DECLARATION_ENDING.length()) + ".ts" : kept;
             return sources.containsKey(source) ? source : sources.containsKey(kept) ? kept : null;
         }
         if (file.endsWith(CLASS_SUFFIX) && !file.startsWith("META-INF/")) {
@@ -704,7 +706,7 @@ final class TypeScriptIncrementalCompile {
                 continue;
             }
             String module = from.endsWith(".js") ? from.substring(0, from.length() - ".js".length()) : from;
-            for (String candidate : List.of(module + ".ts", module + ".d.ts", module.isEmpty() ? "index.ts" : module + "/index.ts", module.isEmpty() ? "index.d.ts" : module + "/index.d.ts", module)) {
+            for (String candidate : List.of(module + ".ts", module + DECLARATION_ENDING, module.isEmpty() ? "index.ts" : module + "/index.ts", module.isEmpty() ? "index.d.ts" : module + "/index.d.ts", module)) {
                 if (known.contains(candidate)) {
                     imported.add(candidate);
                 }

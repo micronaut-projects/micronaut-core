@@ -33,6 +33,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -71,7 +72,7 @@ final class JsBeanLifecycle {
         if (instance == null && bean.holder instanceof InterceptedBeanProxy<?> proxy) {
             return createFollowingProxy(bean, loop, proxy);
         }
-        Producer made = bean.producer;
+        Producer made = bean.producer.get();
         if (instance == null && made != null) {
             // what a method of a factory made: this loop has the method make its own
             Value product = made.factory().invoke(loop, made.method(), made.arguments());
@@ -90,7 +91,7 @@ final class JsBeanLifecycle {
             throw new IllegalStateException("An object of the TypeScript class [" + bean.exportName + "] of [" + bean.module
                 + "] belongs to the event loop that created it, and is called on another: a JavaScript object does not leave its loop");
         }
-        if (instance == null && bean.single && loop != bean.home) {
+        if (instance == null && bean.single && loop != bean.home.get()) {
             throw new IllegalStateException("The TypeScript class [" + bean.exportName + "] of [" + bean.module
                 + "] extends a Java class: the bean has one object, on another event loop, which its Java object reaches");
         }
@@ -102,7 +103,7 @@ final class JsBeanLifecycle {
 
     @SuppressWarnings("resource") // the loops are the run time's, which closes them
     static void callDuringCreation(JsBean bean, String method, Object[] arguments) {
-        if (bean.boundGroup == null || bean.whereCreated && !bean.made) {
+        if (bean.boundGroup.get() == null || bean.whereCreated && !bean.made) {
             // also what a scope calls once it has created the bean, as a bean of a request is handed the request
             bean.creationCalls.add(new CreationCall(method, arguments.clone()));
             return;
@@ -135,7 +136,7 @@ final class JsBeanLifecycle {
         List<CompletableFuture<Void>> others = new ArrayList<>();
         // a worker makes the calls when it creates its object, which is when it is first called
         for (JsEventLoop loop : group.loops()) {
-            if (loop != current && (!bean.single || loop == bean.home)) {
+            if (loop != current && (!bean.single || loop == bean.home.get())) {
                 others.add(loop.submit(() -> {
                     List<CompletableFuture<?>> returned = new ArrayList<>();
                     create(bean, loop, returned);
@@ -158,7 +159,7 @@ final class JsBeanLifecycle {
     }
 
     static void fieldsInjected(JsBean bean) {
-        JsEventLoopGroup group = bean.boundGroup;
+        JsEventLoopGroup group = bean.boundGroup.get();
         JsInjectedFields injected = bean.injectedFields;
         if (group == null || injected == null) {
             return;
@@ -394,6 +395,22 @@ final class JsBeanLifecycle {
      * @param arguments What the method was given
      */
     record Producer(JsBean factory, String method, Object[] arguments) {
+
+        @Override
+        public boolean equals(@Nullable Object o) {
+            return o instanceof Producer other && factory.equals(other.factory) && method.equals(other.method)
+                && Arrays.equals(arguments, other.arguments);
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * Objects.hash(factory, method) + Arrays.hashCode(arguments);
+        }
+
+        @Override
+        public String toString() {
+            return "Producer[factory=" + factory + ", method=" + method + ", arguments=" + Arrays.toString(arguments) + "]";
+        }
     }
 
     /**
@@ -403,6 +420,21 @@ final class JsBeanLifecycle {
      * @param arguments The arguments
      */
     record CreationCall(String method, Object[] arguments) {
+
+        @Override
+        public boolean equals(@Nullable Object o) {
+            return o instanceof CreationCall other && method.equals(other.method) && Arrays.equals(arguments, other.arguments);
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * method.hashCode() + Arrays.hashCode(arguments);
+        }
+
+        @Override
+        public String toString() {
+            return "CreationCall[method=" + method + ", arguments=" + Arrays.toString(arguments) + "]";
+        }
     }
 
     // Passes on what a method of a data class publishes, after what the method assigned has been read. The signals
@@ -438,10 +470,12 @@ final class JsBeanLifecycle {
 
         @Override
         public void request(long n) {
+            // nothing is published but the failure, which needs no request
         }
 
         @Override
         public void cancel() {
+            // nothing is published but the failure, so there is nothing to cancel
         }
     }
 }

@@ -110,13 +110,20 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
     private static final String JSON_STREAM = "application/x-json-stream";
     private static final String BINDABLE = "io.micronaut.core.bind.annotation.Bindable";
     private static final String EVENT_STREAM = "text/event-stream";
+    private static final String UNDEFINED = "undefined";
+    private static final String OR_NULL = " | null";
+    private static final String STRING = "string";
+    // the modifier of a variable of a URI template, :length or *, after its name
+    private static final String VARIABLE_MODIFIER = "[:*].*$";
+    private static final String DOC_COMMENT = "    /** ";
+    private static final String END_OF_METHOD = "    }";
     private static final Set<String> WITHOUT_BODY = Set.of("GET", "HEAD", "DELETE", "OPTIONS", "TRACE");
     // {name}, {+name}, {/name}, {?a,b} and {&a,b}: a variable of a URI template, with what expands it
     private static final Pattern VARIABLE = Pattern.compile("\\{([+/?&#.;]?)([^}]+)}");
 
     private static final Pattern DECLARED = Pattern.compile("(?m)^(?:export )?(?:async )?(?:function\\*? |class |interface |let )(\\w+)");
     // the words JavaScript keeps that Java does not
-    private static final Set<String> JAVASCRIPT_NAMES = Set.of("arguments", "await", "debugger", "delete", "eval", "export", "function", "in", "let", "typeof", "undefined",
+    private static final Set<String> JAVASCRIPT_NAMES = Set.of("arguments", "await", "debugger", "delete", "eval", "export", "function", "in", "let", "typeof", UNDEFINED,
         "var", "with", "yield");
 
     private final Map<String, Controller> controllers = new LinkedHashMap<>();
@@ -280,7 +287,7 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
             path.append(literal(uri.substring(end, variable.start())));
             end = variable.end();
             for (String declared : variable.group(2).split(",")) {
-                String name = declared.replaceAll("[:*].*$", "").trim();
+                String name = declared.replaceAll(VARIABLE_MODIFIER, "").trim();
                 variables.add(name);
                 String identifier = identifier(name, names);
                 parameters.add(identifier + ": string");
@@ -313,7 +320,7 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
         while (variable.find()) {
             for (String declared : variable.group(2).split(",")) {
                 // a variable may limit its length, repeat, or say what it matches: none of that is part of its name
-                String name = declared.replaceAll("[:*].*$", "").trim();
+                String name = declared.replaceAll(VARIABLE_MODIFIER, "").trim();
                 (variable.group(1).equals("?") || variable.group(1).equals("&") ? queryVariables : pathVariables).add(name);
             }
         }
@@ -357,12 +364,12 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
             boolean bytes = isBody && consumed.stream().noneMatch(ClientTypes::isJson) && ClientTypes.isBytes(parameter.getGenericType());
             String type = bytes ? "Blob" : multipart && !inPath && !isQuery && ClientTypes.isFile(parameter.getGenericType())
                 ? ClientTypes.isSeveral(parameter.getGenericType()) ? "Blob[]" : "Blob" : types.type(parameter.getGenericType());
-            parameters.add(identifier + ": " + type + (parameter.isNullable() && !type.endsWith(" | null") ? " | null" : ""));
+            parameters.add(identifier + ": " + type + (parameter.isNullable() && !type.endsWith(OR_NULL) ? OR_NULL : ""));
             if (inPath) {
                 bound.putIfAbsent(pathName, identifier);
             }
             if (isBody) {
-                body = type.equals("string") && !consumed.isEmpty() && consumed.get(0).startsWith("text/")
+                body = type.equals(STRING) && !consumed.isEmpty() && consumed.get(0).startsWith("text/")
                     ? "plain(" + identifier + ", " + ClientTypes.quoted(consumed.get(0)) + ")" : identifier;
             } else if (isQuery) {
                 query.add(property(queryName, identifier));
@@ -384,7 +391,7 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
                 continue;
             }
             for (String declared : variable.group(2).split(",")) {
-                String name = declared.replaceAll("[:*].*$", "").trim();
+                String name = declared.replaceAll(VARIABLE_MODIFIER, "").trim();
                 String value = bound.computeIfAbsent(name, unbound -> identifier(unbound, names));
                 path.append(switch (operator) {
                     case "+" -> "${" + value + "}";
@@ -403,7 +410,7 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
             options = "_" + options;
         }
         String call = ", " + options + ");\n";
-        String asked = ClientTypes.quoted(method) + ", `" + path + "`, " + (query.isEmpty() ? "undefined" : "{ " + String.join(", ", query) + " }") + ", " + (body == null ? "undefined" : body);
+        String asked = ClientTypes.quoted(method) + ", `" + path + "`, " + (query.isEmpty() ? UNDEFINED : "{ " + String.join(", ", query) + " }") + ", " + (body == null ? UNDEFINED : body);
 
         // a method of the object of the controller: the overloads of a Java method are functions of their own, the
         // second named with a 2
@@ -421,34 +428,34 @@ public final class BrowserClientVisitor implements TypeElementVisitor<Object, Ob
             // is given what it can iterate, and ends the request by leaving the loop
             String item = types.type(ClientTypes.event(element.getGenericReturnType()));
             parameters.add(options + "?: EventOptions");
-            return "    /** " + method + " " + documented + ", as server-sent events" + note + " */\n"
+            return DOC_COMMENT + method + " " + documented + ", as server-sent events" + note + " */\n"
                 + "    " + function + "(" + String.join(", ", parameters) + "): AsyncGenerator<ServerEvent<" + item + ">, void, undefined> {\n"
-                + "        return events(" + asked + ", \"" + (item.equals("string") ? "text" : "json") + "\"" + call
-                + "    }";
+                + "        return events(" + asked + ", \"" + (item.equals(STRING) ? "text" : "json") + "\"" + call
+                + END_OF_METHOD;
         }
         parameters.add(options + "?: CallOptions");
         if (produced.contains(JSON_STREAM)) {
             String item = types.type(ClientTypes.event(element.getGenericReturnType()));
-            return "    /** " + method + " " + documented + ", as a stream of JSON" + note + " */\n"
+            return DOC_COMMENT + method + " " + documented + ", as a stream of JSON" + note + " */\n"
                 + "    " + function + "(" + String.join(", ", parameters) + "): AsyncGenerator<" + item + ", void, undefined> {\n"
                 + "        return values(" + asked + call
-                + "    }";
+                + END_OF_METHOD;
         }
         ClassElement delivered = ClientTypes.delivered(element.getGenericReturnType());
         boolean nothing = ClientTypes.isNothing(delivered);
         boolean blob = !nothing && produced.stream().noneMatch(ClientTypes::isJson) && ClientTypes.isBytes(delivered);
         String returned = nothing ? "void" : blob ? "Blob" : types.type(delivered);
         // Micronaut writes a string as it is, whatever the content type of the route, so it is read as text
-        boolean text = !nothing && !blob && (returned.equals("string")
+        boolean text = !nothing && !blob && (returned.equals(STRING)
             || produced.stream().findFirst().map(type -> type.startsWith("text/")).orElse(false));
-        boolean nullable = !nothing && (element.isNullable() || returned.endsWith(" | null"));
-        if (nullable && !returned.endsWith(" | null")) {
-            returned += " | null";
+        boolean nullable = !nothing && (element.isNullable() || returned.endsWith(OR_NULL));
+        if (nullable && !returned.endsWith(OR_NULL)) {
+            returned += OR_NULL;
         }
-        return "    /** " + method + " " + documented + note + " */\n"
+        return DOC_COMMENT + method + " " + documented + note + " */\n"
             + "    " + function + "(" + String.join(", ", parameters) + "): Promise<" + returned + "> {\n"
             + "        return request(" + asked + ", \"" + (nothing ? "none" : blob ? "blob" : text ? "text" : "json") + "\", " + nullable + call
-            + "    }";
+            + END_OF_METHOD;
     }
 
     private String module() {

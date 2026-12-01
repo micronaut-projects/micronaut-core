@@ -55,6 +55,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -152,10 +153,11 @@ public final class JsEventLoop implements AutoCloseable {
     private final Value bigIntFactory;
     private final Value setFactory;
     private final JsLoopInterop interop;
-    private volatile @Nullable JsEventLoopGroup group;
+    private final AtomicReference<@Nullable JsEventLoopGroup> group = new AtomicReference<>();
     private final JsTimers timers;
     // what is told of a failure nothing awaits, until the application says what is
-    private volatile Consumer<Throwable> uncaughtErrorHandler = error -> LOG.error("A timer, an immediate callback or another task of JavaScript failed, and nothing awaited it", error);
+    private volatile Consumer<Throwable> uncaughtErrorHandler = // NOSONAR a function, replaced whole: the volatile write publishes it
+        error -> LOG.error("A timer, an immediate callback or another task of JavaScript failed, and nothing awaited it", error);
     // evaluates a script in the scope of a module of this context, where the modules can be patched
     private final @Nullable Value modulePatcher;
 
@@ -1233,14 +1235,14 @@ public final class JsEventLoop implements AutoCloseable {
 
     // and which group they are of
     void join(JsEventLoopGroup joined) {
-        this.group = joined;
+        this.group.set(joined);
     }
 
     /**
      * @return The group the loop is one of, or null for a loop that was created on its own
      */
     @Nullable JsEventLoopGroup group() {
-        return group;
+        return group.get();
     }
 
     /**

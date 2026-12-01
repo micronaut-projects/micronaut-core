@@ -61,7 +61,10 @@ final class CommonJsModules {
     // where the object a file exports is written out, module.exports = { ... }, which may hold braces of its own
     private static final Pattern LITERAL = Pattern.compile("(?<![\\w$.])module\\s*\\.\\s*exports\\s*=\\s*\\{");
     private static final Pattern LITERAL_NAME = Pattern.compile("^\\s*(?:get\\s+)?[\"']?([A-Za-z_$][\\w$]*)[\"']?\\s*(?::|\\(|$)");
-    private static final List<String> ENDINGS = List.of("", ".js", ".cjs", ".json", "/index.js", "/index.cjs", "/index.json");
+    private static final String JSON_ENDING = ".json";
+    private static final String JS_CASE = "        case ";
+    private static final String JS_RETURN = ": return ";
+    private static final List<String> ENDINGS = List.of("", ".js", ".cjs", JSON_ENDING, "/index.js", "/index.cjs", "/index.json");
     // the module an ECMAScript module imports, beside the one that holds the source
     private static final String FACADE = ".module.js";
     private static final Set<String> NOT_EXPORTED = Set.of("default", "__esModule");
@@ -135,7 +138,7 @@ final class CommonJsModules {
             if (modules.containsKey(modulePath(file))) {
                 continue;
             }
-            modules.put(modulePath(file), file.toString().endsWith(".json") ? json(file) : module(file, packages, scope, pending, warnings));
+            modules.put(modulePath(file), file.toString().endsWith(JSON_ENDING) ? json(file) : module(file, packages, scope, pending, warnings));
         }
         return modules;
     }
@@ -175,7 +178,7 @@ final class CommonJsModules {
                 if (other != null) {
                     pending.add(other);
                     imports.append("import { __require as ").append(imported).append(" } from ").append(literal(modulePath(other))).append(";\n");
-                    cases.append("        case ").append(literal(name)).append(": return ").append(imported).append("();\n");
+                    cases.append(JS_CASE).append(literal(name)).append(JS_RETURN).append(imported).append("();\n");
                 }
                 continue;
             }
@@ -185,16 +188,16 @@ final class CommonJsModules {
                 // a module of Node.js the run time has, where no package of the name is installed: what it exports by default
                 // is what Node.js gives a file that requires it
                 imports.append("import ").append(imported).append(" from ").append(literal(node)).append(";\n");
-                cases.append("        case ").append(literal(name)).append(": return ").append(imported).append(";\n");
+                cases.append(JS_CASE).append(literal(name)).append(JS_RETURN).append(imported).append(";\n");
             } else if (target != null && target.endsWith(FACADE)) {
                 // a package in this format too, which runs when it is required
                 imports.append("import { __require as ").append(imported).append(" } from ").append(literal(target.substring(0, target.length() - FACADE.length()))).append(";\n");
-                cases.append("        case ").append(literal(name)).append(": return ").append(imported).append("();\n");
+                cases.append(JS_CASE).append(literal(name)).append(JS_RETURN).append(imported).append("();\n");
             } else if (target != null) {
                 // an ECMAScript module, which nothing loads at the place of a call: it is imported with this module,
                 // also where the file would not have required it, and what it throws as it loads is not thrown by the call
                 imports.append("import * as ").append(imported).append(" from ").append(literal(scope.containsKey(name) ? target : name)).append(";\n");
-                cases.append("        case ").append(literal(name)).append(": return ").append(imported).append(";\n");
+                cases.append(JS_CASE).append(literal(name)).append(JS_RETURN).append(imported).append(";\n");
                 if (Boolean.TRUE.equals(guarded)) {
                     hoisted.add(name);
                 }
@@ -259,7 +262,7 @@ final class CommonJsModules {
     // The names a file exports, as far as its source says, with those of the files it hands on
     private Set<String> names(Path file, Set<Path> visited) throws IOException {
         Set<String> names = new TreeSet<>();
-        if (!visited.add(file) || file.toString().endsWith(".json")) {
+        if (!visited.add(file) || file.toString().endsWith(JSON_ENDING)) {
             return names;
         }
         String code = code(file).text();

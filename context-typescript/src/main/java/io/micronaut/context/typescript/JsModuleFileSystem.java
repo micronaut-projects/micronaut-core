@@ -80,6 +80,8 @@ public final class JsModuleFileSystem implements FileSystem {
     private static final Path JAVA_ROOT = JsModulePath.of("/micronaut-java");
     private static final String JAVA_MODULE_SUFFIX = ".mjs";
     private static final String MODULE_MIME_TYPE = "application/javascript+module";
+    private static final String ANNOTATION_KIND = "annotation";
+    private static final String FACTORY_KIND = "factory";
     // The module the build has a module of the application import its console from, by the name of its logger
     private static final String CONSOLE_SCHEME = "micronaut-console:";
     private static final Path CONSOLE_ROOT = JsModulePath.of("/micronaut-console");
@@ -103,7 +105,7 @@ public final class JsModuleFileSystem implements FileSystem {
     // how many times each module was given other JavaScript, which is the time the file system says it was written
     private final Map<String, Long> replaced = new ConcurrentHashMap<>();
     // what the contexts that read these modules may reach of Java and of the environment
-    private volatile JsAccess access = JsAccess.ALL;
+    private volatile JsAccess access = JsAccess.ALL; // NOSONAR an immutable value, replaced whole: the volatile write publishes it
     // the Java types that the modules of the application name for what they declare, and the modules, as they were
     // read, whose lines were looked at for them
     private final Set<String> named = ConcurrentHashMap.newKeySet();
@@ -693,7 +695,7 @@ public final class JsModuleFileSystem implements FileSystem {
          * @return This module
          */
         public JavaModule annotation(String annotation) {
-            return export(annotation, "annotation");
+            return export(annotation, ANNOTATION_KIND);
         }
 
         /**
@@ -704,7 +706,7 @@ public final class JsModuleFileSystem implements FileSystem {
          * @return This module
          */
         public JavaModule annotationFactory(String annotation) {
-            return export(annotation, "factory");
+            return export(annotation, FACTORY_KIND);
         }
 
         /**
@@ -732,7 +734,7 @@ public final class JsModuleFileSystem implements FileSystem {
         public synchronized JavaModule nested(String annotation, String simpleName, String kind) {
             String type = quote(name + "." + annotation + "$" + simpleName);
             String expression = switch (kind) {
-                case "annotation", "factory" -> "named(" + kind + ", " + type + ")";
+                case ANNOTATION_KIND, FACTORY_KIND -> "named(" + kind + ", " + type + ")";
                 default -> "Java.type(" + type + ")";
             };
             nested.computeIfAbsent(annotation, ignored -> new LinkedHashMap<>()).put(simpleName, expression);
@@ -769,7 +771,7 @@ public final class JsModuleFileSystem implements FileSystem {
             exports.forEach((exported, expression) -> {
                 Map<String, String> declared = nested.get(exported);
                 source.append("export const ").append(exported).append(" = ");
-                if (!(expression.equals("annotation") || expression.equals("factory"))) {
+                if (!(expression.equals(ANNOTATION_KIND) || expression.equals(FACTORY_KIND))) {
                     source.append(expression);
                 } else if (declared == null) {
                     source.append("named(").append(expression).append(", ").append(quote(name + "." + exported)).append(')');

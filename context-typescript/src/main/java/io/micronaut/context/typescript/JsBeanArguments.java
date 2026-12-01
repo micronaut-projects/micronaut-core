@@ -80,7 +80,7 @@ final class JsBeanArguments {
     static @Nullable JsEventLoop ownerOf(@Nullable Object argument, int depth) {
         if (argument instanceof JsBeanHolder given) {
             JsBean bean = given.micronautJsBean();
-            return bean.objectOnly ? bean.home : null;
+            return bean.objectOnly ? bean.home.get() : null;
         }
         if (argument instanceof Copied marked) {
             return ownerOf(marked.value(), depth);
@@ -147,7 +147,7 @@ final class JsBeanArguments {
     @SuppressWarnings("ConstantValue") // a field that was not injected holds null, whatever the description declares
     static @Nullable Object given(JsEventLoop loop, @Nullable Object dependency) {
         if (dependency instanceof JsBlockingMethods blocking) {
-            return blocking.target() == null ? null : loop.blockingView(blocking);
+            return blocking.target() == null ? null : loop.blockingView(blocking); // NOSONAR a field that was not injected holds null
         }
         return onLoop(loop, dependency);
     }
@@ -188,7 +188,7 @@ final class JsBeanArguments {
         if (collects) {
             Value rest = loop.newArray();
             for (int i = fixed; i < given.length; i++) {
-                rest.setArrayElement(i - fixed, given[i]);
+                rest.setArrayElement((long) i - fixed, given[i]);
             }
             passed[fixed] = rest;
         }

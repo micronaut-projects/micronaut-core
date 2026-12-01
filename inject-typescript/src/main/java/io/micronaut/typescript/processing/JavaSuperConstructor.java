@@ -47,6 +47,7 @@ import java.util.Set;
 @Internal
 final class JavaSuperConstructor {
 
+    private static final String THE_JAVA_CLASS = "the Java class [";
     private static final Set<String> NUMBERS = Set.of("byte", "short", "int", "long", "float", "double", "java.lang.Byte", "java.lang.Short",
         "java.lang.Integer", "java.lang.Long", "java.lang.Float", "java.lang.Double", "java.lang.Number");
 
@@ -86,10 +87,10 @@ final class JavaSuperConstructor {
             }
             String called = "super(" + String.join(", ", passed.stream().map(SuperArgument::text).toList()) + ")";
             if (accepting.isEmpty()) {
-                return Resolution.problem("the Java class [" + base.getName() + "]: no public or protected constructor of it takes what " + called
+                return Resolution.problem(THE_JAVA_CLASS + base.getName() + "]: no public or protected constructor of it takes what " + called
                     + " passes. Its constructors are " + offered);
             }
-            return Resolution.problem("the Java class [" + base.getName() + "]: " + called + " fits more than one of its constructors, "
+            return Resolution.problem(THE_JAVA_CLASS + base.getName() + "]: " + called + " fits more than one of its constructors, "
                 + accepting.stream().map(JavaSuperConstructor::describe).toList());
         }
         if (!(element.getSuperType().orElse(null) instanceof TypeScriptClassElement parent)) {
@@ -136,7 +137,7 @@ final class JavaSuperConstructor {
     }
 
     private static String computed(ClassElement base, SuperArgument argument) {
-        return "the Java class [" + base.getName() + "] and pass [" + argument.text() + "] on to its constructor: the Java object is created before the "
+        return THE_JAVA_CLASS + base.getName() + "] and pass [" + argument.text() + "] on to its constructor: the Java object is created before the "
             + "constructor of the TypeScript class runs, so what super() is passed has to be a parameter of the constructor or a literal";
     }
 

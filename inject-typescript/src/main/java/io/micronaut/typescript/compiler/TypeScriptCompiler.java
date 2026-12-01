@@ -41,6 +41,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.regex.Pattern;
@@ -131,13 +132,19 @@ public final class TypeScriptCompiler implements AutoCloseable {
         + "    export default console;\n"
         + "}\n";
 
+    private static final String TSCONFIG_FILE = "tsconfig.json";
+    private static final String DECLARATION_SUFFIX = ".d.ts";
+    private static final String SNAPSHOT = "snapshot";
+    private static final String FILES = "files";
+    private static final String FILE_NAME = "fileName";
+
     // the release of each executable that was asked
     private static final Map<Path, String> VERSIONS = new ConcurrentHashMap<>();
 
     private final Path tsc;
     private final Path project;
     // gives the address of a source to a debugger, where the modules carry their source maps
-    private volatile @Nullable Function<String, @Nullable String> sourceAddresses;
+    private final AtomicReference<@Nullable Function<String, @Nullable String>> sourceAddresses = new AtomicReference<>();
     private final TscSyntax syntax = TscSyntax.forVersion(TscApiClient.COMPILER_VERSION);
     // the process of the compiler, started again where it dies
     private TscApiClient client;
@@ -269,7 +276,7 @@ public final class TypeScriptCompiler implements AutoCloseable {
      * @return This compiler
      */
     public TypeScriptCompiler sourceMaps(@Nullable Function<String, @Nullable String> addresses) {
-        this.sourceAddresses = addresses;
+        this.sourceAddresses.set(addresses);
         return this;
     }
 
@@ -291,7 +298,7 @@ public final class TypeScriptCompiler implements AutoCloseable {
     public static TypeScriptCompiler start(Path tsc, Path project, Map<String, String> names) {
         try {
             Files.createDirectories(project.resolve(SOURCE_DIRECTORY));
-            Path configuration = project.resolve("tsconfig.json");
+            Path configuration = project.resolve(TSCONFIG_FILE);
             if (!Files.exists(configuration)) {
                 Files.writeString(configuration, names.isEmpty() ? TSCONFIG : TSCONFIG.replace("    \"rootDir\"",
                     "    \"paths\": { " + String.join(", ", paths(names, SOURCE_DIRECTORY)) + " },\n    \"rootDir\""));
@@ -392,7 +399,7 @@ public final class TypeScriptCompiler implements AutoCloseable {
     private void releaseSnapshots() {
         for (Long snapshot : openSnapshots) {
             try {
-                client.request("release", Map.of("snapshot", snapshot));
+                client.request("release", Map.of(SNAPSHOT, snapshot));
             } catch (RuntimeException e) {
                 // a server that failed or ended has released everything already, and the compilation's own failure
                 // is the one to report
@@ -409,10 +416,10 @@ public final class TypeScriptCompiler implements AutoCloseable {
         sources.forEach((path, source) -> files.put(compilerPath(project.resolve(SOURCE_DIRECTORY).resolve(path)), source));
         all.putAll(files);
         Map<String, Object> request = new LinkedHashMap<>();
-        request.put("openProjects", List.of(compilerPath(project.resolve("tsconfig.json"))));
-        request.put("fileSystem", Map.of("kind", "layer", "files", all));
+        request.put("openProjects", List.of(compilerPath(project.resolve(TSCONFIG_FILE))));
+        request.put("fileSystem", Map.of("kind", "layer", FILES, all));
         JsonNode snapshot = client.request("createSnapshot", request);
-        long snapshotId = TscResponse.member(snapshot, "snapshot").getLongValue();
+        long snapshotId = TscResponse.member(snapshot, SNAPSHOT).getLongValue();
         openSnapshots.add(snapshotId);
         JsonNode opened = TscResponse.element(TscResponse.member(snapshot, "projects"), 0);
         if (opened == null) {
@@ -421,13 +428,13 @@ public final class TypeScriptCompiler implements AutoCloseable {
         String projectId = TscResponse.member(opened, "id").getStringValue();
 
         Map<String, Object> session = new LinkedHashMap<>();
-        session.put("snapshot", snapshotId);
+        session.put(SNAPSHOT, snapshotId);
         session.put("project", projectId);
         List<String> errors = new ArrayList<>();
         List<JsonNode> withoutValues = new ArrayList<>();
         for (String method : List.of("getSyntacticDiagnostics", "getSemanticDiagnostics")) {
             Map<String, Object> params = new LinkedHashMap<>(session);
-            params.put("files", List.copyOf(files.keySet()));
+            params.put(FILES, List.copyOf(files.keySet()));
             for (JsonNode diagnostic : client.request(method, params).values()) {
                 if (TscResponse.member(diagnostic, "category").getIntValue() != CATEGORY_ERROR) {
                     continue;
@@ -507,7 +514,7 @@ public final class TypeScriptCompiler implements AutoCloseable {
         }
         List<String> names = new ArrayList<>();
         for (JsonNode diagnostic : diagnostics) {
-            String name = TscResponse.member(diagnostic, "fileName").getStringValue();
+            String name = TscResponse.member(diagnostic, FILE_NAME).getStringValue();
             if (!names.contains(name)) {
                 names.add(name);
             }
@@ -518,7 +525,7 @@ public final class TypeScriptCompiler implements AutoCloseable {
         }
         List<String> errors = new ArrayList<>();
         for (JsonNode diagnostic : diagnostics) {
-            TscSourceFile file = parsed.get(TscResponse.member(diagnostic, "fileName").getStringValue());
+            TscSourceFile file = parsed.get(TscResponse.member(diagnostic, FILE_NAME).getStringValue());
             JsonNode start = TscResponse.member(diagnostic, "startPosition");
             int offset = file == null ? -1 : offset(file.text(), TscResponse.member(start, "line").getIntValue(), TscResponse.member(start, "character").getIntValue());
             if (file == null || offset < 0 || !JavaAnnotationDecorators.holds(file, offset)) {
@@ -609,15 +616,15 @@ public final class TypeScriptCompiler implements AutoCloseable {
 
     private @Nullable Snapshot open(Map<String, String> files) {
         Map<String, Object> request = new LinkedHashMap<>();
-        request.put("openProjects", List.of(compilerPath(project.resolve("tsconfig.json"))));
-        request.put("fileSystem", Map.of("kind", "layer", "files", files));
+        request.put("openProjects", List.of(compilerPath(project.resolve(TSCONFIG_FILE))));
+        request.put("fileSystem", Map.of("kind", "layer", FILES, files));
         JsonNode snapshot = client.request("createSnapshot", request);
-        openSnapshots.add(TscResponse.member(snapshot, "snapshot").getLongValue());
+        openSnapshots.add(TscResponse.member(snapshot, SNAPSHOT).getLongValue());
         JsonNode opened = TscResponse.element(TscResponse.member(snapshot, "projects"), 0);
         if (opened == null) {
             return null;
         }
-        return new Snapshot(TscResponse.member(snapshot, "snapshot").getLongValue(), TscResponse.member(opened, "id").getStringValue());
+        return new Snapshot(TscResponse.member(snapshot, SNAPSHOT).getLongValue(), TscResponse.member(opened, "id").getStringValue());
     }
 
     // The model is read from the syntax tree, where a type the author left to the compiler is not written. Such
@@ -666,11 +673,11 @@ public final class TypeScriptCompiler implements AutoCloseable {
             return null;
         }
         Map<String, Object> params = second.params();
-        params.put("files", List.copyOf(inferred.keySet()));
+        params.put(FILES, List.copyOf(inferred.keySet()));
         // a copy that does not parse is read as the source is, and the others with what was written into them
         Set<String> unparsed = new HashSet<>();
         for (JsonNode diagnostic : client.request("getSyntacticDiagnostics", params).values()) {
-            JsonNode file = TscResponse.optional(diagnostic, "fileName");
+            JsonNode file = TscResponse.optional(diagnostic, FILE_NAME);
             if (TscResponse.member(diagnostic, "category").getIntValue() == CATEGORY_ERROR) {
                 if (file == null || !inferred.containsKey(file.getStringValue())) {
                     return null;
@@ -706,7 +713,7 @@ public final class TypeScriptCompiler implements AutoCloseable {
         }
         Map<String, String> javaScript = new LinkedHashMap<>();
         for (String path : sources.keySet()) {
-            if (path.endsWith(".d.ts")) {
+            if (path.endsWith(DECLARATION_SUFFIX)) {
                 continue;
             }
             String module = path.substring(0, path.lastIndexOf('.')) + ".js";
@@ -725,7 +732,7 @@ public final class TypeScriptCompiler implements AutoCloseable {
                     if (!table.isEmpty()) {
                         sourceLines.put("/" + module, table);
                     }
-                    Function<String, @Nullable String> addresses = sourceAddresses;
+                    Function<String, @Nullable String> addresses = sourceAddresses.get();
                     if (addresses != null) {
                         written = SourceLines.inlined(written, map, addresses.apply(path));
                     }
@@ -744,7 +751,7 @@ public final class TypeScriptCompiler implements AutoCloseable {
      *     its own.
      */
     public static String declarationPath(String path) {
-        return path.endsWith(".d.ts") || !path.endsWith(".ts") ? path : path.substring(0, path.length() - 3) + ".d.ts";
+        return path.endsWith(DECLARATION_SUFFIX) || !path.endsWith(".ts") ? path : path.substring(0, path.length() - 3) + DECLARATION_SUFFIX;
     }
 
     @Override
@@ -753,7 +760,7 @@ public final class TypeScriptCompiler implements AutoCloseable {
     }
 
     private String describe(JsonNode diagnostic) {
-        JsonNode file = TscResponse.optional(diagnostic, "fileName");
+        JsonNode file = TscResponse.optional(diagnostic, FILE_NAME);
         JsonNode start = TscResponse.optional(diagnostic, "startPosition");
         String position = start == null ? "" : "(" + (TscResponse.member(start, "line").getIntValue() + 1) + ","
             + (TscResponse.member(start, "character").getIntValue() + 1) + ")";
@@ -825,7 +832,7 @@ public final class TypeScriptCompiler implements AutoCloseable {
 
         Map<String, Object> params() {
             Map<String, Object> params = new LinkedHashMap<>();
-            params.put("snapshot", id);
+            params.put(SNAPSHOT, id);
             params.put("project", project);
             return params;
         }

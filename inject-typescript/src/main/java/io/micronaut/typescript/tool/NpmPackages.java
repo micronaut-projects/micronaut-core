@@ -65,8 +65,10 @@ public final class NpmPackages {
      * Where the run time looks for the names packages are imported by: a line for each, the name and the path of
      * its module.
      */
-    public static final String IMPORTS = "META-INF/micronaut/typescript/package.imports";
+    public static final String IMPORTS_FILE = "META-INF/micronaut/typescript/package.imports";
 
+    private static final String MODULE = "module";
+    private static final String TYPES_SCOPE = "@types/";
     // a warning of a file that needs modules of Node.js: the package, the file, and the modules, which are named last
     private static final Pattern NODE_NEED = Pattern.compile(
         "^([^:]+): (\\S+) (?:imports|requires) modules of Node\\.js the run time does not have.*\\(([^()]+)\\): ");
@@ -77,7 +79,7 @@ public final class NpmPackages {
     private static final String ROOT = "/node_modules/";
     private static final String NODE_MODULES = "node_modules";
     // The conditions of an export that select a module to import, in the order they are tried
-    private static final List<String> CONDITIONS = List.of("import", "module", "default");
+    private static final List<String> CONDITIONS = List.of("import", MODULE, "default");
     private static final List<String> COMMON_JS_CONDITIONS = List.of("require", "default");
     // what Node.js tries after the main file a package names where there is no such file
     private static final List<String> MAIN_ENDINGS = List.of(".js", ".mjs", "/index.js", "/index.mjs");
@@ -85,7 +87,7 @@ public final class NpmPackages {
     private final Map<String, Path> files = new LinkedHashMap<>();
     private final Map<String, String> converted = new LinkedHashMap<>();
     private final Map<CommonJsModules, Collection<Path>> commonJs = new LinkedHashMap<>();
-    private final Map<String, String> imports = new LinkedHashMap<>();
+    private final Map<String, String> importPaths = new LinkedHashMap<>();
     // the packages installed below others, by the path of what they are installed below
     private final Map<String, Map<String, String>> scopes = new LinkedHashMap<>();
     // the names of the packages by their paths to the run time
@@ -111,7 +113,7 @@ public final class NpmPackages {
             while (!pending.isEmpty()) {
                 String name = pending.removeFirst();
                 // declarations are for the compiler, and the run time has nothing to load from them
-                if (!seen.add(name) || name.startsWith("@types/")) {
+                if (!seen.add(name) || name.startsWith(TYPES_SCOPE)) {
                     continue;
                 }
                 Path directory = nodeModules.resolve(name).normalize();
@@ -121,7 +123,7 @@ public final class NpmPackages {
                     continue;
                 }
                 String base = ROOT + name + "/";
-                read.add(name, directory, description, base, read.imports);
+                read.add(name, directory, description, base, read.importPaths);
                 List<String> needed = dependencies(description);
                 Map<String, String> scope = read.nested(directory, base, Map.of(), needed);
                 if (!scope.isEmpty()) {
@@ -131,7 +133,7 @@ public final class NpmPackages {
             }
             // once every package is known, since a file may require one
             for (Map.Entry<CommonJsModules, Collection<Path>> entries : read.commonJs.entrySet()) {
-                read.converted.putAll(entries.getKey().convert(entries.getValue(), read.imports, read.scope(entries.getKey().base()), read.warnings));
+                read.converted.putAll(entries.getKey().convert(entries.getValue(), read.importPaths, read.scope(entries.getKey().base()), read.warnings));
             }
             for (Map.Entry<String, Path> file : List.copyOf(read.files.entrySet())) {
                 Map<String, String> scope = read.scope(file.getKey());
@@ -168,7 +170,7 @@ public final class NpmPackages {
      * @return The path of the module that answers each name a package can be imported by
      */
     public Map<String, String> imports() {
-        return imports;
+        return importPaths;
     }
 
     /**
@@ -219,7 +221,7 @@ public final class NpmPackages {
                 .append(") in ").append(count).append(count == 1 ? " file" : " files").append(". What of the package uses them fails. In their place Micronaut has");
             String separator = " ";
             for (String module : named) {
-                line.append(separator).append("for ").append(module).append(": ").append(NodeBuiltIns.instead(module));
+                line.append(separator).append("for ").append(module).append(": ").append(NodeBuiltIns.insteadOf(module));
                 separator = "; ";
             }
             needs.add(line.toString());
@@ -245,8 +247,8 @@ public final class NpmPackages {
             Files.writeString(target, module.getValue());
         }
         StringBuilder lines = new StringBuilder();
-        imports.forEach((name, path) -> lines.append(name).append(' ').append(path).append('\n'));
-        Path target = output.resolve(IMPORTS);
+        importPaths.forEach((name, path) -> lines.append(name).append(' ').append(path).append('\n'));
+        Path target = output.resolve(IMPORTS_FILE);
         Files.createDirectories(target.getParent());
         Files.writeString(target, lines);
     }
@@ -286,7 +288,7 @@ public final class NpmPackages {
         List<String> missing = new ArrayList<>();
         for (String name : names) {
             // declarations are for the compiler: they are not looked for, and so not missed
-            if (!name.startsWith("@types/") && !Files.isRegularFile(nodeModules.resolve(name).resolve("package.json"))) {
+            if (!name.startsWith(TYPES_SCOPE) && !Files.isRegularFile(nodeModules.resolve(name).resolve("package.json"))) {
                 missing.add(name);
             }
         }
@@ -305,7 +307,7 @@ public final class NpmPackages {
         Map<String, JsonNode> descriptions = new LinkedHashMap<>();
         for (String nested : installed(below)) {
             JsonNode description = manifest(below.resolve(nested));
-            if (description == null || nested.startsWith("@types/")) {
+            if (description == null || nested.startsWith(TYPES_SCOPE)) {
                 continue;
             }
             add(nested, below.resolve(nested), description, base + NODE_MODULES + "/" + nested + "/", scope);
@@ -362,7 +364,7 @@ public final class NpmPackages {
         Matcher imported = IMPORTED.matcher(text);
         while (imported.find()) {
             String name = imported.group(3);
-            if (!scope.containsKey(name) && !imports.containsKey(name) && NodeBuiltIns.isAbsent(name) && (code == null || !code.isQuoted(imported.start()))) {
+            if (!scope.containsKey(name) && !importPaths.containsKey(name) && NodeBuiltIns.isAbsent(name) && (code == null || !code.isQuoted(imported.start()))) {
                 absent.merge(name, imported.group(1).indexOf('(') >= 0, Boolean::logicalAnd);
             }
         }
@@ -441,7 +443,7 @@ public final class NpmPackages {
         // what is below the directory is told by its normalized path: a file of ../ is not
         Path directory = packageDirectory.normalize();
         packageNames.put(base, name);
-        boolean module = "module".equals(text(description.get("type")));
+        boolean module = MODULE.equals(text(description.get("type")));
         // a directory with a package.json of its own says the format of its files, as a package of both formats does
         Map<Path, Optional<Boolean>> types = new HashMap<>();
         List<String> moduleFiles = new ArrayList<>();
@@ -483,7 +485,7 @@ public final class NpmPackages {
         } else {
             String target = exports != null ? target(exports) : null;
             if (target == null) {
-                target = text(description.get("module"));
+                target = text(description.get(MODULE));
             }
             if (target == null) {
                 target = text(description.get("main"));
@@ -619,10 +621,12 @@ public final class NpmPackages {
             return false;
         }
         for (Path directory = file.getParent(); directory != null && directory.startsWith(top) && !directory.equals(top); directory = directory.getParent()) {
-            Optional<Boolean> type = types.get(directory);
-            if (type == null) {
+            Optional<Boolean> type;
+            if (types.containsKey(directory)) {
+                type = types.get(directory);
+            } else {
                 JsonNode description = manifest(directory);
-                type = description == null ? Optional.empty() : Optional.of("module".equals(text(description.get("type"))));
+                type = description == null ? Optional.empty() : Optional.of(MODULE.equals(text(description.get("type"))));
                 types.put(directory, type);
             }
             if (type.isPresent()) {

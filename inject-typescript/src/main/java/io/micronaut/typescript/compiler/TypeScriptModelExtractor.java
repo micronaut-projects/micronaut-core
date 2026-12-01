@@ -48,6 +48,11 @@ import java.util.Set;
 @Internal
 final class TypeScriptModelExtractor {
 
+    private static final String STATEMENTS = "statements";
+    private static final String EXPRESSION = "expression";
+    private static final String IDENTIFIER = "Identifier";
+    private static final String METHOD_DECLARATION = "MethodDeclaration";
+
     // the annotations of a method Micronaut calls on an object it creates, or is done with
     private static final Set<String> CALLED_AT_CREATION = Set.of("jakarta.inject.Inject", "jakarta.annotation.PostConstruct", "jakarta.annotation.PreDestroy");
 
@@ -199,7 +204,7 @@ final class TypeScriptModelExtractor {
 
         Module read() {
             List<Integer> declarations = new ArrayList<>();
-            for (int statement : file.list(file.root(), "statements")) {
+            for (int statement : file.list(file.root(), STATEMENTS)) {
                 if (memberClasses.containsValue(statement)) {
                     // the declaration of an annotation, not a type of the application
                     continue;
@@ -251,7 +256,7 @@ final class TypeScriptModelExtractor {
         private Type javaInterfaceType(String name, int call) {
             List<TypeReference> extended = new ArrayList<>();
             for (int argument : file.list(call, "arguments")) {
-                TypeReference reference = file.is(argument, "Identifier") || file.is(argument, "PropertyAccessExpression")
+                TypeReference reference = file.is(argument, IDENTIFIER) || file.is(argument, "PropertyAccessExpression")
                     ? types.named(scope, argument, List.of()) : null;
                 if (reference == null) {
                     throw new TypeScriptCompilationException(List.of(file.fileName() + ": the interface " + name
@@ -352,7 +357,7 @@ final class TypeScriptModelExtractor {
                 boolean implementsClause = (file.bits(clause) & 1) != 0;
                 for (int heritage : file.list(clause, "types")) {
                     // the class a class extends is an expression, every other supertype is a type reference
-                    int supertype = file.is(heritage, "TypeReference") ? file.child(heritage, "typeName") : file.child(heritage, "expression");
+                    int supertype = file.is(heritage, "TypeReference") ? file.child(heritage, "typeName") : file.child(heritage, EXPRESSION);
                     TypeReference reference = types.named(scope, supertype, file.list(heritage, "typeArguments"));
                     if (reference == null) {
                         continue;
@@ -375,13 +380,13 @@ final class TypeScriptModelExtractor {
                 // constructor: it says what an object of the class is created with, whoever may write new, and
                 // the object JavaScript has is created with that whether Micronaut or a static method asks for it.
                 // A method Micronaut calls as it creates the object is called whoever else may, and Java has it public.
-                boolean calledAtCreation = file.is(member, "MethodDeclaration")
+                boolean calledAtCreation = file.is(member, METHOD_DECLARATION)
                     && decorators.annotations(scope, member).stream().anyMatch(annotation -> CALLED_AT_CREATION.contains(annotation.name()));
                 boolean isProtected = !calledAtCreation && has(member, "ProtectedKeyword");
-                if (!file.is(member, "Constructor") && !calledAtCreation && (has(member, "PrivateKeyword") || isProtected && !file.is(member, "MethodDeclaration"))) {
+                if (!file.is(member, "Constructor") && !calledAtCreation && (has(member, "PrivateKeyword") || isProtected && !file.is(member, METHOD_DECLARATION))) {
                     continue;
                 }
-                if (!isInterface && file.is(member, "MethodDeclaration") && file.child(member, "body") == 0 && !has(member, "AbstractKeyword")) {
+                if (!isInterface && file.is(member, METHOD_DECLARATION) && file.child(member, "body") == 0 && !has(member, "AbstractKeyword")) {
                     // an overload signature: what callers see of the method that follows it, which is the one the
                     // class writes, and which stands for every Java method of its name the class implements
                     continue;
@@ -398,9 +403,9 @@ final class TypeScriptModelExtractor {
                         decorators.annotations(scope, declaration), defaults);
                     mark(file, scope.lines(), name + ".constructor", member);
                     TscDecoratorReader.documentCallable(file, scope.documentation(), name + ".constructor", member);
-                    for (int statement : file.list(file.child(member, "body"), "statements")) {
-                        int call = file.is(statement, "ExpressionStatement") ? file.child(statement, "expression") : 0;
-                        if (file.is(call, "CallExpression") && file.is(file.child(call, "expression"), "SuperKeyword")) {
+                    for (int statement : file.list(file.child(member, "body"), STATEMENTS)) {
+                        int call = file.is(statement, "ExpressionStatement") ? file.child(statement, EXPRESSION) : 0;
+                        if (file.is(call, "CallExpression") && file.is(file.child(call, EXPRESSION), "SuperKeyword")) {
                             List<SuperArgument> passed = new ArrayList<>();
                             for (int argument : file.list(call, "arguments")) {
                                 passed.add(TscMemberReader.superArgument(file, argument, constructor));
@@ -408,9 +413,9 @@ final class TypeScriptModelExtractor {
                             superArguments.put(name, passed);
                         }
                     }
-                } else if (file.is(member, "MethodDeclaration") || file.is(member, "MethodSignature")) {
+                } else if (file.is(member, METHOD_DECLARATION) || file.is(member, "MethodSignature")) {
                     int methodName = file.child(member, "name");
-                    String text = file.is(methodName, "Identifier") ? file.text(methodName) : null;
+                    String text = file.is(methodName, IDENTIFIER) ? file.text(methodName) : null;
                     if (text != null) {
                         Method parsed = memberReader.method(scope, member, text, !isProtected && isInterface, this::javaNames);
                         methods.add(isProtected ? TscMemberReader.asProtected(parsed) : parsed);
@@ -421,7 +426,7 @@ final class TypeScriptModelExtractor {
                     // A property written as an accessor is a method to Java, named as Java names the getter or the
                     // setter of the property, which reads or writes the property of the JavaScript object
                     int accessorName = file.child(member, "name");
-                    String text = file.is(accessorName, "Identifier") ? file.text(accessorName) : null;
+                    String text = file.is(accessorName, IDENTIFIER) ? file.text(accessorName) : null;
                     if (text != null) {
                         boolean getter = file.is(member, "GetAccessor");
                         Method written = memberReader.method(scope, member, text, isInterface, this::javaNames);
@@ -460,10 +465,10 @@ final class TypeScriptModelExtractor {
             if (has(declaration, "ExportKeyword")) {
                 return has(declaration, "DefaultKeyword") ? "default" : name;
             }
-            for (int statement : file.list(file.root(), "statements")) {
+            for (int statement : file.list(file.root(), STATEMENTS)) {
                 if (file.is(statement, "ExportAssignment")) {
-                    int expression = file.child(statement, "expression");
-                    if (file.is(expression, "Identifier") && name.equals(file.text(expression))) {
+                    int expression = file.child(statement, EXPRESSION);
+                    if (file.is(expression, IDENTIFIER) && name.equals(file.text(expression))) {
                         return "default";
                     }
                 } else if (file.is(statement, "ExportDeclaration") && file.child(statement, "moduleSpecifier") == 0) {
@@ -485,7 +490,7 @@ final class TypeScriptModelExtractor {
          */
         private List<JavaImport> javaImports() {
             List<JavaImport> imports = new ArrayList<>();
-            for (int statement : file.list(file.root(), "statements")) {
+            for (int statement : file.list(file.root(), STATEMENTS)) {
                 String specifier = file.is(statement, "ImportDeclaration") ? file.text(file.child(statement, "moduleSpecifier")) : null;
                 int clause = file.child(statement, "importClause");
                 if (specifier == null || !specifier.startsWith(TscSymbolResolver.JAVA_SCHEME) || clause == 0 || ModuleMocks.isTypeOnly(file, clause)) {
@@ -505,12 +510,12 @@ final class TypeScriptModelExtractor {
         /** The variables of the module that a function assigns, other than the ones a function declares again. */
         private List<String> reassignedVariables() {
             Map<String, Integer> declared = new LinkedHashMap<>();
-            for (int statement : file.list(file.root(), "statements")) {
+            for (int statement : file.list(file.root(), STATEMENTS)) {
                 if (file.is(statement, "VariableStatement") && !TscDecoratorReader.isLoopLocal(file, statement)) {
                     // a variable whose documentation is tagged @LoopLocal is meant to have a value for each loop, as a
                     // field marked so is: a variable takes no decorator
                     for (int declaration : file.list(file.child(statement, "declarationList"), "declarations")) {
-                        String name = file.is(file.child(declaration, "name"), "Identifier") ? file.text(file.child(declaration, "name")) : null;
+                        String name = file.is(file.child(declaration, "name"), IDENTIFIER) ? file.text(file.child(declaration, "name")) : null;
                         if (name != null && !annotationDeclarations.containsKey(name)) {
                             declared.put(name, declaration);
                         }

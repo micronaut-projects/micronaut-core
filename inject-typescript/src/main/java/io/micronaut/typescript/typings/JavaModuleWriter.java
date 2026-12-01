@@ -46,6 +46,13 @@ import java.util.TreeSet;
 @Internal
 final class JavaModuleWriter {
 
+    private static final String EXPORT_FUNCTION = "export function ";
+    private static final String EXPORT_INTERFACE = "export interface ";
+    private static final String STATIC_PREFIX = "static ";
+    private static final String METHOD = "METHOD";
+    private static final String FIELD = "FIELD";
+    private static final String PARAMETER = "PARAMETER";
+
     private final JavaApiModel model;
     private final String packageName;
     private final JavaTypeRenderer types;
@@ -134,26 +141,26 @@ final class JavaModuleWriter {
         if (bare) {
             // Applied as it is. A class cannot be told from a class given as the value, so an annotation whose
             // value is a class has to be called to be applied to one.
-            String name = "export function " + simpleName;
+            String name = EXPORT_FUNCTION + simpleName;
             if (targets.contains("TYPE") && (value == null || !value.contains("JavaClass"))) {
                 body.append(indent).append(name).append("<T extends ").append(types.helper("JavaDecoratorTarget")).append(">(target: T): void;\n");
             }
-            if (targets.contains("METHOD")) {
+            if (targets.contains(METHOD)) {
                 body.append(indent).append(name).append("(target: object, propertyKey: string | symbol, descriptor: ").append(types.helper("JavaPropertyDescriptor")).append("): void;\n");
             }
-            if (targets.contains("FIELD")) {
+            if (targets.contains(FIELD)) {
                 body.append(indent).append(name).append("(target: object, propertyKey: string | symbol): void;\n");
             }
-            if (targets.contains("PARAMETER") || targets.contains("FIELD")) {
-                body.append(indent).append(name).append("(target: object, propertyKey: ").append(targets.contains("PARAMETER") ? "string | symbol | undefined" : "undefined").append(", parameterIndex: number): void;\n");
+            if (targets.contains(PARAMETER) || targets.contains(FIELD)) {
+                body.append(indent).append(name).append("(target: object, propertyKey: ").append(targets.contains(PARAMETER) ? "string | symbol | undefined" : "undefined").append(", parameterIndex: number): void;\n");
             }
         }
         if (value != null) {
-            body.append(indent).append("export function ").append(simpleName).append("(value: ").append(value).append("): ").append(decorator).append(";\n");
+            body.append(indent).append(EXPORT_FUNCTION).append(simpleName).append("(value: ").append(value).append("): ").append(decorator).append(";\n");
         }
         boolean allOptional = properties.stream().allMatch(property -> property.substring(0, property.indexOf(':')).endsWith("?"));
         String argument = properties.isEmpty() ? "" : "members" + (allOptional ? "?" : "") + ": { " + String.join("; ", properties) + " }";
-        body.append(indent).append("export function ").append(simpleName).append("(").append(argument).append("): ").append(decorator).append(";\n");
+        body.append(indent).append(EXPORT_FUNCTION).append(simpleName).append("(").append(argument).append("): ").append(decorator).append(";\n");
     }
 
     private String decoratorType(Set<String> targets) {
@@ -161,8 +168,8 @@ final class JavaModuleWriter {
         for (String target : targets) {
             decorators.add(types.helper(switch (target) {
                 case "TYPE" -> "JavaClassDecorator";
-                case "METHOD" -> "JavaMethodDecorator";
-                case "FIELD" -> targets.contains("PARAMETER") ? "JavaPropertyDecorator" : "JavaFieldDecorator";
+                case METHOD -> "JavaMethodDecorator";
+                case FIELD -> targets.contains(PARAMETER) ? "JavaPropertyDecorator" : "JavaFieldDecorator";
                 default -> "JavaParameterDecorator";
             }));
         }
@@ -180,7 +187,7 @@ final class JavaModuleWriter {
                             if (target instanceof AnnotationValue.OfEnum constant) {
                                 String elementType = constant.constantName().stringValue();
                                 // not a constructor or a type use: no decorator can sit there
-                                if (Set.of("TYPE", "METHOD", "FIELD", "PARAMETER").contains(elementType)) {
+                                if (Set.of("TYPE", METHOD, FIELD, PARAMETER).contains(elementType)) {
                                     targets.add(elementType);
                                 } else if (elementType.equals("ANNOTATION_TYPE")) {
                                     // an annotation is declared by a class of its members, which carries what
@@ -194,11 +201,11 @@ final class JavaModuleWriter {
             }
         }
         if (targets.isEmpty()) {
-            targets.addAll(List.of("TYPE", "METHOD", "FIELD", "PARAMETER"));
+            targets.addAll(List.of("TYPE", METHOD, FIELD, PARAMETER));
         }
         if (JavaApiModel.MEMBER_ANNOTATIONS.contains(classModel.thisClass().asInternalName())) {
             // a member of an annotation is a method in Java, and a property of the class that declares it in TypeScript
-            targets.add("FIELD");
+            targets.add(FIELD);
         }
         return targets;
     }
@@ -225,9 +232,9 @@ final class JavaModuleWriter {
         String arguments = names.isEmpty() ? "" : "<" + String.join(", ", names) + ">";
         body.append(indent).append("export abstract class ").append(simpleName).append(typeParameters).append(" {\n");
         body.append(indent).append("    private constructor();\n");
-        writeStatics(classModel, name, "static ", indent + "    ");
+        writeStatics(classModel, name, STATIC_PREFIX, indent + "    ");
         body.append(indent).append("}\n");
-        body.append(indent).append("export interface ").append(simpleName).append(typeParameters).append(" extends ")
+        body.append(indent).append(EXPORT_INTERFACE).append(simpleName).append(typeParameters).append(" extends ")
             .append(types.helper(helperType.name())).append(arguments).append(" {}\n");
     }
 
@@ -257,7 +264,7 @@ final class JavaModuleWriter {
         }
         for (JavaApiModel.Member member : methods) {
             line(inner, member.documentation());
-            body.append(inner).append(prefix).append(member.render().substring("static ".length())).append('\n');
+            body.append(inner).append(prefix).append(member.render().substring(STATIC_PREFIX.length())).append('\n');
             model.incrementMembers();
         }
     }
@@ -341,29 +348,29 @@ final class JavaModuleWriter {
         Set<String> publicNames = new TreeSet<>();
         for (JavaApiModel.Member member : declared.values()) {
             if (!member.isProtected()) {
-                publicNames.add((member.isStatic() ? "static " : "") + member.name());
+                publicNames.add((member.isStatic() ? STATIC_PREFIX : "") + member.name());
             }
         }
-        declared.replaceAll((key, member) -> member.isProtected() && publicNames.contains((member.isStatic() ? "static " : "") + member.name()) ? member.asPublic() : member);
+        declared.replaceAll((key, member) -> member.isProtected() && publicNames.contains((member.isStatic() ? STATIC_PREFIX : "") + member.name()) ? member.asPublic() : member);
 
         body.append(indent).append("export ").append(isInterface || classModel.flags().has(AccessFlag.ABSTRACT) ? "abstract " : "")
             .append("class ").append(simpleName).append(typeParameters).append(" {\n");
         Set<String> methodNames = new TreeSet<>();
-        declared.values().forEach(member -> methodNames.add((member.isStatic() ? "static " : "") + member.name()));
+        declared.values().forEach(member -> methodNames.add((member.isStatic() ? STATIC_PREFIX : "") + member.name()));
         for (FieldModel field : classModel.fields()) {
             if (!field.flags().has(AccessFlag.PUBLIC) || field.flags().has(AccessFlag.SYNTHETIC)) {
                 continue;
             }
             boolean isStatic = field.flags().has(AccessFlag.STATIC);
             String fieldName = field.fieldName().stringValue();
-            if (methodNames.contains((isStatic ? "static " : "") + fieldName) || model.hasClass(name + "$" + fieldName)) {
+            if (methodNames.contains((isStatic ? STATIC_PREFIX : "") + fieldName) || model.hasClass(name + "$" + fieldName)) {
                 continue;
             }
             Signature signature = field.findAttribute(Attributes.signature())
                 .map(attribute -> attribute.asTypeSignature())
                 .orElseGet(() -> Signature.of(field.fieldTypeSymbol()));
             String fieldType = types.type(signature, isStatic ? JavaApiModel.Scope.EMPTY : scope) + (JavaNullability.isNullable(field) ? JavaApiModel.OR_NULL : "");
-            body.append(inner).append(isStatic ? "static " : "").append(field.flags().has(AccessFlag.FINAL) ? "readonly " : "")
+            body.append(inner).append(isStatic ? STATIC_PREFIX : "").append(field.flags().has(AccessFlag.FINAL) ? "readonly " : "")
                 .append(fieldName).append(": ").append(fieldType).append(";\n");
             model.incrementMembers();
         }
@@ -438,7 +445,7 @@ final class JavaModuleWriter {
         }
         if (!heritage.isEmpty()) {
             // Heritage goes on an interface that merges with the class, which lets a class extend several types
-            body.append(indent).append("export interface ").append(simpleName).append(typeParameters)
+            body.append(indent).append(EXPORT_INTERFACE).append(simpleName).append(typeParameters)
                 .append(" extends ").append(String.join(", ", heritage)).append(" {}\n");
         }
         if (isInterface) {
@@ -504,7 +511,7 @@ final class JavaModuleWriter {
         String inner = indent + "    ";
         body.append(indent).append("export namespace ").append(simpleName).append(" {\n");
         body.append(inner).append("/** What a class that implements ").append(simpleName).append(" has to write: the methods without a default. */\n");
-        body.append(inner).append("export interface ").append(model.requiredName(name)).append(typeParameters).append(" {\n");
+        body.append(inner).append(EXPORT_INTERFACE).append(model.requiredName(name)).append(typeParameters).append(" {\n");
         for (JavaApiModel.Member member : required.values()) {
             body.append(inner).append("    ").append(member.implementable().render()).append('\n');
         }

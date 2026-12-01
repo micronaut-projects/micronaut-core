@@ -23,6 +23,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * The Java copy of an object of a data class, made by JavaScript. Java reading each property of a JavaScript object
@@ -46,7 +47,7 @@ public final class JsDataCopy {
     private final PolyglotValueConverter<?>[] converters;
     // The function as one source, which every loop evaluates: the engine finds by it what it compiled for another
     // loop. Built when first evaluated; two loops that start at once may build one each, which are equal.
-    private volatile org.graalvm.polyglot.@Nullable Source compiled;
+    private final AtomicReference<org.graalvm.polyglot.@Nullable Source> compiled = new AtomicReference<>();
 
     /**
      * @param module The absolute path of the module of the class
@@ -110,10 +111,10 @@ public final class JsDataCopy {
         arguments[1] = javaType;
         arguments[2] = nested;
         System.arraycopy(converters, 0, arguments, 3, converters.length);
-        org.graalvm.polyglot.Source function = compiled;
+        org.graalvm.polyglot.Source function = compiled.get();
         if (function == null) {
             function = org.graalvm.polyglot.Source.newBuilder("js", source, "micronaut:data-copy/" + module + "#" + exportName).buildLiteral();
-            compiled = function;
+            compiled.set(function);
         }
         return loop.eval(function).execute(arguments);
     }

@@ -66,7 +66,7 @@ final class TypeScriptAffectedTests {
     private static final String MODULES = "META-INF/micronaut/typescript/modules/";
     private static final Pattern JUNIT_TEST = Pattern.compile("@(?:Test|ParameterizedTest|RepeatedTest|TestFactory|MicronautTest)\\b");
     // the names a class of tests written with the annotations of JUnit is given, as a build finds the classes of tests
-    private static final Pattern TEST_CLASS_NAME = Pattern.compile("(?:^Test.*|.*(?:Test|Tests|TestCase|Spec))\\.(?:ts|mts|tsx)$");
+    private static final Pattern TEST_CLASS_NAME = Pattern.compile("^(?:Test.*|.*(?:Test|Tests|TestCase|Spec))\\.(?:ts|mts|tsx)$");
 
     private final List<Path> applicationRoots;
     private final List<Path> testRoots;

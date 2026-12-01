@@ -81,8 +81,10 @@ public final class TypeScriptCompile {
     public static final String MODEL = "META-INF/micronaut/typescript/model.json";
 
     // the name of the package other sources import the sources of the compilation from
-    static final String NAME = "META-INF/micronaut/typescript/library.name";
+    static final String LIBRARY_NAME = "META-INF/micronaut/typescript/library.name";
 
+    private static final String WARNING_PREFIX = "warning: ";
+    private static final String VITEST = "vitest";
     // the version of Vitest whose internals the run time uses
     private static final String VITEST_MAJOR = "5";
     private static final Pattern PACKAGE_NAME = Pattern.compile("(?:@[a-z0-9][\\w.-]*/)?[a-z0-9][\\w.-]*");
@@ -289,7 +291,7 @@ public final class TypeScriptCompile {
                 // a test file written against Vitest imports the package, which the compiler has nowhere to find
                 List<String> tests = sources.keySet().stream().filter(TypeScriptCompile::isVitestFile).toList();
                 if (!tests.isEmpty()) {
-                    messages.accept("warning: " + tests.size() + " test file(s) written against Vitest are not compiled, since no node_modules directory is named: " + tests);
+                    messages.accept(WARNING_PREFIX + tests.size() + " test file(s) written against Vitest are not compiled, since no node_modules directory is named: " + tests);
                     tests.forEach(sources::remove);
                 }
             }
@@ -302,7 +304,7 @@ public final class TypeScriptCompile {
             // the sources that were compiled before: what is kept of them beside the classes of the class path
             List<String> warnings = new ArrayList<>();
             Library before = compiledBefore(classpath, warnings);
-            warnings.forEach(warning -> messages.accept("warning: " + warning));
+            warnings.forEach(warning -> messages.accept(WARNING_PREFIX + warning));
             Map<String, String> library = before.declarations();
             // a source of the same path as one that was kept is the one being compiled
             for (String path : sources.keySet()) {
@@ -322,7 +324,7 @@ public final class TypeScriptCompile {
             Path declarations = project.resolve(".micronaut/types");
             // sources that import nothing from Java have no declarations of Java, and the directory is still included
             Files.createDirectories(declarations);
-            if (npmModules == null || !Files.isDirectory(npmModules.resolve("vitest"))) {
+            if (npmModules == null || !Files.isDirectory(npmModules.resolve(VITEST))) {
                 Files.deleteIfExists(declarations.resolve("micronaut-test.d.ts"));
             }
             List<String> texts = new ArrayList<>(sources.values());
@@ -332,9 +334,9 @@ public final class TypeScriptCompile {
             Map<String, JavaApiTypings.FunctionType> functionTypes = api.functions();
             // and what the run time has of Node.js, unless the project has declarations of Node.js of its own
             NodeTypings.writeTo(declarations, npmModules);
-            if (npmModules != null && Files.isDirectory(npmModules.resolve("vitest"))) {
+            if (npmModules != null && Files.isDirectory(npmModules.resolve(VITEST))) {
                 JavaApiTypings.writeTestModule(declarations);
-                String version = vitestVersion(npmModules.resolve("vitest"));
+                String version = vitestVersion(npmModules.resolve(VITEST));
                 if (version != null && !version.startsWith(VITEST_MAJOR + ".")) {
                     messages.accept("warning: the test files are run with Vitest " + version + ", and the run time is written for version " + VITEST_MAJOR
                         + ": it uses two internals of Vitest, its runner and the state of a worker, which another version may have changed");
@@ -513,7 +515,7 @@ public final class TypeScriptCompile {
             warning = tests.size() + " test file(s) among the sources are not compiled, since the tests of these sources are in " + testsIn + ": " + files;
         }
         if ((session == null || session.tells(work, warning)) && !warning.isEmpty()) {
-            messages.accept("warning: " + warning);
+            messages.accept(WARNING_PREFIX + warning);
         }
     }
 

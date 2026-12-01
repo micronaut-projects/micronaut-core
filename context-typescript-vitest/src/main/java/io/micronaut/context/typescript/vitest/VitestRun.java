@@ -101,6 +101,7 @@ public final class VitestRun {
     private static final Duration DEFAULT_TIMEOUT = Duration.ofMinutes(10);
     private static final String DRIVER_MODULE = "/micronaut-vitest/driver.js";
     private static final String DRIVER = "Driver";
+    private static final String CONTEXT_NAME_PREFIX = "vitest ";
     private static final String UPDATE_NEW = "new";
     private static final String UPDATE_NONE = "none";
     private static final Set<String> UPDATES = Set.of(UPDATE_NEW, "all", UPDATE_NONE);
@@ -130,7 +131,7 @@ public final class VitestRun {
             results.of(text(arguments[0], "id")).complete(readTest(arguments[0]));
             return null;
         });
-        JsEventLoop loop = runtime.group().isolated("vitest " + module);
+        JsEventLoop loop = runtime.group().isolated(CONTEXT_NAME_PREFIX + module);
         CompletableFuture<Reported> run;
         try {
             run = start(context, loop, List.of(module), snapshotDirectory(), updateMode(), ProxyObject.fromMap(events), VitestRun::readReported);
@@ -245,7 +246,7 @@ public final class VitestRun {
         }
         JsRuntime runtime = context.getBean(JsRuntime.class);
         if (modules.size() == 1) {
-            JsEventLoop loop = runtime.group().isolated("vitest " + modules.get(0));
+            JsEventLoop loop = runtime.group().isolated(CONTEXT_NAME_PREFIX + modules.get(0));
             try {
                 return join(start(context, loop, modules, snapshots, update, null, VitestRun::read), loop);
             } finally {
@@ -256,7 +257,7 @@ public final class VitestRun {
         Map<String, String> allSnapshots = new LinkedHashMap<>();
         Map<String, List<String>> allObsolete = new LinkedHashMap<>();
         for (String module : modules) {
-            JsEventLoop loop = runtime.group().isolated("vitest " + module);
+            JsEventLoop loop = runtime.group().isolated(CONTEXT_NAME_PREFIX + module);
             try {
                 VitestReport each = join(start(context, loop, List.of(module), snapshots, update, null, VitestRun::read), loop);
                 allTests.addAll(each.tests());

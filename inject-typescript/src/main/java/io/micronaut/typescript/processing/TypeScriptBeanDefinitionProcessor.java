@@ -91,6 +91,8 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
      */
     public static final String WRITE_NATIVE_IMAGE_METADATA = "micronaut.typescript.native.metadata";
 
+    private static final String THE_CLASS = "The class [";
+
     private final List<Module> modules;
     private final List<Module> library;
     private final @Nullable Consumer<ClassElement> classElements;
@@ -332,7 +334,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             Type type = current.types().get(classElement.getName());
             boolean bean = (type == null || !TypeScriptTestFiles.isConfiguration(type, current)) && process(classElement, visitorContext);
             if (bean && type != null && TypeScriptTestFiles.isTestModule(current.modulePath(type.qualifiedName()))) {
-                visitorContext.fail("The class [" + classElement.getName() + "] is a bean, but it is declared in a test file, which runs only when Vitest imports it. "
+                visitorContext.fail(THE_CLASS + classElement.getName() + "] is a bean, but it is declared in a test file, which runs only when Vitest imports it. "
                     + "Declare it in a file of its own", classElement);
             }
             if (type == null || !type.isClass()) {
@@ -340,11 +342,11 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             }
             TypeReference superclass = type.superclass();
             if (superclass != null && superclass.name().equals(TypeScriptProcessingEnvironment.JS_ERROR) && type.exportName() == null) {
-                visitorContext.warn("The class [" + classElement.getName() + "] extends Error, but its module does not export it, so Java sees an error of the class as any "
+                visitorContext.warn(THE_CLASS + classElement.getName() + "] extends Error, but its module does not export it, so Java sees an error of the class as any "
                     + "other error of TypeScript. Declare it with export to have Java catch and handle it by its type", classElement);
             }
             if (bean && !classElement.isData() && type.exportName() == null) {
-                visitorContext.fail("The class [" + classElement.getName() + "] is a bean, but its module does not export it, so it cannot be created. Declare it with export", classElement);
+                visitorContext.fail(THE_CLASS + classElement.getName() + "] is a bean, but its module does not export it, so it cannot be created. Declare it with export", classElement);
             }
             TypeScriptModelValidator.checkRepeated(classElement, type, current, visitorContext);
             TypeScriptModelValidator.checkKeywordMethods(classElement, type, visitorContext);
@@ -588,7 +590,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         try {
             for (OutputObjectDef output : AbstractBeanDefinitionBuilder.build(builders, new DefaultElementBeanDefinitionBuilderFactory(visitorContext))) {
                 if (written.add(output.objectDef().getName())) {
-                    write(output, visitorContext);
+                    writeOutput(output, visitorContext);
                 }
             }
         } catch (IOException e) {
@@ -607,7 +609,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             for (OutputObjectDef output : BeanDefinitionCreatorFactory.produce(classElement, builderFactory, visitorContext)) {
                 bean = true;
                 if (written.add(output.objectDef().getName())) {
-                    write(output, visitorContext);
+                    writeOutput(output, visitorContext);
                 }
             }
         } catch (ProcessingException e) {
@@ -630,7 +632,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         return message;
     }
 
-    private void write(OutputObjectDef output, VisitorContext visitorContext) {
+    private void writeOutput(OutputObjectDef output, VisitorContext visitorContext) {
         ObjectDef objectDef = output.objectDef();
         Element[] originatingElements = output.originatingElements().getOriginatingElements();
         Class<?> serviceClass = output.serviceClass();

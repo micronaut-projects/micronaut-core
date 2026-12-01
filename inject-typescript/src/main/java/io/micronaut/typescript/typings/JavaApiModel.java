@@ -68,6 +68,12 @@ final class JavaApiModel {
     static final String OBJECT = "java.lang.Object";
     static final Set<String> OBJECT_METHODS = Set.of("equals(Ljava/lang/Object;)", "hashCode()", "toString()");
     // The annotations that are written on the members of an annotation
+    static final String COLLECTION_TYPE = "java.util.Collection";
+    static final String LIST_TYPE = "java.util.List";
+    static final String SET_TYPE = "java.util.Set";
+    static final String MAP_TYPE = "java.util.Map";
+    static final String TS_STRING = "string";
+    static final String TS_NUMBER = "number";
     static final Set<String> MEMBER_ANNOTATIONS = Set.of(
         "io/micronaut/context/annotation/NonBinding", "io/micronaut/context/annotation/AliasFor",
         "io/micronaut/context/annotation/Aliases", "jakarta/enterprise/util/Nonbinding",
@@ -79,10 +85,10 @@ final class JavaApiModel {
     static final Map<String, HelperType> HELPER_TYPES = Map.ofEntries(
         Map.entry("java.lang.Class", new HelperType("JavaClass", 1)),
         Map.entry("java.lang.Iterable", new HelperType("JavaIterable", 1)),
-        Map.entry("java.util.Collection", new HelperType("JavaCollection", 1)),
-        Map.entry("java.util.List", new HelperType("JavaList", 1)),
-        Map.entry("java.util.Set", new HelperType("JavaSet", 1)),
-        Map.entry("java.util.Map", new HelperType("JavaMap", 2)),
+        Map.entry(COLLECTION_TYPE, new HelperType("JavaCollection", 1)),
+        Map.entry(LIST_TYPE, new HelperType("JavaList", 1)),
+        Map.entry(SET_TYPE, new HelperType("JavaSet", 1)),
+        Map.entry(MAP_TYPE, new HelperType("JavaMap", 2)),
         Map.entry("java.util.Optional", new HelperType("JavaOptional", 1)),
         Map.entry("java.util.concurrent.CompletionStage", new HelperType("JavaFuture", 1)),
         Map.entry("java.util.concurrent.CompletableFuture", new HelperType("JavaFuture", 1)),
@@ -93,9 +99,9 @@ final class JavaApiModel {
     );
 
     /** The collections of the JDK whose helper type a class that implements one extends. */
-    static final Set<String> COLLECTIONS = Set.of("java.lang.Iterable", "java.util.Collection", "java.util.List", "java.util.Set", "java.util.Map");
+    static final Set<String> COLLECTIONS = Set.of("java.lang.Iterable", COLLECTION_TYPE, LIST_TYPE, SET_TYPE, MAP_TYPE);
     // what a method returns that what implements it may return as the collection of TypeScript
-    static final Set<String> COLLECTION_RETURNS = Set.of("java.util.List", "java.util.Collection", "java.util.Set", "java.util.Map");
+    static final Set<String> COLLECTION_RETURNS = Set.of(LIST_TYPE, COLLECTION_TYPE, SET_TYPE, MAP_TYPE);
 
     static final String FUNCTION = "java.util.function.Function";
 
@@ -119,24 +125,24 @@ final class JavaApiModel {
     );
 
     static final Map<String, String> SIMPLE_TYPES = Map.ofEntries(
-        Map.entry("java.lang.String", "string"),
-        Map.entry("java.lang.CharSequence", "string"),
-        Map.entry("java.lang.Character", "string"),
+        Map.entry("java.lang.String", TS_STRING),
+        Map.entry("java.lang.CharSequence", TS_STRING),
+        Map.entry("java.lang.Character", TS_STRING),
         Map.entry("java.lang.Boolean", "boolean"),
         Map.entry("java.lang.Byte", "int"),
         Map.entry("java.lang.Short", "int"),
         Map.entry("java.lang.Integer", "int"),
         Map.entry("java.lang.Long", "long"),
-        Map.entry("java.lang.Float", "number"),
-        Map.entry("java.lang.Double", "number"),
-        Map.entry("java.lang.Number", "number"),
+        Map.entry("java.lang.Float", TS_NUMBER),
+        Map.entry("java.lang.Double", TS_NUMBER),
+        Map.entry("java.lang.Number", TS_NUMBER),
         Map.entry("java.lang.Void", "void"),
-        Map.entry("java.lang.Object", ANY)
+        Map.entry(OBJECT, ANY)
     );
 
     private static final String FUNCTIONAL_INTERFACE = "Ljava/lang/FunctionalInterface;";
     private static final Set<String> MAPS = Set.of(
-        "java.util.Map", "java.util.HashMap", "java.util.LinkedHashMap", "java.util.SortedMap", "java.util.NavigableMap",
+        MAP_TYPE, "java.util.HashMap", "java.util.LinkedHashMap", "java.util.SortedMap", "java.util.NavigableMap",
         "java.util.TreeMap", "java.util.concurrent.ConcurrentMap", "java.util.concurrent.ConcurrentHashMap"
     );
     private static final Set<String> RESERVED = Set.of(
@@ -520,10 +526,10 @@ final class JavaApiModel {
         // function where Java returns a functional interface, which the run time makes the interface of
         Member implementable() {
             String own = alsoReturned != null ? alsoReturned : returnClass == null || !returns.endsWith(">") ? null : switch (returnClass) {
-                case "java.util.List", "java.util.Collection" -> returns.startsWith("JavaList<") || returns.startsWith("JavaCollection<")
+                case LIST_TYPE, COLLECTION_TYPE -> returns.startsWith("JavaList<") || returns.startsWith("JavaCollection<")
                     ? elementArray(returns.substring(returns.indexOf('<') + 1, returns.length() - 1)) : null;
-                case "java.util.Set" -> returns.startsWith("JavaSet<") ? "Set<" + returns.substring(returns.indexOf('<') + 1) : null;
-                case "java.util.Map" -> returns.startsWith("JavaMap<") ? "Map<" + returns.substring(returns.indexOf('<') + 1) : null;
+                case SET_TYPE -> returns.startsWith("JavaSet<") ? "Set<" + returns.substring(returns.indexOf('<') + 1) : null;
+                case MAP_TYPE -> returns.startsWith("JavaMap<") ? "Map<" + returns.substring(returns.indexOf('<') + 1) : null;
                 default -> null;
             };
             return own == null ? this : new Member(declaringType, name, isStatic, typeParameters, parameters, returns + " | " + own, returnClass, documentation,

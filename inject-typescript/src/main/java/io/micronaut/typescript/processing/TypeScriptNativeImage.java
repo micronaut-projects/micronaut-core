@@ -78,6 +78,7 @@ final class TypeScriptNativeImage {
      */
     static final String DEFAULT_GROUP = "io.micronaut.typescript";
 
+    private static final String TYPE_ENTRY_START = "    { \"type\": \"";
     // a name read from an object, as in request.getHeaders or request?.getHeaders, and one written as a string, as
     // in request["getHeaders"]
     private static final Pattern MEMBER = Pattern.compile("\\.\\s*([A-Za-z_$][\\w$]*)|[\"'`]([A-Za-z_$][\\w$]*)[\"'`]");
@@ -350,12 +351,12 @@ final class TypeScriptNativeImage {
         StringBuilder json = new StringBuilder("{\n  \"reflection\": [");
         String separator = "\n";
         for (String type : written) {
-            json.append(separator).append("    { \"type\": \"").append(binaryName(type))
+            json.append(separator).append(TYPE_ENTRY_START).append(binaryName(type))
                 .append("\", \"allPublicConstructors\": true, \"allPublicMethods\": true, \"allPublicFields\": true }");
             separator = ",\n";
         }
         for (Map.Entry<String, Members> type : registered.entrySet()) {
-            json.append(separator).append("    { \"type\": \"").append(type.getKey()).append('"');
+            json.append(separator).append(TYPE_ENTRY_START).append(type.getKey()).append('"');
             Members members = type.getValue();
             if (!members.methods.isEmpty()) {
                 json.append(", \"methods\": [\n      ").append(String.join(",\n      ", members.methods)).append("\n    ]");
@@ -380,7 +381,7 @@ final class TypeScriptNativeImage {
             }
             // the engine implements the interface with a proxy class, and reads its method to do so
             if (!registered.containsKey(function)) {
-                json.append(separator).append("    { \"type\": \"").append(function).append("\" }");
+                json.append(separator).append(TYPE_ENTRY_START).append(function).append("\" }");
                 separator = ",\n";
             }
             json.append(separator).append("    { \"type\": { \"proxy\": [\"").append(function).append("\"] } }");

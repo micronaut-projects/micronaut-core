@@ -51,8 +51,9 @@ import java.util.stream.Collectors;
 @Internal
 final class TypeScriptModuleEmitter {
 
+    private static final String META_INF = "META-INF/";
     // where the runtime looks for the modules and for what they import from Java, below META-INF
-    private static final String MODULES = "micronaut/typescript/modules";
+    private static final String MODULES_PATH = "micronaut/typescript/modules";
     private static final String JAVA_IMPORTS = "micronaut/typescript/java.imports";
     // the modules of the test files, which the condition of the run time looks for
     private static final String TEST_FILES = "micronaut/typescript/test.files";
@@ -116,7 +117,7 @@ final class TypeScriptModuleEmitter {
         if (!testModules.isEmpty()) {
             // the run time starts for test files where the application has no bean written in TypeScript
             writeResource(current, TEST_FILES, String.join("\n", testModules) + "\n");
-            aggregates.put("tests", "META-INF/" + TEST_FILES);
+            aggregates.put("tests", META_INF + TEST_FILES);
         }
     }
 
@@ -145,10 +146,10 @@ final class TypeScriptModuleEmitter {
             emittedMembersOf.put(path, members);
             emittedImports.addAll(imports);
             emittedMembers.addAll(members);
-            writeResource(current, MODULES + path, written);
+            writeResource(current, MODULES_PATH + path, written);
         });
         // beside each module, which line of the TypeScript every line of it was emitted for
-        sourceLines.forEach((path, table) -> writeResource(current, MODULES + path + ".lines", table));
+        sourceLines.forEach((path, table) -> writeResource(current, MODULES_PATH + path + ".lines", table));
         // and what the modules that are not written now said when they were
         if (increment != null) {
             boolean same = increment.modulesOnly();
@@ -199,7 +200,7 @@ final class TypeScriptModuleEmitter {
             }
         }
         writeResource(current, JAVA_IMPORTS, String.join("\n", imports) + "\n");
-        aggregates.put("imports", "META-INF/" + JAVA_IMPORTS);
+        aggregates.put("imports", META_INF + JAVA_IMPORTS);
     }
 
     // Writes what a native image is told of the Java that the JavaScript reaches. It is written in the second round,
@@ -234,7 +235,7 @@ final class TypeScriptModuleEmitter {
         String path = NATIVE_IMAGE + (group == null ? TypeScriptNativeImage.DEFAULT_GROUP : group) + "/"
             + (module == null ? TypeScriptNativeImage.nameOf(metadata) : module + "-typescript") + NATIVE_IMAGE_METADATA;
         writeResource(current, path, metadata);
-        aggregates.put("native", "META-INF/" + path);
+        aggregates.put("native", META_INF + path);
     }
 
     /**

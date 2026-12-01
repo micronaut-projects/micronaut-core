@@ -89,7 +89,7 @@ class NpmPackagesTest {
             "@scope/runner/dist/index.js /node_modules/@scope/runner/dist/index.js",
             "@scope/runner/dist/utils.js /node_modules/@scope/runner/dist/utils.js",
             "paths /node_modules/paths/dist/index.mjs",
-            "old /node_modules/old/index.js.module.js"), Files.readAllLines(output.resolve(NpmPackages.IMPORTS)));
+            "old /node_modules/old/index.js.module.js"), Files.readAllLines(output.resolve(NpmPackages.IMPORTS_FILE)));
     }
 
     @Test

@@ -23,6 +23,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * The JavaScript the run time itself is written in: what defines the APIs of a context, and what the Java of an event
@@ -142,7 +143,7 @@ enum JsScript {
 
     private final String path;
     private volatile @Nullable String text;
-    private volatile @Nullable Source source;
+    private final AtomicReference<@Nullable Source> source = new AtomicReference<>();
 
     JsScript(String path) {
         this.path = path;
@@ -185,15 +186,15 @@ enum JsScript {
      * @return The script, to evaluate in a context. What it evaluates to is what its file says.
      */
     Source source() {
-        Source built = source;
+        Source built = source.get();
         if (built != null) {
             return built;
         }
         synchronized (this) {
-            built = source;
+            built = source.get();
             if (built == null) {
                 built = Source.newBuilder("js", text(), NAME_PREFIX + path).buildLiteral();
-                source = built;
+                source.set(built);
             }
             return built;
         }

@@ -57,6 +57,10 @@ final class ClientTypes {
     private static final String HTTP_RESPONSE = "io.micronaut.http.HttpResponse";
     private static final String HTTP_STATUS = "io.micronaut.http.HttpStatus";
     private static final String SSE_EVENT = "io.micronaut.http.sse.Event";
+    private static final String UNKNOWN = "unknown";
+    private static final String OR_NULL = " | null";
+    private static final String STRING = "string";
+    private static final String BOOLEAN = "boolean";
     // The annotations that decide the names of JSON, read by their names: this module depends on neither library
     private static final String JSON_PROPERTY = "com.fasterxml.jackson.annotation.JsonProperty";
     private static final String JSON_VALUE = "com.fasterxml.jackson.annotation.JsonValue";
@@ -174,7 +178,7 @@ final class ClientTypes {
      */
     static boolean isSeveral(ClassElement type) {
         return !isBytes(type) && !type.getName().startsWith("io.micronaut.http.multipart.")
-            && (is(type, PUBLISHER) && SINGLE_PUBLISHERS.stream().noneMatch(single -> is(type, single)) || is(type, "java.lang.Iterable"));
+            && (is(type, PUBLISHER) && SINGLE_PUBLISHERS.stream().noneMatch(single -> is(type, single)) || is(type, ITERABLE));
     }
 
     /**
@@ -185,51 +189,51 @@ final class ClientTypes {
         if (type.isArray()) {
             ClassElement component = type.fromArray();
             // an array of bytes is written into JSON as text
-            return component.getName().equals("byte") ? "string" : array(type(component));
+            return component.getName().equals("byte") ? STRING : array(type(component));
         }
         String name = type.getName();
         if (type.isPrimitive()) {
             return switch (name) {
-                case "boolean" -> "boolean";
-                case "char" -> "string";
+                case BOOLEAN -> BOOLEAN;
+                case "char" -> STRING;
                 case "void" -> "void";
                 default -> "number";
             };
         }
         if (name.equals("java.lang.Boolean")) {
-            return "boolean";
+            return BOOLEAN;
         }
         if (name.equals("java.lang.Void")) {
             return "void";
         }
         if (TEXT.contains(name) || name.startsWith("java.time.")) {
-            return "string";
+            return STRING;
         }
         if (type instanceof GenericPlaceholderElement placeholder && variables.contains(placeholder.getVariableName())) {
             return placeholder.getVariableName();
         }
         if (name.equals("java.lang.Object") || name.equals(SSE_EVENT) || type.isGenericPlaceholder()) {
-            return "unknown";
+            return UNKNOWN;
         }
         if (is(type, "java.lang.Number")) {
             return "number";
         }
         if (is(type, "java.util.Optional")) {
-            return type.getFirstTypeArgument().map(this::type).orElse("unknown") + " | null";
+            return type.getFirstTypeArgument().map(this::type).orElse(UNKNOWN) + OR_NULL;
         }
         if (is(type, "java.util.Map")) {
-            return "Record<string, " + argument(type, "java.util.Map", "V").map(this::type).orElse("unknown") + ">";
+            return "Record<string, " + argument(type, "java.util.Map", "V").map(this::type).orElse(UNKNOWN) + ">";
         }
-        if (is(type, "java.lang.Iterable")) {
-            return array(argument(type, ITERABLE, "T").map(this::type).orElse("unknown"));
+        if (is(type, ITERABLE)) {
+            return array(argument(type, ITERABLE, "T").map(this::type).orElse(UNKNOWN));
         }
         if (is(type, PUBLISHER)) {
             // a publisher of one item is that item in the body of the response; any other is an array of its items
-            String item = argument(type, PUBLISHER, "T").map(this::type).orElse("unknown");
+            String item = argument(type, PUBLISHER, "T").map(this::type).orElse(UNKNOWN);
             return SINGLE_PUBLISHERS.stream().anyMatch(single -> is(type, single)) ? item : array(item);
         }
         if (is(type, COMPLETION_STAGE) || is(type, HTTP_RESPONSE)) {
-            return type.getFirstTypeArgument().map(this::type).orElse("unknown");
+            return type.getFirstTypeArgument().map(this::type).orElse(UNKNOWN);
         }
         // a class that is written as a value of its own, and not as its properties
         Optional<MethodElement> value = type.getEnclosedElement(ElementQuery.ALL_METHODS.annotated(metadata -> metadata.booleanValue(JSON_VALUE).orElse(metadata.hasAnnotation(JSON_VALUE))));
@@ -307,10 +311,10 @@ final class ClientTypes {
                 continue;
             }
             String written = type(property.getGenericType());
-            boolean nullable = property.isNullable() && !written.endsWith(" | null");
+            boolean nullable = property.isNullable() && !written.endsWith(OR_NULL);
             // a page reads JSON, so a property has the name JSON gives it, which need not be the name in the class
             declaration.append("    ").append(key(prefix + jsonName(property, classNaming == null ? naming : classNaming) + suffix))
-                .append(": ").append(written).append(nullable ? " | null" : "").append(";\n");
+                .append(": ").append(written).append(nullable ? OR_NULL : "").append(";\n");
         }
     }
 
@@ -320,7 +324,7 @@ final class ClientTypes {
         Map<String, ClassElement> bound = type.getTypeArguments();
         for (GenericPlaceholderElement placeholder : type.getDeclaredGenericPlaceholders()) {
             ClassElement argument = bound.get(placeholder.getVariableName());
-            arguments.add(argument == null ? "unknown" : type(argument));
+            arguments.add(argument == null ? UNKNOWN : type(argument));
         }
         return arguments.isEmpty() ? "" : "<" + String.join(", ", arguments) + ">";
     }
@@ -514,7 +518,7 @@ final class ClientTypes {
                 case '\r' -> quoted.append("\\r");
                 default -> {
                     // a line separator ends a line of a string as a line feed does
-                    if (c < 0x20 || c == ' ' || c == ' ') {
+                    if (c < 0x20 || c == '\u2028' || c == '\u2029') {
                         quoted.append(String.format("\\u%04x", (int) c));
                     } else {
                         quoted.append(c);

@@ -47,6 +47,7 @@ final class PackageTypes {
 
     /** The decorator of the helper module that has a schema check a parameter. */
     static final String CHECKED = "Checked";
+    private static final String EXPRESSION = "expression";
     private static final String HELPER_MODULE = "micronaut";
     private static final Set<String> SCHEMES = Set.of("java:", "node:");
     // a function or a block, in which a type is of no signature
@@ -183,9 +184,9 @@ final class PackageTypes {
             return;
         }
         if (kind.equals("Decorator")) {
-            int call = file.child(node, "expression");
+            int call = file.child(node, EXPRESSION);
             if (file.is(call, "CallExpression") && file.is(owner(file, node), "Parameter")
-                && checks.contains(file.text(file.child(call, "expression"))) && file.list(call, "typeArguments").isEmpty()) {
+                && checks.contains(file.text(file.child(call, EXPRESSION))) && file.list(call, "typeArguments").isEmpty()) {
                 named.add(new Named(file, call, true));
             }
             return;
@@ -235,7 +236,7 @@ final class PackageTypes {
                     return null;
                 }
                 String input = type.substring(CHECKED_TYPE.length(), type.length() - 1).strip();
-                int callee = file.end(file.child(node, "expression"));
+                int callee = file.end(file.child(node, EXPRESSION));
                 return input.isEmpty() || input.equals("unknown") || input.equals("any") ? null : new InferredTypes.Edit(callee, callee, "<" + oneLine(input) + ">");
             }
             int start = JavaAnnotationDecorators.tokenStart(text, file.pos(node), file.end(node));

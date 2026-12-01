@@ -306,7 +306,7 @@ public final class JavaSignatures {
         }
         if (anInterface.isPrimitive()) {
             TypeDef primitiveType = TypeDef.of(anInterface);
-            if (typeArgument && TypeDef.Primitive.VOID.equals(primitiveType)) {
+            if (typeArgument && TypeDef.VOID.equals(primitiveType)) {
                 return ClassTypeDef.of(Void.class);
             }
             return typeArgument ? TypeDescriptors.toBoxedIfNecessary(primitiveType) : primitiveType;

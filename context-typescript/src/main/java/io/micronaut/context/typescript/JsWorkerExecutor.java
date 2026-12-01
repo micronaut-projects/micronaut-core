@@ -32,6 +32,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 
@@ -66,7 +67,7 @@ final class JsWorkerExecutor extends AbstractExecutorService implements Schedule
     private final Object accepting = new Object();
     // whether the executor has been asked for a thread to run what is kept
     private final AtomicBoolean asked = new AtomicBoolean();
-    private volatile @Nullable JsEventLoop worker;
+    private final AtomicReference<@Nullable JsEventLoop> worker = new AtomicReference<>();
     private volatile boolean shutdown;
 
     /**
@@ -84,7 +85,7 @@ final class JsWorkerExecutor extends AbstractExecutorService implements Schedule
      * @param worker The worker
      */
     void worker(JsEventLoop worker) {
-        this.worker = worker;
+        this.worker.set(worker);
     }
 
     /**
@@ -106,7 +107,7 @@ final class JsWorkerExecutor extends AbstractExecutorService implements Schedule
             entered.unlock();
             return false;
         }
-        JsEventLoop.entered(worker);
+        JsEventLoop.entered(worker.get());
         return true;
     }
 
@@ -123,7 +124,7 @@ final class JsWorkerExecutor extends AbstractExecutorService implements Schedule
         if (!shutdown || !entered.tryLock(timeout, unit)) {
             return false;
         }
-        JsEventLoop.entered(worker);
+        JsEventLoop.entered(worker.get());
         return true;
     }
 
@@ -140,7 +141,7 @@ final class JsWorkerExecutor extends AbstractExecutorService implements Schedule
             entered.unlock();
             return false;
         }
-        JsEventLoop.entered(worker);
+        JsEventLoop.entered(worker.get());
         return true;
     }
 

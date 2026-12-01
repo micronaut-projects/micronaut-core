@@ -58,6 +58,8 @@ final class ContextAwaits {
     /** The function of the run time that answers its first argument. */
     static final String VALUE = "__micronautValue";
 
+    private static final String EXPRESSION_FIELD = "expression";
+
     private static final String KEPT = "__micronautC";
     private static final String BOUND = "__micronautB";
     private static final String DECLARE = "const " + KEPT + "=" + CONTEXT + "();let " + BOUND + ";try{";
@@ -101,7 +103,7 @@ final class ContextAwaits {
         for (int node = 1; node < file.nodeCount(); node++) {
             int function;
             if (file.is(node, "AwaitExpression")) {
-                int operand = file.child(node, "expression");
+                int operand = file.child(node, EXPRESSION_FIELD);
                 function = operand == 0 ? 0 : function(file, node);
                 if (function != 0) {
                     wraps.add(new Wrap(start(file, node), file.end(node), VALUE + "(", "," + BRING_BACK + ")", EXPRESSION));
@@ -113,7 +115,7 @@ final class ContextAwaits {
                     // a generator that is not asynchronous is run by whoever reads it, on their own time
                     continue;
                 }
-                int operand = file.child(node, "expression");
+                int operand = file.child(node, EXPRESSION_FIELD);
                 if (operand == 0) {
                     wraps.add(new Wrap(start(file, node), file.end(node), VALUE + "(", " (" + LET_GO + ",void 0)," + BRING_BACK + ")", EXPRESSION));
                 } else {
@@ -122,7 +124,7 @@ final class ContextAwaits {
                 }
             } else if (file.is(node, "ForOfStatement") && file.child(node, "awaitModifier") != 0) {
                 function = function(file, node);
-                int iterated = file.child(node, "expression");
+                int iterated = file.child(node, EXPRESSION_FIELD);
                 int body = file.child(node, "statement");
                 if (function == 0 || iterated == 0 || body == 0) {
                     continue;

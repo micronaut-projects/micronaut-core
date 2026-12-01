@@ -55,6 +55,13 @@ public final class GuestConversions {
 
     private static final ClassTypeDef VALUE = ClassTypeDef.of("org.graalvm.polyglot.Value");
     private static final String CONVERT = "convert";
+    private static final String INTEGER = "java.lang.Integer";
+    private static final String BOOLEAN = "java.lang.Boolean";
+    private static final String DOUBLE = "java.lang.Double";
+    private static final String FLOAT = "java.lang.Float";
+    private static final String LONG = "java.lang.Long";
+    private static final String SHORT = "java.lang.Short";
+    private static final String BYTE = "java.lang.Byte";
 
     private GuestConversions() {
     }
@@ -101,7 +108,7 @@ public final class GuestConversions {
             return Kind.PRIMITIVE;
         }
         switch (type.getName()) {
-            case "java.lang.Integer", "java.lang.Boolean", "java.lang.Double", "java.lang.Float", "java.lang.Long", "java.lang.Short", "java.lang.Byte",
+            case INTEGER, BOOLEAN, DOUBLE, FLOAT, LONG, SHORT, BYTE,
                  "java.lang.Character" -> {
                 return Kind.BOXED;
             }
@@ -134,13 +141,13 @@ public final class GuestConversions {
      */
     public static @Nullable String valueAccessor(String typeName) {
         return switch (typeName) {
-            case "int", "java.lang.Integer" -> "asInt";
-            case "boolean", "java.lang.Boolean" -> "asBoolean";
-            case "double", "java.lang.Double" -> "asDouble";
-            case "float", "java.lang.Float" -> "asFloat";
-            case "long", "java.lang.Long" -> "asLong";
-            case "short", "java.lang.Short" -> "asShort";
-            case "byte", "java.lang.Byte" -> "asByte";
+            case "int", INTEGER -> "asInt";
+            case "boolean", BOOLEAN -> "asBoolean";
+            case "double", DOUBLE -> "asDouble";
+            case "float", FLOAT -> "asFloat";
+            case "long", LONG -> "asLong";
+            case "short", SHORT -> "asShort";
+            case "byte", BYTE -> "asByte";
             default -> null;
         };
     }
@@ -151,13 +158,13 @@ public final class GuestConversions {
      */
     public static TypeDef primitiveOf(String typeName) {
         return switch (typeName) {
-            case "int", "java.lang.Integer" -> TypeDef.Primitive.INT;
-            case "boolean", "java.lang.Boolean" -> TypeDef.Primitive.BOOLEAN;
-            case "double", "java.lang.Double" -> TypeDef.Primitive.DOUBLE;
-            case "float", "java.lang.Float" -> TypeDef.Primitive.FLOAT;
-            case "long", "java.lang.Long" -> TypeDef.Primitive.LONG;
-            case "short", "java.lang.Short" -> TypeDef.Primitive.SHORT;
-            case "byte", "java.lang.Byte" -> TypeDef.Primitive.BYTE;
+            case "int", INTEGER -> TypeDef.Primitive.INT;
+            case "boolean", BOOLEAN -> TypeDef.Primitive.BOOLEAN;
+            case "double", DOUBLE -> TypeDef.Primitive.DOUBLE;
+            case "float", FLOAT -> TypeDef.Primitive.FLOAT;
+            case "long", LONG -> TypeDef.Primitive.LONG;
+            case "short", SHORT -> TypeDef.Primitive.SHORT;
+            case "byte", BYTE -> TypeDef.Primitive.BYTE;
             default -> throw new IllegalArgumentException("No accessor of a polyglot value reads " + typeName);
         };
     }

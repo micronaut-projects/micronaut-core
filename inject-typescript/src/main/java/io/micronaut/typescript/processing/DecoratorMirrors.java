@@ -197,7 +197,8 @@ final class DecoratorMirrors {
             case "void" -> dimensions == 0 ? types.getNoType(TypeKind.VOID) : null;
             default -> {
                 TypeElement named = elements.getTypeElement(component);
-                if (named == null && component.indexOf('$') > 0) {
+                // a $ after the first character separates a nested class from the class it is declared in
+                if (named == null && component.indexOf('$', 1) >= 0) {
                     named = elements.getTypeElement(component.replace('$', '.'));
                 }
                 yield named == null ? null : types.erasure(named.asType());

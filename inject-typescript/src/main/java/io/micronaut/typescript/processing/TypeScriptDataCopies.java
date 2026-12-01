@@ -61,6 +61,20 @@ import java.util.function.Predicate;
 @Internal
 final class TypeScriptDataCopies {
 
+    private static final String BOOLEAN = "boolean";
+    private static final String NUMBER = "number";
+    private static final String STRING_TYPE_NAME = "java.lang.String";
+    private static final String JS_CONST = "const ";
+    private static final String JS_THEN_IF = "; if (";
+    private static final String JS_NOT_NULL_AND_TYPEOF = " != null && typeof ";
+    private static final String JS_NOT_TYPE = " !== '";
+    private static final String JS_RETURN_FALLBACK = "return FALLBACK;";
+    private static final String JS_INDENTED_IF = "    if (";
+    private static final String JS_NULL_THEN_LET = " = null; let ";
+    private static final String JS_ASSIGN_E_END = " = e; } }";
+    private static final String JS_END_BLOCK = "    }\n";
+    private static final String JS_RETURN_LIST = "    return list;\n";
+    private static final String JS_END_FUNCTION = "  };\n";
     private static final ClassTypeDef JS_DATA_COPY = ClassTypeDef.of("io.micronaut.context.typescript.JsDataCopy");
     private static final ClassTypeDef CLASS = ClassTypeDef.of(Class.class);
     private static final String FIELD = "micronautDataCopy";
@@ -70,9 +84,9 @@ final class TypeScriptDataCopies {
     private static final ClassTypeDef STRING = ClassTypeDef.of(String.class);
     // how many strings of a list are arguments of the call that makes the object; a longer list is made before it
     private static final int STRINGS_IN_CALL = 4;
-    private static final Map<String, String> NUMBERS = Map.of("int", "0", "long", "0", "double", "0", "boolean", "false");
-    private static final Map<String, String> BOXES = Map.of("java.lang.String", "string", "java.lang.Integer", "number",
-        "java.lang.Long", "number", "java.lang.Double", "number", "java.lang.Boolean", "boolean");
+    private static final Map<String, String> NUMBERS = Map.of("int", "0", "long", "0", "double", "0", BOOLEAN, "false");
+    private static final Map<String, String> BOXES = Map.of(STRING_TYPE_NAME, "string", "java.lang.Integer", NUMBER,
+        "java.lang.Long", NUMBER, "java.lang.Double", NUMBER, "java.lang.Boolean", BOOLEAN);
 
     private TypeScriptDataCopies() {
     }
@@ -120,14 +134,14 @@ final class TypeScriptDataCopies {
             String local = "p" + i;
             String member = "v[" + quoted(parameters[i].getName()) + "]";
             if (type.isPrimitive() && type.getArrayDimensions() == 0) {
-                String kind = "boolean".equals(type.getName()) ? "boolean" : "number";
-                reads.add("const " + local + " = " + member + "; if (" + local + " != null && typeof " + local + " !== '" + kind + "') return null;");
+                String kind = BOOLEAN.equals(type.getName()) ? BOOLEAN : NUMBER;
+                reads.add(JS_CONST + local + " = " + member + JS_THEN_IF + local + JS_NOT_NULL_AND_TYPEOF + local + JS_NOT_TYPE + kind + "') return null;");
                 arguments.add("(" + local + " ?? " + NUMBERS.get(type.getName()) + ")");
                 continue;
             }
             String box = type.getArrayDimensions() == 0 ? BOXES.get(type.getName()) : null;
             if (box != null) {
-                reads.add("const " + local + " = " + member + "; if (" + local + " != null && typeof " + local + " !== '" + box + "') return null;");
+                reads.add(JS_CONST + local + " = " + member + JS_THEN_IF + local + JS_NOT_NULL_AND_TYPEOF + local + JS_NOT_TYPE + box + "') return null;");
                 arguments.add("(" + local + " ?? null)");
                 continue;
             }
@@ -136,19 +150,19 @@ final class TypeScriptDataCopies {
             ClassElement element = TypeScriptStubConversions.isList(type) ? type.getFirstTypeArgument().orElse(null) : null;
             if (copiedByJs.test(type)) {
                 // an object of a data class that JavaScript copies too: by its function
-                reads.add("const " + local + " = one(" + nested.size() + ", " + member + ", " + slot + ");");
+                reads.add(JS_CONST + local + " = one(" + nested.size() + ", " + member + ", " + slot + ");");
                 nestedOf.put(i, nested.size());
                 nested.add(new ExpressionDef.Constant(CLASS, ClassTypeDef.of(type.getName())));
             } else if (element != null && copiedByJs.test(element)) {
                 // a list of them: an ArrayList filled by that function
                 String elementSlot = "c[" + converters.size() + "]";
                 converters.add(converter.apply(element));
-                reads.add("const " + local + " = many(" + nested.size() + ", " + member + ", " + slot + ", " + elementSlot + ");");
+                reads.add(JS_CONST + local + " = many(" + nested.size() + ", " + member + ", " + slot + ", " + elementSlot + ");");
                 nested.add(new ExpressionDef.Constant(CLASS, ClassTypeDef.of(element.getName())));
-            } else if (element != null && element.getArrayDimensions() == 0 && "java.lang.String".equals(element.getName())) {
-                reads.add("const " + local + " = strings(" + member + "); if (" + local + " === FALLBACK) return null;");
+            } else if (element != null && element.getArrayDimensions() == 0 && STRING_TYPE_NAME.equals(element.getName())) {
+                reads.add(JS_CONST + local + " = strings(" + member + "); if (" + local + " === FALLBACK) return null;");
             } else {
-                reads.add("const " + local + " = " + slot + ".convert(" + member + ");");
+                reads.add(JS_CONST + local + " = " + slot + ".convert(" + member + ");");
             }
             arguments.add(local);
         }
@@ -182,9 +196,9 @@ final class TypeScriptDataCopies {
             .append("      const e = a[k];\n")
             .append("      if (e == null) list.put(null);\n")
             .append("      else if (into === undefined || !into(list, e)) list.put(copy(e) ?? each.convert(e));\n")
-            .append("    }\n")
-            .append("    return list;\n")
-            .append("  };\n")
+            .append(JS_END_BLOCK)
+            .append(JS_RETURN_LIST)
+            .append(JS_END_FUNCTION)
             .append("  const strings = (a) => {\n")
             .append("    if (a === null || a === undefined) return null;\n")
             .append("    if (!Array.isArray(a)) return FALLBACK;\n")
@@ -192,19 +206,19 @@ final class TypeScriptDataCopies {
             .append("    for (let k = 0; k < n; k++) {\n")
             .append("      const e = a[k];\n")
             .append("      if (e != null && typeof e !== 'string') return FALLBACK;\n")
-            .append("    }\n")
+            .append(JS_END_BLOCK)
             .append("    switch (n) {\n")
             .append("      case 1: return lists.strings1(a[0] ?? null);\n")
             .append("      case 2: return lists.strings2(a[0] ?? null, a[1] ?? null);\n")
             .append("      case 3: return lists.strings3(a[0] ?? null, a[1] ?? null, a[2] ?? null);\n")
             .append("      case 4: return lists.strings4(a[0] ?? null, a[1] ?? null, a[2] ?? null, a[3] ?? null);\n")
-            .append("    }\n")
+            .append(JS_END_BLOCK)
             .append("    const list = lists.strings(n);\n")
             .append("    for (let k = 0; k < n; k++) {\n")
             .append("      list.put(a[k] ?? null);\n")
-            .append("    }\n")
-            .append("    return list;\n")
-            .append("  };\n")
+            .append(JS_END_BLOCK)
+            .append(JS_RETURN_LIST)
+            .append(JS_END_FUNCTION)
             .append("  const own = Type.prototype;\n")
             .append("  const held = [];\n")
             .append("  const heldBy = (i) => held[i] ?? (held[i] = nested[i].static.micronautDataCopy.type().prototype);\n");
@@ -221,15 +235,15 @@ final class TypeScriptDataCopies {
                 source.append("    ").append(read).append('\n');
             }
             source.append("    return Copy.").append(FLAT).append('(').append(given).append(");\n")
-                .append("  };\n")
+                .append(JS_END_FUNCTION)
                 .append("  const flatInto = (list, v) => {\n")
                 .append("    if (typeof v !== 'object' || Object.getPrototypeOf(v) !== own) return false;\n");
             for (String read : flat.reads) {
-                source.append("    ").append(read.replace("return FALLBACK;", "return false;")).append('\n');
+                source.append("    ").append(read.replace(JS_RETURN_FALLBACK, "return false;")).append('\n');
             }
             source.append("    Copy.").append(INTO).append("(list").append(given.isEmpty() ? "" : ", ").append(given).append(");\n")
                 .append("    return true;\n")
-                .append("  };\n");
+                .append(JS_END_FUNCTION);
         }
         if (flat != null) {
             // Specialized batch loop for copying an array of this data class: hoists nested prototypes once outside
@@ -249,9 +263,9 @@ final class TypeScriptDataCopies {
                 source.append("      ").append(read).append('\n');
             }
             source.append("      Copy.").append(INTO).append("(list").append(given.isEmpty() ? "" : ", ").append(given).append(");\n")
-                .append("    }\n")
-                .append("    return list;\n")
-                .append("  };\n");
+                .append(JS_END_BLOCK)
+                .append(JS_RETURN_LIST)
+                .append(JS_END_FUNCTION);
         }
         source.append("  const copy = function (v) {\n");
         if (flat != null) {
@@ -263,7 +277,7 @@ final class TypeScriptDataCopies {
             source.append("    ").append(read).append('\n');
         }
         source.append("    return new Copy(").append(String.join(", ", arguments)).append(");\n")
-            .append("  };\n");
+            .append(JS_END_FUNCTION);
         if (flat != null) {
             source.append("  copy.into = flatInto;\n");
             source.append("  copy.many = flatMany;\n");
@@ -290,13 +304,13 @@ final class TypeScriptDataCopies {
             return null;
         }
         if (type.isPrimitive()) {
-            String kind = "boolean".equals(type.getName()) ? "boolean" : "number";
-            return new String[] {"const " + local + " = " + member + "; if (" + local + " != null && typeof " + local + " !== '" + kind + "') return FALLBACK;",
+            String kind = BOOLEAN.equals(type.getName()) ? BOOLEAN : NUMBER;
+            return new String[] {JS_CONST + local + " = " + member + JS_THEN_IF + local + JS_NOT_NULL_AND_TYPEOF + local + JS_NOT_TYPE + kind + "') return FALLBACK;",
                 "(" + local + " ?? " + NUMBERS.get(type.getName()) + ")"};
         }
         String box = BOXES.get(type.getName());
         return box == null ? null : new String[] {
-            "const " + local + " = " + member + "; if (" + local + " != null && typeof " + local + " !== '" + box + "') return FALLBACK;", "(" + local + " ?? null)"};
+            JS_CONST + local + " = " + member + JS_THEN_IF + local + JS_NOT_NULL_AND_TYPEOF + local + JS_NOT_TYPE + box + "') return FALLBACK;", "(" + local + " ?? null)"};
     }
 
     private static ParameterElement[] widest(ClassElement type) {
@@ -349,12 +363,12 @@ final class TypeScriptDataCopies {
                 ClassElement element = TypeScriptStubConversions.isList(type) ? type.getFirstTypeArgument().orElse(null) : null;
                 if (simple != null) {
                     flat.reads.add(simple[0]);
-                    flat.batchReads.add(simple[0].replace("return FALLBACK;", batchFallback));
+                    flat.batchReads.add(simple[0].replace(JS_RETURN_FALLBACK, batchFallback));
                     flat.arguments.add(simple[1]);
                     flat.parameterTypes.add(JavaSignatures.sourceSignatureType(parameters[i].getGenericType()));
                     flat.made.add((given, from) -> given.get(from));
                     flat.taken.add(1);
-                } else if (element != null && element.getArrayDimensions() == 0 && "java.lang.String".equals(element.getName())) {
+                } else if (element != null && element.getArrayDimensions() == 0 && STRING_TYPE_NAME.equals(element.getName())) {
                     String count = "n" + i;
                     String rest = "r" + i;
                     String s0 = "s" + i + "_0";
@@ -362,15 +376,15 @@ final class TypeScriptDataCopies {
                     String s2 = "s" + i + "_2";
                     String s3 = "s" + i + "_3";
                     List<String> lines = List.of(
-                        "const " + local + " = " + member + "; let " + count + " = -1; let " + s0 + " = null; let " + s1 + " = null; let " + s2 + " = null; let " + s3 + " = null; let " + rest + " = null;",
+                        JS_CONST + local + " = " + member + "; let " + count + " = -1; let " + s0 + JS_NULL_THEN_LET + s1 + JS_NULL_THEN_LET + s2 + JS_NULL_THEN_LET + s3 + JS_NULL_THEN_LET + rest + " = null;",
                         "if (" + local + " != null) {",
                         "  if (!Array.isArray(" + local + ")) return FALLBACK;",
                         "  " + count + " = " + local + ".length;",
                         "  if (" + count + " <= " + STRINGS_IN_CALL + ") {",
-                        "    if (" + count + " > 0) { const e = " + local + "[0]; if (e != null) { if (typeof e !== 'string') return FALLBACK; " + s0 + " = e; } }",
-                        "    if (" + count + " > 1) { const e = " + local + "[1]; if (e != null) { if (typeof e !== 'string') return FALLBACK; " + s1 + " = e; } }",
-                        "    if (" + count + " > 2) { const e = " + local + "[2]; if (e != null) { if (typeof e !== 'string') return FALLBACK; " + s2 + " = e; } }",
-                        "    if (" + count + " > 3) { const e = " + local + "[3]; if (e != null) { if (typeof e !== 'string') return FALLBACK; " + s3 + " = e; } }",
+                        JS_INDENTED_IF + count + " > 0) { const e = " + local + "[0]; if (e != null) { if (typeof e !== 'string') return FALLBACK; " + s0 + JS_ASSIGN_E_END,
+                        JS_INDENTED_IF + count + " > 1) { const e = " + local + "[1]; if (e != null) { if (typeof e !== 'string') return FALLBACK; " + s1 + JS_ASSIGN_E_END,
+                        JS_INDENTED_IF + count + " > 2) { const e = " + local + "[2]; if (e != null) { if (typeof e !== 'string') return FALLBACK; " + s2 + JS_ASSIGN_E_END,
+                        JS_INDENTED_IF + count + " > 3) { const e = " + local + "[3]; if (e != null) { if (typeof e !== 'string') return FALLBACK; " + s3 + JS_ASSIGN_E_END,
                         "  } else {",
                         "    for (let j = 0; j < " + count + "; j++) { const e = " + local + "[j]; if (e != null && typeof e !== 'string') return FALLBACK; }",
                         "    " + rest + " = strings(" + local + ");",
@@ -379,7 +393,7 @@ final class TypeScriptDataCopies {
                     );
                     for (String line : lines) {
                         flat.reads.add(line);
-                        flat.batchReads.add(line.replace("return FALLBACK;", batchFallback));
+                        flat.batchReads.add(line.replace(JS_RETURN_FALLBACK, batchFallback));
                     }
                     flat.arguments.add(count);
                     flat.parameterTypes.add(TypeDef.primitive("int"));
@@ -398,9 +412,9 @@ final class TypeScriptDataCopies {
                         flat.hoistedNested.add(nestedIndex);
                     }
                     ParameterElement[] held = widest(type);
-                    flat.reads.add("const " + local + " = " + member + "; if (" + local + " == null || typeof " + local + " !== 'object' || Object.getPrototypeOf("
+                    flat.reads.add(JS_CONST + local + " = " + member + JS_THEN_IF + local + " == null || typeof " + local + " !== 'object' || Object.getPrototypeOf("
                         + local + ") !== heldBy(" + nestedIndex + ")) return FALLBACK;");
-                    flat.batchReads.add("const " + local + " = " + member + "; if (" + local + " == null || typeof " + local + " !== 'object' || Object.getPrototypeOf("
+                    flat.batchReads.add(JS_CONST + local + " = " + member + JS_THEN_IF + local + " == null || typeof " + local + " !== 'object' || Object.getPrototypeOf("
                         + local + ") !== held" + nestedIndex + ") " + batchFallback);
                     for (int j = 0; j < held.length; j++) {
                         String[] inner = simple(held[j].getType(), local + "_" + j, local + "[" + quoted(held[j].getName()) + "]");
@@ -408,7 +422,7 @@ final class TypeScriptDataCopies {
                             return null;
                         }
                         flat.reads.add(inner[0]);
-                        flat.batchReads.add(inner[0].replace("return FALLBACK;", batchFallback));
+                        flat.batchReads.add(inner[0].replace(JS_RETURN_FALLBACK, batchFallback));
                         flat.arguments.add(inner[1]);
                         flat.parameterTypes.add(JavaSignatures.sourceSignatureType(held[j].getGenericType()));
                     }
@@ -435,7 +449,7 @@ final class TypeScriptDataCopies {
             }
             builder.addMethod(one.buildStatic(parameters -> thisType.instantiate(constructed(parameters, 0)).returning()));
             builder.addMethod(into.buildStatic(parameters ->
-                parameters.get(0).invoke("add", TypeDef.primitive("boolean"), thisType.instantiate(constructed(parameters, 1)))));
+                parameters.get(0).invoke("add", TypeDef.primitive(BOOLEAN), thisType.instantiate(constructed(parameters, 1)))));
         }
 
         private List<ExpressionDef> constructed(List<? extends ExpressionDef> parameters, int from) {

@@ -30,6 +30,10 @@ import java.util.regex.Pattern;
 @Internal
 final class TypeScriptAssignments {
 
+    private static final String EXPRESSION = "expression";
+    private static final String IDENTIFIER = "Identifier";
+    private static final String ELEMENT_ACCESS_EXPRESSION = "ElementAccessExpression";
+
     private static final Set<String> FUNCTIONS = Set.of("FunctionDeclaration", "FunctionExpression", "ArrowFunction", "MethodDeclaration", "Constructor",
         "GetAccessor", "SetAccessor");
     // the methods that change an array, a Map or a Set, and what such a collection is declared as or created by
@@ -99,9 +103,9 @@ final class TypeScriptAssignments {
             String operator = file.kindName(file.child(node, "operatorToken"));
             if (operator.endsWith("EqualsToken") && !COMPARISONS.contains(operator)) {
                 target = file.child(node, "left");
-                if (file.is(target, "ElementAccessExpression")) {
+                if (file.is(target, ELEMENT_ACCESS_EXPRESSION)) {
                     // an element of what the field holds: items[i] = item, cache[key] = value
-                    changed = file.child(target, "expression");
+                    changed = file.child(target, EXPRESSION);
                     target = 0;
                 }
             }
@@ -109,19 +113,19 @@ final class TypeScriptAssignments {
             String operator = file.operatorName(node);
             if ("PlusPlusToken".equals(operator) || "MinusMinusToken".equals(operator)) {
                 target = file.child(node, "operand");
-                if (file.is(target, "ElementAccessExpression")) {
-                    changed = file.child(target, "expression");
+                if (file.is(target, ELEMENT_ACCESS_EXPRESSION)) {
+                    changed = file.child(target, EXPRESSION);
                     target = 0;
                 }
             }
         } else if (file.is(node, "CallExpression")) {
             // a method that changes a collection: items.push(item), names.set(key, name)
-            int callee = file.child(node, "expression");
+            int callee = file.child(node, EXPRESSION);
             if (file.is(callee, "PropertyAccessExpression") && MUTATORS.contains(file.text(file.child(callee, "name")))) {
-                changed = file.child(callee, "expression");
+                changed = file.child(callee, EXPRESSION);
             }
-        } else if (file.is(node, "DeleteExpression") && file.is(file.child(node, "expression"), "ElementAccessExpression")) {
-            changed = file.child(file.child(node, "expression"), "expression");
+        } else if (file.is(node, "DeleteExpression") && file.is(file.child(node, EXPRESSION), ELEMENT_ACCESS_EXPRESSION)) {
+            changed = file.child(file.child(node, EXPRESSION), EXPRESSION);
         }
         String name = assignedName(target, ofThis, inside);
         if (name != null && !hidden.contains(name)) {
@@ -141,10 +145,10 @@ final class TypeScriptAssignments {
         if (target == 0) {
             return null;
         }
-        if (ofThis && file.is(target, "PropertyAccessExpression") && isSelf(file.child(target, "expression"))) {
+        if (ofThis && file.is(target, "PropertyAccessExpression") && isSelf(file.child(target, EXPRESSION))) {
             return file.text(file.child(target, "name"));
         }
-        if (!ofThis && inside && file.is(target, "Identifier")) {
+        if (!ofThis && inside && file.is(target, IDENTIFIER)) {
             return file.text(target);
         }
         return null;
@@ -167,22 +171,22 @@ final class TypeScriptAssignments {
             return true;
         }
         if (file.is(initializer, "NewExpression")) {
-            int created = file.child(initializer, "expression");
-            return file.is(created, "Identifier") && COLLECTIONS.contains(file.text(created));
+            int created = file.child(initializer, EXPRESSION);
+            return file.is(created, IDENTIFIER) && COLLECTIONS.contains(file.text(created));
         }
         return false;
     }
 
     // this, or the class by its name, through which a static field is assigned
     private boolean isSelf(int expression) {
-        return file.is(expression, "ThisKeyword") || file.is(expression, "Identifier") && className != null && className.equals(file.text(expression));
+        return file.is(expression, "ThisKeyword") || file.is(expression, IDENTIFIER) && className != null && className.equals(file.text(expression));
     }
 
     /** The names a function declares: its parameters, and the variables anywhere in its body. */
     private void declaredNames(int node, Set<String> names, boolean top) {
         if (file.is(node, "Parameter") || file.is(node, "VariableDeclaration")) {
             int name = file.child(node, "name");
-            String text = file.is(name, "Identifier") ? file.text(name) : null;
+            String text = file.is(name, IDENTIFIER) ? file.text(name) : null;
             if (text != null) {
                 names.add(text);
             }

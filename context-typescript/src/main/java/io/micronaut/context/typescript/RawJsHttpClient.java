@@ -44,6 +44,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /**
@@ -61,7 +62,7 @@ final class RawJsHttpClient implements JsHttpClient {
     private final BeanProvider<RawHttpClient> clients;
     private final BeanProvider<HttpClientConfiguration> configurations;
     private final ByteBodyFactory bodies = ByteBodyFactory.createDefault(ByteArrayBufferFactory.INSTANCE);
-    private volatile @Nullable RawHttpClient client;
+    private final AtomicReference<@Nullable RawHttpClient> client = new AtomicReference<>();
 
     RawJsHttpClient(BeanProvider<RawHttpClient> clients, BeanProvider<HttpClientConfiguration> configurations) {
         this.clients = clients;
@@ -101,21 +102,24 @@ final class RawJsHttpClient implements JsHttpClient {
             exchange.onError(e);
         }
         return ProxyObject.fromMap(Map.of(
-            "pull", (ProxyExecutable) arguments -> exchange.pull(),
+            "pull", (ProxyExecutable) arguments -> {
+                exchange.pull();
+                return null;
+            },
             "cancel", (ProxyExecutable) arguments -> exchange.cancel(),
             "unread", exchange.unread));
     }
 
     private RawHttpClient client() {
-        RawHttpClient known = client;
+        RawHttpClient known = client.get();
         if (known == null) {
             synchronized (this) {
-                known = client;
+                known = client.get();
                 if (known == null) {
                     // Asked for once. It is the client the application has for no service in particular, which
                     // the registry of clients keeps and closes with the application: it is not closed here.
                     known = clients.get();
-                    client = known;
+                    client.set(known);
                 }
             }
         }
@@ -237,9 +241,9 @@ final class RawJsHttpClient implements JsHttpClient {
             }
         }
 
-        @Nullable Object pull() {
+        void pull() {
             if (over) {
-                return null;
+                return;
             }
             if (!subscribed) {
                 ByteBodyHttpResponse<?> answered = unread.take();
@@ -262,7 +266,6 @@ final class RawJsHttpClient implements JsHttpClient {
                 awaits();
                 asked++;
             }
-            return null;
         }
 
         // JavaScript awaits something of the request

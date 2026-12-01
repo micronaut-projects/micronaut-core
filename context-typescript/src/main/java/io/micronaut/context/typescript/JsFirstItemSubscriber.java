@@ -25,6 +25,7 @@ import org.reactivestreams.Subscription;
 
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Settles a promise with the first item of a publisher: one item is requested and the subscription is cancelled when
@@ -40,7 +41,7 @@ final class JsFirstItemSubscriber implements Subscriber<Object> {
     private final Value resolve;
     private final Value reject;
     private final AtomicBoolean settled = new AtomicBoolean();
-    private volatile @Nullable Subscription subscription;
+    private final AtomicReference<@Nullable Subscription> subscription = new AtomicReference<>();
 
     /**
      * To be created on the loop's thread, which awaits the item from then on: it is subscribed with
@@ -76,19 +77,19 @@ final class JsFirstItemSubscriber implements Subscriber<Object> {
 
     @Override
     public void onSubscribe(Subscription s) {
-        if (subscription != null || settled.get()) {
+        if (subscription.get() != null || settled.get()) {
             // a subscriber is subscribed once, and one that has its answer asks for nothing more
             s.cancel();
             return;
         }
-        subscription = s;
+        subscription.set(s);
         s.request(1);
     }
 
     @Override
     public void onNext(Object item) {
         if (settled.compareAndSet(false, true)) {
-            Subscription current = subscription;
+            Subscription current = subscription.get();
             if (current != null) {
                 current.cancel();
             }

@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -47,12 +48,12 @@ final class JsLoopInterop {
     // the copies made of data that Java handed over as it is, by the Java object, for as long as that is held
     private final JsStandIns standIns = new JsStandIns();
     private final Map<Value, Optional<JsJavaBaseMapping<?>>> adopters = new HashMap<>();
-    private volatile @Nullable Set<Object> sharedByGroup;
+    private final AtomicReference<@Nullable Set<Object>> sharedByGroup = new AtomicReference<>();
     // the class Micronaut is creating an object of, where that class extends a Java class
     private @Nullable Value creating;
-    private volatile List<JsJavaBaseMapping<?>> javaBases = List.of();
+    private volatile List<JsJavaBaseMapping<?>> javaBases = List.of(); // NOSONAR an immutable value, replaced whole: the volatile write publishes it
     // the classes that extend a class compiled before them, by the Java type of that class, the most derived first
-    private volatile Map<Class<?>, List<JsClassMapping<?>>> laterSubclasses = Map.of();
+    private volatile Map<Class<?>, List<JsClassMapping<?>>> laterSubclasses = Map.of(); // NOSONAR an immutable value, replaced whole: the volatile write publishes it
     // reads and writes the Java object a JavaScript object carries, evaluated when first needed
     private @Nullable Value javaObjects;
     // ties an object of a class that extends a Java class to its Java object, evaluated when first needed
@@ -146,7 +147,7 @@ final class JsLoopInterop {
         if (copy == null) {
             copy = data.asPolyglotValue(loop);
             sharedData.put(data, copy);
-            Set<Object> copied = sharedByGroup;
+            Set<Object> copied = sharedByGroup.get();
             if (copied != null) {
                 copied.add(data);
             }
@@ -170,7 +171,7 @@ final class JsLoopInterop {
     }
 
     void shareWith(Set<Object> copiedByGroup) {
-        this.sharedByGroup = copiedByGroup;
+        this.sharedByGroup.set(copiedByGroup);
     }
 
     Value following(Supplier<Value> current, Function<String, @Nullable ProxyExecutable> advised) {

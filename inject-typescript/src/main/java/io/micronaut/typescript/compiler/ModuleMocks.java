@@ -48,6 +48,8 @@ import java.util.Set;
 @Internal
 final class ModuleMocks {
 
+    private static final String EXPRESSION = "expression";
+
     private static final String VI = "vi";
     private static final Set<String> CALLS = Set.of("mock", "unmock");
     private static final List<String> TEST_FILES = List.of(".test.ts", ".spec.ts", ".test.mts", ".spec.mts");
@@ -127,17 +129,17 @@ final class ModuleMocks {
         if (!file.is(statement, "ExpressionStatement")) {
             return false;
         }
-        int call = file.child(statement, "expression");
+        int call = file.child(statement, EXPRESSION);
         if (call == 0 || !file.is(call, "CallExpression")) {
             return false;
         }
-        int callee = file.child(call, "expression");
+        int callee = file.child(call, EXPRESSION);
         if (callee == 0 || !file.is(callee, "PropertyAccessExpression")) {
             return false;
         }
         // by the names, and not by the text, which has the comment before the statement in it
         String name = file.text(file.child(callee, "name"));
-        return VI.equals(file.text(file.child(callee, "expression"))) && name != null && CALLS.contains(name);
+        return VI.equals(file.text(file.child(callee, EXPRESSION))) && name != null && CALLS.contains(name);
     }
 
     // The import of a statement as one that waits: null for an import of types alone, which the compiler emits nothing for

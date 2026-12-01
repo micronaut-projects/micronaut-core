@@ -32,6 +32,8 @@ import java.util.Set;
 final class NodeBuiltIns {
 
     private static final String JAVA_API = "the Java API of Micronaut or of the JDK, imported with the java: scheme";
+    private static final String NETWORK_CLASSES = "the classes of java.net or of Netty, imported with the java: scheme";
+    private static final String SERVE_AND_SEND = "a controller of Micronaut to serve requests, and the global fetch or the HttpClient of Micronaut to send them";
 
     /**
      * The modules of Node.js that the run time does not have, without the {@code node:} scheme, each with what an
@@ -43,17 +45,17 @@ final class NodeBuiltIns {
         Map.entry("console", "the global console"),
         Map.entry("constants", JAVA_API),
         Map.entry("crypto", "the global crypto of the Web Crypto API, crypto.subtle included, or java.security, imported with the java: scheme"),
-        Map.entry("dgram", "the classes of java.net or of Netty, imported with the java: scheme"),
+        Map.entry("dgram", NETWORK_CLASSES),
         Map.entry("diagnostics_channel", JAVA_API),
         Map.entry("dns", "java.net.InetAddress, imported from java:java.net"),
         Map.entry("domain", JAVA_API),
         Map.entry("fs", "the ResourceLoader of Micronaut, imported from java:io.micronaut.core.io, or java.nio.file.Files, imported from java:java.nio.file"),
-        Map.entry("http", "a controller of Micronaut to serve requests, and the global fetch or the HttpClient of Micronaut to send them"),
-        Map.entry("http2", "a controller of Micronaut to serve requests, and the global fetch or the HttpClient of Micronaut to send them"),
-        Map.entry("https", "a controller of Micronaut to serve requests, and the global fetch or the HttpClient of Micronaut to send them"),
+        Map.entry("http", SERVE_AND_SEND),
+        Map.entry("http2", SERVE_AND_SEND),
+        Map.entry("https", SERVE_AND_SEND),
         Map.entry("inspector", JAVA_API),
         Map.entry("module", "an import, which the build resolves"),
-        Map.entry("net", "the classes of java.net or of Netty, imported with the java: scheme"),
+        Map.entry("net", NETWORK_CLASSES),
         Map.entry("os", "process.platform and process.arch, or java.lang.System, imported from java:java.lang"),
         Map.entry("perf_hooks", "the global performance"),
         Map.entry("process", "the global process, which has env, platform, arch, pid and cwd()"),
@@ -67,7 +69,7 @@ final class NodeBuiltIns {
         Map.entry("sys", JAVA_API),
         Map.entry("test", "Vitest, or a class of tests with the annotations of JUnit"),
         Map.entry("timers", "the global setTimeout, setInterval and setImmediate"),
-        Map.entry("tls", "the classes of java.net or of Netty, imported with the java: scheme"),
+        Map.entry("tls", NETWORK_CLASSES),
         Map.entry("trace_events", JAVA_API),
         Map.entry("tty", JAVA_API),
         Map.entry("url", "the global URL and URLSearchParams"),
@@ -101,7 +103,7 @@ final class NodeBuiltIns {
      * @param module The name of a module of Node.js, as {@link #module(String)} gives it
      * @return What an application uses in its place, or the Java API in general for a module the list does not know
      */
-    static String instead(String module) {
+    static String insteadOf(String module) {
         return INSTEAD.getOrDefault(module, JAVA_API);
     }
 

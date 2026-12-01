@@ -46,6 +46,24 @@ final class TscTypeReader {
     // the Java class the generated type of a TypeScript class that extends Error extends
     static final String JS_ERROR = "io.micronaut.context.typescript.JsError";
 
+    private static final String JAVA_CLASS = "java.lang.Class";
+    private static final String JAVA_LIST = "java.util.List";
+    private static final String JAVA_SET = "java.util.Set";
+    private static final String JAVA_MAP = "java.util.Map";
+    private static final String PUBLISHER = "org.reactivestreams.Publisher";
+    private static final String JAVA_STRING = "java.lang.String";
+    private static final String DOUBLE = "double";
+    private static final String BOOLEAN = "boolean";
+    private static final String MEMBERS = "members";
+    private static final String TYPE_PARAMETERS = "typeParameters";
+    private static final String LITERAL = "literal";
+    private static final String TYPE_ALIAS_DECLARATION = "TypeAliasDeclaration";
+    private static final String TYPE_LITERAL = "TypeLiteral";
+    private static final String LITERAL_TYPE = "LiteralType";
+    private static final String STRING_LITERAL = "StringLiteral";
+    private static final String NO_SUBSTITUTION_TEMPLATE_LITERAL = "NoSubstitutionTemplateLiteral";
+    private static final String PROPERTY_SIGNATURE = "PropertySignature";
+
     // where the modules of the packages of npm are
     private static final String PACKAGES = "/node_modules/";
     private static final String REQUIRED_SUFFIX = "." + JavaApiTypings.REQUIRED;
@@ -56,17 +74,17 @@ final class TscTypeReader {
         Map.entry("int", "int"),
         Map.entry("long", "long"),
         Map.entry("bytes", "byte[]"),
-        Map.entry("JavaClass", "java.lang.Class"),
-        Map.entry("JavaClassOf", "java.lang.Class"),
-        Map.entry("JavaClassLiteral", "java.lang.Class"),
+        Map.entry("JavaClass", JAVA_CLASS),
+        Map.entry("JavaClassOf", JAVA_CLASS),
+        Map.entry("JavaClassLiteral", JAVA_CLASS),
         Map.entry("JavaIterable", "java.lang.Iterable"),
         Map.entry("JavaCollection", "java.util.Collection"),
-        Map.entry("JavaList", "java.util.List"),
-        Map.entry("JavaSet", "java.util.Set"),
-        Map.entry("JavaMap", "java.util.Map"),
+        Map.entry("JavaList", JAVA_LIST),
+        Map.entry("JavaSet", JAVA_SET),
+        Map.entry("JavaMap", JAVA_MAP),
         Map.entry("JavaOptional", "java.util.Optional"),
         Map.entry("JavaFuture", "java.util.concurrent.CompletionStage"),
-        Map.entry("JavaPublisher", "org.reactivestreams.Publisher")
+        Map.entry("JavaPublisher", PUBLISHER)
     );
 
     /** The types TypeScript and JavaScript define themselves, as the Java types they stand for. */
@@ -74,15 +92,15 @@ final class TscTypeReader {
     // the types of JavaScript that are a map with keys of any type, and not an object used as one
     private static final Set<String> KEYED_TYPES = Set.of("Map", "ReadonlyMap", "Set", "ReadonlySet");
     private static final Map<String, String> GLOBAL_TYPES = Map.ofEntries(
-        Map.entry("Array", "java.util.List"),
-        Map.entry("ReadonlyArray", "java.util.List"),
-        Map.entry("Map", "java.util.Map"),
-        Map.entry("ReadonlyMap", "java.util.Map"),
-        Map.entry("Set", "java.util.Set"),
-        Map.entry("ReadonlySet", "java.util.Set"),
+        Map.entry("Array", JAVA_LIST),
+        Map.entry("ReadonlyArray", JAVA_LIST),
+        Map.entry("Map", JAVA_MAP),
+        Map.entry("ReadonlyMap", JAVA_MAP),
+        Map.entry("Set", JAVA_SET),
+        Map.entry("ReadonlySet", JAVA_SET),
         Map.entry("Promise", "java.util.concurrent.CompletionStage"),
         Map.entry("Date", "java.time.Instant"),
-        Map.entry("String", "java.lang.String"),
+        Map.entry("String", JAVA_STRING),
         Map.entry("Number", "java.lang.Double"),
         Map.entry("Boolean", "java.lang.Boolean"),
         Map.entry("Object", "java.lang.Object"),
@@ -115,7 +133,7 @@ final class TscTypeReader {
     void findAliases(FileScope scope) {
         TscSourceFile file = scope.file();
         for (int statement : file.list(file.root(), "statements")) {
-            String name = file.is(statement, "TypeAliasDeclaration") ? file.text(file.child(statement, "name")) : null;
+            String name = file.is(statement, TYPE_ALIAS_DECLARATION) ? file.text(file.child(statement, "name")) : null;
             if (name != null && !writesObjectType(file, file.child(statement, "type")) && stringUnion(file, statement) == null) {
                 aliases.put(scope.qualify(name), new Alias(scope, statement));
             }
@@ -129,7 +147,7 @@ final class TscTypeReader {
      * values have no names of their own, which is a string to Java.
      */
     @Nullable Map<String, Object> stringUnion(TscSourceFile file, int declaration) {
-        if (!file.is(declaration, "TypeAliasDeclaration") || !file.list(declaration, "typeParameters").isEmpty()) {
+        if (!file.is(declaration, TYPE_ALIAS_DECLARATION) || !file.list(declaration, TYPE_PARAMETERS).isEmpty()) {
             return null;
         }
         int union = file.child(declaration, "type");
@@ -138,8 +156,8 @@ final class TscTypeReader {
         }
         Map<String, Object> values = new LinkedHashMap<>();
         for (int member : file.list(union, "types")) {
-            int literal = file.is(member, "LiteralType") ? file.child(member, "literal") : 0;
-            String value = literal != 0 && (file.is(literal, "StringLiteral") || file.is(literal, "NoSubstitutionTemplateLiteral")) ? file.text(literal) : null;
+            int literal = file.is(member, LITERAL_TYPE) ? file.child(member, LITERAL) : 0;
+            String value = literal != 0 && (file.is(literal, STRING_LITERAL) || file.is(literal, NO_SUBSTITUTION_TEMPLATE_LITERAL)) ? file.text(literal) : null;
             String constant = value == null ? null : TypeScriptModelExtractor.constantName(value);
             if (constant == null || values.putIfAbsent(constant, value) != null) {
                 return null;
@@ -150,13 +168,13 @@ final class TscTypeReader {
 
     // An object type that has an index signature and nothing else, an object used as a map
     boolean isDictionary(TscSourceFile file, int node) {
-        List<Integer> members = file.is(node, "TypeLiteral") ? file.list(node, "members") : List.of();
+        List<Integer> members = file.is(node, TYPE_LITERAL) ? file.list(node, MEMBERS) : List.of();
         return members.size() == 1 && file.is(members.get(0), "IndexSignature");
     }
 
     // An object type written in place is named after where it is written, which an alias is not
     private boolean writesObjectType(TscSourceFile file, int node) {
-        if (file.is(node, "TypeLiteral") && !isDictionary(file, node)) {
+        if (file.is(node, TYPE_LITERAL) && !isDictionary(file, node)) {
             return true;
         }
         for (int child : file.children(node)) {
@@ -181,7 +199,7 @@ final class TscTypeReader {
             FileScope declaring = alias.scope();
             TypeReference written = type(declaring, declaring.file().child(alias.declaration(), "type"));
             Map<String, TypeReference> bound = new HashMap<>();
-            List<Integer> parameters = declaring.file().list(alias.declaration(), "typeParameters");
+            List<Integer> parameters = declaring.file().list(alias.declaration(), TYPE_PARAMETERS);
             for (int i = 0; i < parameters.size(); i++) {
                 String parameter = declaring.file().text(declaring.file().child(parameters.get(i), "name"));
                 if (parameter != null) {
@@ -219,9 +237,9 @@ final class TscTypeReader {
         } else {
             int initializer = file.child(declaration, "initializer");
             type = switch (initializer == 0 ? "" : file.kindName(initializer)) {
-                case "StringLiteral", "NoSubstitutionTemplateLiteral", "TemplateExpression" -> TypeReference.of("java.lang.String");
-                case "NumericLiteral" -> TypeReference.of("double");
-                case "TrueKeyword", "FalseKeyword" -> TypeReference.of("boolean");
+                case STRING_LITERAL, NO_SUBSTITUTION_TEMPLATE_LITERAL, "TemplateExpression" -> TypeReference.of(JAVA_STRING);
+                case "NumericLiteral" -> TypeReference.of(DOUBLE);
+                case "TrueKeyword", "FalseKeyword" -> TypeReference.of(BOOLEAN);
                 default -> TypeReference.OBJECT;
             };
         }
@@ -233,7 +251,7 @@ final class TscTypeReader {
     List<TypeParameter> typeParameters(FileScope scope, int declaration) {
         TscSourceFile file = scope.file();
         List<TypeParameter> parameters = new ArrayList<>();
-        for (int parameter : file.list(declaration, "typeParameters")) {
+        for (int parameter : file.list(declaration, TYPE_PARAMETERS)) {
             String name = file.text(file.child(parameter, "name"));
             int constraint = file.child(parameter, "constraint");
             if (name != null) {
@@ -247,9 +265,9 @@ final class TscTypeReader {
     List<Field> properties(FileScope scope, int declaration, String owner) {
         TscSourceFile file = scope.file();
         List<Field> properties = new ArrayList<>();
-        for (int member : file.list(declaration, "members")) {
+        for (int member : file.list(declaration, MEMBERS)) {
             int memberName = file.child(member, "name");
-            String name = file.is(member, "PropertySignature") && (file.is(memberName, "Identifier") || file.is(memberName, "StringLiteral")) ? file.text(memberName) : null;
+            String name = file.is(member, PROPERTY_SIGNATURE) && (file.is(memberName, "Identifier") || file.is(memberName, STRING_LITERAL)) ? file.text(memberName) : null;
             if (name != null) {
                 TscDecoratorReader.document(file, scope.documentation(), owner + "." + name, member);
                 TscDecoratorReader.ShapeAnnotations added = scope.shapeAnnotations().get(owner);
@@ -312,17 +330,17 @@ final class TscTypeReader {
             java = scope.qualify(qualified);
         } else if (ASYNC_ITERABLES.contains(qualified)) {
             // what an async generator returns: Java subscribes to it. Only the type of an item has a meaning there
-            return TypeReference.of("org.reactivestreams.Publisher", arguments.isEmpty() ? TypeReference.OBJECT : arguments.get(0));
+            return TypeReference.of(PUBLISHER, arguments.isEmpty() ? TypeReference.OBJECT : arguments.get(0));
         } else if (qualified.equals("ReadableStream")) {
             // a stream of the web: Java subscribes to what is read from it. One of bytes, which is what a
             // response is written from, has an array of bytes for each chunk
             boolean bytes = typeArguments.isEmpty() || Set.of("Uint8Array", "Buffer").contains(file.sourceText(typeArguments.get(0)).strip());
-            return TypeReference.of("org.reactivestreams.Publisher", bytes ? TypeReference.of("byte[]") : arguments.get(0));
+            return TypeReference.of(PUBLISHER, bytes ? TypeReference.of("byte[]") : arguments.get(0));
         } else if (qualified.equals("Response")) {
             // the response of the Fetch standard, which the run time makes the response of the server
             return TypeReference.of("io.micronaut.http.HttpResponse", TypeReference.OBJECT);
         } else if (qualified.equals("Record")) {
-            return TypeReference.of("java.util.Map", TypeReference.of("java.lang.String"), arguments.size() > 1 ? arguments.get(1) : TypeReference.OBJECT);
+            return TypeReference.of(JAVA_MAP, TypeReference.of(JAVA_STRING), arguments.size() > 1 ? arguments.get(1) : TypeReference.OBJECT);
         } else {
             // an alias the module keeps to itself
             TypeReference aliased = aliased(scope.qualify(qualified), arguments);
@@ -338,13 +356,13 @@ final class TscTypeReader {
         TscSourceFile file = scope.file();
         switch (file.kindName(node)) {
             case "StringKeyword", "TemplateLiteralType" -> {
-                return TypeReference.of("java.lang.String");
+                return TypeReference.of(JAVA_STRING);
             }
             case "NumberKeyword" -> {
-                return TypeReference.of("double");
+                return TypeReference.of(DOUBLE);
             }
             case "BooleanKeyword" -> {
-                return TypeReference.of("boolean");
+                return TypeReference.of(BOOLEAN);
             }
             case "VoidKeyword" -> {
                 return TypeReference.VOID;
@@ -353,7 +371,7 @@ final class TscTypeReader {
                 return TypeReference.BIGINT;
             }
             case "ArrayType" -> {
-                return TypeReference.of("java.util.List", type(scope, file.child(node, "elementType")));
+                return TypeReference.of(JAVA_LIST, type(scope, file.child(node, "elementType")));
             }
             case "TypeOperator" -> {
                 // what is read only is the type it is read as. The others, as keyof, name no type of Java
@@ -362,7 +380,7 @@ final class TscTypeReader {
             case "ParenthesizedType" -> {
                 return type(scope, file.child(node, "type"));
             }
-            case "TypeLiteral" -> {
+            case TYPE_LITERAL -> {
                 return inlineShape(scope, node);
             }
             case "TypeReference" -> {
@@ -382,12 +400,12 @@ final class TscTypeReader {
                 TypeReference reference = qualifier == 0 ? null : named(scope, qualifier, file.list(node, "typeArguments"));
                 return reference != null ? reference : TypeReference.OBJECT;
             }
-            case "LiteralType" -> {
+            case LITERAL_TYPE -> {
                 // a type that is one value is to Java the type of that value
-                return switch (file.kindName(file.child(node, "literal"))) {
-                    case "StringLiteral", "NoSubstitutionTemplateLiteral" -> TypeReference.of("java.lang.String");
-                    case "NumericLiteral", "PrefixUnaryExpression" -> TypeReference.of("double");
-                    case "TrueKeyword", "FalseKeyword" -> TypeReference.of("boolean");
+                return switch (file.kindName(file.child(node, LITERAL))) {
+                    case STRING_LITERAL, NO_SUBSTITUTION_TEMPLATE_LITERAL -> TypeReference.of(JAVA_STRING);
+                    case "NumericLiteral", "PrefixUnaryExpression" -> TypeReference.of(DOUBLE);
+                    case "TrueKeyword", "FalseKeyword" -> TypeReference.of(BOOLEAN);
                     default -> TypeReference.OBJECT;
                 };
             }
@@ -424,16 +442,16 @@ final class TscTypeReader {
      */
     private TypeReference inlineShape(FileScope scope, int node) {
         TscSourceFile file = scope.file();
-        List<Integer> members = file.list(node, "members");
+        List<Integer> members = file.list(node, MEMBERS);
         if (isDictionary(file, node)) {
-            return TypeReference.of("java.util.Map", TypeReference.of("java.lang.String"), type(scope, file.child(members.get(0), "type")));
+            return TypeReference.of(JAVA_MAP, TypeReference.of(JAVA_STRING), type(scope, file.child(members.get(0), "type")));
         }
         if (members.isEmpty()) {
             return TypeReference.OBJECT;
         }
         for (int member : members) {
             int memberName = file.child(member, "name");
-            if (!file.is(member, "PropertySignature") || !(file.is(memberName, "Identifier") || file.is(memberName, "StringLiteral"))) {
+            if (!file.is(member, PROPERTY_SIGNATURE) || !(file.is(memberName, "Identifier") || file.is(memberName, STRING_LITERAL))) {
                 return TypeReference.OBJECT;
             }
         }
@@ -470,7 +488,7 @@ final class TscTypeReader {
         for (int depth = 0; current > 0 && depth < 64; depth++) {
             String kind = file.kindName(current);
             switch (kind) {
-                case "Parameter", "PropertySignature", "PropertyDeclaration" -> name.insert(0, capitalized(file.text(file.child(current, "name"))));
+                case "Parameter", PROPERTY_SIGNATURE, "PropertyDeclaration" -> name.insert(0, capitalized(file.text(file.child(current, "name"))));
                 // what the schema that checks a parameter takes, which is not what the parameter is given
                 case "Decorator" -> name.insert(0, "Input");
                 case "MethodDeclaration", "MethodSignature" -> {
@@ -479,7 +497,7 @@ final class TscTypeReader {
                     }
                     name.insert(0, capitalized(file.text(file.child(current, "name"))));
                 }
-                case "ClassDeclaration", "InterfaceDeclaration", "TypeAliasDeclaration" -> {
+                case "ClassDeclaration", "InterfaceDeclaration", TYPE_ALIAS_DECLARATION -> {
                     String declaring = file.text(file.child(current, "name"));
                     return declaring == null ? null : declaring + name;
                 }
@@ -508,7 +526,7 @@ final class TscTypeReader {
         if (file.is(typeNode, "UndefinedKeyword") || file.is(typeNode, "NullKeyword")) {
             return true;
         }
-        return file.is(typeNode, "LiteralType") && file.is(file.child(typeNode, "literal"), "NullKeyword");
+        return file.is(typeNode, LITERAL_TYPE) && file.is(file.child(typeNode, LITERAL), "NullKeyword");
     }
 
     static boolean hasModifier(TscSourceFile file, int declaration, String modifierKind) {

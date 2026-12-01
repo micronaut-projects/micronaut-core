@@ -67,7 +67,7 @@ final class JsCrypto {
                 case "hmacVerify" -> MessageDigest.isEqual(mac(arguments[1].asString(), bytes(arguments[2])).doFinal(bytes(arguments[4])), bytes(arguments[3]));
                 case "aesGcm" -> cipher("AES/GCM/NoPadding", arguments[1].asBoolean(), bytes(arguments[2]),
                     new GCMParameterSpec(arguments[GCM_TAG_BITS_ARGUMENT].asInt(), bytes(arguments[3])), arguments[4].isNull() ? null : bytes(arguments[4]), bytes(arguments[6]));
-                case "aesCbc" -> cipher("AES/CBC/PKCS5Padding", arguments[1].asBoolean(), bytes(arguments[2]), new IvParameterSpec(bytes(arguments[3])), null, bytes(arguments[4]));
+                case "aesCbc" -> cipher("AES/CBC/PKCS5Padding", arguments[1].asBoolean(), bytes(arguments[2]), new IvParameterSpec(bytes(arguments[3])), null, bytes(arguments[4])); // NOSONAR the caller gives the IV, as the Web Crypto API requires
                 case "pbkdf2" -> pbkdf2Later(arguments[1].asString(), bytes(arguments[2]), bytes(arguments[3]), arguments[4].asLong(), arguments[5].asInt() / Byte.SIZE,
                     arguments[PBKDF2_RESOLVE_ARGUMENT], arguments[PBKDF2_REJECT_ARGUMENT]);
                 case "hkdf" -> hkdf(arguments[1].asString(), bytes(arguments[2]), bytes(arguments[3]), bytes(arguments[4]), arguments[5].asInt() / Byte.SIZE);

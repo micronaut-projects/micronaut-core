@@ -53,6 +53,11 @@ final class TscSymbolResolver {
     static final String ANNOTATED_FUNCTION = "annotated";
     static final String JAVA_INTERFACE_FUNCTION = "javaInterface";
 
+    private static final String EXPRESSION = "expression";
+    private static final String ARGUMENTS = "arguments";
+    private static final String IDENTIFIER = "Identifier";
+    private static final String PROPERTY_ACCESS_EXPRESSION = "PropertyAccessExpression";
+
     private final TscApiClient client;
     private final long snapshot;
     private final String project;
@@ -88,12 +93,12 @@ final class TscSymbolResolver {
             case "TypeQuery" -> lookup(file, file.child(node, "exprName"), false);
             // a type named by the module that exports it, import("./books").Book
             case "ImportType" -> lookup(file, file.child(node, "qualifier"), false);
-            case "ExpressionWithTypeArguments" -> lookup(file, file.child(node, "expression"), false);
+            case "ExpressionWithTypeArguments" -> lookup(file, file.child(node, EXPRESSION), false);
             // the class a field starts as an object of, which Java creates too where the class is data
             case "NewExpression" -> {
                 int parent = file.parent(node);
-                if ((file.is(parent, "PropertyDeclaration") || file.is(parent, "Parameter")) && file.list(node, "arguments").isEmpty()) {
-                    lookupType(file, file.child(node, "expression"));
+                if ((file.is(parent, "PropertyDeclaration") || file.is(parent, "Parameter")) && file.list(node, ARGUMENTS).isEmpty()) {
+                    lookupType(file, file.child(node, EXPRESSION));
                 }
             }
             // An interface named where a Java annotation takes a class, @Replaces(Engine), is no value to the
@@ -108,16 +113,16 @@ final class TscSymbolResolver {
                 }
             }
             case "CallExpression" -> {
-                int callee = file.child(node, "expression");
-                if (file.is(callee, "Identifier") && (ANNOTATION_FUNCTION.equals(file.text(callee)) || ANNOTATED_FUNCTION.equals(file.text(callee))
+                int callee = file.child(node, EXPRESSION);
+                if (file.is(callee, IDENTIFIER) && (ANNOTATION_FUNCTION.equals(file.text(callee)) || ANNOTATED_FUNCTION.equals(file.text(callee))
                     || JAVA_INTERFACE_FUNCTION.equals(file.text(callee)))) {
                     decorator = true;
-                } else if (file.is(file.parent(node), "PropertyDeclaration") && file.is(callee, "PropertyAccessExpression") && file.list(node, "arguments").isEmpty()) {
+                } else if (file.is(file.parent(node), "PropertyDeclaration") && file.is(callee, PROPERTY_ACCESS_EXPRESSION) && file.list(node, ARGUMENTS).isEmpty()) {
                     // the type whose static method a field starts as the result of, a builder of Java
-                    lookupType(file, file.child(callee, "expression"));
+                    lookupType(file, file.child(callee, EXPRESSION));
                 }
             }
-            case "Identifier" -> {
+            case IDENTIFIER -> {
                 if (inDecorator) {
                     int parent = file.parent(node);
                     boolean propertyName = file.is(parent, "PropertyAssignment") && file.child(parent, "name") == node;
@@ -147,11 +152,11 @@ final class TscSymbolResolver {
             }
             for (int declaration : file.list(file.child(statement, "declarationList"), "declarations")) {
                 int initializer = file.child(declaration, "initializer");
-                if (!file.is(initializer, "CallExpression") || !ANNOTATION_FUNCTION.equals(file.text(file.child(initializer, "expression")))) {
+                if (!file.is(initializer, "CallExpression") || !ANNOTATION_FUNCTION.equals(file.text(file.child(initializer, EXPRESSION)))) {
                     continue;
                 }
-                List<Integer> arguments = file.list(initializer, "arguments");
-                String name = arguments.size() == 1 && file.is(arguments.get(0), "Identifier") ? file.text(arguments.get(0)) : null;
+                List<Integer> arguments = file.list(initializer, ARGUMENTS);
+                String name = arguments.size() == 1 && file.is(arguments.get(0), IDENTIFIER) ? file.text(arguments.get(0)) : null;
                 if (name != null) {
                     names.add(name);
                 }
@@ -166,12 +171,12 @@ final class TscSymbolResolver {
             lookup(file, file.child(node, "right"), value);
             return;
         }
-        if (file.is(node, "PropertyAccessExpression")) {
+        if (file.is(node, PROPERTY_ACCESS_EXPRESSION)) {
             // and a class that another declares, where a class extends it
             lookup(file, file.child(node, "name"), value);
             return;
         }
-        if (!file.is(node, "Identifier")) {
+        if (!file.is(node, IDENTIFIER)) {
             return;
         }
         String handle = file.handle(node);
@@ -185,7 +190,7 @@ final class TscSymbolResolver {
 
     // A type named in an expression, where one that another declares is the last name of it
     private void lookupType(TscSourceFile file, int node) {
-        lookup(file, file.is(node, "PropertyAccessExpression") ? file.child(node, "name") : node, false);
+        lookup(file, file.is(node, PROPERTY_ACCESS_EXPRESSION) ? file.child(node, "name") : node, false);
     }
 
     void resolve() {
@@ -270,13 +275,13 @@ final class TscSymbolResolver {
         if (file.is(node, "QualifiedName")) {
             return resolved(file, file.child(node, "right"));
         }
-        if (file.is(node, "PropertyAccessExpression")) {
+        if (file.is(node, PROPERTY_ACCESS_EXPRESSION)) {
             // a type that another declares, as Mapper.Mapping: the checker resolves it at its last name
             return resolved(file, file.child(node, "name"));
         }
-        Integer index = file.is(node, "Identifier") ? lookups.get(file.handle(node)) : null;
+        Integer index = file.is(node, IDENTIFIER) ? lookups.get(file.handle(node)) : null;
         Resolved found = index == null ? null : resolved.get(index);
-        return found != null || !file.is(node, "Identifier") ? found : typeWithoutValue(file, String.valueOf(file.text(node)));
+        return found != null || !file.is(node, IDENTIFIER) ? found : typeWithoutValue(file, String.valueOf(file.text(node)));
     }
 
     // The interface a name refers to where it is no value, as in a decorator: the checker resolves it where the

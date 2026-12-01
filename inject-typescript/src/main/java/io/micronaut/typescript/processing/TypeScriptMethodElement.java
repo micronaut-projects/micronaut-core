@@ -344,7 +344,7 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
             return false;
         }
         String returned = member.method().returnType().name();
-        return returned.equals("java.util.concurrent.CompletionStage") || returned.equals("java.util.concurrent.CompletableFuture");
+        return returned.equals(TypeScriptStubGenerator.COMPLETION_STAGE) || returned.equals(TypeScriptStubGenerator.COMPLETABLE_FUTURE);
     }
 
     /**
@@ -357,7 +357,7 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
             return false;
         }
         String written = member.method().returnType().name();
-        if (!written.equals("java.util.concurrent.CompletionStage") && !written.equals("java.util.concurrent.CompletableFuture")) {
+        if (!written.equals(TypeScriptStubGenerator.COMPLETION_STAGE) && !written.equals(TypeScriptStubGenerator.COMPLETABLE_FUTURE)) {
             return false;
         }
         MethodElement implemented = javaMethod();
@@ -366,7 +366,7 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
         }
         // what Java takes a promise as: a stage, a future, a publisher, or anything at all
         ClassElement returned = implemented.getReturnType();
-        return !returned.getName().equals(Object.class.getName()) && !returned.isAssignable("java.util.concurrent.CompletionStage")
+        return !returned.getName().equals(Object.class.getName()) && !returned.isAssignable(TypeScriptStubGenerator.COMPLETION_STAGE)
             && !returned.isAssignable("java.util.concurrent.Future") && !returned.isAssignable("org.reactivestreams.Publisher");
     }
 

@@ -30,7 +30,7 @@ import org.jspecify.annotations.NonNull;
  * @since 5.2.0
  */
 @Experimental
-public interface TargetTypeMapping<T> extends io.micronaut.context.polyglot.TargetTypeMapping<T> {
+public interface TargetTypeMapping<T> extends io.micronaut.context.polyglot.TargetTypeMapping<T> { // NOSONAR the Python name of the shared interface, which generated code and applications use
     /**
      * @return The exact target class this mapping supports
      */

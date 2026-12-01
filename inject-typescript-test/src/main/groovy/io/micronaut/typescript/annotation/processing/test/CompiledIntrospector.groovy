@@ -29,6 +29,7 @@ import java.util.function.Predicate
 class CompiledIntrospector implements BeanIntrospector {
 
     private final ClassLoader classLoader
+    private final Object lock = new Object()
     private List<BeanIntrospectionReference> references
 
     /**
@@ -38,13 +39,15 @@ class CompiledIntrospector implements BeanIntrospector {
         this.classLoader = classLoader
     }
 
-    private synchronized List<BeanIntrospectionReference> references() {
-        if (references == null) {
-            List<String> names = classLoader.respondsTo("getClassNames") ? classLoader.classNames : []
-            references = names.findAll { it.endsWith('$Introspection') }
-                .collect { (BeanIntrospectionReference) classLoader.loadClass(it).getDeclaredConstructor().newInstance() }
+    private List<BeanIntrospectionReference> references() {
+        synchronized (lock) {
+            if (references == null) {
+                List<String> names = classLoader.respondsTo("getClassNames") ? classLoader.classNames : []
+                references = names.findAll { it.endsWith('$Introspection') }
+                    .collect { (BeanIntrospectionReference) classLoader.loadClass(it).getDeclaredConstructor().newInstance() }
+            }
+            return references
         }
-        return references
     }
 
     @Override

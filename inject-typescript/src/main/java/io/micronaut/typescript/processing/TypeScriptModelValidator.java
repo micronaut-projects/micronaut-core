@@ -47,6 +47,11 @@ import java.util.Set;
 @Internal
 final class TypeScriptModelValidator {
 
+    private static final String THE_CLASS = "The class [";
+    private static final String THE_OBJECTS_OF = "The objects of [";
+    private static final String THE_METHOD = "The method [";
+    private static final String OF_NAME = "] of [";
+    private static final String OF_THE_CLASS = "] of the class [";
     private static final String INTROSPECTED = "io.micronaut.core.annotation.Introspected";
     private static final String CONFIGURATION_BUILDER = "io.micronaut.context.annotation.ConfigurationBuilder";
     private static final String SERDEABLE = "io.micronaut.serde.annotation.Serdeable";
@@ -78,7 +83,7 @@ final class TypeScriptModelValidator {
                 // the property says whether it may be null: the parameter of one with a default may always be left out
                 boolean property = type.fields().stream().anyMatch(field -> field.parameter() && field.name().equals(parameter.name()) && !field.type().nullable());
                 if (property && !type.memberDefaults().containsKey(parameter.name())) {
-                    current.visitorContext().fail("The class [" + element.getName() + "] has a constructor without [" + parameter.name()
+                    current.visitorContext().fail(THE_CLASS + element.getName() + "] has a constructor without [" + parameter.name()
                         + "], which Java cannot write: the parameter starts as what an expression computes, and Java knows only a literal. Give it a literal "
                         + "default, or make it optional", element);
                 }
@@ -93,7 +98,7 @@ final class TypeScriptModelValidator {
             String problem = base == null ? null : javaBaseProblem(element, base, current);
             if (problem != null) {
                 current.refuseJavaBase(element.getName());
-                current.visitorContext().fail("The class [" + element.getName() + "] cannot extend " + problem, element);
+                current.visitorContext().fail(THE_CLASS + element.getName() + "] cannot extend " + problem, element);
             }
         }
         // and a class that extends such a class: whether it hands on what the constructor of the Java class takes
@@ -101,7 +106,7 @@ final class TypeScriptModelValidator {
             if (element.directJavaBase() == null && element.javaBase() != null) {
                 JavaSuperConstructor.Resolution resolution = JavaSuperConstructor.of(element, current);
                 if (resolution != null && resolution.problem() != null) {
-                    current.visitorContext().fail("The class [" + element.getName() + "] cannot extend " + resolution.problem(), element);
+                    current.visitorContext().fail(THE_CLASS + element.getName() + "] cannot extend " + resolution.problem(), element);
                 }
             }
         }
@@ -134,13 +139,13 @@ final class TypeScriptModelValidator {
             // where the application has Micronaut Serialization, which asks every type to say so.
             classElement.annotate(visitorContext.getClassElement(SERDEABLE).isPresent() ? SERDEABLE : INTROSPECTED);
         } else if (type.exportName() == null) {
-            visitorContext.fail("The objects of [" + classElement.getName() + "] are data, which is copied into a new object of the class as it is handed to TypeScript, "
+            visitorContext.fail(THE_OBJECTS_OF + classElement.getName() + "] are data, which is copied into a new object of the class as it is handed to TypeScript, "
                 + "but its module does not export the class. Declare it with export", classElement);
             return;
         }
         TypeReference extended = type.superclass();
         if (type.isClass() && extended != null && !current.types().containsKey(extended.name()) && !current.isException(type)) {
-            visitorContext.fail("The objects of [" + classElement.getName() + "] are data, which is copied as it passes between Java and TypeScript, so the class cannot extend the Java class ["
+            visitorContext.fail(THE_OBJECTS_OF + classElement.getName() + "] are data, which is copied as it passes between Java and TypeScript, so the class cannot extend the Java class ["
                 + extended.name() + "]: an object of that class has no copy", classElement);
             return;
         }
@@ -148,11 +153,11 @@ final class TypeScriptModelValidator {
         for (PropertyElement property : classElement.getBeanProperties()) {
             properties.add(property.getName());
             if (holdsObject(property.getGenericType(), 0)) {
-                visitorContext.fail("The objects of [" + classElement.getName() + "] are data, which is copied as it passes between Java and TypeScript, but the property ["
+                visitorContext.fail(THE_OBJECTS_OF + classElement.getName() + "] are data, which is copied as it passes between Java and TypeScript, but the property ["
                     + property.getName() + "] holds an object of a class that is not data, which cannot be copied. Mark that class @Introspected, or keep the object out of the data", classElement);
             }
         }
-        TypeScriptStubGenerator.lostFields(current, classElement).forEach((field, why) -> visitorContext.warn("The objects of [" + classElement.getName()
+        TypeScriptStubGenerator.lostFields(current, classElement).forEach((field, why) -> visitorContext.warn(THE_OBJECTS_OF + classElement.getName()
             + "] are data, which is copied as it passes between Java and TypeScript, but the field [" + field + "] is not copied: " + why
             + ". An object that comes back from Java has the field as the class starts it. Declare the field readonly if the class sets it once, "
             + "or keep what changes in a property or in a field of a type that can be copied", classElement));
@@ -163,7 +168,7 @@ final class TypeScriptModelValidator {
         if (constructor != null && !current.isException(type)) {
             for (Parameter parameter : constructor.parameters()) {
                 if (!properties.contains(parameter.name())) {
-                    visitorContext.fail("The objects of [" + classElement.getName() + "] are data, which is copied into a new object of the class as it is handed to TypeScript, "
+                    visitorContext.fail(THE_OBJECTS_OF + classElement.getName() + "] are data, which is copied into a new object of the class as it is handed to TypeScript, "
                         + "but the parameter [" + parameter.name() + "] of its constructor is not a property of the class, so there is nothing to give it. "
                         + "Declare the parameter as a property, or name it after the property it sets", classElement);
                 }
@@ -218,7 +223,7 @@ final class TypeScriptModelValidator {
         for (Method method : type.methods()) {
             checkRepeated(classElement, "the method [" + method.name() + "]", method.annotations(), current, visitorContext);
             for (Parameter parameter : method.parameters()) {
-                checkRepeated(classElement, "the parameter [" + parameter.name() + "] of [" + method.name() + "]", parameter.annotations(), current, visitorContext);
+                checkRepeated(classElement, "the parameter [" + parameter.name() + OF_NAME + method.name() + "]", parameter.annotations(), current, visitorContext);
             }
         }
         for (Field field : type.fields()) {
@@ -252,7 +257,7 @@ final class TypeScriptModelValidator {
     static void checkKeywordMethods(TypeScriptClassElement classElement, Type type, TypeScriptVisitorContext visitorContext) {
         for (Method method : type.methods()) {
             if (SourceVersion.isKeyword(method.name()) && !method.annotations().isEmpty()) {
-                visitorContext.fail("The method [" + method.name() + "] of the class [" + classElement.getName() + "] has annotations, and Java has no method of that name: "
+                visitorContext.fail(THE_METHOD + method.name() + OF_THE_CLASS + classElement.getName() + "] has annotations, and Java has no method of that name: "
                     + "it is a word of the language. Give it another name", classElement);
             }
         }
@@ -266,11 +271,11 @@ final class TypeScriptModelValidator {
         }
         for (Field field : type.fields()) {
             if (field.readonly() && !field.parameter() && field.isPublic() && !field.isStatic()) {
-                visitorContext.warn("The field [" + field.name() + "] of [" + classElement.getName() + "] is readonly, so the configuration is not bound to it. "
+                visitorContext.warn("The field [" + field.name() + OF_NAME + classElement.getName() + "] is readonly, so the configuration is not bound to it. "
                     + "Declare it as a parameter of the constructor, which is given the configuration, or leave out readonly", classElement);
             }
             if (!field.isPublic() && field.annotations().stream().anyMatch(annotation -> annotation.name().equals(CONFIGURATION_BUILDER))) {
-                visitorContext.fail("The field [" + field.name() + "] of [" + classElement.getName() + "] is a builder the configuration is bound to, but it is private or protected, "
+                visitorContext.fail("The field [" + field.name() + OF_NAME + classElement.getName() + "] is a builder the configuration is bound to, but it is private or protected, "
                     + "so Java cannot reach it. Declare it public", classElement);
             }
         }
@@ -286,7 +291,7 @@ final class TypeScriptModelValidator {
             if (!field.reassigned() || !field.isStatic() && (!singleton || oneObject) || field.annotations().stream().anyMatch(annotation -> annotation.name().equals(LOOP_LOCAL))) {
                 continue;
             }
-            visitorContext.warn("The " + (field.isStatic() ? "static field [" : "field [") + field.name() + "] of [" + classElement.getName() + "] is assigned after "
+            visitorContext.warn("The " + (field.isStatic() ? "static field [" : "field [") + field.name() + OF_NAME + classElement.getName() + "] is assigned after "
                 + (field.isStatic() ? "the class is loaded, and every event loop loads the class for itself: " : "the bean is created, and every event loop has its own object of the bean: ")
                 + "what one loop assigns, the others do not see. Mark the field @LoopLocal if a value for each event loop is what is meant"
                 + (field.isStatic() ? ". " : ", or the class @OneObject if the bean is to have one object, which other loops wait for. ") + ADVICE, classElement);
@@ -321,7 +326,7 @@ final class TypeScriptModelValidator {
                 continue;
             }
             classElement.getEnclosedElement(ElementQuery.ALL_METHODS.onlyDeclared().named(method.name())).ifPresent(declared ->
-                visitorContext.fail("The method [" + method.name() + "] of the class [" + classElement.getName() + "] is called by Micronaut as it creates the bean, when no event loop has "
+                visitorContext.fail(THE_METHOD + method.name() + OF_THE_CLASS + classElement.getName() + "] is called by Micronaut as it creates the bean, when no event loop has "
                     + "an object of the class that could return something. Declare it to return void" + (injected ? "" : " or Promise<void>"), declared));
         }
     }
@@ -337,7 +342,7 @@ final class TypeScriptModelValidator {
             }
             for (Annotation annotation : method.annotations()) {
                 if (asksMicronaut(annotation.name(), visitorContext)) {
-                    visitorContext.fail("The method [" + method.name() + "] of the class [" + classElement.getName() + "] is protected, and Java has no method for it, "
+                    visitorContext.fail(THE_METHOD + method.name() + OF_THE_CLASS + classElement.getName() + "] is protected, and Java has no method for it, "
                         + "so what @" + annotation.name() + " asks of Micronaut would not happen. Declare the method public", classElement);
                     break;
                 }
