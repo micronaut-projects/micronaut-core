@@ -19,9 +19,13 @@ import org.graalvm.polyglot.Engine;
 import org.graalvm.polyglot.Value;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -117,6 +121,75 @@ class JsIsolatedLoopTest {
             assertEquals(2, counter.call("next", Value::asInt));
         } finally {
             executor.shutdownNow();
+        }
+    }
+
+    // A close whose task the executor still had queued when the loop was cancelled, as a run that timed out is, ends
+    // with the loop: the task that was dropped would never run
+    @Test
+    void aCloseWhoseTaskWasDroppedEndsWithTheLoop() throws Exception {
+        ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor();
+        try (Engine engine = Engine.newBuilder("js").option("engine.WarnInterpreterOnly", "false").build();
+             JsEventLoopGroup group = JsEventLoopGroup.create(engine, List.of(executor), new JsModuleFileSystem(), JsEventLoop.hostAccess(List.of()), null)) {
+            JsEventLoop loop = group.isolated("cancelled");
+            CountDownLatch held = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            CompletableFuture<Boolean> holding = loop.submit(() -> {
+                held.countDown();
+                return hold(release);
+            });
+            assertTrue(held.await(10, TimeUnit.SECONDS));
+            Thread closing = Thread.ofPlatform().start(loop::close);
+            // the close task is queued behind the one that holds the loop
+            waitUntilWaiting(closing);
+            loop.cancel();
+            closing.join(Duration.ofSeconds(10));
+            assertFalse(closing.isAlive(), "close() still waits for a task the cancelled loop dropped");
+            release.countDown();
+            holding.handle((value, failure) -> value).get(10, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    // Two closes at once, as the end of a run of Vitest and the end of its stream are: both end
+    @Test
+    void twoClosesAtOnceBothEnd() throws Exception {
+        ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor();
+        try (Engine engine = Engine.newBuilder("js").option("engine.WarnInterpreterOnly", "false").build();
+             JsEventLoopGroup group = JsEventLoopGroup.create(engine, List.of(executor), new JsModuleFileSystem(), JsEventLoop.hostAccess(List.of()), null)) {
+            for (int round = 0; round < 20; round++) {
+                JsEventLoop loop = group.isolated("round-" + round);
+                CountDownLatch release = new CountDownLatch(1);
+                loop.submit(() -> hold(release));
+                Thread first = Thread.ofPlatform().start(loop::close);
+                Thread second = Thread.ofPlatform().start(loop::close);
+                waitUntilWaiting(first);
+                waitUntilWaiting(second);
+                release.countDown();
+                first.join(Duration.ofSeconds(10));
+                second.join(Duration.ofSeconds(10));
+                assertFalse(first.isAlive() || second.isAlive(), "a close of round " + round + " did not end");
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    // holds the thread of a loop until it is released, or interrupted as an executor that shuts down does
+    private static boolean hold(CountDownLatch release) {
+        try {
+            return release.await(30, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    private static void waitUntilWaiting(Thread thread) throws InterruptedException {
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (thread.getState() != Thread.State.WAITING && thread.isAlive() && System.nanoTime() < until) {
+            Thread.sleep(5);
         }
     }
 }
