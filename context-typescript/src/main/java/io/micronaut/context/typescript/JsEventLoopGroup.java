@@ -305,14 +305,17 @@ public final class JsEventLoopGroup implements AutoCloseable {
                                           JsModuleFileSystem modules,
                                           HostAccess hostAccess,
                                           @Nullable Executor blockingExecutor) {
-        List<CompletableFuture<JsEventLoop>> starting = new ArrayList<>();
         JsEventLoop current = JsEventLoop.current();
+        // checked for every executor before a loop is started, so that a refusal leaves no loop behind
         for (ScheduledExecutorService executor : executors) {
             if (current != null && current.isRunBy(executor)) {
                 // an event loop of a run time that closes asked for a bean, which has Micronaut create another run
                 // time: the thread would wait for itself, and the run time that closes for the thread
                 throw new IllegalStateException("The JavaScript event loops are closed, or are being closed");
             }
+        }
+        List<CompletableFuture<JsEventLoop>> starting = new ArrayList<>();
+        for (ScheduledExecutorService executor : executors) {
             starting.add(JsEventLoop.start(engine, executor, modules, hostAccess, starting.size(), blockingExecutor));
         }
         if (starting.isEmpty()) {
