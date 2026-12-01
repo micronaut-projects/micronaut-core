@@ -72,7 +72,7 @@ public final class JavadocReader {
     // a documented function that is declared several times over: an annotation, which is applied in more than one form.
     // The comment is on one line, or on lines of their own.
     // the name the declarations share is matched once, in the first, and referred to in those that follow
-    //noinspection RegExpSuspiciousBackref
+    @SuppressWarnings("RegExpSuspiciousBackref")
     private static final Pattern DOCUMENTED_FUNCTION = Pattern.compile(
         "(?m)^( *)(/\\*\\* .* \\*/|/\\*\\*\\n(?:\\1 \\*.*\\n)*?\\1 \\*/)\\n(\\1export function (\\w+)\\b.*\\n)((?:\\1export function \\4\\b.*\\n)+)");
 

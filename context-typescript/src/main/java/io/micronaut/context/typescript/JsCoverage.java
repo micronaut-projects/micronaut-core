@@ -140,6 +140,8 @@ final class JsCoverage {
      *     whose body says that something else provides it, {@code return provided()}, is none of the report: a
      *     repository of Micronaut Data is written so, and its body never runs.
      */
+    // the table is there with the source, which NullAway does not see: it is asked for both
+    @SuppressWarnings("ConstantValue")
     static String typeScript(String javaScript, Function<String, @Nullable JsSourceLines> lines, Function<String, @Nullable String> modules) {
         // a source may have been loaded as more than one module of the report: its lines are added up
         Map<String, Source> sources = new TreeMap<>();
@@ -147,8 +149,6 @@ final class JsCoverage {
         JsSourceLines table = null;
         Provided provided = Provided.NONE;
         for (String line : javaScript.split("\\R")) {
-            // the table is there with the source, which NullAway does not see: it is asked for both
-            //noinspection ConstantValue
             if (line.startsWith(SOURCE_FILE)) {
                 String path = line.substring(SOURCE_FILE.length()).strip();
                 table = lines.apply(path);

@@ -21,7 +21,7 @@ import java.util.Random;
 
 @Singleton
 public class CustomEvaluationContext {
-    private Random random = new Random();
+    private final Random random = new Random();
 
     public int generateRandom(int min, int max) {
         return random.nextInt(max - min) + min;

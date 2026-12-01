@@ -500,7 +500,7 @@ public final class JsEventLoop implements AutoCloseable {
      * @param <T> The type of the value
      * @return The value
      */
-    static <T> T waitFor(CompletableFuture<T> future) {
+    static <T extends @Nullable Object> T waitFor(CompletableFuture<T> future) {
         JsEventLoop current = CURRENT.get();
         return current == null || future.isDone() ? future.join() : current.serving(future);
     }
@@ -583,7 +583,7 @@ public final class JsEventLoop implements AutoCloseable {
      * @param <T> The type of the value
      * @return The value, completed on the loop's thread
      */
-    public <T> CompletableFuture<T> submit(Supplier<T> task) {
+    public <T extends @Nullable Object> CompletableFuture<T> submit(Supplier<T> task) {
         Submitted<T> submitted = new Submitted<>(PropagatedContext.wrapCurrent(task), new CompletableFuture<>());
         dispatch(submitted);
         return submitted.result();

@@ -115,6 +115,8 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
      * @param <T> The type
      * @return The Java value, null for null and undefined
      */
+    // Value.as gives null for null and undefined, which the inspections take for a method that never does
+    @SuppressWarnings({"ConstantValue", "DataFlowIssue"})
     public static <T> @Nullable T argument(Value argument, Class<T> type) {
         @Nullable T converted = argument.as(type);
         if (converted == null || converted instanceof String || converted instanceof Number || converted instanceof Boolean || converted instanceof Character) {
