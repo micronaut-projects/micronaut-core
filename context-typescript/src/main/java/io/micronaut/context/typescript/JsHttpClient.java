@@ -32,6 +32,16 @@ interface JsHttpClient {
     boolean isAvailable();
 
     /**
+     * Whether a request is to go where a response redirects it. JavaScript follows a redirect itself, as the Fetch
+     * standard says, and {@link #send} does not.
+     *
+     * @return Whether the client is configured to follow redirects
+     */
+    default boolean followsRedirects() {
+        return true;
+    }
+
+    /**
      * Sends a request. To be called on the thread of the loop, on which it calls back, in the order the response is
      * read, and with the propagated context of the call that sends, see {@link JsPropagation#current()}: not with
      * that of the thread that read the response.

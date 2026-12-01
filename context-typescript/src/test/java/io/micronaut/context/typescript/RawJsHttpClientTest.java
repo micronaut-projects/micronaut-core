@@ -26,7 +26,9 @@ import io.micronaut.http.HttpResponseWrapper;
 import io.micronaut.http.body.ByteBodyFactory;
 import io.micronaut.http.body.CloseableByteBody;
 import io.micronaut.http.body.stream.BodySizeLimits;
+import io.micronaut.http.client.DefaultHttpClientConfiguration;
 import io.micronaut.http.client.RawHttpClient;
+import io.micronaut.http.client.RawRequestOptions;
 import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.proxy.ProxyExecutable;
 import org.graalvm.polyglot.proxy.ProxyObject;
@@ -55,9 +57,26 @@ class RawJsHttpClientTest extends AbstractJsApiTest {
 
     private final ByteBodyFactory bodies = ByteBodyFactory.createDefault(ByteArrayBufferFactory.INSTANCE);
     private final HeldClient held = new HeldClient();
-    private final RawJsHttpClient client = new RawJsHttpClient(() -> held);
+    private final DefaultHttpClientConfiguration configuration = new DefaultHttpClientConfiguration();
+    private final RawJsHttpClient client = new RawJsHttpClient(() -> held, () -> configuration);
     private final Body body = new Body();
     private @Nullable Value listener;
+
+    // JavaScript follows a redirect itself, where the client is configured to, so that the response knows its URL
+    @Test
+    void aRequestIsSentWithoutTheClientFollowingRedirects() throws Exception {
+        send();
+        held.subscriber.get(10, TimeUnit.SECONDS);
+
+        assertFalse(held.options.get(10, TimeUnit.SECONDS).isFollowRedirects());
+    }
+
+    @Test
+    void whetherRedirectsAreFollowedIsConfiguredForTheClient() {
+        assertTrue(client.followsRedirects());
+        configuration.setFollowRedirects(false);
+        assertFalse(client.followsRedirects());
+    }
 
     @Test
     void aRequestThatIsCancelledBeforeTheClientIsReadyForItIsNotSent() throws Exception {
@@ -274,6 +293,13 @@ class RawJsHttpClientTest extends AbstractJsApiTest {
     // A client that hands over the subscriber of the request and sends nothing
     private static final class HeldClient implements RawHttpClient {
         final CompletableFuture<Subscriber<? super HttpResponse<?>>> subscriber = new CompletableFuture<>();
+        final CompletableFuture<RawRequestOptions> options = new CompletableFuture<>();
+
+        @Override
+        public Publisher<? extends HttpResponse<?>> exchange(HttpRequest<?> request, @Nullable CloseableByteBody requestBody, @Nullable Thread blockedThread, RawRequestOptions options) {
+            this.options.complete(options);
+            return exchange(request, requestBody, blockedThread);
+        }
 
         @Override
         public Publisher<? extends HttpResponse<?>> exchange(HttpRequest<?> request, @Nullable CloseableByteBody requestBody, @Nullable Thread blockedThread) {

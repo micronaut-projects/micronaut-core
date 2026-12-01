@@ -27,13 +27,16 @@ import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.MutableHttpRequest;
 import io.micronaut.http.body.ByteBodyFactory;
+import io.micronaut.http.client.HttpClientConfiguration;
 import io.micronaut.http.client.RawHttpClient;
+import io.micronaut.http.client.RawRequestOptions;
 import jakarta.inject.Singleton;
 import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.proxy.ProxyArray;
 import org.graalvm.polyglot.proxy.ProxyExecutable;
 import org.graalvm.polyglot.proxy.ProxyObject;
 import org.jspecify.annotations.Nullable;
+import org.reactivestreams.Publisher;
 import org.reactivestreams.Subscriber;
 import org.reactivestreams.Subscription;
 
@@ -52,17 +55,27 @@ import java.util.function.Consumer;
 @Internal
 final class RawJsHttpClient implements JsHttpClient {
 
+    // JavaScript follows a redirect itself, so that the response knows where it came from
+    private static final RawRequestOptions NOT_FOLLOWING = RawRequestOptions.builder().followRedirects(false).build();
+
     private final BeanProvider<RawHttpClient> clients;
+    private final BeanProvider<HttpClientConfiguration> configurations;
     private final ByteBodyFactory bodies = ByteBodyFactory.createDefault(ByteArrayBufferFactory.INSTANCE);
     private volatile @Nullable RawHttpClient client;
 
-    RawJsHttpClient(BeanProvider<RawHttpClient> clients) {
+    RawJsHttpClient(BeanProvider<RawHttpClient> clients, BeanProvider<HttpClientConfiguration> configurations) {
         this.clients = clients;
+        this.configurations = configurations;
     }
 
     @Override
     public boolean isAvailable() {
         return clients.isPresent();
+    }
+
+    @Override
+    public boolean followsRedirects() {
+        return configurations.find(null).map(HttpClientConfiguration::isFollowRedirects).orElse(true);
     }
 
     @Override
@@ -73,7 +86,16 @@ final class RawJsHttpClient implements JsHttpClient {
             for (int i = 0; i < headers.length; i += 2) {
                 request.header(headers[i], headers[i + 1]);
             }
-            client().exchange(request, body == null ? null : bodies.adapt(body), null).subscribe(exchange);
+            RawHttpClient sending = client();
+            Publisher<? extends HttpResponse<?>> response;
+            try {
+                response = sending.exchange(request, body == null ? null : bodies.adapt(body), null, NOT_FOLLOWING);
+            } catch (UnsupportedOperationException e) {
+                // a client that takes no options follows redirects as it is configured to, and JavaScript is given
+                // what the last one answered
+                response = sending.exchange(request, body == null ? null : bodies.adapt(body), null);
+            }
+            response.subscribe(exchange);
         } catch (RuntimeException e) {
             exchange.onError(e);
         }

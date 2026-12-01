@@ -1,15 +1,16 @@
 // What the Fetch standard has beside its headers, for code that has no document around it: fetch, Request and
 // Response, and what their bodies are made of, ReadableStream, Blob, File and FormData. A stream is read here, and
-// streams.js pipes it; a form is read from a body that is URL encoded, and what is done where a request is redirected
-// is configured for the HTTP client that sends it.
+// streams.js pipes it; a form is read from a body that is URL encoded.
 //
 // fetch is there where the application has an HTTP client of Micronaut, so its filters, its configuration and what
-// observes it apply to the request. Everything else is there without one.
+// observes it apply to the request. Everything else is there without one. fetch follows a redirect itself, as the
+// standard says, so that the response knows its URL and that it was redirected, and only where the HTTP client is
+// configured to follow redirects: elsewhere a request answered with a redirect gets that response.
 //
 // A function that defines the APIs on the global object. It takes what tells whether there is an HTTP client, what
-// sends a request, what gives the bytes of a text in UTF-8, and what reads such bytes. The bytes of Java come as a
-// buffer of Java, which an ArrayBuffer is made over.
-(function (available, send, encode, decode) {
+// sends a request, what gives the bytes of a text in UTF-8, what reads such bytes, and what tells whether the HTTP
+// client follows redirects. The bytes of Java come as a buffer of Java, which an ArrayBuffer is made over.
+(function (available, send, encode, decode, followsRedirects) {
     const BYTES = (value) => value instanceof ArrayBuffer ? new Uint8Array(value.slice(0))
         : ArrayBuffer.isView(value) ? new Uint8Array(value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength)) : null;
     // the bytes of Java in a buffer of their own: a buffer of Java is copied in one piece, and an array of Java, which
@@ -432,6 +433,37 @@
         }
         return joined(parts);
     };
+    // The bytes of the stream of a request that is sent, read before it is sent. An abort cancels the stream and ends
+    // the reading, which a stream that stalls would otherwise never end.
+    const upload = async (stream, signal) => {
+        const reader = stream.getReader();
+        const aborted = () => {
+            reader.cancel(signal.reason).catch(() => undefined);
+        };
+        signal.addEventListener("abort", aborted);
+        try {
+            const parts = [];
+            while (true) {
+                const { done, value } = await reader.read();
+                signal.throwIfAborted();
+                if (done) {
+                    return joined(parts);
+                }
+                const bytes = BYTES(value);
+                if (bytes === null) {
+                    throw new TypeError("A body is made of bytes");
+                }
+                parts.push(bytes);
+            }
+        } finally {
+            signal.removeEventListener("abort", aborted);
+            try {
+                reader.releaseLock();
+            } catch {
+                // a reader with a read that is not settled keeps its lock
+            }
+        }
+    };
 
     let bytesOf;
     class Blob {
@@ -744,10 +776,12 @@
     const METHODS = ["DELETE", "GET", "HEAD", "OPTIONS", "POST", "PUT"];
     const CLONED = Symbol("cloned");
     const TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+    const REDIRECT_MODES = ["follow", "manual", "error"];
     class Request extends Body {
         #url;
         #method;
         #headers;
+        #redirect;
         #signal;
 
         constructor(input, init = {}) {
@@ -767,8 +801,9 @@
                 throw new TypeError("A request with the method " + method + " has no body");
             }
             const body = given ? extracted(init.body) : from !== null && init.body === undefined ? init[CLONED] ? copied(from) : taken(from) : null;
-            if (init.redirect !== undefined && init.redirect !== "follow") {
-                throw new TypeError("What a request does where it is redirected is configured for the HTTP client: " + init.redirect);
+            const redirect = init.redirect === undefined ? from?.redirect ?? "follow" : String(init.redirect);
+            if (!REDIRECT_MODES.includes(redirect)) {
+                throw new TypeError("Not what a request does where it is redirected: " + redirect);
             }
             super(body);
             if (body?.type !== undefined && !headers.has("content-type")) {
@@ -777,6 +812,7 @@
             this.#url = url;
             this.#method = method;
             this.#headers = headers;
+            this.#redirect = redirect;
             this.#signal = (init.signal === undefined ? from?.signal : init.signal) ?? new AbortController().signal;
         }
 
@@ -797,7 +833,7 @@
         }
 
         get redirect() {
-            return "follow";
+            return this.#redirect;
         }
 
         clone() {
@@ -817,13 +853,15 @@
         #headers;
         #url = "";
         #type = "default";
+        #redirected = false;
 
         static {
-            received = (status, statusText, headers, url, body) => {
+            received = (status, statusText, headers, url, body, redirected) => {
                 const held = new Response(body === null ? null : body, { statusText, headers });
                 held.#status = status;
                 held.#url = url;
                 held.#type = "basic";
+                held.#redirected = redirected;
                 return held;
             };
         }
@@ -902,7 +940,7 @@
         }
 
         get redirected() {
-            return false;
+            return this.#redirected;
         }
 
         clone() {
@@ -911,6 +949,7 @@
             cloned.#status = this.#status;
             cloned.#url = this.#url;
             cloned.#type = this.#type;
+            cloned.#redirected = this.#redirected;
             return cloned;
         }
 
@@ -944,14 +983,25 @@
             throw new TypeError("Only http and https are fetched: " + request.url);
         }
         const held = bodyOf(request);
-        const body = held === null ? null : held.bytes ?? await whole(request.body);
+        const body = held === null ? null : held.bytes ?? await upload(request.body, signal);
         signal.throwIfAborted();
+        // where the HTTP client does not follow redirects, a request gets the response that redirects it
+        const redirect = request.redirect === "follow" && !followsRedirects() ? "manual" : request.redirect;
         return new Promise((resolve, reject) => {
             let control;
             let controller = null;
             let pulled = null;
             let over = false;
             let stream = null;
+            // what is sent, which a redirect changes
+            let method = request.method;
+            let url = request.url;
+            let headers = [...request.headers];
+            let sent = body;
+            let redirects = 0;
+            // each request of a redirected fetch has a generation: what its exchange calls back once the next
+            // request has been sent is not heard
+            let generation = 0;
             const ended = () => {
                 over = true;
                 signal.removeEventListener("abort", aborted);
@@ -976,68 +1026,118 @@
                 failed(signal.reason);
                 control?.cancel();
             };
+            // A response that redirects is not read, and the request goes to where it points, as the standard has it:
+            // 303, and 301 and 302 to a POST, become a GET without a body, and the credentials of the request are not
+            // sent to another origin, nor the host the request named. It answers false where the response is the one
+            // the fetch resolves with.
+            const redirected = (status, answered) => {
+                if (![301, 302, 303, 307, 308].includes(status) || !answered.has("location") || redirect === "manual") {
+                    return false;
+                }
+                control?.cancel();
+                if (redirect === "error") {
+                    failed(new TypeError("fetch failed: the response redirects, and the request says redirect: \"error\""));
+                    return true;
+                }
+                if (++redirects > 20) {
+                    failed(new TypeError("fetch failed: more than 20 redirects"));
+                    return true;
+                }
+                let next;
+                try {
+                    next = new URL(answered.get("location"), url);
+                } catch (e) {
+                    failed(new TypeError("fetch failed: the location of a redirect is not a URL: " + answered.get("location"), { cause: e }));
+                    return true;
+                }
+                if (next.protocol !== "http:" && next.protocol !== "https:") {
+                    failed(new TypeError("fetch failed: a redirect to " + next.href + " is not followed"));
+                    return true;
+                }
+                if (status === 303 && method !== "HEAD" || (status === 301 || status === 302) && method === "POST") {
+                    method = "GET";
+                    sent = null;
+                    headers = headers.filter(([name]) => !["content-type", "content-length", "content-encoding", "content-language", "content-location"].includes(name));
+                }
+                if (new URL(url).origin !== next.origin) {
+                    headers = headers.filter(([name]) => !["authorization", "proxy-authorization", "cookie", "host"].includes(name));
+                }
+                url = next.href;
+                start(true);
+                return true;
+            };
             // while the request is sent the signal holds it, and after that its body, weakly
             let aborted = abort;
             signal.addEventListener("abort", aborted);
-            control = send(request.method, request.url, [...request.headers].flat(), body, {
-                head(status, reason, names, hasBody) {
-                    if (over) {
-                        return;
-                    }
-                    const headers = new Headers();
-                    try {
-                        for (let i = 0; i < names.length; i += 2) {
-                            headers.append(names[i], names[i + 1]);
+            const start = (afterRedirect) => {
+                const current = ++generation;
+                const heard = () => current === generation && !over;
+                control = send(method, url, headers.flat(), sent, {
+                    head(status, reason, names, hasBody) {
+                        if (!heard()) {
+                            return;
                         }
-                    } catch (e) {
-                        // a header that Headers refuses fails the fetch, and the response is not read
-                        failed(new TypeError("fetch failed: the response has a header that is not valid", { cause: e }));
-                        control?.cancel();
-                        return;
-                    }
-                    stream = !hasBody ? null : new ReadableStream({
-                        start(given) {
-                            controller = given;
-                        },
-                        pull() {
-                            pulled = Promise.withResolvers();
-                            control.pull();
-                            return pulled.promise;
-                        },
-                        cancel() {
+                        const headers = new Headers();
+                        try {
+                            for (let i = 0; i < names.length; i += 2) {
+                                headers.append(names[i], names[i + 1]);
+                            }
+                        } catch (e) {
+                            // a header that Headers refuses fails the fetch, and the response is not read
+                            failed(new TypeError("fetch failed: the response has a header that is not valid", { cause: e }));
+                            control?.cancel();
+                            return;
+                        }
+                        if (redirected(status, headers)) {
+                            return;
+                        }
+                        stream = !hasBody ? null : new ReadableStream({
+                            start(given) {
+                                controller = given;
+                            },
+                            pull() {
+                                pulled = Promise.withResolvers();
+                                control.pull();
+                                return pulled.promise;
+                            },
+                            cancel() {
+                                ended();
+                                control.cancel();
+                            }
+                        }, { highWaterMark: 0 });
+                        if (stream === null) {
                             ended();
-                            control.cancel();
+                        } else {
+                            signal.removeEventListener("abort", aborted);
+                            bodyAborts.set(stream, abort);
+                            aborted = abortsBody(new WeakRef(stream));
+                            signal.addEventListener("abort", aborted);
+                            abandoned.register(stream, { signal, aborted, unread: control?.unread }, stream);
                         }
-                    }, { highWaterMark: 0 });
-                    if (stream === null) {
-                        ended();
-                    } else {
-                        signal.removeEventListener("abort", aborted);
-                        bodyAborts.set(stream, abort);
-                        aborted = abortsBody(new WeakRef(stream));
-                        signal.addEventListener("abort", aborted);
-                        abandoned.register(stream, { signal, aborted, unread: control?.unread }, stream);
+                        resolve(received(status, reason, headers, url.replace(/#.*$/, ""), stream, afterRedirect));
+                    },
+                    chunk(bytes) {
+                        if (!heard()) {
+                            return;
+                        }
+                        controller.enqueue(fromJava(bytes));
+                        pulled?.resolve(undefined);
+                        pulled = null;
+                    },
+                    end() {
+                        if (heard()) {
+                            controller?.close();
+                            ended();
+                        }
+                    },
+                    error(message, cause) {
+                        if (current === generation) {
+                            failed(new TypeError("fetch failed: " + message, { cause }));
+                        }
                     }
-                    resolve(received(status, reason, headers, request.url.replace(/#.*$/, ""), stream));
-                },
-                chunk(bytes) {
-                    if (over) {
-                        return;
-                    }
-                    controller.enqueue(fromJava(bytes));
-                    pulled?.resolve(undefined);
-                    pulled = null;
-                },
-                end() {
-                    if (!over) {
-                        controller?.close();
-                        ended();
-                    }
-                },
-                error(message, cause) {
-                    failed(new TypeError("fetch failed: " + message, { cause }));
-                }
-            });
+                });
+            };
+            start(false);
         });
     };
 

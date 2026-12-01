@@ -55,7 +55,7 @@ Each event loop exposes the following standard Web APIs:
   ** `structuredClone` (without `transfer`; functions, symbols, and Java objects cannot be cloned).
 * **URLs**: `URL` and `URLSearchParams` per the WHATWG URL standard. Non-ASCII hostnames are converted via `java.net.IDN` (IDNA2003 mapping).
 * **Fetch & HTTP primitives**:
-  ** `fetch` (available when a Micronaut HTTP client is on the classpath). Requests go through the Micronaut client, inheriting its filters, configuration, and redirect behavior. Response bodies stream on demand and hold the underlying connection until fully read or cancelled via `response.body.cancel()`. Unread bodies are released once garbage-collected.
+  ** `fetch` (available when a Micronaut HTTP client is on the classpath). Requests go through the Micronaut client, inheriting its filters and configuration. `fetch` follows redirects itself, as the Fetch standard does, so `response.url` and `response.redirected` describe the final response; it does so only where the client is configured to follow redirects (`micronaut.http.client.follow-redirects`, on by default), and a request can say `redirect: "manual"` or `redirect: "error"`. Response bodies stream on demand and hold the underlying connection until fully read or cancelled via `response.body.cancel()`. Unread bodies are released once garbage-collected.
   ** `Request`, `Response`, `Headers`, `Blob`, `File`, and `FormData` (supporting URL-encoded form parsing).
 * **Streams**: `ReadableStream`, `WritableStream`, `TransformStream`, their default readers, writers, and controllers, `pipeTo`, `pipeThrough`, `CountQueuingStrategy`, and `ByteLengthQueuingStrategy`. Byte streams (`type: "bytes"`) and BYOB readers are not implemented.
 * **Web Crypto**:

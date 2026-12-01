@@ -197,7 +197,11 @@ final class JsPlatformInstaller {
             (ProxyExecutable) arguments -> httpClient(loop) != null,
             (ProxyExecutable) arguments -> fetch(loop, arguments),
             (ProxyExecutable) arguments -> JsEventLoop.toJsBytes(arguments[0].asString().getBytes(StandardCharsets.UTF_8)),
-            (ProxyExecutable) arguments -> decodeUtf8(arguments[0], false));
+            (ProxyExecutable) arguments -> decodeUtf8(arguments[0], false),
+            (ProxyExecutable) arguments -> {
+                JsHttpClient client = httpClient(loop);
+                return client == null || client.followsRedirects();
+            });
         target.eval(JsScript.STREAMS.source()).executeVoid();
         target.eval(JsScript.CRYPTO.source()).executeVoid((ProxyExecutable) JsCrypto::call,
             (ProxyExecutable) arguments -> JsEventLoop.toJsBytes(arguments[0].asHostObject()));
