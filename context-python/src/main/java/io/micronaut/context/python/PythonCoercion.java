@@ -639,8 +639,19 @@ public final class PythonCoercion {
      * @return The Python object of the entered context and its back-reference
      */
     static HandedOver handedOverObject(ValueCoercible coercible) {
+        return handedOverObject(coercible, enteredContext());
+    }
+
+    /**
+     * The Python object a wrapper is handed over as in the given context; see
+     * {@link #handedOverObject(ValueCoercible)}.
+     *
+     * @param coercible The generated wrapper
+     * @param current The context the object is handed to, or {@code null} for the wrapper's own object
+     * @return The Python object of the context and its back-reference
+     */
+    static HandedOver handedOverObject(ValueCoercible coercible, @Nullable Context current) {
         Value value = coercible.asPolyglotValue();
-        Context current = enteredContext();
         if (!(coercible instanceof PooledValueCoercible pooled) || current == null || isValueInContext(value, current)) {
             return new HandedOver(value, new PythonHostMembers.HandedOverOwner(coercible, null));
         }

@@ -297,8 +297,41 @@ public final class PythonHostMembers {
         return handOver(new Object[] {element}).getArrayElement(0);
     }
 
+    /**
+     * The Python object a generated bridge passes to a Python method of the given context for an argument
+     * that is a generated wrapper ({@link PythonObjectArguments}), handed over as
+     * {@link #pythonElements(Value, int)} hands over the elements of a collection: the object is associated
+     * with the wrapper, so the attributes the method assigns reach the wrapper as they are written, the
+     * JavaBean accessors of the wrapper are available on it, and Java finds the wrapper again when the
+     * object is passed back. A wrapper of another context is handed over as a copy made in the context.
+     *
+     * @param context The context of the Python method
+     * @param wrapper The wrapper
+     * @return The object, or {@code null} when the wrapper is not handed over (an AOP proxy, an enum constant)
+     * or its object cannot keep the back-reference (a class with {@code __slots__} and no weak references)
+     */
+    static @Nullable Value handedOverArgument(Context context, ValueCoercible wrapper) {
+        if (!isHandedOver(wrapper)) {
+            return null;
+        }
+        Value object = handOver(context, new Object[] {wrapper}).getArrayElement(0);
+        return object.isProxyObject() || object.isHostObject() ? null : object;
+    }
+
+    /**
+     * Whether an element is handed over as its Python object: a generated wrapper, except an AOP proxy,
+     * whose advice must still apply, and an enum constant.
+     */
+    private static boolean isHandedOver(@Nullable Object element) {
+        return element instanceof ValueCoercible && !(element instanceof InterceptedProxy<?>)
+            && !(element instanceof Enum<?>) && element instanceof ValueCoercible.GeneratedPropertyMembers;
+    }
+
     private static Value handOver(Object[] elements) {
-        Context context = Context.getCurrent();
+        return handOver(Context.getCurrent(), elements);
+    }
+
+    private static Value handOver(Context context, Object[] elements) {
         Object[] items = new Object[elements.length];
         int[] wrapperIndexes = new int[elements.length];
         int wrapperCount = 0;
@@ -307,12 +340,11 @@ public final class PythonHostMembers {
         Map<ValueCoercible, PythonCoercion.HandedOver> handedObjects = null;
         for (int i = 0; i < elements.length; i++) {
             Object element = elements[i];
-            if (element instanceof ValueCoercible wrapper && !(element instanceof InterceptedProxy<?>)
-                && !(element instanceof Enum<?>) && element instanceof ValueCoercible.GeneratedPropertyMembers) {
+            if (isHandedOver(element)) {
                 if (handedObjects == null) {
                     handedObjects = new IdentityHashMap<>();
                 }
-                handed[i] = handedObjects.computeIfAbsent(wrapper, PythonCoercion::handedOverObject);
+                handed[i] = handedObjects.computeIfAbsent((ValueCoercible) element, wrapper -> PythonCoercion.handedOverObject(wrapper, context));
                 items[i] = handed[i].object();
                 wrapperIndexes[wrapperCount++] = i;
             } else {

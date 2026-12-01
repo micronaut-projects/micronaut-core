@@ -214,6 +214,13 @@ class OrderService:
         first.count += 1
         return f"{first is second}|{second.count}"
 
+    def through_accessors(self, order: Order) -> str:
+        order.setCount(order.getCount() + 1)
+        return f"{type(order) is Order}|{order.getName()}|{'__micronaut_value_coercible_host__' in vars(order)}"
+
+    def echo(self, order: Order) -> Order:
+        return order
+
     def touch(self, order) -> str:
         order.count = 5
         return str(type(order) is Order)
@@ -313,6 +320,33 @@ def drive_coroutine(coroutine):
 
         and: "both arguments are the one copy, so an assignment through one is seen through the other"
         service.same(order, order) == "True|2"
+
+        and: "the assignment on the copy reaches the wrapper, as on a copy handed over from a Java collection"
+        order.count == 2
+
+        cleanup:
+        context?.close()
+    }
+
+    void "test a dataclass argument is handed over as the elements of a Java collection are"() {
+        given:
+        def context = buildContext(ORDER, false, ["micronaut.python.pool.size": 1])
+        def service = context.getBean(context.classLoader.loadClass("python.OrderService"))
+        def pooled = context.getBean(context.classLoader.loadClass("python.PooledOrderService"))
+        def order = newOrder(context, "x", 1)
+
+        expect: "the JavaBean accessors of the wrapper are available on the object, which keeps its own attributes"
+        service.through_accessors(order) == "True|x|False"
+        order.count == 2
+
+        and: "the object passed back to Java is the wrapper it was handed over from"
+        service.echo(order).is(order)
+
+        and: "a pooled method of another context receives a copy whose assignments reach the wrapper"
+        ((ValueCoercible) order).asPolyglotValue().context != context.getBean(PythonPool).withContext { Context pooledContext -> pooledContext }
+        pooled.update(order) == "Order"
+        order.count == 3
+        order.note == "pooled"
 
         cleanup:
         context?.close()
