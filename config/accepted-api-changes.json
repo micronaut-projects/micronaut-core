@@ -1366,5 +1366,490 @@
     "type": "io.micronaut.inject.writer.ProxyingBeanDefinitionVisitor",
     "member": "Implemented interface io.micronaut.core.util.Toggleable",
     "reason": "Compiler writer internals changed by the sourcegen-backed bean definition writer refactor"
+  },
+  {
+    "type": "io.micronaut.http.netty.channel.loom.LoomCarrierConfiguration",
+    "member": "Constructor io.micronaut.http.netty.channel.loom.LoomCarrierConfiguration(java.time.Duration,java.time.Duration,java.time.Duration,java.time.Duration,java.time.Duration,int,int,int)",
+    "reason": "Experimental configuration record, added the workSpillMinQueueAge component"
+  },
+  {
+    "type": "io.micronaut.http.body.stream.BaseSharedBuffer$AsFlux",
+    "member": "Class io.micronaut.http.body.stream.BaseSharedBuffer$AsFlux",
+    "reason": "BaseSharedBuffer is internal: its Reactor publisher AsFlux is replaced by AsPublisher, a publisher without Reactor"
+  },
+  {
+    "type": "io.micronaut.http.body.stream.BaseSharedBuffer$AsFlux",
+    "member": "Constructor io.micronaut.http.body.stream.BaseSharedBuffer$AsFlux(io.micronaut.http.body.stream.BaseSharedBuffer)",
+    "reason": "BaseSharedBuffer is internal: its Reactor publisher AsFlux is replaced by AsPublisher, a publisher without Reactor"
+  },
+  {
+    "type": "io.micronaut.http.body.stream.BaseSharedBuffer$AsFlux",
+    "member": "Method io.micronaut.http.body.stream.BaseSharedBuffer$AsFlux.asFlux(io.micronaut.http.body.stream.BufferConsumer$Upstream)",
+    "reason": "BaseSharedBuffer is internal: its Reactor publisher AsFlux is replaced by AsPublisher, a publisher without Reactor"
+  },
+  {
+    "type": "io.micronaut.http.body.stream.BaseSharedBuffer$AsFlux",
+    "member": "Implemented interface io.micronaut.http.body.stream.BufferConsumer",
+    "reason": "BaseSharedBuffer is internal: its Reactor publisher AsFlux is replaced by AsPublisher, a publisher without Reactor"
+  },
+  {
+    "type": "io.micronaut.http.client.StreamingHttpClient",
+    "member": "Class io.micronaut.http.client.StreamingHttpClient",
+    "reason": "jsonStream(HttpRequest) is now a default method, existing implementations keep working"
+  },
+  {
+    "type": "io.micronaut.http.client.StreamingHttpClient",
+    "member": "Method io.micronaut.http.client.StreamingHttpClient.jsonStream(io.micronaut.http.HttpRequest)",
+    "reason": "jsonStream(HttpRequest) is now a default method, existing implementations keep working"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonHandler$Definition",
+    "member": "Field $ANNOTATION_METADATA",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonHandler$Definition",
+    "member": "Constructor io.micronaut.http.netty.body.$NettyJsonHandler$Definition()",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonHandler$Definition",
+    "member": "Constructor io.micronaut.http.netty.body.$NettyJsonHandler$Definition(java.lang.Class,io.micronaut.context.AbstractInitializableBeanDefinition$MethodOrFieldReference)",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonHandler$Definition",
+    "member": "Implemented interface io.micronaut.core.annotation.AnnotationMetadataProvider",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonHandler$Definition",
+    "member": "Implemented interface io.micronaut.core.beans.BeanInfo",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonHandler$Definition",
+    "member": "Implemented interface io.micronaut.context.BeanContextConfigurable",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonHandler$Definition",
+    "member": "Implemented interface io.micronaut.inject.BeanType",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonHandler$Definition",
+    "member": "Implemented interface io.micronaut.inject.InstantiatableBeanDefinition",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonHandler$Definition",
+    "member": "Implemented interface io.micronaut.context.EnvironmentConfigurable",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonHandler$Definition",
+    "member": "Implemented interface io.micronaut.core.annotation.AnnotationSource",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonHandler$Definition",
+    "member": "Implemented interface io.micronaut.inject.BeanContextConditional",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonHandler$Definition",
+    "member": "Implemented interface io.micronaut.inject.InjectableBeanDefinition",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonHandler$Definition",
+    "member": "Implemented interface io.micronaut.core.order.Ordered",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonHandler$Definition",
+    "member": "Implemented interface io.micronaut.core.annotation.AnnotationMetadataDelegate",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonHandler$Definition",
+    "member": "Implemented interface io.micronaut.core.naming.Named",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonHandler$Definition",
+    "member": "Implemented interface io.micronaut.core.annotation.AnnotationMetadata",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonHandler$Definition",
+    "member": "Implemented interface io.micronaut.inject.QualifiedBeanType",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonHandler$Definition",
+    "member": "Implemented interface io.micronaut.core.type.ArgumentCoercible",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonHandler$Definition",
+    "member": "Implemented interface io.micronaut.inject.BeanDefinition",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonHandler$Definition",
+    "member": "Implemented interface io.micronaut.inject.BeanDefinitionReference",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonStreamHandler$Definition",
+    "member": "Field $ANNOTATION_METADATA",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonStreamHandler$Definition",
+    "member": "Constructor io.micronaut.http.netty.body.$NettyJsonStreamHandler$Definition()",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonStreamHandler$Definition",
+    "member": "Constructor io.micronaut.http.netty.body.$NettyJsonStreamHandler$Definition(java.lang.Class,io.micronaut.context.AbstractInitializableBeanDefinition$MethodOrFieldReference)",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonStreamHandler$Definition",
+    "member": "Implemented interface io.micronaut.core.annotation.AnnotationMetadataProvider",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonStreamHandler$Definition",
+    "member": "Implemented interface io.micronaut.core.beans.BeanInfo",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonStreamHandler$Definition",
+    "member": "Implemented interface io.micronaut.context.BeanContextConfigurable",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonStreamHandler$Definition",
+    "member": "Implemented interface io.micronaut.inject.BeanType",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonStreamHandler$Definition",
+    "member": "Implemented interface io.micronaut.inject.InstantiatableBeanDefinition",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonStreamHandler$Definition",
+    "member": "Implemented interface io.micronaut.context.EnvironmentConfigurable",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonStreamHandler$Definition",
+    "member": "Implemented interface io.micronaut.core.annotation.AnnotationSource",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonStreamHandler$Definition",
+    "member": "Implemented interface io.micronaut.inject.BeanContextConditional",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonStreamHandler$Definition",
+    "member": "Implemented interface io.micronaut.inject.InjectableBeanDefinition",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonStreamHandler$Definition",
+    "member": "Implemented interface io.micronaut.core.order.Ordered",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonStreamHandler$Definition",
+    "member": "Implemented interface io.micronaut.core.annotation.AnnotationMetadataDelegate",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonStreamHandler$Definition",
+    "member": "Implemented interface io.micronaut.core.naming.Named",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonStreamHandler$Definition",
+    "member": "Implemented interface io.micronaut.core.annotation.AnnotationMetadata",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonStreamHandler$Definition",
+    "member": "Implemented interface io.micronaut.inject.QualifiedBeanType",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonStreamHandler$Definition",
+    "member": "Implemented interface io.micronaut.core.type.ArgumentCoercible",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonStreamHandler$Definition",
+    "member": "Implemented interface io.micronaut.inject.BeanDefinition",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.$NettyJsonStreamHandler$Definition",
+    "member": "Implemented interface io.micronaut.inject.BeanDefinitionReference",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.JsonCounter",
+    "member": "Constructor io.micronaut.http.netty.body.JsonCounter()",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.JsonCounter$BufferRegion",
+    "member": "Constructor io.micronaut.http.netty.body.JsonCounter$BufferRegion(long,long)",
+    "reason": "The internal Netty JSON handlers are removed: the JSON handlers of json-core read streamed JSON without Netty"
+  },
+  {
+    "type": "io.micronaut.annotation.processing.visitor.JavaNativeElement$Placeholder",
+    "member": "Constructor io.micronaut.annotation.processing.visitor.JavaNativeElement$Placeholder(javax.lang.model.element.Element,javax.lang.model.type.TypeVariable,io.micronaut.annotation.processing.visitor.JavaNativeElement)",
+    "reason": "JavaNativeElement is @Internal. Its placeholder metadata now distinguishes declarations and type uses; this compiler representation is not a user API."
+  },
+  {
+    "type": "io.micronaut.ast.groovy.TypeElementVisitorTransform$__clinit__closure1",
+    "member": "Field __$stMC",
+    "reason": "Groovy compiler-generated static-initializer closure, not a source API. Replacing the ThreadLocal initializer removed this generated class."
+  },
+  {
+    "type": "io.micronaut.ast.groovy.TypeElementVisitorTransform$__clinit__closure1",
+    "member": "Constructor io.micronaut.ast.groovy.TypeElementVisitorTransform$__clinit__closure1(java.lang.Object,java.lang.Object)",
+    "reason": "Groovy compiler-generated static-initializer closure, not a source API. Replacing the ThreadLocal initializer removed this generated class."
+  },
+  {
+    "type": "io.micronaut.ast.groovy.TypeElementVisitorTransform$__clinit__closure1",
+    "member": "Implemented interface groovy.lang.GroovyObject",
+    "reason": "Groovy compiler-generated static-initializer closure, not a source API. Replacing the ThreadLocal initializer removed this generated class."
+  },
+  {
+    "type": "io.micronaut.ast.groovy.TypeElementVisitorTransform$__clinit__closure1",
+    "member": "Implemented interface java.lang.Cloneable",
+    "reason": "Groovy compiler-generated static-initializer closure, not a source API. Replacing the ThreadLocal initializer removed this generated class."
+  },
+  {
+    "type": "io.micronaut.ast.groovy.TypeElementVisitorTransform$__clinit__closure1",
+    "member": "Implemented interface org.codehaus.groovy.runtime.GeneratedClosure",
+    "reason": "Groovy compiler-generated static-initializer closure, not a source API. Replacing the ThreadLocal initializer removed this generated class."
+  },
+  {
+    "type": "io.micronaut.ast.groovy.TypeElementVisitorTransform$__clinit__closure1",
+    "member": "Implemented interface java.util.concurrent.Callable",
+    "reason": "Groovy compiler-generated static-initializer closure, not a source API. Replacing the ThreadLocal initializer removed this generated class."
+  },
+  {
+    "type": "io.micronaut.ast.groovy.TypeElementVisitorTransform$__clinit__closure1",
+    "member": "Implemented interface groovy.lang.GroovyCallable",
+    "reason": "Groovy compiler-generated static-initializer closure, not a source API. Replacing the ThreadLocal initializer removed this generated class."
+  },
+  {
+    "type": "io.micronaut.ast.groovy.TypeElementVisitorTransform$__clinit__closure1",
+    "member": "Implemented interface java.lang.Runnable",
+    "reason": "Groovy compiler-generated static-initializer closure, not a source API. Replacing the ThreadLocal initializer removed this generated class."
+  },
+  {
+    "type": "io.micronaut.ast.groovy.TypeElementVisitorTransform$__clinit__closure1",
+    "member": "Implemented interface java.io.Serializable",
+    "reason": "Groovy compiler-generated static-initializer closure, not a source API. Replacing the ThreadLocal initializer removed this generated class."
+  },
+  {
+    "type": "io.micronaut.ast.groovy.visitor.GroovyNativeElement$Placeholder",
+    "member": "Constructor io.micronaut.ast.groovy.visitor.GroovyNativeElement$Placeholder(org.codehaus.groovy.ast.ClassNode,io.micronaut.ast.groovy.visitor.GroovyNativeElement,java.lang.String)",
+    "reason": "GroovyNativeElement is @Internal. Its placeholder metadata now carries declaration/use type annotations; this compiler representation is not a user API."
+  },
+  {
+    "type": "io.micronaut.http.client.DefaultHttpClientConfiguration$DefaultProxySslConfiguration",
+    "member": "Class io.micronaut.http.client.DefaultHttpClientConfiguration$DefaultProxySslConfiguration",
+    "reason": "TLS to the HTTP proxy (#14587): DefaultProxySslConfiguration is now its own configuration bean with its own PREFIX, micronaut.http.client.proxy-ssl"
+  },
+  {
+    "type": "io.micronaut.http.client.DefaultHttpClientConfiguration$DefaultProxySslConfiguration",
+    "member": "Field PREFIX",
+    "reason": "TLS to the HTTP proxy (#14587): DefaultProxySslConfiguration is now its own configuration bean with its own PREFIX, micronaut.http.client.proxy-ssl"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.JsonCounter$BufferRegion",
+    "member": "Class io.micronaut.http.netty.body.JsonCounter$BufferRegion",
+    "reason": "Internal JSON streaming helper: JsonCounter.BufferRegion was removed when streamed JSON reading moved off Netty (#13797)"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.JsonCounter$BufferRegion",
+    "member": "Method io.micronaut.http.netty.body.JsonCounter$BufferRegion.end()",
+    "reason": "Internal JSON streaming helper: JsonCounter.BufferRegion was removed when streamed JSON reading moved off Netty (#13797)"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.JsonCounter$BufferRegion",
+    "member": "Method io.micronaut.http.netty.body.JsonCounter$BufferRegion.equals(java.lang.Object)",
+    "reason": "Internal JSON streaming helper: JsonCounter.BufferRegion was removed when streamed JSON reading moved off Netty (#13797)"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.JsonCounter$BufferRegion",
+    "member": "Method io.micronaut.http.netty.body.JsonCounter$BufferRegion.hashCode()",
+    "reason": "Internal JSON streaming helper: JsonCounter.BufferRegion was removed when streamed JSON reading moved off Netty (#13797)"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.JsonCounter$BufferRegion",
+    "member": "Method io.micronaut.http.netty.body.JsonCounter$BufferRegion.start()",
+    "reason": "Internal JSON streaming helper: JsonCounter.BufferRegion was removed when streamed JSON reading moved off Netty (#13797)"
+  },
+  {
+    "type": "io.micronaut.http.netty.body.JsonCounter$BufferRegion",
+    "member": "Method io.micronaut.http.netty.body.JsonCounter$BufferRegion.toString()",
+    "reason": "Internal JSON streaming helper: JsonCounter.BufferRegion was removed when streamed JSON reading moved off Netty (#13797)"
+  },
+  {
+    "type": "io.micronaut.http.netty.channel.loom.LoomCarrierConfiguration",
+    "member": "Class io.micronaut.http.netty.channel.loom.LoomCarrierConfiguration",
+    "reason": "Loom carrier work now spills only when the event loop falls behind (#13720), which changed this configuration"
+  },
+  {
+    "type": "io.micronaut.http.server.cors.CorsFilter",
+    "member": "Class io.micronaut.http.server.cors.CorsFilter",
+    "reason": "CORS localhost guard security fixes for IPv6/loopback Host forms and forwarded headers (GHSA-72p5-8f28-xwp2, GHSA-fv5h-6pjp-g363)"
+  },
+  {
+    "type": "io.micronaut.http.body.ChunkedMessageBodyReader",
+    "member": "Class io.micronaut.http.body.ChunkedMessageBodyReader",
+    "reason": "readChunked is now a default method derived from the piece reader (#13735); existing implementations keep working"
+  },
+  {
+    "type": "io.micronaut.http.body.ChunkedMessageBodyReader",
+    "member": "Method io.micronaut.http.body.ChunkedMessageBodyReader.readChunked(io.micronaut.core.type.Argument,io.micronaut.http.MediaType,io.micronaut.core.type.Headers,org.reactivestreams.Publisher)",
+    "reason": "readChunked is now a default method derived from the piece reader (#13735); existing implementations keep working"
+  },
+  {
+    "type": "io.micronaut.ast.groovy.TypeElementVisitorTransform$__clinit__closure1",
+    "member": "Class io.micronaut.ast.groovy.TypeElementVisitorTransform$__clinit__closure1",
+    "reason": "Groovy-generated closure class of an internal AST transform, gone since the transform changed (#13777)"
+  },
+  {
+    "type": "io.micronaut.ast.groovy.TypeElementVisitorTransform$__clinit__closure1",
+    "member": "Method io.micronaut.ast.groovy.TypeElementVisitorTransform$__clinit__closure1.$getStaticMetaClass()",
+    "reason": "Groovy-generated closure class of an internal AST transform, gone since the transform changed (#13777)"
+  },
+  {
+    "type": "io.micronaut.ast.groovy.TypeElementVisitorTransform$__clinit__closure1",
+    "member": "Method io.micronaut.ast.groovy.TypeElementVisitorTransform$__clinit__closure1.__$swapInit()",
+    "reason": "Groovy-generated closure class of an internal AST transform, gone since the transform changed (#13777)"
+  },
+  {
+    "type": "io.micronaut.ast.groovy.TypeElementVisitorTransform$__clinit__closure1",
+    "member": "Method io.micronaut.ast.groovy.TypeElementVisitorTransform$__clinit__closure1.doCall()",
+    "reason": "Groovy-generated closure class of an internal AST transform, gone since the transform changed (#13777)"
+  },
+  {
+    "type": "io.micronaut.ast.groovy.visitor.GroovyNativeElement$Placeholder",
+    "member": "Class io.micronaut.ast.groovy.visitor.GroovyNativeElement$Placeholder",
+    "reason": "Internal compiler representation: the placeholder now reports the annotations of a type variable use, not its declaration (#13779)"
+  },
+  {
+    "type": "io.micronaut.annotation.processing.visitor.JavaNativeElement$Placeholder",
+    "member": "Class io.micronaut.annotation.processing.visitor.JavaNativeElement$Placeholder",
+    "reason": "Internal compiler representation: the placeholder now reports the annotations of a type variable use, not its declaration (#13775)"
+  },
+  {
+    "type": "io.micronaut.kotlin.processing.visitor.AbstractKotlinPropertyElement",
+    "member": "Class io.micronaut.kotlin.processing.visitor.AbstractKotlinPropertyElement",
+    "reason": "Internal Kotlin visitor element: its annotation metadata types changed with AnnotationElement.getMembers() (#13924)"
+  },
+  {
+    "type": "io.micronaut.kotlin.processing.visitor.AbstractKotlinPropertyElement",
+    "member": "Method io.micronaut.kotlin.processing.visitor.AbstractKotlinPropertyElement.getAnnotationMetadata()",
+    "reason": "Internal Kotlin visitor element: its annotation metadata types changed with AnnotationElement.getMembers() (#13924)"
+  },
+  {
+    "type": "io.micronaut.kotlin.processing.visitor.AbstractKotlinPropertyElement",
+    "member": "Method io.micronaut.kotlin.processing.visitor.AbstractKotlinPropertyElement.getAnnotationMetadataToWrite()",
+    "reason": "Internal Kotlin visitor element: its annotation metadata types changed with AnnotationElement.getMembers() (#13924)"
+  },
+  {
+    "type": "io.micronaut.kotlin.processing.visitor.KotlinAnnotationElement",
+    "member": "Class io.micronaut.kotlin.processing.visitor.KotlinAnnotationElement",
+    "reason": "Internal Kotlin visitor element: annotation interface members, targets, repeatable container and retention exposed (#13162, #13924)"
+  },
+  {
+    "type": "io.micronaut.kotlin.processing.visitor.KotlinAnnotationElement",
+    "member": "Constructor io.micronaut.kotlin.processing.visitor.KotlinAnnotationElement(io.micronaut.kotlin.processing.visitor.KotlinClassNativeElement,io.micronaut.inject.ast.annotation.ElementAnnotationMetadataFactory,io.micronaut.kotlin.processing.visitor.KotlinVisitorContext)",
+    "reason": "Internal Kotlin visitor element: annotation interface members, targets, repeatable container and retention exposed (#13162, #13924)"
+  },
+  {
+    "type": "io.micronaut.kotlin.processing.visitor.KotlinGenericPlaceholderElement",
+    "member": "Class io.micronaut.kotlin.processing.visitor.KotlinGenericPlaceholderElement",
+    "reason": "Internal Kotlin visitor element: reports a type parameter use's own annotations and keeps type-use annotations (#13625, #13785)"
+  },
+  {
+    "type": "io.micronaut.kotlin.processing.visitor.KotlinGenericPlaceholderElement",
+    "member": "Method io.micronaut.kotlin.processing.visitor.KotlinGenericPlaceholderElement.getAnnotationMetadataToWrite()",
+    "reason": "Internal Kotlin visitor element: reports a type parameter use's own annotations and keeps type-use annotations (#13625, #13785)"
+  },
+  {
+    "type": "io.micronaut.kotlin.processing.visitor.KotlinGenericPlaceholderElement",
+    "member": "Method io.micronaut.kotlin.processing.visitor.KotlinGenericPlaceholderElement.getTypeAnnotationMetadata()",
+    "reason": "Internal Kotlin visitor element: reports a type parameter use's own annotations and keeps type-use annotations (#13625, #13785)"
+  },
+  {
+    "type": "io.micronaut.kotlin.processing.visitor.KotlinSimplePropertyElement",
+    "member": "Class io.micronaut.kotlin.processing.visitor.KotlinSimplePropertyElement",
+    "reason": "Internal Kotlin visitor element: reports the declared modifiers of Java fields seen through KSP (#13936)"
+  },
+  {
+    "type": "io.micronaut.kotlin.processing.visitor.KotlinSimplePropertyElement",
+    "member": "Constructor io.micronaut.kotlin.processing.visitor.KotlinSimplePropertyElement(io.micronaut.kotlin.processing.visitor.KotlinClassElement,io.micronaut.inject.ast.ClassElement,java.lang.String,io.micronaut.inject.ast.FieldElement,io.micronaut.inject.ast.MethodElement,io.micronaut.inject.ast.MethodElement,io.micronaut.inject.ast.annotation.ElementAnnotationMetadataFactory,io.micronaut.kotlin.processing.visitor.KotlinVisitorContext,boolean)",
+    "reason": "Internal Kotlin visitor element: reports the declared modifiers of Java fields seen through KSP (#13936)"
+  },
+  {
+    "type": "io.micronaut.kotlin.processing.visitor.KotlinSimplePropertyElement",
+    "member": "Constructor io.micronaut.kotlin.processing.visitor.KotlinSimplePropertyElement(io.micronaut.kotlin.processing.visitor.KotlinClassElement,io.micronaut.inject.ast.ClassElement,java.lang.String,io.micronaut.inject.ast.FieldElement,io.micronaut.inject.ast.MethodElement,io.micronaut.inject.ast.MethodElement,io.micronaut.inject.ast.annotation.ElementAnnotationMetadataFactory,io.micronaut.kotlin.processing.visitor.KotlinVisitorContext,boolean,int,kotlin.jvm.internal.DefaultConstructorMarker)",
+    "reason": "Internal Kotlin visitor element: reports the declared modifiers of Java fields seen through KSP (#13936)"
+  },
+  {
+    "type": "io.micronaut.kotlin.processing.visitor.KotlinTypeArgumentElement",
+    "member": "Class io.micronaut.kotlin.processing.visitor.KotlinTypeArgumentElement",
+    "reason": "Internal Kotlin visitor element: keeps the type annotations of array components (#13789)"
+  },
+  {
+    "type": "io.micronaut.kotlin.processing.visitor.KotlinTypeArgumentElement",
+    "member": "Method io.micronaut.kotlin.processing.visitor.KotlinTypeArgumentElement.getAnnotationMetadataToWrite()",
+    "reason": "Internal Kotlin visitor element: keeps the type annotations of array components (#13789)"
+  },
+  {
+    "type": "io.micronaut.kotlin.processing.visitor.KotlinTypeArgumentElement",
+    "member": "Method io.micronaut.kotlin.processing.visitor.KotlinTypeArgumentElement.getTypeAnnotationMetadata()",
+    "reason": "Internal Kotlin visitor element: keeps the type annotations of array components (#13789)"
+  },
+  {
+    "type": "io.micronaut.kotlin.processing.visitor.KotlinTypeArgumentElement",
+    "member": "Method io.micronaut.kotlin.processing.visitor.KotlinTypeArgumentElement.withArrayDimensions(int)",
+    "reason": "Internal Kotlin visitor element: keeps the type annotations of array components (#13789)"
+  },
+  {
+    "type": "io.micronaut.python.processing.PythonAstParser$TransformResult",
+    "member": "Class io.micronaut.python.processing.PythonAstParser$TransformResult",
+    "reason": "Internal Python compiler type, changed by the static compilation of module-level functions (#13405)"
+  },
+  {
+    "type": "io.micronaut.python.processing.PythonAstParser$TransformResult",
+    "member": "Method io.micronaut.python.processing.PythonAstParser$TransformResult.validationWarnings()",
+    "reason": "Internal Python compiler type, changed by the static compilation of module-level functions (#13405)"
+  },
+  {
+    "type": "io.micronaut.python.processing.PythonProcessingEnvironment",
+    "member": "Class io.micronaut.python.processing.PythonProcessingEnvironment",
+    "reason": "Internal Python compiler type, changed by the static compilation of function bodies (#13290, #13405)"
+  },
+  {
+    "type": "io.micronaut.python.processing.PythonProcessingEnvironment",
+    "member": "Constructor io.micronaut.python.processing.PythonProcessingEnvironment(io.micronaut.python.processing.PythonEnvironment,io.micronaut.python.processing.annotation.PythonAnnotationMetadataBuilder,io.micronaut.python.processing.annotation.PythonElementAnnotationMetadataFactory,io.micronaut.annotation.processing.visitor.JavaVisitorContext,io.micronaut.python.processing.visitor.PythonVisitorContext,javax.lang.model.element.Element,java.util.concurrent.atomic.AtomicReference,java.util.concurrent.atomic.AtomicReference)",
+    "reason": "Internal Python compiler type, changed by the static compilation of function bodies (#13290, #13405)"
   }
 ]

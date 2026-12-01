@@ -20,6 +20,8 @@ import io.micronaut.context.BeanResolutionContext;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.type.Argument;
+import io.micronaut.inject.BeanDefinition;
+import io.micronaut.inject.BeanDefinitionMethodReference;
 import io.micronaut.inject.ExecutableMethod;
 import org.jspecify.annotations.Nullable;
 
@@ -35,7 +37,7 @@ import java.util.List;
  */
 @Internal
 @SuppressWarnings("unchecked")
-final class InitializableInterceptedMethod<T> extends InterceptedMethod<T, T> {
+final class InitializableInterceptedMethod<T> extends InterceptedMethod<T, T> implements BeanDefinitionMethodReference<T, T> {
 
     private final InitializableIntercepted<T> initializableIntercepted;
     private final BeanResolutionContext beanResolutionContext;
@@ -60,13 +62,25 @@ final class InitializableInterceptedMethod<T> extends InterceptedMethod<T, T> {
     }
 
     /**
+     * The definition of the bean whose lifecycle event the chain intercepts, so that an interceptor can keep what it
+     * derives for the event on it, see {@link BeanDefinition#getCachedValue(Class, java.util.function.Function)}.
+     *
+     * @return The intercepted bean definition
+     */
+    @Override
+    public BeanDefinition<T> getBeanDefinition() {
+        return initializableIntercepted;
+    }
+
+    /**
      * The callback of the bean, resolved by the executable method that stands for it rather than by looking a
      * name up on the declaring type: the chain declares no arguments, since a callback's arguments are resolved
      * only once it proceeds, so a name and an empty signature would not find a callback that takes any.
      *
      * <p>A bean may bind the event without declaring a callback of that kind, which is deliberately supported: the
      * binding promises an interception either way. Such an event has no target method, so this returns {@code null}
-     * rather than looking up the synthetic {@code initialize} the chain names itself by, which no bean declares.
+     * rather than looking up the synthetic {@code initialize} the chain names itself by, which no bean declares, and
+     * {@link #hasTargetMethod()} answers {@code false}.
      * The package is {@code @NullMarked} and {@link io.micronaut.inject.MethodReference#getTargetMethod()} is
      * therefore implicitly non-null, so the widening is declared here rather than left implicit, and NullAway is
      * suppressed for it: widening the interface itself would change a contract every other implementation keeps.</p>
@@ -81,6 +95,11 @@ final class InitializableInterceptedMethod<T> extends InterceptedMethod<T, T> {
     public Method getTargetMethod() {
         ExecutableMethod<T, ?> callback = described(initializableIntercepted);
         return callback == null ? null : callback.getTargetMethod();
+    }
+
+    @Override
+    public boolean hasTargetMethod() {
+        return described(initializableIntercepted) != null;
     }
 
     @Override

@@ -17,6 +17,7 @@ package io.micronaut.python.processing.model;
 
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.annotation.Nullable;
 
 import java.text.Normalizer;
 import java.util.ArrayList;
@@ -38,6 +39,7 @@ import java.util.Objects;
  * @param attributes The attributes defined at module level.
  * @param documentation The script documentation string.
  * @param decorators The annotations invoked at module level.
+ * @param span The location of the definition in its Python source, or {@code null} for a generated definition
  * @param moduleClassNames The names of the top-level classes defined in the same source, which decide
  *                         whether the Java class of the module needs the {@code Module} suffix
  *                         (see {@link #toJavaClassName(String, Collection)}). Internal to the Python processing.
@@ -50,6 +52,7 @@ public record ScriptDef(
     List<AttributeDef> attributes,
     String documentation,
     List<DecoratorDef> decorators,
+    @Nullable SourceSpan span,
     @Internal
     List<String> moduleClassNames
 ) implements ElementDef {
@@ -86,14 +89,30 @@ public record ScriptDef(
      * @param attributes The attributes
      * @param documentation The documentation
      * @param decorators The annotations invoked at module level
+     * @param span The location of the definition in its Python source, or {@code null} for a generated definition
      */
     public ScriptDef(String name,
                      String packageName,
                      List<FunctionDef> functions,
                      List<AttributeDef> attributes,
                      String documentation,
-                     List<DecoratorDef> decorators) {
-        this(name, packageName, functions, attributes, documentation, decorators, List.of());
+                     List<DecoratorDef> decorators,
+                     @Nullable SourceSpan span) {
+        this(name, packageName, functions, attributes, documentation, decorators, span, List.of());
+    }
+
+    /**
+     * Creates a definition without a source position, whose source defines no top-level classes yet.
+     *
+     * @param name The script name
+     * @param packageName The package name
+     * @param functions The functions
+     * @param attributes The attributes
+     * @param documentation The documentation
+     * @param decorators The annotations invoked at module level
+     */
+    public ScriptDef(String name, String packageName, List<FunctionDef> functions, List<AttributeDef> attributes, String documentation, List<DecoratorDef> decorators) {
+        this(name, packageName, functions, attributes, documentation, decorators, null, List.of());
     }
 
     /**
@@ -110,11 +129,11 @@ public record ScriptDef(
                      List<FunctionDef> functions,
                      List<AttributeDef> attributes,
                      String documentation) {
-        this(name, packageName, functions, attributes, documentation, List.of());
+        this(name, packageName, functions, attributes, documentation, List.of(), null, List.of());
     }
 
     public ScriptDef(String name) {
-        this(name, "", List.of(), List.of(), null, List.of(), List.of());
+        this(name, "", List.of(), List.of(), null, List.of(), null, List.of());
     }
 
     /**
@@ -125,7 +144,7 @@ public record ScriptDef(
      */
     @Internal
     public ScriptDef withModuleClassNames(Collection<String> classNames) {
-        return new ScriptDef(name, packageName, functions, attributes, documentation, decorators, List.copyOf(classNames));
+        return new ScriptDef(name, packageName, functions, attributes, documentation, decorators, span, List.copyOf(classNames));
     }
 
     public ScriptDef withFunction(FunctionDef function) {
@@ -139,6 +158,7 @@ public record ScriptDef(
             attributes,
             documentation,
             decorators,
+            span,
             moduleClassNames
         );
     }
@@ -150,7 +170,7 @@ public record ScriptDef(
         }
         List<AttributeDef> attributes = new ArrayList<>(this.attributes);
         attributes.add(attribute);
-        return new ScriptDef(name, packageName, functions, attributes, documentation, decorators, moduleClassNames);
+        return new ScriptDef(name, packageName, functions, attributes, documentation, decorators, span, moduleClassNames);
     }
 
     public String qualifiedName() {
@@ -247,5 +267,14 @@ public record ScriptDef(
     @Override
     public int hashCode() {
         return Objects.hash(name, packageName);
+    }
+
+    /**
+     * @param span The location of the definition in its Python source
+     * @return A copy of this definition located at the given span
+     * @since 5.3.0
+     */
+    public ScriptDef withSpan(@Nullable SourceSpan span) {
+        return new ScriptDef(name, packageName, functions, attributes, documentation, decorators, span, moduleClassNames);
     }
 }

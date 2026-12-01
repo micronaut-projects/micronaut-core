@@ -18,7 +18,7 @@ package io.micronaut.http.server.netty.multipart;
 import io.micronaut.buffer.netty.NettyByteBufferFactory;
 import io.micronaut.buffer.netty.NettyReadBufferFactory;
 import io.micronaut.core.annotation.Internal;
-import io.micronaut.core.annotation.Nullable;
+import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.io.buffer.ReadBuffer;
 import io.micronaut.http.HttpStatus;
 import io.micronaut.http.MediaType;
@@ -30,28 +30,34 @@ import io.micronaut.http.body.stream.BaseSharedBuffer;
 import io.micronaut.http.body.stream.BaseStreamingByteBody;
 import io.micronaut.http.body.stream.BodySizeLimits;
 import io.micronaut.http.body.stream.BufferConsumer;
+import io.micronaut.http.body.stream.NoTrailers;
 import io.micronaut.http.body.stream.SizeLimitTracker;
 import io.micronaut.http.exceptions.ContentLengthExceededException;
 import io.micronaut.http.exceptions.HttpStatusException;
 import io.micronaut.http.multipart.FormFieldMetadata;
 import io.micronaut.http.multipart.RawFormField;
+import io.micronaut.http.netty.NettyHttpHeaders;
 import io.micronaut.http.netty.body.NettyByteBodyFactory;
 import io.netty.buffer.ByteBuf;
+import io.netty.buffer.ByteBufAllocator;
 import io.netty.buffer.CompositeByteBuf;
 import io.netty.buffer.Unpooled;
+import io.netty.buffer.WrappedByteBuf;
 import io.netty.channel.Channel;
 import io.netty.channel.EventLoop;
 import io.netty.contrib.multipart.ContentDisposition;
 import io.netty.contrib.multipart.FormDecoderException;
 import io.netty.contrib.multipart.ParsedHeaderValue;
 import io.netty.contrib.multipart.PostBodyDecoder;
+import io.netty.contrib.multipart.VintageAccess;
 import io.netty.contrib.multipart.TooManyFormFieldsException;
 import io.netty.contrib.multipart.UndecodedDataLimitExceededException;
+import io.netty.handler.codec.http.DefaultHttpHeadersFactory;
 import io.netty.handler.codec.http.HttpHeaderNames;
+import org.jspecify.annotations.Nullable;
+import org.reactivestreams.Publisher;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import reactor.core.publisher.Flux;
-import reactor.core.publisher.Sinks;
 
 import java.nio.charset.Charset;
 import java.util.ArrayList;
@@ -72,7 +78,12 @@ public final class FormDemuxer implements BufferConsumer {
      * The input the decoder holds without an event before {@link #feedDecoder} collects input.
      */
     private static final int MIN_DEFERRED_INPUT = 8192;
+    private static final DefaultHttpHeadersFactory PART_HEADERS_FACTORY = DefaultHttpHeadersFactory.headersFactory().withValidation(false);
     private final PostBodyDecoder decoder;
+    // the URL-encoded decoder whose content is kept as it appears, or null to decode the content
+    private final VintageAccess.@Nullable UrlEncodedDecoder undecoded;
+    // whether the undecoded content is validated like the decoded content would be
+    private final boolean validateUndecoded;
     /**
      * Finds the close delimiter of a multipart body, {@code null} for another body.
      */
@@ -83,10 +94,15 @@ public final class FormDemuxer implements BufferConsumer {
     private final EventLoop eventLoop;
     private final SizeLimitTracker.TrackerPair totalTracker;
     private final BodySizeLimits fieldLimits;
+    private final boolean singleBuffer;
     @Nullable
     private final Upstream upstream;
 
-    private final Sinks.Many<RawFormField> sink = Sinks.many().unicast().onBackpressureBuffer();
+    /**
+     * The fields, buffered until they are requested. The upstream is started when the fields are
+     * subscribed to, and the fields that are not delivered are closed.
+     */
+    private final UnicastFieldPublisher<RawFormField> sink = new UnicastFieldPublisher<>(RawFormField::close, this::startUpstream, this::cancel);
 
     @Nullable
     private State state = new BeforeField(null);
@@ -121,7 +137,27 @@ public final class FormDemuxer implements BufferConsumer {
      * @param byteBody          The body
      */
     public FormDemuxer(PostBodyDecoder decoder, @Nullable String multipartBoundary, Charset charset, Channel channel, BodySizeLimits fieldLimits, BodySizeLimits totalLimits, ByteBody byteBody) {
+        this(decoder, multipartBoundary, charset, channel, fieldLimits, totalLimits, byteBody, Content.DECODED);
+    }
+
+    /**
+     * @param decoder           The decoder
+     * @param multipartBoundary The boundary of a multipart body, {@code null} for URL-encoded data
+     * @param charset           The charset of the decoder, which it encodes the boundary with
+     * @param channel           The channel
+     * @param fieldLimits       The limits of a field
+     * @param totalLimits       The limits of the form
+     * @param byteBody          The body
+     * @param content           Whether the content of the fields is decoded, e.g. percent-decoded for
+     *                          URL-encoded data, or kept as it appears in the body. The limits and the
+     *                          validation of the form apply either way
+     */
+    public FormDemuxer(PostBodyDecoder decoder, @Nullable String multipartBoundary, Charset charset, Channel channel, BodySizeLimits fieldLimits,
+                       BodySizeLimits totalLimits, ByteBody byteBody, Content content) {
         this.decoder = decoder;
+        // a multipart field is not encoded: its content is the same either way
+        this.undecoded = content != Content.DECODED && decoder instanceof VintageAccess.UrlEncodedDecoder urlEncoded ? urlEncoded : null;
+        this.validateUndecoded = content == Content.UNDECODED_VALIDATED;
         this.closeDelimiter = multipartBoundary == null ? null : CloseDelimiter.of(multipartBoundary, charset);
         this.fieldLimits = fieldLimits;
         this.undecodedLimit = Math.min(fieldLimits.maxBufferSize(), totalLimits.maxBufferSize());
@@ -130,6 +166,7 @@ public final class FormDemuxer implements BufferConsumer {
             // and requires immediate results, without waiting for the EventLoop. That means we
             // need to take some special measures.
 
+            this.singleBuffer = true;
             this.eventLoop = null;
             // we need to use a reactive byteBodyFactory here so we don't need to wait for the event loop
             this.byteBodyFactory = new ByteBodyFactory(NettyByteBufferFactory.DEFAULT, NettyReadBufferFactory.of(channel.alloc())) {
@@ -139,6 +176,7 @@ public final class FormDemuxer implements BufferConsumer {
             add(abb.toReadBuffer());
             complete();
         } else {
+            this.singleBuffer = false;
             this.eventLoop = channel.eventLoop();
             this.byteBodyFactory = new NettyByteBodyFactory(channel);
             this.totalTracker = SizeLimitTracker.notThreadSafe(totalLimits).makeBothAtomic();
@@ -174,14 +212,19 @@ public final class FormDemuxer implements BufferConsumer {
         }
     }
 
-    public Flux<RawFormField> fields() {
-        Flux<RawFormField> flux = sink.asFlux()
-            .doOnCancel(this::cancel)
-            .doOnDiscard(RawFormField.class, RawFormField::close);
+    /**
+     * The fields of the form, for a single subscriber.
+     *
+     * @return The fields
+     */
+    public Publisher<RawFormField> fields() {
+        return sink;
+    }
+
+    private void startUpstream() {
         if (upstream != null) {
-            flux = flux.doOnSubscribe(s -> upstream.start());
+            upstream.start();
         }
-        return flux;
     }
 
     private void cancel() {
@@ -212,7 +255,7 @@ public final class FormDemuxer implements BufferConsumer {
         if (state instanceof StreamingContent sc) {
             sc.baseSharedBuffer.error(e);
         }
-        if (sink.tryEmitError(e).isFailure()) {
+        if (!sink.error(e)) {
             LOG.debug("Failed to forward decoder failure", e);
         }
         updateUpstreamDemand();
@@ -345,10 +388,21 @@ public final class FormDemuxer implements BufferConsumer {
     private void emit(FormFieldMetadata metadata, ByteBody content) {
         assert eventLoop == null || eventLoop.inEventLoop();
         CloseableByteBody moved = content.move();
-        Sinks.EmitResult result = sink.tryEmitNext(new RawFormField(metadata, moved));
-        if (result.isFailure()) {
+        if (!sink.offer(new RawFormField(metadata, moved))) {
             moved.close();
         }
+    }
+
+    /**
+     * The form is decoded as it arrives, and held to the limits of a form: those of the decoder,
+     * of a field and of the form. The bytes of the request that arrived before the form is read,
+     * e.g. with the headers, are not held to the buffer limit of the request as a whole.
+     *
+     * @return {@code true}
+     */
+    @Override
+    public boolean isUnbuffered() {
+        return true;
     }
 
     @Override
@@ -366,12 +420,46 @@ public final class FormDemuxer implements BufferConsumer {
             if (closeDelimiter != null) {
                 closeDelimiter.scan(buf);
             }
-            feedDecoder(buf);
+            // the decoder input is a view the decoder may write into; feedDecoder collects small pieces
+            feedDecoder(decoderInput(buf));
         } catch (Exception e) {
             handleDecoderException(e);
             return;
         }
         updateUpstreamDemand();
+    }
+
+    /**
+     * The input for the decoder. The decoder cumulates into the first buffer it is given: it
+     * writes the next input into that buffer and compacts it in place. The bytes of a body can be
+     * shared with another reader, e.g. a copy of the form that a filter decodes as it arrives
+     * while the bytes are buffered for the route: writing into them corrupts the form the route
+     * reads. The multipart decoder is given a composite view of the input, which it extends with
+     * components and compacts by dropping them, without writing into the bytes. The URL-encoded
+     * decoder also percent-decodes the names, and the values that end its input, in place: it is
+     * given a private copy of the input, which is small, as the form is buffered.
+     *
+     * @param input The input, owned by the view
+     * @return The view
+     */
+    private ByteBuf decoderInput(ByteBuf input) {
+        if (decoder instanceof VintageAccess.UrlEncodedDecoder) {
+            try {
+                return input.alloc().buffer(input.readableBytes()).writeBytes(input);
+            } finally {
+                input.release();
+            }
+        }
+        if (singleBuffer) {
+            // The entire body is in a single buffer and decoder.add is called once, so no
+            // cumulation occurs. Avoid CompositeByteBuf overhead during delimiter scanning and
+            // slice large parts directly without copying.
+            return new SlicingByteBuf(input);
+        }
+        // a composite of its own for every input: the decoder replaces its buffer by the next input
+        // once it has read all of it, which it can do without an event, e.g. in the epilogue, so
+        // an input given as it is could become the buffer that the decoder writes into
+        return new SlicingCompositeByteBuf(input.alloc(), input.isDirect(), 16).addComponent(true, input);
     }
 
     @Override
@@ -384,6 +472,8 @@ public final class FormDemuxer implements BufferConsumer {
                 decoder.add(pending);
             }
             decoder.endInput();
+            // the end of the input completes the last field, which the decoder validates then,
+            // e.g. a percent escape it was waiting on the rest of
             forwardOutput();
         } catch (Exception e) {
             handleDecoderException(e);
@@ -423,7 +513,7 @@ public final class FormDemuxer implements BufferConsumer {
         if (state instanceof StreamingContent sc) {
             sc.baseSharedBuffer.error(e);
         }
-        if (sink.tryEmitError(e).isFailure()) {
+        if (!sink.error(e)) {
             LOG.debug("Failed to forward failure", e);
         }
         eof();
@@ -437,8 +527,55 @@ public final class FormDemuxer implements BufferConsumer {
             state = null;
             releasePendingInput();
             decoder.close();
-            sink.tryEmitComplete();
+            sink.complete();
         }
+    }
+
+    /**
+     * How the content of the fields is read.
+     */
+    public enum Content {
+        /**
+         * Decoded, e.g. percent-decoded for URL-encoded data.
+         */
+        DECODED,
+        /**
+         * As it appears in the body, for a decoder that validates nothing when it decodes the
+         * content, e.g. without the quirks that refuse malformed percent escapes.
+         */
+        UNDECODED,
+        /**
+         * As it appears in the body, validated like the decoded content, for a decoder that
+         * refuses malformed percent escapes.
+         */
+        UNDECODED_VALIDATED
+    }
+
+    /**
+     * @return The content of the current {@link PostBodyDecoder.Event#CONTENT} event, decoded or as
+     * it appears in the body
+     */
+    private ByteBuf content() {
+        VintageAccess.UrlEncodedDecoder urlEncoded = undecoded;
+        if (urlEncoded == null) {
+            return decoder.decodedContent();
+        }
+        ByteBuf content = urlEncoded.undecodedContent();
+        if (!validateUndecoded) {
+            return content;
+        }
+        // validated like the decoded content, e.g. the percent escapes the decoder refuses: the
+        // decoder does not split an escape between two contents
+        ByteBuf check = content.copy();
+        try {
+            urlEncoded.decodeComponent(check, false);
+        } catch (RuntimeException e) {
+            content.release();
+            throw e;
+        } finally {
+            check.release();
+        }
+        return content;
     }
 
     private static RuntimeException unexpectedEvent(PostBodyDecoder.Event event) {
@@ -555,6 +692,11 @@ public final class FormDemuxer implements BufferConsumer {
 
     private final class Headers extends State {
         private final @Nullable Headers mixedHeaders;
+        /**
+         * The headers of a multipart part, created for the first one. A url-encoded field has
+         * none of its own, so it does not allocate them.
+         */
+        private io.netty.handler.codec.http.@Nullable HttpHeaders partHeaders = null;
 
         @Nullable
         private ContentDisposition disposition = null;
@@ -575,13 +717,24 @@ public final class FormDemuxer implements BufferConsumer {
             return new FormFieldMetadata(
                 Optional.ofNullable(disposition).map(ContentDisposition::name).orElse(fromMixed.name()),
                 disposition == null ? null : disposition.fileName(),
-                Optional.ofNullable(mediaType).orElse(fromMixed.mediaType())
+                Optional.ofNullable(mediaType).orElse(fromMixed.mediaType()),
+                partHeaders == null || partHeaders.isEmpty() ? NoTrailers.HEADERS : new NettyHttpHeaders(partHeaders, ConversionService.SHARED)
             );
         }
 
         @Override
         void accept(PostBodyDecoder.Event event) {
             if (event == PostBodyDecoder.Event.HEADER) {
+                if (!(decoder instanceof VintageAccess.UrlEncodedDecoder)) {
+                    // the headers of a multipart part; a url-encoded field has none of its own
+                    io.netty.handler.codec.http.HttpHeaders h = partHeaders;
+                    if (h == null) {
+                        // not validated, as before: the decoder has parsed them already
+                        h = PART_HEADERS_FACTORY.newHeaders();
+                        partHeaders = h;
+                    }
+                    h.add(decoder.headerName(), decoder.headerValue());
+                }
                 ParsedHeaderValue parsedHeaderValue = decoder.parsedHeaderValue();
                 if (parsedHeaderValue instanceof ContentDisposition cd) {
                     this.disposition = cd;
@@ -612,7 +765,7 @@ public final class FormDemuxer implements BufferConsumer {
         @Override
         void accept(PostBodyDecoder.Event event) {
             if (event == PostBodyDecoder.Event.CONTENT) {
-                ByteBuf content = decoder.decodedContent();
+                ByteBuf content = content();
                 buffers.add(content);
                 if (tracker.add(content.readableBytes()) != null) {
                     this.devolveToStreaming(true);
@@ -709,7 +862,7 @@ public final class FormDemuxer implements BufferConsumer {
         @Override
         void accept(PostBodyDecoder.Event event) {
             if (event == PostBodyDecoder.Event.CONTENT) {
-                add(decoder.decodedContent());
+                add(content());
             } else if (event == PostBodyDecoder.Event.FIELD_COMPLETE) {
                 baseSharedBuffer.complete();
                 if (fieldsPublisherCancelled) {
@@ -755,6 +908,61 @@ public final class FormDemuxer implements BufferConsumer {
 
         boolean hasDemand() {
             return unacknowledged <= 0;
+        }
+    }
+
+    /**
+     * Wraps a single flat {@link ByteBuf} for {@link io.netty.contrib.multipart.PostBodyDecoder}
+     * when the full body is already available: large {@link #readBytes(int)} calls return a
+     * zero-copy retained slice instead of allocating and copying into a new buffer, while small
+     * reads copy so a tiny field cannot pin a large request buffer.
+     */
+    private static final class SlicingByteBuf extends WrappedByteBuf {
+        private static final int SLICE_THRESHOLD = 1024;
+
+        SlicingByteBuf(ByteBuf buf) {
+            super(buf);
+        }
+
+        @Override
+        public ByteBuf readBytes(int length) {
+            if (length >= SLICE_THRESHOLD) {
+                return buf.readRetainedSlice(length);
+            }
+            return super.readBytes(length);
+        }
+    }
+
+    /**
+     * A {@link CompositeByteBuf} for streaming multipart decoding whose large
+     * {@link #readBytes(int)} calls slice directly from the underlying component when the requested
+     * range fits within a single component, avoiding buffer allocation and copying without pinning
+     * the composite or other components.
+     */
+    static final class SlicingCompositeByteBuf extends CompositeByteBuf {
+        private static final int SLICE_THRESHOLD = 1024;
+
+        SlicingCompositeByteBuf(ByteBufAllocator alloc, boolean direct, int maxNumComponents) {
+            super(alloc, direct, maxNumComponents);
+        }
+
+        @Override
+        public ByteBuf readBytes(int length) {
+            if (length >= SLICE_THRESHOLD) {
+                checkReadableBytes(length);
+                int rIdx = readerIndex();
+                int startComp = toComponentIndex(rIdx);
+                int endComp = toComponentIndex(rIdx + length - 1);
+                if (startComp == endComp) {
+                    int compOffset = toByteIndex(startComp);
+                    // a view of the bytes of the component, which may start anywhere in the
+                    // buffer that was added: component(int) is a duplicate of that whole buffer
+                    ByteBuf slice = componentSlice(startComp).retainedSlice(rIdx - compOffset, length);
+                    readerIndex(rIdx + length);
+                    return slice;
+                }
+            }
+            return super.readBytes(length);
         }
     }
 }

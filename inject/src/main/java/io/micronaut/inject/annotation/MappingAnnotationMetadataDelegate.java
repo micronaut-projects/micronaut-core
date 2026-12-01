@@ -502,7 +502,8 @@ public abstract sealed class MappingAnnotationMetadataDelegate implements Annota
 
     @Override
     public <T extends Annotation> Optional<AnnotationValue<T>> findAnnotation(String annotation) {
-        AnnotationValue<Annotation> av = getAnnotationMetadata().getAnnotation(annotation);
+        // getAnnotationMetadata() is never null, Sonar assumes AnnotationMetadata.EMPTY_METADATA may be
+        AnnotationValue<Annotation> av = getAnnotationMetadata().getAnnotation(annotation); // NOSONAR
         if (av != null) {
             //noinspection unchecked
             return Optional.of((AnnotationValue<T>) mapAnnotationValue(av));
@@ -571,9 +572,7 @@ public abstract sealed class MappingAnnotationMetadataDelegate implements Annota
         for (int i = 0; i < mapped.length; i++) {
             if (mapped[i] instanceof AnnotationValueProvider<?> provider) {
                 AnnotationValue av = provider.annotationValue();
-                if (av != null) {
-                    mapped[i] = AnnotationMetadataSupport.buildAnnotation((Class) mapped[i].annotationType(), mapAnnotationValue(av));
-                }
+                mapped[i] = AnnotationMetadataSupport.buildAnnotation((Class) mapped[i].annotationType(), mapAnnotationValue(av));
             }
         }
         return mapped;

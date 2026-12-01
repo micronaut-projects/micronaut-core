@@ -22,10 +22,12 @@ import io.micronaut.http.body.stream.BodySizeLimits;
 import io.micronaut.http.netty.SslContextHolder;
 import io.micronaut.http.netty.channel.ChannelPipelineCustomizer;
 import io.micronaut.http.server.netty.configuration.NettyHttpServerConfiguration;
+import io.micronaut.http.server.netty.handler.Compressor;
 import io.micronaut.http.server.netty.handler.Http2ConnectionWindow;
 import io.micronaut.http.server.netty.handler.Http2LegacyIdleHandler;
 import io.micronaut.http.server.netty.handler.Http2ServerHandler;
 import io.micronaut.http.server.netty.handler.PipeliningServerHandler;
+import io.micronaut.http.server.netty.handler.ProxyProtocolHandler;
 import io.micronaut.http.server.netty.handler.RequestHandler;
 import io.micronaut.http.server.netty.handler.accesslog.Http2AccessLogManager;
 import io.micronaut.http.server.netty.handler.accesslog.HttpAccessLogHandler;
@@ -58,7 +60,6 @@ import io.netty.handler.codec.http.HttpRequest;
 import io.netty.handler.codec.http.HttpServerCodec;
 import io.netty.handler.codec.http.HttpServerUpgradeHandler;
 import io.netty.handler.codec.http.HttpUtil;
-import io.netty.handler.codec.http.websocketx.extensions.compression.WebSocketServerCompressionHandler;
 import io.netty.handler.codec.http2.CleartextHttp2ServerUpgradeHandler;
 import io.netty.handler.codec.http2.Http2CodecUtil;
 import io.netty.handler.codec.http2.Http2ConnectionHandler;
@@ -87,7 +88,6 @@ import io.netty.handler.ssl.SslHandler;
 import io.netty.handler.ssl.SslHandshakeCompletionEvent;
 import io.netty.handler.timeout.IdleState;
 import io.netty.handler.timeout.IdleStateEvent;
-import io.netty.handler.timeout.IdleStateHandler;
 import io.netty.util.AsciiString;
 import io.netty.util.AttributeKey;
 import io.netty.util.ReferenceCountUtil;
@@ -151,6 +151,12 @@ final class HttpPipelineBuilder {
 
     private final boolean quic;
 
+    /**
+     * The response compressor shared by all connections of this server, released with it.
+     */
+    @Nullable
+    private final Compressor compressor;
+
     HttpPipelineBuilder(NettyHttpServer server, NettyEmbeddedServices embeddedServices, @Nullable ServerSslConfiguration sslConfiguration, RoutingInBoundHandler routingInBoundHandler, HttpHostResolver hostResolver, NettyServerCustomizer serverCustomizer, boolean quic) {
         this.server = server;
         this.embeddedServices = embeddedServices;
@@ -159,6 +165,7 @@ final class HttpPipelineBuilder {
         this.hostResolver = hostResolver;
         this.serverCustomizer = serverCustomizer;
         this.quic = quic;
+        this.compressor = Compressor.create(embeddedServices.getHttpCompressionStrategy(), embeddedServices.getZlibCodecFactory());
 
         Optional<LogLevel> logLevel = server.getServerConfiguration().getLogLevel();
         loggingHandler = logLevel.map(level -> new LoggingHandler(NettyHttpServer.class, level)).orElse(null);
@@ -185,6 +192,10 @@ final class HttpPipelineBuilder {
         if (server.getServerConfiguration().isDualProtocol() && server.getServerConfiguration().isHttpToHttpsRedirect() && !ssl) {
             requestHandler = new HttpToHttpsRedirectHandler(routingInBoundHandler.conversionService, server.getServerConfiguration(), Objects.requireNonNull(sslConfiguration), hostResolver);
         }
+        if (ssl && !quic && server.getServerConfiguration().getHttp3().isAltSvc()) {
+            // advertise HTTP/3 on the HTTPS responses over HTTP/1.1 and HTTP/2
+            requestHandler = new AltSvcRequestHandler(requestHandler, NettyHttpServer::altSvcHeader);
+        }
         return requestHandler;
     }
 
@@ -197,11 +208,22 @@ final class HttpPipelineBuilder {
      */
     private final class SslHandlerHolder {
         private final SslContextHolder contextHolder;
+        /**
+         * For QUIC: supplies the current, retained SSL context for each new QUIC connection, or
+         * {@code null} while none is available.
+         */
+        private final @Nullable Supplier<@Nullable SslContextHolder> quicContexts;
         @Nullable
         private SslHandler sslHandler;
 
         SslHandlerHolder(SslContextHolder contextHolder) {
             this.contextHolder = contextHolder;
+            this.quicContexts = null;
+        }
+
+        SslHandlerHolder(Supplier<@Nullable SslContextHolder> quicContexts) {
+            this.contextHolder = new SslContextHolder(null, null);
+            this.quicContexts = quicContexts;
         }
 
         /**
@@ -243,7 +265,52 @@ final class HttpPipelineBuilder {
          * @return The engine provider
          */
         static Function<QuicChannel, ? extends QuicSslEngine> quicEngineFactory(SslHandlerHolder sslHandlerHolder) {
-            return q -> sslHandlerHolder.contextHolder.quicSslContext().newEngine(q.alloc());
+            Supplier<@Nullable SslContextHolder> contexts = sslHandlerHolder.quicContexts;
+            if (contexts == null) {
+                return q -> sslHandlerHolder.contextHolder.quicSslContext().newEngine(q.alloc());
+            }
+            // the current context for each connection, so that a rotated certificate applies to
+            // new connections, and a context that becomes available after the bind is used
+            return q -> {
+                SslContextHolder holder = contexts.get();
+                if (holder == null) {
+                    throw new IllegalStateException("SSL context not available, rejecting QUIC connection");
+                }
+                try {
+                    QuicSslEngine engine = holder.quicSslContext().newEngine(q.alloc());
+                    // The context stays retained for as long as the connection uses it. The codec
+                    // registers the connection on the event loop of the UDP channel right after this
+                    // provider returns, or drops it unregistered, e.g. when quiche refuses it: then its
+                    // close future never completes. So decide on that loop, once the codec is done.
+                    Channel udp = q.parent();
+                    if (udp == null) {
+                        q.closeFuture().addListener(f -> holder.release());
+                    } else {
+                        //noinspection resource the event loop belongs to the UDP channel
+                        udp.eventLoop().execute(() -> releaseWithConnection(q, holder));
+                    }
+                    return engine;
+                } catch (RuntimeException e) {
+                    // e.g. the event loop is shutting down and rejects the task
+                    holder.release();
+                    throw e;
+                }
+            };
+        }
+
+        /**
+         * Release the SSL context of a QUIC connection when the connection closes, or now if the
+         * codec dropped the connection without registering it.
+         *
+         * @param connection The QUIC connection
+         * @param holder The retained SSL context of the connection
+         */
+        static void releaseWithConnection(QuicChannel connection, SslContextHolder holder) {
+            if (connection.isRegistered()) {
+                connection.closeFuture().addListener(f -> holder.release());
+            } else {
+                holder.release();
+            }
         }
 
         /**
@@ -256,6 +323,25 @@ final class HttpPipelineBuilder {
             QuicChannel connection = ((QuicStreamChannel) streamChannel).parent();
             return Objects.requireNonNull(connection.sslEngine(), "QUIC connection has no SSL engine");
         }
+
+        /**
+         * Keep the addresses of a new QUIC connection for its requests.
+         *
+         * @param connection The QUIC channel
+         */
+        static void keepAddresses(Channel connection) {
+            QuicChannel channel = (QuicChannel) connection;
+            new QuicConnectionAddresses(
+                (InetSocketAddress) Objects.requireNonNull(channel.remoteSocketAddress(), "QUIC connection has no remote address")
+            ).set(connection);
+        }
+    }
+
+    /**
+     * Holds the place of the TLS handler of a PROXY protocol connection until the header is read.
+     * It never sees data: the PROXY protocol handler replaces it before passing any on.
+     */
+    private static final class SslPlaceholder extends ChannelInboundHandlerAdapter {
     }
 
     final class ConnectionPipeline implements GracefulShutdownCapable {
@@ -267,6 +353,8 @@ final class HttpPipelineBuilder {
 
         private final NettyServerCustomizer connectionCustomizer;
 
+        private final boolean proxyProtocol;
+
         @Nullable
         private volatile GracefulShutdownCapable specificGracefulShutdown;
 
@@ -275,9 +363,34 @@ final class HttpPipelineBuilder {
          * @param contextHolder The SSL context holder, or null if not using SSL
          */
         ConnectionPipeline(Channel channel, @Nullable SslContextHolder contextHolder) {
+            this(channel, contextHolder, false);
+        }
+
+        /**
+         * @param channel The channel of this connection
+         * @param contextHolder The SSL context holder, or null if not using SSL
+         * @param proxyProtocol Whether the connection starts with a PROXY protocol header
+         */
+        ConnectionPipeline(Channel channel, @Nullable SslContextHolder contextHolder, boolean proxyProtocol) {
             this.channel = channel;
+            this.proxyProtocol = proxyProtocol;
             this.pipeline = channel.pipeline();
             this.sslHandler = contextHolder == null ? null : new SslHandlerHolder(contextHolder);
+            this.connectionCustomizer = serverCustomizer.specializeForChannel(channel, NettyServerCustomizer.ChannelRole.CONNECTION);
+        }
+
+        /**
+         * A QUIC (HTTP/3) listener channel, whose connections each take the SSL context that is
+         * current when they are accepted.
+         *
+         * @param channel The UDP channel of the listener
+         * @param quicContexts Supplies the current, retained SSL context, or {@code null} while none is available
+         */
+        ConnectionPipeline(Channel channel, Supplier<@Nullable SslContextHolder> quicContexts) {
+            this.channel = channel;
+            this.proxyProtocol = false;
+            this.pipeline = channel.pipeline();
+            this.sslHandler = new SslHandlerHolder(quicContexts);
             this.connectionCustomizer = serverCustomizer.specializeForChannel(channel, NettyServerCustomizer.ChannelRole.CONNECTION);
         }
 
@@ -379,6 +492,7 @@ final class HttpPipelineBuilder {
                             return;
                         }
 
+                        QuicFactory.keepAddresses(ch);
                         AtomicLong maxStreamId = new AtomicLong();
                         insertPcapLoggingHandler(ch, "quic-decapsulated");
                         Http3ServerConnectionHandler connectionHandler = new Http3ServerConnectionHandler(new ChannelInitializer<QuicStreamChannel>() {
@@ -425,7 +539,7 @@ final class HttpPipelineBuilder {
         /**
          * The configured connection idle timeout, used both for TCP and QUIC connections.
          * Millisecond precision: truncating to whole seconds turns a sub-second timeout into 0,
-         * which both {@link IdleStateHandler} and QUIC treat as "disabled".
+         * which both {@link io.netty.handler.timeout.IdleStateHandler} and QUIC treat as "disabled".
          *
          * @return The idle timeout in milliseconds, or {@code -1} if no idle timeout is configured
          */
@@ -443,9 +557,41 @@ final class HttpPipelineBuilder {
         void insertOuterTcpHandlers() {
             insertPcapLoggingHandler(channel, "encapsulated");
 
-            if (sslHandler != null) {
-                pipeline.addLast(ChannelPipelineCustomizer.HANDLER_SSL, sslHandler.makeNormal(channel.alloc()));
-                sslHandler.contextHolder.release();
+            SslHandlerHolder ssl = sslHandler;
+            if (proxyProtocol) {
+                // The PROXY protocol header precedes everything else on the connection, the TLS
+                // handshake included. Both handlers remove themselves once it is read. The TLS
+                // handler starts its handshake timeout when it is added, so it only replaces its
+                // placeholder once the header is read: waiting for the header must not use up the
+                // handshake timeout.
+                Duration timeout = server.getServerConfiguration().getProxyProtocolTimeout();
+                long timeoutMillis = timeout.isNegative() ? 0 : timeout.toMillis();
+                if (ssl == null) {
+                    ProxyProtocolHandler.insert(pipeline, timeoutMillis);
+                } else {
+                    AtomicBoolean contextTaken = new AtomicBoolean();
+                    // a connection that closes before the header is read never uses the context
+                    channel.closeFuture().addListener((ChannelFutureListener) f -> {
+                        if (contextTaken.compareAndSet(false, true)) {
+                            ssl.contextHolder.release();
+                        }
+                    });
+                    ProxyProtocolHandler.insert(pipeline, timeoutMillis, ctx -> {
+                        if (contextTaken.compareAndSet(false, true)) {
+                            // replace runs handlerAdded of the TLS handler, which starts its
+                            // handshake timeout now
+                            ctx.pipeline().replace(ChannelPipelineCustomizer.HANDLER_SSL, ChannelPipelineCustomizer.HANDLER_SSL, ssl.makeNormal(channel.alloc()));
+                            ssl.contextHolder.release();
+                        }
+                    });
+                    // Customizers run before the header is read and may use the TLS handler's
+                    // name as an insertion point, so a placeholder holds its place until then.
+                    pipeline.addLast(ChannelPipelineCustomizer.HANDLER_SSL, new SslPlaceholder());
+                    insertPcapLoggingHandler(channel, "ssl-decapsulated");
+                }
+            } else if (ssl != null) {
+                pipeline.addLast(ChannelPipelineCustomizer.HANDLER_SSL, ssl.makeNormal(channel.alloc()));
+                ssl.contextHolder.release();
 
                 insertPcapLoggingHandler(channel, "ssl-decapsulated");
             }
@@ -466,7 +612,7 @@ final class HttpPipelineBuilder {
         private void insertIdleStateHandler() {
             final long idleTimeMillis = idleTimeoutMillis();
             if (idleTimeMillis >= 0) {
-                pipeline.addLast(ChannelPipelineCustomizer.HANDLER_IDLE_STATE, new IdleStateHandler(
+                pipeline.addLast(ChannelPipelineCustomizer.HANDLER_IDLE_STATE, new ServerIdleStateHandler(
                         server.getServerConfiguration().getReadIdleTimeout().toMillis(),
                         server.getServerConfiguration().getWriteIdleTimeout().toMillis(),
                         idleTimeMillis,
@@ -540,7 +686,8 @@ final class HttpPipelineBuilder {
             NettyHttpServerConfiguration.Http2Settings http2 = server.getServerConfiguration().getHttp2();
             Http2ServerHandler.ConnectionHandlerBuilder builder = new Http2ServerHandler.ConnectionHandlerBuilder(makeRequestHandler(embeddedServices.getWebSocketUpgradeHandler(server), ssl))
                 .decompress(server.getServerConfiguration().isRequestDecompressionEnabled())
-                .compressor(embeddedServices.getHttpCompressionStrategy())
+                .zlibCodecFactory(embeddedServices.getZlibCodecFactory())
+                .compressor(compressor)
                 .bodySizeLimits(bodySizeLimits())
                 .accessLogManagerFactory(accessLogManagerFactory)
                 .validateHeaders(server.getServerConfiguration().isValidateHeaders())
@@ -862,10 +1009,9 @@ final class HttpPipelineBuilder {
                 channel.attr(SSL_SESSION_ATTRIBUTE.get()).set(sslHandler.findSslSession(channel));
             }
 
+            // the websocket compression handler is only added to the pipeline when a connection is upgraded, see
+            // NettyServerWebSocketUpgradeHandler
             Optional<NettyServerWebSocketUpgradeHandler> webSocketUpgradeHandler = embeddedServices.getWebSocketUpgradeHandler(server);
-            if (webSocketUpgradeHandler.isPresent()) {
-                pipeline.addLast(NettyServerWebSocketUpgradeHandler.COMPRESSION_HANDLER, new WebSocketServerCompressionHandler(webSocketUpgradeHandler.get().getMaxPayloadLength()));
-            }
             if (server.getServerConfiguration().getServerType() != NettyHttpServerConfiguration.HttpServerType.STREAMED) {
                 pipeline.addLast(ChannelPipelineCustomizer.HANDLER_HTTP_AGGREGATOR,
                     new ClosingHttpObjectAggregator(
@@ -877,9 +1023,13 @@ final class HttpPipelineBuilder {
 
             RequestHandler requestHandler = makeRequestHandler(webSocketUpgradeHandler, sslHandler != null);
             PipeliningServerHandler pipeliningServerHandler = new PipeliningServerHandler(requestHandler, quic);
-            pipeliningServerHandler.setCompressionStrategy(embeddedServices.getHttpCompressionStrategy());
+            pipeliningServerHandler.setZlibCodecFactory(embeddedServices.getZlibCodecFactory());
+            pipeliningServerHandler.setCompressor(compressor);
             pipeliningServerHandler.setBodySizeLimits(bodySizeLimits());
             pipeliningServerHandler.setRequestDecompressionEnabled(server.getServerConfiguration().isRequestDecompressionEnabled());
+            pipeliningServerHandler.setHttp10KeepAlive(server.getServerConfiguration().isHttp10KeepAlive());
+            pipeliningServerHandler.setZeroCopyFileResponses(server.getServerConfiguration().isZeroCopyFileResponses());
+            pipeliningServerHandler.setRejectUnsupportedHttpVersions(server.getServerConfiguration().isRejectUnsupportedHttpVersions());
             pipeline.addLast(ChannelPipelineCustomizer.HANDLER_MICRONAUT_INBOUND, pipeliningServerHandler);
             return pipeliningServerHandler;
         }
