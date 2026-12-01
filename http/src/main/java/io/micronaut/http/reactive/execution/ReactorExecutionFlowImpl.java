@@ -22,6 +22,7 @@ import io.micronaut.core.execution.DelayedExecutionFlow;
 import io.micronaut.core.execution.ExecutionFlow;
 import io.micronaut.core.execution.ImperativeExecutionFlow;
 import io.micronaut.core.propagation.PropagatedContext;
+import io.micronaut.http.filter.FilterRunner;
 import org.reactivestreams.Publisher;
 import org.reactivestreams.Subscription;
 import reactor.core.CoreSubscriber;
@@ -48,6 +49,13 @@ import java.util.function.Supplier;
  */
 @Internal
 final class ReactorExecutionFlowImpl implements ReactiveExecutionFlow<Object> {
+
+    /**
+     * The Reactor context of the subscribers that end a reactive chain here: a value the chain
+     * discards after a cancel, e.g. a response that arrives too late, is closed, see
+     * {@link FilterRunner#closeDiscarded}.
+     */
+    private static final Context DISCARD_CONTEXT = Operators.enableOnDiscard(Context.empty(), FilterRunner::closeDiscarded);
 
     private Mono<Object> value;
     private boolean cancelled;
@@ -91,15 +99,24 @@ final class ReactorExecutionFlowImpl implements ReactiveExecutionFlow<Object> {
     }
 
     public static <T> ExecutionFlow<T> defuse(Publisher<T> publisher, PropagatedContext propagatedContext) {
+        return defuse(publisher, propagatedContext, null, null);
+    }
+
+    public static <T> ExecutionFlow<T> defuse(Publisher<T> publisher,
+                                              PropagatedContext propagatedContext,
+                                              @Nullable Object contextKey,
+                                              @Nullable Object contextValue) {
         ExecutionFlow<T> immediate = immediate(publisher);
-        if (immediate != null) {
+        if (immediate != null && (contextKey == null || immediate.tryComplete() != null)) {
             return immediate;
         }
+        // a caller that adds to the context observes it: the result of a pending flow is
+        // delivered through the subscriber below, which binds the propagated context
         // the flow has a single result: for a multi-valued publisher take the first item and
         // cancel the rest, like Mono.from does
         Mono<T> mono = Mono.from(publisher);
 
-        DefusingSubscriber<T> s = new DefusingSubscriber<>(propagatedContext);
+        DefusingSubscriber<T> s = new DefusingSubscriber<>(propagatedContext, contextKey, contextValue);
         if (propagatedContext.isBound()) {
             mono.subscribe(s);
         } else {
@@ -197,6 +214,11 @@ final class ReactorExecutionFlowImpl implements ReactiveExecutionFlow<Object> {
             Object value;
 
             @Override
+            public Context currentContext() {
+                return DISCARD_CONTEXT;
+            }
+
+            @Override
             public void onSubscribe(Subscription s) {
                 this.subscription = s;
                 boolean cancel;
@@ -254,6 +276,11 @@ final class ReactorExecutionFlowImpl implements ReactiveExecutionFlow<Object> {
             Subscription subscription;
             @Nullable
             Object value;
+
+            @Override
+            public Context currentContext() {
+                return DISCARD_CONTEXT;
+            }
 
             @Override
             public void onSubscribe(Subscription s) {
@@ -348,18 +375,27 @@ final class ReactorExecutionFlowImpl implements ReactiveExecutionFlow<Object> {
         final AtomicReference<@Nullable ExecutionFlow<T>> flow = new AtomicReference<>();
         private final PropagatedContext propagatedContext;
         @Nullable
+        private final Object contextKey;
+        @Nullable
+        private final Object contextValue;
+        @Nullable
         @SuppressWarnings("java:S3077") // the subscription is not modified here, volatile only publishes it to cancel()
         private volatile Subscription subscription;
         private volatile boolean cancelled;
         private boolean complete;
 
-        private DefusingSubscriber(PropagatedContext propagatedContext) {
+        private DefusingSubscriber(PropagatedContext propagatedContext,
+                                   @Nullable Object contextKey,
+                                   @Nullable Object contextValue) {
             this.propagatedContext = propagatedContext;
+            this.contextKey = contextKey;
+            this.contextValue = contextValue;
         }
 
         @Override
         public Context currentContext() {
-            return ReactorPropagation.addPropagatedContext(Context.empty(), propagatedContext);
+            Context context = ReactorPropagation.addPropagatedContext(DISCARD_CONTEXT, propagatedContext);
+            return contextKey != null && contextValue != null ? context.put(contextKey, contextValue) : context;
         }
 
         @Override
