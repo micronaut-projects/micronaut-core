@@ -57,6 +57,8 @@ import static io.micronaut.python.processing.PythonStubGenerator.PYTHON_CONTEXT_
 import static io.micronaut.python.processing.PythonStubGenerator.FROM_POLYGLOT_VALUE;
 import static io.micronaut.python.processing.PythonStubGenerator.POLYGLOT_VALUE;
 import static io.micronaut.python.processing.PythonStubGenerator.PYTHON_ASYNCIO_RUNTIME;
+import static io.micronaut.python.processing.PythonStubGenerator.PYTHON_INVOCATION;
+import static io.micronaut.python.processing.PythonStubGenerator.WITH_VARARGS;
 import static io.micronaut.python.processing.PythonStubGenerator.addReferencedPythonClassReferenceFields;
 import static io.micronaut.python.processing.PythonStubGenerator.convertedElementPublisher;
 import static io.micronaut.python.processing.PythonStubGenerator.erasedType;
@@ -68,6 +70,7 @@ import static io.micronaut.python.processing.PythonStubGenerator.pythonClassRefe
 import static io.micronaut.python.processing.PythonStubGenerator.pythonClassAnnotation;
 import static io.micronaut.python.processing.PythonStubGenerator.pythonClassReferenceField;
 import static io.micronaut.python.processing.PythonStubGenerator.propertyType;
+import static io.micronaut.python.processing.PythonStubGenerator.spreadsVarargs;
 
 final class PythonPooledStubGenerator {
     /**
@@ -521,11 +524,9 @@ final class PythonPooledStubGenerator {
             methodBuilder.addParameter(ParameterDef.builder(parameter.getName(), parameterType).build());
         }
 
+        boolean spreadsVarargs = spreadsVarargs(methodElement, element);
         builder.addMethod(methodBuilder.build(((aThis, methodParameters) -> {
-            List<ExpressionDef> parameterExpressions = new ArrayList<>();
-            for (int i = 0; i < methodElement.getParameters().length; i++) {
-                parameterExpressions.add(methodParameters.get(i));
-            }
+            List<ExpressionDef> parameterExpressions = pythonArguments(methodParameters, spreadsVarargs);
             // A bean that owns its per-context instances is invoked through the holder. One without
             // arguments passes the holder too, so that a proxy takes over when there is one, and
             // otherwise goes through the pool's class cache.
@@ -571,11 +572,9 @@ final class PythonPooledStubGenerator {
             methodBuilder.addParameter(ParameterDef.builder(parameter.getName(), parameterType).build());
         }
 
+        boolean spreadsVarargs = spreadsVarargs(methodElement, methodElement.getOwningType());
         builder.addMethod(methodBuilder.build(((aThis, methodParameters) -> {
-            List<ExpressionDef> parameterExpressions = new ArrayList<>();
-            for (int i = 0; i < methodElement.getParameters().length; i++) {
-                parameterExpressions.add(methodParameters.get(i));
-            }
+            List<ExpressionDef> parameterExpressions = pythonArguments(methodParameters, spreadsVarargs);
             List<ExpressionDef> args = new ArrayList<>();
             // the holder first, so a proxy takes over when the module is advised
             args.add(aThis.field(pooledInstanceField));
@@ -594,6 +593,29 @@ final class PythonPooledStubGenerator {
             return bridgeReturnValue(allClasses, methodElement, invoked);
         })));
 
+    }
+
+    /**
+     * The arguments a pooled bridge passes on to the Python method. A method declaring {@code *args}
+     * takes the trailing Java array spread into positional arguments, as the bridge of a plain stub
+     * passes it; the arguments are converted later, in the context leased to the call, by the pooled
+     * runtime. Keyword-only parameters and {@code **kwargs} are not part of the Java signature of either
+     * bridge, so the Python method falls back to their defaults through both alike.
+     *
+     * @param methodParameters The parameters of the bridge
+     * @param spreadsVarargs Whether the Python method declares {@code *args}
+     * @return The arguments
+     */
+    private static List<ExpressionDef> pythonArguments(List<VariableDef.MethodParameter> methodParameters, boolean spreadsVarargs) {
+        if (!spreadsVarargs) {
+            return new ArrayList<>(methodParameters);
+        }
+        return List.of(PYTHON_INVOCATION.invokeStatic(
+            WITH_VARARGS,
+            TypeDef.OBJECT.array(),
+            TypeDef.OBJECT.array().instantiate(methodParameters.subList(0, methodParameters.size() - 1)),
+            methodParameters.getLast()
+        ));
     }
 
     private static StatementDef completionStage(MethodElement methodElement, ExpressionDef stage) {

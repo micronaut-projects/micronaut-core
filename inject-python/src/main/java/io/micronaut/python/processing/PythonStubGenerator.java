@@ -272,7 +272,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
      */
     private static final Set<String> INJECTION_ANNOTATION_PACKAGE_PREFIXES = Set.of("jakarta.inject.", "javax.inject.", "jakarta.annotation.", "javax.annotation.");
     private static final String JAVA_LANG_PACKAGE_PREFIX = "java.lang.";
-    private static final String WITH_VARARGS = "withVarargs";
+    static final String WITH_VARARGS = "withVarargs";
     private static final String PYTHON_METHOD_KEY_PREFIX = "python:";
     static final Set<String> TYPE_ANNOTATIONS_TO_SKIP_IN_SOURCE = Set.of(
         "io.micronaut.core.annotation.NonNull",
@@ -5175,7 +5175,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
      * implementation declares {@code *args}. When the bridged method is the Java interface method itself
      * (the Python type hints did not match its signature), the Python method is looked up by name and arity.
      */
-    private static boolean spreadsVarargs(MethodElement methodElement, ClassElement owner) {
+    static boolean spreadsVarargs(MethodElement methodElement, ClassElement owner) {
         ParameterElement[] parameters = methodElement.getParameters();
         if (parameters.length == 0 || !parameters[parameters.length - 1].getType().isArray()) {
             return false;

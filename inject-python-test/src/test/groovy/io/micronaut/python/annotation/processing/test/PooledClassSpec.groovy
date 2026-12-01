@@ -398,4 +398,74 @@ class PooledChild(Base):
         cleanup:
         context?.close()
     }
+
+    void "pooled class spreads the varargs of inherited and declared methods as the bridge of the base class does"() {
+        given: "a base declaring *args, keyword-only and **kwargs parameters, extended by pooled classes with and without constructor arguments"
+        def python = '''
+from jakarta.inject import Singleton
+from micronaut.context.annotation import Executable
+from micronaut.context.python.scope import ContextPooled
+
+@ContextPooled
+class Prefix:
+    def value(self) -> str:
+        return ">"
+
+@Singleton
+class Base:
+    @Executable
+    def count(self, label: str, *values: int) -> str:
+        return label + ":" + str(len(values)) + ":" + str(sum(values)) + ":" + type(self).__name__
+
+    @Executable
+    def tag(self, label: str, *, suffix: str = "!", **options) -> str:
+        return label + suffix + str(len(options))
+
+@ContextPooled
+class PooledChild(Base):
+    @Executable
+    def own(self, label: str, *values: str) -> str:
+        return label + ":" + ",".join(values)
+
+@ContextPooled
+class PooledWithArgs(Base):
+    def __init__(self, prefix: Prefix):
+        self._prefix = prefix
+
+    @Executable
+    def own(self, label: str, *values: str) -> str:
+        return self._prefix.value() + label + ":" + ",".join(values)
+'''
+        Map<String, Object> props = ["micronaut.python.pool.size": 2]
+        def context = buildContext(python, true, props)
+
+        when:
+        def baseClass = context.classLoader.loadClass("python.Base")
+        def count = baseClass.methods.find { it.name == "count" }
+        def tag = baseClass.methods.find { it.name == "tag" }
+        def values = [2, 3].asType(count.parameterTypes[1])
+        def noValues = [].asType(count.parameterTypes[1])
+        def plain = context.getBeansOfType(baseClass).find { it.getClass() == baseClass }
+        def beans = ["PooledChild", "PooledWithArgs"].collect { context.getBean(context.classLoader.loadClass("python." + it)) }
+
+        then: "the plain stub spreads the trailing array into *args"
+        count.invoke(plain, "n", values) == "n:2:5:Base"
+        tag.invoke(plain, "t") == "t!0"
+
+        and: "so do the pooled bridges of the inherited method, called through a reference of the base type"
+        beans.every { bean ->
+            (1..10).every {
+                count.invoke(bean, "n", values) == "n:2:5:" + bean.getClass().simpleName
+                    && count.invoke(bean, "n", noValues) == "n:0:0:" + bean.getClass().simpleName
+                    && tag.invoke(bean, "t") == "t!0"
+            }
+        }
+
+        and: "and the pooled bridges of methods the pooled classes declare"
+        beans[0].getClass().methods.find { it.name == "own" }.invoke(beans[0], "o", ["a", "b"] as String[]) == "o:a,b"
+        beans[1].getClass().methods.find { it.name == "own" }.invoke(beans[1], "o", ["a", "b"] as String[]) == ">o:a,b"
+
+        cleanup:
+        context?.close()
+    }
 }
