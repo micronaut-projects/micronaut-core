@@ -78,6 +78,14 @@ public class DefaultHttpHostResolver implements HttpHostResolver {
         return validateHost(host);
     }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>A subclass that does not change how this class resolves a request gets the same answer. One that does, and
+     * whose answer can equal what this class falls back to on purpose, such as the host of the embedded server for a
+     * request without the configured host header, overrides this method as well: where the answers are equal, the
+     * host is taken to be a fallback.</p>
+     */
     @Override
     public @Nullable String resolveRequested(HttpRequest<?> request) {
         String requested = requestedHost(request);
@@ -85,7 +93,8 @@ public class DefaultHttpHostResolver implements HttpHostResolver {
             return requested;
         }
         // a subclass may resolve the host otherwise. Where it answers as this class does, the host it falls back to
-        // is told apart as here; where it answers otherwise, only the fallback to DEFAULT_HOST is known to be no answer
+        // is told apart as here; where it answers otherwise, only the fallback to DEFAULT_HOST is known to be no answer.
+        // A subclass whose answer can equal the fallback of this class on purpose overrides this method
         String resolved = resolve(request);
         if (resolved.equals(defaultResolve(request))) {
             return requested;
@@ -110,7 +119,7 @@ public class DefaultHttpHostResolver implements HttpHostResolver {
             }
             host = configuredHost(request, configuration.getProtocolHeader(), hostHeader, configuration.getPortHeader(), portInHost, false);
         } else {
-            host = defaultHost(request);
+            host = defaultHost(request, true);
         }
         // allowed-hosts applies to every host here, also to the DEFAULT_HOST that validateHost lets through
         return host != null && isAllowedHost(host) ? host : null;
@@ -126,7 +135,7 @@ public class DefaultHttpHostResolver implements HttpHostResolver {
             host = Objects.requireNonNull(configuredHost(request, configuration.getProtocolHeader(), configuration.getHostHeader(),
                 configuration.getPortHeader(), configuration.isPortInHost(), true));
         } else {
-            String requested = defaultHost(request);
+            String requested = defaultHost(request, false);
             host = requested != null ? requested : embeddedHost();
         }
         return host.equals(DEFAULT_HOST) || isAllowedHost(host) ? host : DEFAULT_HOST;
@@ -181,14 +190,16 @@ public class DefaultHttpHostResolver implements HttpHostResolver {
      * @return The default host
      */
     protected String getDefaultHost(HttpRequest request) {
-        String host = defaultHost(request);
+        String host = defaultHost(request, false);
         return host != null ? host : getEmbeddedHost();
     }
 
     /**
      * The host of {@link #getDefaultHost(HttpRequest)}, or {@code null} where it falls back to the embedded server.
+     * With {@code requested}, the scheme of a {@code Host} header is that of the connection, see
+     * {@link #configuredHost}.
      */
-    private @Nullable String defaultHost(HttpRequest<?> request) {
+    private @Nullable String defaultHost(HttpRequest<?> request, boolean requested) {
         HostResolutionConfiguration configuration = serverConfiguration.getHostResolution();
         if (configuration == null) {
             // no host-resolution property is set: use the defaults of the configuration class
@@ -211,7 +222,9 @@ public class DefaultHttpHostResolver implements HttpHostResolver {
 
         String hostHeader = request.getHeaders().get(HttpHeaders.HOST);
         if (isValidAuthority(hostHeader, true)) {
-            return getConfiguredHost(request, null, HttpHeaders.HOST, null, true);
+            return requested
+                ? configuredHost(request, null, HttpHeaders.HOST, null, true, false)
+                : getConfiguredHost(request, null, HttpHeaders.HOST, null, true);
         }
 
         URI uri = request.getUri();
@@ -248,8 +261,10 @@ public class DefaultHttpHostResolver implements HttpHostResolver {
     }
 
     /**
-     * The host of {@link #getConfiguredHost(HttpRequest, String, String, String, boolean)}, or, without
-     * {@code fallback}, {@code null} where it falls back to the host of the embedded server.
+     * The host of {@link #getConfiguredHost(HttpRequest, String, String, String, boolean)}. Without {@code fallback},
+     * it is {@code null} where that falls back to the host of the embedded server, and a scheme that no header or URI
+     * gives is that of the connection the request came over rather than the server's: a server with an http and an
+     * https listener reports https.
      */
     private @Nullable String configuredHost(HttpRequest<?> request, @Nullable String schemeHeader, @Nullable String hostHeader, @Nullable String portHeader, boolean isPortInHost, boolean fallback) {
         HttpHeaders headers = request.getHeaders();
@@ -262,6 +277,9 @@ public class DefaultHttpHostResolver implements HttpHostResolver {
         }
         if (scheme == null) {
             scheme = request.getUri().getScheme();
+        }
+        if (scheme == null && !fallback) {
+            scheme = request.isSecure() ? HttpRequest.SCHEME_HTTPS : HttpRequest.SCHEME_HTTP;
         }
         if (scheme == null && embeddedServer != null) {
             scheme = embeddedServer.get().getScheme();

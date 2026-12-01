@@ -63,6 +63,7 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -213,9 +214,9 @@ public class CorsFilter implements Ordered, ConditionalFilter {
         }
         // a same-origin request of a page that sends no referrer has the opaque origin null. It is no cross-origin
         // request, so the guards against those leave it alone; Sec-Fetch-Site is set by the browser, a page cannot send it.
-        // With origin-check none, the drive-by localhost protection treats it as before
-        boolean sameOriginNull = corsConfiguration.getOriginCheck() != OriginCheck.NONE
-            && NULL_ORIGIN.equals(origin) && SAME_ORIGIN.equalsIgnoreCase(request.getHeaders().get(SEC_FETCH_SITE));
+        // A request the origin check does not cover meets the drive-by localhost protection as before
+        boolean sameOriginNull = NULL_ORIGIN.equals(origin) && SAME_ORIGIN.equalsIgnoreCase(request.getHeaders().get(SEC_FETCH_SITE))
+            && corsConfiguration.getOriginCheck() != OriginCheck.NONE && isOriginChecked(request, routesOf(request));
         CorsOriginConfiguration corsOriginConfiguration = getConfiguration(request).orElse(null);
         if (corsOriginConfiguration != null) {
             // These validation might be configured on the actual route
@@ -315,10 +316,7 @@ public class CorsFilter implements Ordered, ConditionalFilter {
         if (corsConfiguration.getOriginCheck() == OriginCheck.NONE) {
             return false;
         }
-        List<RouteMatch<?>> routeMatches = RouteAttributes.getRouteMatch(request)
-            .<List<RouteMatch<?>>>map(List::of)
-            .orElse(List.of());
-        return isOriginChecked(request, routeMatches) && !isOriginAccepted(request, origin);
+        return isOriginChecked(request, routesOf(request)) && !isOriginAccepted(request, origin);
     }
 
     /**
@@ -432,39 +430,39 @@ public class CorsFilter implements Ordered, ConditionalFilter {
     }
 
     /**
-     * The configuration a request is handled with: for a checked request whose configuration allows any origin, a
-     * configuration of its routes or a global one that allows the origin by name or pattern instead, if there is one.
-     * A configuration of any origin does not open a checked route, so the configuration that names the origin decides
-     * the methods, headers and credentials of the request, its preflight and its response. Requests that are not
-     * checked are handled with the configuration they were handled with before.
+     * The first of the configurations, all of a route's or all global ones, that allows the origin. For a checked
+     * request, one that allows the origin by name or pattern comes before one of any origin: a configuration of any
+     * origin does not open a checked route, so the configuration that names the origin decides the methods, headers
+     * and credentials of the request, its preflight and its response. A route's own configurations come before the
+     * global ones, so a global configuration is not used for a route whose own configuration allows the origin.
+     * Requests that are not checked are handled with the first configuration that allows the origin, as before.
      *
      * @param request The request
      * @param origin The origin
-     * @param selected The configuration that allows the origin, chosen as for requests that are not checked
+     * @param configurations The configurations, in order
      * @param routeMatches The routes of the request
-     * @return The configuration to handle the request with
+     * @return The configuration to handle the request with, or {@code null} if none allows the origin
      */
     private @Nullable CorsOriginConfiguration preferNamed(HttpRequest<?> request, String origin,
-                                                          @Nullable CorsOriginConfiguration selected,
+                                                          Collection<CorsOriginConfiguration> configurations,
                                                           List<RouteMatch<?>> routeMatches) {
-        if (selected == null || !isAnyOrigin(selected) || corsConfiguration.getOriginCheck() == OriginCheck.NONE
+        CorsOriginConfiguration first = null;
+        for (CorsOriginConfiguration configuration : configurations) {
+            if (matchesOrigin(configuration, origin)) {
+                first = configuration;
+                break;
+            }
+        }
+        if (first == null || !isAnyOrigin(first) || corsConfiguration.getOriginCheck() == OriginCheck.NONE
             || !isOriginChecked(request, routeMatches)) {
-            return selected;
+            return first;
         }
-        for (RouteMatch<?> routeMatch : routeMatches) {
-            CorsOriginConfiguration routeConfiguration = getCorsOriginConfiguration(routeMatch).orElse(null);
-            if (routeConfiguration != null && !isAnyOrigin(routeConfiguration) && matchesOrigin(routeConfiguration, origin)) {
-                return routeConfiguration;
+        for (CorsOriginConfiguration configuration : configurations) {
+            if (!isAnyOrigin(configuration) && matchesOrigin(configuration, origin)) {
+                return configuration;
             }
         }
-        if (corsConfiguration.isEnabled()) {
-            for (CorsOriginConfiguration configuration : corsConfiguration.getConfigurations().values()) {
-                if (!isAnyOrigin(configuration) && matchesOrigin(configuration, origin)) {
-                    return configuration;
-                }
-            }
-        }
-        return selected;
+        return first;
     }
 
     private static boolean isAnyOrigin(CorsOriginConfiguration configuration) {
@@ -677,29 +675,32 @@ public class CorsFilter implements Ordered, ConditionalFilter {
         if (requestOrigin == null) {
             return Optional.empty();
         }
-        List<RouteMatch<?>> routeMatches = RouteAttributes.getRouteMatch(request)
-            .<List<RouteMatch<?>>>map(List::of)
-            .orElse(List.of());
-        return Optional.ofNullable(preferNamed(request, requestOrigin, selectConfiguration(requestOrigin, routeMatches), routeMatches));
+        return Optional.ofNullable(selectConfiguration(request, requestOrigin, routesOf(request)));
     }
 
     /**
-     * The configuration of the first route that allows the origin, or else the first global configuration that does.
+     * The route of a matched request, as a list.
      */
-    private @Nullable CorsOriginConfiguration selectConfiguration(String requestOrigin, List<RouteMatch<?>> routeMatches) {
+    private static List<RouteMatch<?>> routesOf(HttpRequest<?> request) {
+        return RouteAttributes.getRouteMatch(request)
+            .<List<RouteMatch<?>>>map(List::of)
+            .orElse(List.of());
+    }
+
+    /**
+     * The configuration a request is handled with: that of the first route that allows the origin, or else the first
+     * global configuration that does, see {@link #preferNamed}.
+     */
+    private @Nullable CorsOriginConfiguration selectConfiguration(HttpRequest<?> request, String requestOrigin, List<RouteMatch<?>> routeMatches) {
+        List<CorsOriginConfiguration> routeConfigurations = new ArrayList<>(routeMatches.size());
         for (RouteMatch<?> routeMatch : routeMatches) {
-            Optional<CorsOriginConfiguration> corsOriginConfiguration = getCorsOriginConfiguration(routeMatch);
-            if (corsOriginConfiguration.isPresent() && matchesOrigin(corsOriginConfiguration.get(), requestOrigin)) {
-                return corsOriginConfiguration.get();
-            }
+            getCorsOriginConfiguration(routeMatch).ifPresent(routeConfigurations::add);
         }
-        if (!corsConfiguration.isEnabled()) {
-            return null;
+        CorsOriginConfiguration selected = preferNamed(request, requestOrigin, routeConfigurations, routeMatches);
+        if (selected != null || !corsConfiguration.isEnabled()) {
+            return selected;
         }
-        return corsConfiguration.getConfigurations().values().stream()
-            .filter(config -> matchesOrigin(config, requestOrigin))
-            .findFirst()
-            .orElse(null);
+        return preferNamed(request, requestOrigin, corsConfiguration.getConfigurations().values(), routeMatches);
     }
 
     private Optional<CorsOriginConfiguration> getAnyConfiguration(HttpRequest<?> request,
@@ -709,7 +710,7 @@ public class CorsFilter implements Ordered, ConditionalFilter {
             return Optional.empty();
         }
         List<RouteMatch<?>> requested = requestedRoutes(request, routeMatches);
-        return Optional.ofNullable(preferNamed(request, requestOrigin, selectConfiguration(requestOrigin, requested), requested));
+        return Optional.ofNullable(selectConfiguration(request, requestOrigin, requested));
     }
 
     /**

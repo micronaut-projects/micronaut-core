@@ -228,6 +228,49 @@ class CorsOriginCheckLoopbackSpec extends Specification {
         extra << [[:], ['spec.subclass': true]]
     }
 
+    void "a page on the http listener of a server that also listens on https is its own origin"() {
+        given:
+        start(['micronaut.server.cors.origin-check': 'all',
+               'micronaut.server.port': -1,
+               'micronaut.server.ssl.enabled': true,
+               'micronaut.server.ssl.port': -1,
+               'micronaut.server.ssl.build-self-signed': true,
+               'micronaut.server.dual-protocol': true])
+        int httpPort = (server.boundPorts - server.port).first()
+
+        expect: 'the scheme is that of the connection, not the https the server reports'
+        status(port: httpPort, origin: "http://127.0.0.1:${httpPort}", host: "127.0.0.1:${httpPort}") == 200
+        status(port: httpPort, origin: "http://127.0.0.1:3000", host: "127.0.0.1:${httpPort}") == 403
+    }
+
+    void "a route's own configuration of any origin comes before a global configuration that names the origin"() {
+        given:
+        start(['micronaut.server.cors.enabled': true,
+               'micronaut.server.cors.configurations.partner.allowed-origins': ['https://partner.test']], false)
+
+        expect: 'the route allows any origin itself, which does not open it, and the global configuration is not its own'
+        status(origin: 'https://partner.test', host: 'app.test', path: '/check-route-any') == 403
+        status(origin: 'https://app.test', host: 'app.test', path: '/check-route-any') == 200
+    }
+
+    void "a same-origin request with the opaque origin to a route that is not checked meets the drive-by localhost protection"() {
+        given: 'only annotated routes are checked, on a server bound to every interface'
+        start(['micronaut.server.cors.origin-check': 'annotated'], false)
+
+        expect:
+        status(origin: 'null', host: "localhost:${server.port}", headers: ['Sec-Fetch-Site': 'same-origin']) == 403
+        status(origin: 'null', host: "localhost:${server.port}", headers: ['Sec-Fetch-Site': 'same-origin'], path: '/check-route-any') == 200
+    }
+
+    void "a subclass of the resolver that resolves the host itself is followed"() {
+        given:
+        start(['micronaut.server.cors.origin-check': 'all', 'spec.canonical': true], false)
+
+        expect:
+        status(origin: 'https://canonical.test', host: 'backend.internal') == 200
+        status(origin: 'https://backend.internal', host: 'backend.internal') == 403
+    }
+
     void "the WebSocket handshake to a server bound to loopback is checked"() {
         given:
         start([:])
@@ -281,7 +324,7 @@ class CorsOriginCheckLoopbackSpec extends Specification {
         request.append("Content-Length: ${body.length()}\r\n")
         request.append("Connection: close\r\n\r\n")
         request.append(body)
-        Socket socket = new Socket("127.0.0.1", server.port)
+        Socket socket = new Socket("127.0.0.1", (int) (args.port ?: server.port))
         try {
             socket.soTimeout = 10_000
             socket.outputStream.write(request.toString().getBytes(StandardCharsets.US_ASCII))
@@ -324,6 +367,33 @@ class CorsOriginCheckLoopbackSpec extends Specification {
         @OnMessage
         String onMessage(String message) {
             return message
+        }
+    }
+
+    @Requires(property = 'spec.name', value = 'CorsOriginCheckLoopbackSpec')
+    @SameOrigin
+    @io.micronaut.http.server.cors.CrossOrigin
+    @Controller('/check-route-any')
+    static class RouteAnyController {
+        @Post
+        @Consumes(MediaType.TEXT_PLAIN)
+        String post(@Body String body) {
+            return 'ok'
+        }
+    }
+
+    @Requires(property = 'spec.canonical', value = 'true')
+    @io.micronaut.context.annotation.Replaces(io.micronaut.http.server.util.DefaultHttpHostResolver)
+    @jakarta.inject.Singleton
+    static class CanonicalResolver extends io.micronaut.http.server.util.DefaultHttpHostResolver {
+        CanonicalResolver(io.micronaut.http.server.HttpServerConfiguration serverConfiguration,
+                          io.micronaut.context.BeanProvider<EmbeddedServer> embeddedServer) {
+            super(serverConfiguration, embeddedServer)
+        }
+
+        @Override
+        String resolve(io.micronaut.http.HttpRequest request) {
+            return 'https://canonical.test'
         }
     }
 
