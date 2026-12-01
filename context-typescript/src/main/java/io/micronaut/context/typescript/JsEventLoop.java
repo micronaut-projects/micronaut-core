@@ -137,7 +137,7 @@ public final class JsEventLoop implements AutoCloseable {
     private final AtomicBoolean closed = new AtomicBoolean();
     // completed once the loop has closed, by whichever close or cancel did it: a close task that the executor had
     // queued when another shut it down never runs, and its caller is done all the same
-    private final CompletableFuture<Void> finished = new CompletableFuture<>();
+    private final CompletableFuture<@Nullable Void> finished = new CompletableFuture<>();
     // Bean instances owned by an isolated context (e.g. a Vitest file run), released when the isolated loop closes
     private final @Nullable IdentityHashMap<JsBean, Value> isolatedBeans;
     private final Value promiseFactory;
