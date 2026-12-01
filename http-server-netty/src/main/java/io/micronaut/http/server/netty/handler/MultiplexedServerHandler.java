@@ -287,7 +287,10 @@ abstract class MultiplexedServerHandler {
             if (closed || requestAccepted || streamer != null || request == null) {
                 return;
             }
-            streamer = new InputStreamer(HttpUtil.is100ContinueExpected(request));
+            // a body that already failed to decode is not read, so do not ask the client to send
+            // it. This must be decided here: the request handler may subscribe to the body, and
+            // thus send the 100 Continue, before this method returns.
+            streamer = new InputStreamer(!bodyFailed && HttpUtil.is100ContinueExpected(request));
             // set the expected length before replaying the buffered frames, like the HTTP/1 path:
             // the declared Content-Length is charged to the size limit in full, and frames that
             // arrive without a known length are charged individually, so the buffered frames
@@ -329,6 +332,10 @@ abstract class MultiplexedServerHandler {
                 s.sendContinue = false;
                 inputEnded = true;
                 s.error(e);
+                // the error discards what the body still buffers (e.g. a decoded prefix that was
+                // not read yet) without reporting it as consumed. The stream stays open until
+                // the response is complete, so return that data to flow control now.
+                s.releaseUnacknowledged();
             }
             closeInput();
         }
@@ -837,6 +844,20 @@ abstract class MultiplexedServerHandler {
                 sendContinue = false;
                 closeInput();
                 dest.discard(); // signal discard
+            }
+
+            /**
+             * Report all data that the downstream has not consumed yet as consumed, and any data
+             * that the downstream reports later as already consumed. For when the downstream will
+             * not consume the data it has been given, e.g. because the body failed.
+             */
+            void releaseUnacknowledged() {
+                assert requiredCtx().channel().eventLoop().inEventLoop();
+
+                if (unacknowledged > 0) {
+                    notifyDataConsumedLong(unacknowledged);
+                }
+                unacknowledged = Long.MIN_VALUE;
             }
 
             @Override

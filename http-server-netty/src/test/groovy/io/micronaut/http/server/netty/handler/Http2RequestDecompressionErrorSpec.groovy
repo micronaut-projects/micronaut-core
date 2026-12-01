@@ -25,6 +25,7 @@ import io.netty.handler.codec.http2.Http2ChannelDuplexHandler
 import io.netty.handler.codec.http2.Http2Error
 import io.netty.handler.codec.http2.Http2FrameCodecBuilder
 import io.netty.handler.codec.http2.Http2FrameStream
+import io.netty.handler.codec.http2.Http2HeadersFrame
 import io.netty.handler.codec.http2.Http2ResetFrame
 import org.slf4j.LoggerFactory
 import reactor.core.publisher.Flux
@@ -65,6 +66,12 @@ class Http2RequestDecompressionErrorSpec extends Specification {
     List<HttpRequest> requests = []
     List<CloseableByteBody> bodies = []
     List<OutboundAccess> outbound = []
+    /**
+     * Whether the request handler subscribes to the body right away, like a route that reads
+     * the body without an async step before.
+     */
+    boolean subscribeOnAccept
+    List<Throwable> failures = []
     // netty logs, rather than propagates, failures of connection listeners such as the
     // decompressor cleanup
     Logger connectionLogger = (Logger) LoggerFactory.getLogger(DefaultHttp2Connection)
@@ -82,6 +89,9 @@ class Http2RequestDecompressionErrorSpec extends Specification {
                 requests.add(request)
                 bodies.add(body)
                 outbound.add(outboundAccess)
+                if (subscribeOnAccept) {
+                    Flux.from(body.toByteArrayPublisher()).subscribe({}, { failures.add(it) })
+                }
             }
 
             @Override
@@ -103,11 +113,14 @@ class Http2RequestDecompressionErrorSpec extends Specification {
         client?.finishAndReleaseAll()
     }
 
-    private Http2FrameStream sendHeaders() {
+    private Http2FrameStream sendHeaders(boolean expectContinue = false) {
         def stream = duplex.newStream()
         def headers = new DefaultHttp2Headers()
         headers.method(HttpMethod.POST.asciiName()).scheme("http").authority("example.com").path("/")
         headers.add("content-encoding", "gzip")
+        if (expectContinue) {
+            headers.add("expect", "100-continue")
+        }
         client.write(new DefaultHttp2HeadersFrame(headers, false).stream(stream))
         return stream
     }
@@ -220,6 +233,85 @@ class Http2RequestDecompressionErrorSpec extends Specification {
         received.toString() == '{"test":"prefix"}'
         !duplex.received.any { it instanceof Http2ResetFrame }
         unconsumedConnectionBytes() == 0
+    }
+
+    private static byte[] gzipPrefixThenGarbage() {
+        byte[] gz = gzip('{"test":"prefix"}'.getBytes(StandardCharsets.UTF_8))
+        // drop the trailer (crc and length) and append data that is not deflate
+        def bos = new ByteArrayOutputStream()
+        bos.write(gz, 0, gz.length - 8)
+        bos.write(('garbage' * 20).getBytes(StandardCharsets.UTF_8))
+        return bos.toByteArray()
+    }
+
+    def "a decoded prefix that was not read yet is returned to flow control when the body fails"() {
+        when:
+        def stream = sendHeaders()
+        if (!sameRead) {
+            // the request is accepted on its own, before any data
+            client.flush()
+            EmbeddedTestUtil.advance(server, client)
+        }
+        // the stream stays open: no END_STREAM, and no response yet
+        client.write(new DefaultHttp2DataFrame(Unpooled.wrappedBuffer(gzipPrefixThenGarbage()), false).stream(stream))
+        client.flush()
+        EmbeddedTestUtil.advance(server, client)
+
+        then:
+        server.checkException()
+        unboundErrors.isEmpty()
+        requests.size() == 1
+        unconsumedConnectionBytes() == 0
+
+        when:
+        // the body is read only after it failed
+        def failure = readFailure(bodies[0])
+
+        then:
+        failure instanceof DecompressionException
+        unconsumedConnectionBytes() == 0
+        !duplex.received.any { it instanceof Http2ResetFrame }
+        server.isOpen()
+
+        where:
+        sameRead << [true, false]
+    }
+
+    def "no 100 Continue is sent when the body failed before the request was accepted"() {
+        given:
+        subscribeOnAccept = true
+
+        when:
+        // headers and invalid data in the same read: the body fails before the request is
+        // accepted, and the request handler subscribes to it right away
+        def stream = sendHeaders(true)
+        client.write(new DefaultHttp2DataFrame(Unpooled.copiedBuffer('this is not gzip at all', StandardCharsets.UTF_8), false).stream(stream))
+        client.flush()
+        EmbeddedTestUtil.advance(server, client)
+
+        then:
+        server.checkException()
+        unboundErrors.isEmpty()
+        requests.size() == 1
+        failures.size() == 1
+        failures[0] instanceof DecompressionException
+        !duplex.received.any { it instanceof Http2HeadersFrame && it.headers().status()?.toString() == '100' }
+        server.isOpen()
+    }
+
+    def "a 100 Continue is still sent for a body that has not failed"() {
+        given:
+        subscribeOnAccept = true
+
+        when:
+        sendHeaders(true)
+        client.flush()
+        EmbeddedTestUtil.advance(server, client)
+
+        then:
+        server.checkException()
+        requests.size() == 1
+        duplex.received.any { it instanceof Http2HeadersFrame && it.headers().status()?.toString() == '100' }
     }
 
     def "the client is told to stop sending once the error response is written"() {
