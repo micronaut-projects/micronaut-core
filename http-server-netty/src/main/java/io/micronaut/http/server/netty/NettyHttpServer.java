@@ -130,6 +130,7 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
@@ -443,7 +444,8 @@ public class NettyHttpServer implements NettyEmbeddedServer {
 
     @SuppressWarnings("java:S1181") // the failed start is cleaned up, then the original error is rethrown unchanged
     private void startInternal() {
-        if (!isRunning()) {
+        // a startup listener that starts the server again runs while this start holds the lock
+        if (!isRunning() && starting == null) {
             if (isDefault && !applicationContext.isRunning()) {
                 applicationContext.start();
             }
@@ -484,7 +486,8 @@ public class NettyHttpServer implements NettyEmbeddedServer {
                     // never serves one while the others are being bound
                     router.applyDefaultPorts(List.of());
                 }
-                List<Listener> listeners = new ArrayList<>();
+                // copy-on-write: a concurrent getBoundPorts() or refresh iterates a snapshot while the next listener binds
+                List<Listener> listeners = new CopyOnWriteArrayList<>();
                 // published before the listeners are bound: they are visible as they come up
                 run = startup.run(Collections.unmodifiableList(listeners));
                 runState.set(run);
@@ -1425,7 +1428,12 @@ public class NettyHttpServer implements NettyEmbeddedServer {
                 session.close();
             }
             if (notifyShutdown) {
-                applicationContext.getEventPublisher(ServerShutdownEvent.class).publishEvent(new ServerShutdownEvent(this));
+                try {
+                    applicationContext.getEventPublisher(ServerShutdownEvent.class).publishEvent(new ServerShutdownEvent(this));
+                } catch (RuntimeException e) {
+                    // logged as before, but the run is still released below
+                    LOG.error("Error stopping Micronaut server: {}", e.getMessage(), e);
+                }
             }
             for (Listener listener : listenersToClose) {
                 listener.clean();
@@ -1608,6 +1616,10 @@ public class NettyHttpServer implements NettyEmbeddedServer {
                     || implicitHttp3Listener != null && ConfigurationChange.ofKeys(Set.of(key)).touchesAny(TLS_PROTOCOL_PROPERTIES))
                 .sorted()
                 .toList();
+            if (!isCurrent(run)) {
+                // a callback of a watch that a stop, and possibly a later start, has already replaced
+                return ReloadingConfigurationWatcher.Outcome.APPLIED;
+            }
             if (boundKeys.isEmpty()) {
                 applyConfigurationChange(change);
                 return ReloadingConfigurationWatcher.Outcome.APPLIED;
@@ -1637,6 +1649,11 @@ public class NettyHttpServer implements NettyEmbeddedServer {
                 return serverWatch.isActive() || sslWatch.isActive();
             }
         });
+    }
+
+    private boolean isCurrent(RunState run) {
+        RunState current = runState.get();
+        return current != null && current.listeners == run.listeners;
     }
 
     private void applyConfigurationChange(ConfigurationChange change) {

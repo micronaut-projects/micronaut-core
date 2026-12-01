@@ -14,6 +14,8 @@ import io.micronaut.runtime.server.event.ServerShutdownEvent
 import io.micronaut.runtime.server.event.ServerStartupEvent
 import io.netty.bootstrap.ServerBootstrap
 import io.netty.channel.Channel
+import io.netty.channel.ChannelHandlerContext
+import io.netty.channel.ChannelInboundHandlerAdapter
 import io.netty.channel.EventLoopGroup
 import jakarta.inject.Singleton
 import spock.lang.Specification
@@ -287,16 +289,50 @@ class NettyRunStateSpec extends Specification {
         'bootstrap' | 1
     }
 
+    void 'a startup listener that starts the server again does not bind a second run'() {
+        given:
+        context.getBean(StartupListener).action = { server.start() }
+
+        when:
+        server.start()
+
+        then:
+        server.running
+        server.channels.size() == 1
+
+        when:
+        server.stopServerOnly()
+
+        then:
+        !server.running
+        server.channels.every { !it.open }
+        server.groups.every { it.shuttingDown }
+    }
+
+    void 'a failing shutdown listener does not keep the run'() {
+        given:
+        server.start()
+        context.getBean(ShutdownListener).action = { throw new IllegalStateException('shutdown listener failed') }
+
+        when:
+        server.stopServerOnly()
+
+        then:
+        !server.running
+        server.boundPorts.empty
+        server.parentGroup == null
+        server.channels.every { !it.open }
+        server.groups.every { it.terminated }
+    }
+
     void 'a later bind failure releases earlier listeners and both owned groups'() {
         given:
         def events = new CopyOnWriteArrayList()
         context.getBean(ShutdownListener).action = { events.add('shutdown') }
         ServerSocket occupied = new ServerSocket(0, 50, InetAddress.loopbackAddress)
-        ServerSocket available = new ServerSocket(0, 50, InetAddress.loopbackAddress)
-        int port = available.localPort
-        available.close()
+        // the first listener takes a random port, which is recorded once it is bound
         server.serverConfiguration.listeners = [
-                NettyHttpServerConfiguration.NettyListenerConfiguration.createTcp('localhost', port, false, null, null),
+                NettyHttpServerConfiguration.NettyListenerConfiguration.createTcp('localhost', 0, false, null, null),
                 NettyHttpServerConfiguration.NettyListenerConfiguration.createTcp('localhost', occupied.localPort, false, null, null)
         ]
         // Listener configurations are captured by the server constructor.
@@ -317,7 +353,8 @@ class NettyRunStateSpec extends Specification {
         server.groups.size() == 2
         server.groups.every { it.shuttingDown }
         events == ['shutdown']
-        new ServerSocket(port, 50, InetAddress.loopbackAddress).withCloseable { true }
+        server.listenerPorts.size() == 1
+        new ServerSocket(server.listenerPorts[0], 50, InetAddress.loopbackAddress).withCloseable { true }
 
         cleanup:
         occupied.close()
@@ -335,6 +372,7 @@ class NettyRunStateSpec extends Specification {
     static class TrackingServer extends NettyHttpServer {
         final List<EventLoopGroup> groups = new CopyOnWriteArrayList<>()
         final List<Channel> channels = new CopyOnWriteArrayList<>()
+        final List<Integer> listenerPorts = new CopyOnWriteArrayList<>()
         Runnable beforeBootstrap
         Runnable beforeParent
 
@@ -345,6 +383,13 @@ class NettyRunStateSpec extends Specification {
                 NettyServerCustomizer specializeForChannel(Channel channel, ChannelRole role) {
                     if (role == ChannelRole.LISTENER) {
                         channels.add(channel)
+                        channel.pipeline().addFirst(new ChannelInboundHandlerAdapter() {
+                            @Override
+                            void channelActive(ChannelHandlerContext ctx) {
+                                listenerPorts.add(((InetSocketAddress) ctx.channel().localAddress()).port)
+                                ctx.fireChannelActive()
+                            }
+                        })
                     }
                     return this
                 }
