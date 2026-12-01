@@ -15,7 +15,7 @@
  */
 package io.micronaut.typescript.processing;
 
-import io.micronaut.annotation.processing.visitor.ElementProvider;
+import io.micronaut.annotation.processing.JavaAnnotationMetadataBuilder;
 import io.micronaut.annotation.processing.visitor.JavaVisitorContext;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.core.convert.ArgumentConversionContext;
@@ -99,7 +99,7 @@ public final class TypeScriptVisitorContext implements VisitorContext {
     }
 
     @Override
-    public TypeScriptAnnotationMetadataBuilder getAnnotationMetadataBuilder() {
+    public JavaAnnotationMetadataBuilder getAnnotationMetadataBuilder() {
         return environment.metadataBuilder();
     }
 
@@ -174,7 +174,7 @@ public final class TypeScriptVisitorContext implements VisitorContext {
     private void print(Diagnostic.Kind kind, String message, @Nullable Element element) {
         // The message is reported on the Java element that stands for the declaration, which is what the Java
         // compiler knows, and says itself where the declaration is written in the TypeScript source
-        if (element instanceof AbstractTypeScriptElement && element instanceof ElementProvider provider) {
+        if (element instanceof AbstractTypeScriptElement provider) {
             String position = position(element);
             String text = position == null ? message : position + ": " + message;
             javax.lang.model.element.Element reported;

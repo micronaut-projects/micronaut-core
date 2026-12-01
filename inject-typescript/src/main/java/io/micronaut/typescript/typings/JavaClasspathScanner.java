@@ -95,19 +95,7 @@ final class JavaClasspathScanner {
     }
 
     static Map<String, byte[]> jdkTypes(Collection<String> sources, Collection<String> always) throws IOException {
-        Set<String> names = new LinkedHashSet<>(always);
-        for (String source : sources) {
-            Matcher imports = JDK_IMPORT.matcher(source);
-            while (imports.find()) {
-                for (String imported : imports.group(1).split(",")) {
-                    // import { type Path, Files as F }
-                    String name = imported.strip().replaceFirst("^type\\s+", "").replaceFirst("\\s+as\\s+.*$", "");
-                    if (!name.isEmpty()) {
-                        names.add(imports.group(2) + "." + name);
-                    }
-                }
-            }
-        }
+        Set<String> names = jdkNames(sources, always);
         Map<String, byte[]> classFiles = new LinkedHashMap<>();
         Deque<String> pending = new ArrayDeque<>(names);
         while (!pending.isEmpty()) {
@@ -131,6 +119,24 @@ final class JavaClasspathScanner {
             }
         }
         return classFiles;
+    }
+
+    // the JDK types the sources import, and those that are always there
+    private static Set<String> jdkNames(Collection<String> sources, Collection<String> always) {
+        Set<String> names = new LinkedHashSet<>(always);
+        for (String source : sources) {
+            Matcher imports = JDK_IMPORT.matcher(source);
+            while (imports.find()) {
+                for (String imported : imports.group(1).split(",")) {
+                    // import { type Path, Files as F }
+                    String name = imported.strip().replaceFirst("^type\\s+", "").replaceFirst("\\s+as\\s+.*$", "");
+                    if (!name.isEmpty()) {
+                        names.add(imports.group(2) + "." + name);
+                    }
+                }
+            }
+        }
+        return names;
     }
 
     static Map<String, ClassModel> scan(List<Path> classpath, List<byte[]> classFiles, Predicate<String> packages) throws IOException {

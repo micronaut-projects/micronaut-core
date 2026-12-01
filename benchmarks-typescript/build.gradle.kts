@@ -75,16 +75,13 @@ val mergeJmhServices = tasks.register("mergeJmhServices") {
             if (root.isDirectory) {
                 root.resolve("META-INF/services").listFiles()?.filter { it.isFile }?.forEach { add(it.name, it.readText()) }
             } else if (root.isFile && root.name.endsWith(".jar")) {
-                val zip = ZipFile(root)
-                try {
+                ZipFile(root).use { zip ->
                     for (entry: ZipEntry in zip.entries().toList()) {
                         val name: String = entry.name
                         if (!entry.isDirectory && name.startsWith("META-INF/services/") && name.indexOf('/', "META-INF/services/".length) < 0) {
                             add(name.substringAfterLast('/'), zip.getInputStream(entry).bufferedReader().readText())
                         }
                     }
-                } finally {
-                    zip.close()
                 }
             }
         }

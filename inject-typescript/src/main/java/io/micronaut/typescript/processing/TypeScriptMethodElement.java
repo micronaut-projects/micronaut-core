@@ -62,7 +62,9 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
     private ParameterElement @Nullable [] parameters;
     private @Nullable Map<String, ClassElement> variables;
     private @Nullable List<TypeScriptGenericPlaceholderElement> typeVariables;
-    private @Nullable Optional<JavaMethod> javaMethod;
+    private @Nullable JavaMethod javaMethod;
+    // whether javaMethod was looked for, which it is once
+    private boolean javaMethodFound;
 
     TypeScriptMethodElement(TypeScriptProcessingEnvironment environment, Member member, TypeScriptClassElement declaringType, ClassElement owningType) {
         super(environment);
@@ -216,8 +218,7 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
      * @return The method {@link #javaMethod()} gives, with what the class says its type variables stand for
      */
     final @Nullable JavaMethod javaBinding() {
-        Optional<JavaMethod> found = javaMethod;
-        if (found == null) {
+        if (!javaMethodFound) {
             JavaMethod implemented = null;
             if (!member.constructor() && !isStatic()) {
                 // Where Java has several methods of the name with as many parameters, the method is the one whose
@@ -236,10 +237,10 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
                     }
                 }
             }
-            found = Optional.ofNullable(implemented);
-            javaMethod = found;
+            javaMethod = implemented;
+            javaMethodFound = true;
         }
-        return found.orElse(null);
+        return javaMethod;
     }
 
     // The same method of a Java type, with what the owning type says the type variables of the declaring type stand for
@@ -407,11 +408,11 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
             }
             JavaMethod implemented = javaBinding();
             JavaMethod owned = ownedJavaBinding();
-            ParameterElement[] javaParameters = implemented == null ? null : implemented.method().getParameters();
+            ParameterElement[] javaParameters = implemented == null ? ParameterElement.ZERO_PARAMETER_ELEMENTS : implemented.method().getParameters();
             resolved = new ParameterElement[declared.size()];
             for (int i = 0; i < resolved.length; i++) {
-                ClassElement javaType = implemented == null || javaParameters == null ? null : implemented.bound(javaParameters[i].getGenericType());
-                ClassElement ownedType = owned == null || javaParameters == null ? null : owned.bound(javaParameters[i].getGenericType());
+                ClassElement javaType = implemented == null ? null : implemented.bound(javaParameters[i].getGenericType());
+                ClassElement ownedType = owned == null || implemented == null ? null : owned.bound(javaParameters[i].getGenericType());
                 resolved[i] = new TypeScriptParameterElement(environment, this, declared.get(i), i, javaType, ownedType);
             }
             parameters = resolved;

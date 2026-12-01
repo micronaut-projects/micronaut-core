@@ -123,7 +123,7 @@ final class TypeScriptMappingStubs {
         Map<String, ClassElement> assignable = new LinkedHashMap<>();
         for (ClassElement current = element; current != null; current = current.getSuperType().orElse(null)) {
             collectInterfaces(current, assignable);
-            if (current != element && !(current instanceof TypeScriptClassElement) && !current.getName().equals(Object.class.getName())) {
+            if (!(current instanceof TypeScriptClassElement) && !current.getName().equals(Object.class.getName())) {
                 // a Java class it extends: the object is handed over as its Java object where Java takes that class,
                 // as when a method returns this as the Java class
                 assignable.putIfAbsent(current.getName(), current);

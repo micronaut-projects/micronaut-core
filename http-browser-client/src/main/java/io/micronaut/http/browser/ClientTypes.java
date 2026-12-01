@@ -493,11 +493,10 @@ final class ClientTypes {
             return number.doubleValue() == Math.rint(number.doubleValue()) && !Double.isInfinite(number.doubleValue())
                 ? String.valueOf(number.longValue()) : String.valueOf(number.doubleValue());
         }
-        Optional<String> named = constant.stringValue(JSON_PROPERTY).filter(name -> !name.isEmpty());
-        if (named.isPresent()) {
-            return quoted(named.get());
-        }
-        return quoted(value instanceof String text ? text : constant.getName());
+        return constant.stringValue(JSON_PROPERTY)
+            .filter(name -> !name.isEmpty())
+            .map(ClientTypes::quoted)
+            .orElseGet(() -> quoted(value instanceof String text ? text : constant.getName()));
     }
 
     /**

@@ -315,9 +315,10 @@ public final class TscApiClient implements AutoCloseable {
         if (requests.isEmpty()) {
             return List.of();
         }
-        List<Map<String, Object>> encoded = new ArrayList<>(requests.size());
+        List<Map<String, @Nullable Object>> encoded = new ArrayList<>(requests.size());
         for (Request request : requests) {
-            Map<String, Object> entry = new LinkedHashMap<>();
+            // a request without parameters is sent with null ones
+            Map<String, @Nullable Object> entry = new LinkedHashMap<>();
             entry.put("method", request.method());
             entry.put("params", request.params());
             encoded.add(entry);

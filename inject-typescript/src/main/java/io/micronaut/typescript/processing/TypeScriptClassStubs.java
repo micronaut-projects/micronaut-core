@@ -133,7 +133,7 @@ final class TypeScriptClassStubs {
         // a class the module keeps to itself is asked for by its name, which the runtime refuses with a message
         String exportName = declared != null && declared.exportName() != null ? declared.exportName() : element.getSimpleName();
         // the class a test extends, if that is a test too: it has the one constructor JUnit takes a test to have
-        MethodElement testSuperConstructor = test && stubSuperclass && superType.get() instanceof TypeScriptClassElement extended
+        MethodElement testSuperConstructor = test && stubSuperclass && superType.orElse(null) instanceof TypeScriptClassElement extended
             && environment.isTest(extended.getNativeType()) ? extended.getPrimaryConstructor().orElse(null) : null;
         // The constructor of the Java class the class extends, itself or through classes of the application, takes
         // what the TypeScript constructor passes to super(). The Java object is created first, so the build passes the

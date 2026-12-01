@@ -44,7 +44,7 @@ import java.util.regex.Pattern;
 final class TscDecoratorReader {
 
     // a tag of a documentation comment that names what a method throws, in braces as JSDoc writes it or bare as TSDoc does
-    private static final Pattern THROWS_TAG = Pattern.compile("(?m)^@throws\\s+(?:\\{\\s*([A-Za-z_$][\\w$.]*)\\s*\\}|([A-Za-z_$][\\w$.]*))");
+    private static final Pattern THROWS_TAG = Pattern.compile("(?m)^@throws\\s+(?:\\{\\s*([A-Za-z_$][\\w$.]*)\\s*}|([A-Za-z_$][\\w$.]*))");
     private static final Pattern LOOP_LOCAL_TAG = Pattern.compile("@LoopLocal\\b");
 
     private final TscSymbolResolver symbols;

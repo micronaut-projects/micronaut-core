@@ -260,7 +260,7 @@ public final class NpmPackages {
      * @param args The arguments
      * @throws IOException If a file cannot be written
      */
-    public static void main(String[] args) throws IOException {
+    static void main(String[] args) throws IOException {
         if (args.length < 3) {
             System.err.println("Expected: <node_modules> <output> <package>...");
             System.exit(2);

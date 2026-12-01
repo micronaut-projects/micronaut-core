@@ -272,7 +272,7 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
             return null;
         }
         ClassElement extended = getSuperType().orElse(null);
-        return extended instanceof TypeScriptClassElement declared ? declared.javaBase() : extended;
+        return extended instanceof TypeScriptClassElement base ? base.javaBase() : extended;
     }
 
     /**

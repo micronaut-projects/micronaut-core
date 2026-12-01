@@ -30,11 +30,11 @@ import java.util.regex.Pattern;
 @Internal
 public final class TypeScriptDocumentation {
 
-    private static final Pattern RETURNS = Pattern.compile("(?m)^@returns\\b(?:[ \\t]*\\{[^}\\n]*\\})?");
-    private static final Pattern PARAM = Pattern.compile("(?m)^@(?:param|arg|argument)[ \\t]+(?:\\{[^}\\n]*\\}[ \\t]+)?\\[?([\\w$]+)(?:=[^\\]\\n]*)?\\]?[ \\t]*(?:-[ \\t]*)?");
+    private static final Pattern RETURNS = Pattern.compile("(?m)^@returns\\b(?:[ \\t]*\\{[^}\\n]*})?");
+    private static final Pattern PARAM = Pattern.compile("(?m)^@(?:param|arg|argument)[ \\t]+(?:\\{[^}\\n]*}[ \\t]+)?\\[?([\\w$]+)(?:=[^]\\n]*)?]?[ \\t]*(?:-[ \\t]*)?");
     private static final Pattern TYPE_PARAM = Pattern.compile("(?m)^@(?:typeParam|template)[ \\t]+([\\w$]+)[ \\t]*(?:-[ \\t]*)?");
     // {@link Books.find | the method}, {@linkcode Books} and {@link https://example.com the page}
-    private static final Pattern LINK = Pattern.compile("\\{@(link|linkcode|linkplain)[ \\t]+([^}\\s|]+)(?:[ \\t]*\\|[ \\t]*|[ \\t]+)?([^}]*)\\}");
+    private static final Pattern LINK = Pattern.compile("\\{@(link|linkcode|linkplain)[ \\t]+([^}\\s|]+)(?:[ \\t]*\\|[ \\t]*|[ \\t]+)?([^}]*)}");
 
     private TypeScriptDocumentation() {
     }
@@ -103,7 +103,7 @@ public final class TypeScriptDocumentation {
      *     type in braces and a hyphen after the name, which some write, are left out.
      */
     public static @Nullable String parameter(String documentation, String parameter) {
-        Matcher tag = Pattern.compile("(?m)^@param\\s+(?:\\{[^}]*\\}\\s+)?" + Pattern.quote(parameter) + "(?![\\w$])[ \\t]*-?[ \\t]*").matcher(documentation);
+        Matcher tag = Pattern.compile("(?m)^@param\\s+(?:\\{[^}]*}\\s+)?" + Pattern.quote(parameter) + "(?![\\w$])[ \\t]*-?[ \\t]*").matcher(documentation);
         if (!tag.find()) {
             return null;
         }

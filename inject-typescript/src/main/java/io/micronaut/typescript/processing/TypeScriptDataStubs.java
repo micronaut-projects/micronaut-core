@@ -163,7 +163,7 @@ final class TypeScriptDataStubs {
             .addModifiers(Modifier.PROTECTED)
             .addParameter("internal", TypeScriptStubGenerator.MARKER)
             .build((aThis, parameters) -> TypeScriptStubCalls.superCall(aThis.superRef(), dataSuperclass)));
-        ParameterElement[] created = new ParameterElement[0];
+        ParameterElement[] created = ParameterElement.ZERO_PARAMETER_ELEMENTS;
         for (ConstructorElement constructor : element.getEnclosedElements(ElementQuery.of(ConstructorElement.class))) {
             MethodDef.MethodDefBuilder definition = MethodDef.constructor().addModifiers(Modifier.PUBLIC);
             TypeScriptStubCalls.addParameters(definition, constructor, false, annotations);
@@ -482,7 +482,7 @@ final class TypeScriptDataStubs {
             return false;
         }
         Type type = element.getNativeType();
-        ParameterElement[] widest = new ParameterElement[0];
+        ParameterElement[] widest = ParameterElement.ZERO_PARAMETER_ELEMENTS;
         for (ConstructorElement constructor : element.getEnclosedElements(ElementQuery.of(ConstructorElement.class))) {
             widest = constructor.getParameters().length >= widest.length ? constructor.getParameters() : widest;
         }

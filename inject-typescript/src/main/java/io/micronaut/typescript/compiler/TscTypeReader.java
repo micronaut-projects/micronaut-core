@@ -469,24 +469,22 @@ final class TscTypeReader {
         int current = file.parent(node);
         for (int depth = 0; current > 0 && depth < 64; depth++) {
             String kind = file.kindName(current);
-            if (kind != null) {
-                switch (kind) {
-                    case "Parameter", "PropertySignature", "PropertyDeclaration" -> name.insert(0, capitalized(file.text(file.child(current, "name"))));
-                    // what the schema that checks a parameter takes, which is not what the parameter is given
-                    case "Decorator" -> name.insert(0, "Input");
-                    case "MethodDeclaration", "MethodSignature" -> {
-                        if (file.child(current, "type") == inner) {
-                            name.insert(0, "Result");
-                        }
-                        name.insert(0, capitalized(file.text(file.child(current, "name"))));
+            switch (kind) {
+                case "Parameter", "PropertySignature", "PropertyDeclaration" -> name.insert(0, capitalized(file.text(file.child(current, "name"))));
+                // what the schema that checks a parameter takes, which is not what the parameter is given
+                case "Decorator" -> name.insert(0, "Input");
+                case "MethodDeclaration", "MethodSignature" -> {
+                    if (file.child(current, "type") == inner) {
+                        name.insert(0, "Result");
                     }
-                    case "ClassDeclaration", "InterfaceDeclaration", "TypeAliasDeclaration" -> {
-                        String declaring = file.text(file.child(current, "name"));
-                        return declaring == null ? null : declaring + name;
-                    }
-                    default -> {
-                        // what only wraps the type: an array, a union with null, a type argument
-                    }
+                    name.insert(0, capitalized(file.text(file.child(current, "name"))));
+                }
+                case "ClassDeclaration", "InterfaceDeclaration", "TypeAliasDeclaration" -> {
+                    String declaring = file.text(file.child(current, "name"));
+                    return declaring == null ? null : declaring + name;
+                }
+                default -> {
+                    // what only wraps the type: an array, a union with null, a type argument
                 }
             }
             inner = current;

@@ -172,21 +172,22 @@ final class TypeScriptModuleEmitter {
         Set<String> imports = new LinkedHashSet<>();
         for (Module module : everyModule) {
             for (JavaImport imported : module.javaImports()) {
-                importedJavaTypes.add(imported.packageName() + "." + imported.name());
+                String qualifiedName = imported.packageName() + "." + imported.name();
+                importedJavaTypes.add(qualifiedName);
                 if (!emittedImports.contains(imported.packageName() + " " + imported.name()) && !emittedImports.contains(imported.packageName() + " *")) {
                     // a name the source uses as a type only, which the compiler left out of the JavaScript: its
                     // module need not look the class up when it loads
                     continue;
                 }
-                ClassElement type = javaVisitorContext.getClassElement(imported.packageName() + "." + imported.name()).orElse(null);
-                String kind = type == null ? null : importKind(type);
-                if (kind != null) {
-                    imports.add(kind + " " + imported.packageName() + " " + imported.name());
-                    if (kind.equals("type")) {
-                        constructedJavaTypes.add(imported.packageName() + "." + imported.name());
-                    }
+                ClassElement type = javaVisitorContext.getClassElement(qualifiedName).orElse(null);
+                if (type == null) {
+                    continue;
                 }
-                if (type != null && kind != null && !kind.equals("type")) {
+                String kind = importKind(type);
+                imports.add(kind + " " + imported.packageName() + " " + imported.name());
+                if (kind.equals("type")) {
+                    constructedJavaTypes.add(qualifiedName);
+                } else {
                     // The types an annotation declares, as Mapper.Mapping. An annotation is a function at run time,
                     // which has them only if it is given them; a Java class has its nested types by itself.
                     for (ClassElement declared : type.getEnclosedElements(ElementQuery.of(ClassElement.class))) {

@@ -113,8 +113,8 @@ final class TypeScriptTestFiles {
             }
             String base = file.substring(0, file.lastIndexOf('.'));
             String directory = module.packageName().replace('.', '/');
-            String path = directory.isEmpty() ? base : directory + "/" + base;
-            String name = (module.packageName().isEmpty() ? "" : module.packageName() + ".") + identifier(base);
+            String path = directory + "/" + base;
+            String name = module.packageName() + "." + identifier(base);
             while (!taken.add(name)) {
                 name += "_";
             }

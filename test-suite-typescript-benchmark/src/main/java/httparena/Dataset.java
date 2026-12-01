@@ -41,7 +41,11 @@ public final class Dataset {
             if (in == null) {
                 throw new IllegalStateException("No dataset.json on the class path");
             }
-            this.items = List.copyOf(jsonMapper.readValue(in.readAllBytes(), Argument.listOf(Item.class)));
+            List<Item> read = jsonMapper.readValue(in.readAllBytes(), Argument.listOf(Item.class));
+            if (read == null) {
+                throw new IllegalStateException("The dataset is null, not a list of items");
+            }
+            this.items = List.copyOf(read);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }

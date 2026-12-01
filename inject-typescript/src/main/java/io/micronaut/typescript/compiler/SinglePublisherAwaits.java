@@ -110,7 +110,7 @@ final class SinglePublisherAwaits {
         List<JsonNode> printed = requests.isEmpty() ? List.of() : client.batch(requests);
         for (int k = 0; k < asked.size(); k++) {
             JsonNode text = printed.get(k);
-            if (text != null && text.isString() && isSingle(text.getStringValue())) {
+            if (text.isString() && isSingle(text.getStringValue())) {
                 int i = asked.get(k);
                 TscSourceFile file = sources.get(i);
                 int operand = operands.get(i);
