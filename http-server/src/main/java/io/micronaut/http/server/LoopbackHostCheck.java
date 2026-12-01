@@ -73,7 +73,7 @@ public final class LoopbackHostCheck {
             || !isLoopback(serverRequest.getListenerAddress())) {
             return null;
         }
-        if (!refuses(request.getHeaders().getAll(HttpHeaders.HOST), request.getPath(), configuration)) {
+        if (!refuses(request.getHeaders().getAll(HttpHeaders.HOST), configuration)) {
             return null;
         }
         return HttpResponse.status(HttpStatus.MISDIRECTED_REQUEST)
@@ -86,11 +86,10 @@ public final class LoopbackHostCheck {
      * Whether a listener bound to a loopback address refuses a request with the given hosts, which is logged.
      *
      * @param hosts The values of the {@code Host} header of the request
-     * @param path The path of the request, for the log
      * @param configuration The server configuration
      * @return Whether the request is refused
      */
-    public static boolean refuses(List<String> hosts, String path, HttpServerConfiguration configuration) {
+    public static boolean refuses(List<String> hosts, HttpServerConfiguration configuration) {
         if (hosts.isEmpty()) {
             // a browser always sends a host, so a request without one is no page of another site
             return false;
@@ -100,13 +99,14 @@ public final class LoopbackHostCheck {
             return false;
         }
         if (REFUSAL_LOGGED.compareAndSet(false, true)) {
-            // the first refusal is logged so that the 421 a legitimate client gets is easy to explain
-            LOG.warn("Refused a request to {} for the host {}: the server is bound to a loopback address and answers only "
+            // the first refusal is logged so that the 421 a legitimate client gets is easy to explain; not the
+            // request target, whose query may carry a token
+            LOG.warn("Refused a request for the host {}: the server is bound to a loopback address and answers only "
                     + "localhost, the loopback addresses and the hosts of micronaut.server.allowed-hosts-on-loopback. "
                     + "Add the host there, or set micronaut.server.loopback-host-check to false. Further refusals are "
-                    + "logged at DEBUG level.", path, hosts);
+                    + "logged at DEBUG level.", hosts);
         } else {
-            LOG.debug("Refused a request to {} for the host {}, which a server bound to a loopback address does not answer", path, hosts);
+            LOG.debug("Refused a request for the host {}, which a server bound to a loopback address does not answer", hosts);
         }
         return true;
     }

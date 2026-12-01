@@ -86,7 +86,7 @@ public final class NettyLoopbackHostCheck {
             status = request.decoderResult().cause() instanceof TooLongFrameException
                 ? HttpResponseStatus.REQUEST_ENTITY_TOO_LARGE : HttpResponseStatus.BAD_REQUEST;
             content = new byte[0];
-        } else if (LoopbackHostCheck.refuses(hosts, request.uri(), configuration)) {
+        } else if (LoopbackHostCheck.refuses(hosts, configuration)) {
             status = HttpResponseStatus.MISDIRECTED_REQUEST;
             content = REFUSED;
         } else {

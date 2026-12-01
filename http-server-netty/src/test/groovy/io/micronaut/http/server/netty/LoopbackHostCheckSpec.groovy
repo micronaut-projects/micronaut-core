@@ -12,6 +12,8 @@ import io.micronaut.http.annotation.Error
 import io.micronaut.http.annotation.Get
 import io.micronaut.http.annotation.RequestFilter
 import io.micronaut.http.annotation.ServerFilter
+import io.micronaut.http.client.HttpClient
+import io.micronaut.http.client.exceptions.HttpClientResponseException
 import io.micronaut.runtime.server.EmbeddedServer
 import io.micronaut.websocket.annotation.OnMessage
 import io.micronaut.websocket.annotation.ServerWebSocket
@@ -224,12 +226,64 @@ class LoopbackHostCheckSpec extends Specification {
         'localhost:PORT' | 200
     }
 
+    def 'the HTTP to HTTPS redirect of a loopback listener is not answered for a rebound host'() {
+        given:
+        start('micronaut.server.host': '127.0.0.1',
+            'micronaut.server.port': -1,
+            'micronaut.server.dual-protocol': true,
+            'micronaut.server.http-to-https-redirect': true,
+            'micronaut.server.ssl.enabled': true,
+            'micronaut.server.ssl.port': -1,
+            'micronaut.server.ssl.build-self-signed': true)
+        int httpPort = (server.boundPorts - server.port).first()
+
+        when:
+        String refused = http1Raw("GET /loopback-host HTTP/1.1\r\nHost: attacker.example\r\nConnection: close\r\n\r\n", httpPort)
+        String redirected = http1Raw("GET /loopback-host HTTP/1.1\r\nHost: localhost:$httpPort\r\nConnection: close\r\n\r\n", httpPort)
+
+        then:
+        refused.startsWith('HTTP/1.1 421 ')
+        !refused.toLowerCase(Locale.ROOT).contains('location:')
+        redirected.startsWith('HTTP/1.1 308 ')
+        redirected.toLowerCase(Locale.ROOT).contains('location: https://localhost')
+    }
+
+    def 'the :authority of an HTTP/3 request is checked'() {
+        given:
+        start('micronaut.server.ssl.enabled': true,
+            'micronaut.server.ssl.build-self-signed': true,
+            'micronaut.server.netty.listeners.a.family': 'QUIC',
+            'micronaut.server.netty.listeners.a.host': '127.0.0.1',
+            'micronaut.server.netty.listeners.a.port': -1,
+            'micronaut.http.client.alpn-modes': ['h3'],
+            'micronaut.http.client.ssl.insecure-trust-all-certificates': true)
+        def client = server.applicationContext.createBean(HttpClient, new URI("https://127.0.0.1:$server.port"))
+
+        when:
+        client.toBlocking().exchange(HttpRequest.GET('/loopback-host').header(HttpHeaders.HOST, 'attacker.example'), String)
+
+        then:
+        def e = thrown(HttpClientResponseException)
+        e.status == HttpStatus.MISDIRECTED_REQUEST
+        e.response.header(HttpHeaders.CACHE_CONTROL) == 'no-store'
+        server.applicationContext.getBean(CountingFilter).count.get() == 0
+
+        when:
+        String answered = client.toBlocking().retrieve(HttpRequest.GET('/loopback-host'))
+
+        then:
+        answered == 'ok'
+
+        cleanup:
+        client?.close()
+    }
+
     private String http1(String method, String path, String host) {
         return http1Raw("$method $path HTTP/1.1\r\nHost: $host\r\nConnection: close\r\n\r\n")
     }
 
-    private String http1Raw(String request) {
-        Socket socket = new Socket(InetAddress.getLoopbackAddress(), server.port)
+    private String http1Raw(String request, int port = server.port) {
+        Socket socket = new Socket(InetAddress.getLoopbackAddress(), port)
         try {
             socket.soTimeout = 10_000
             socket.outputStream.write(request.getBytes(StandardCharsets.ISO_8859_1))

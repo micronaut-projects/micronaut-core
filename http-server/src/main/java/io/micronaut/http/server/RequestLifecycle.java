@@ -147,12 +147,6 @@ public class RequestLifecycle {
      * @deprecated Will be removed after 4.3.0
      */
     @Deprecated(forRemoval = true, since = "4.3.0")
-    /**
-     * Execute this request normally.
-     *
-     * @param request The request
-     * @return The response to the request.
-     */
     protected final ExecutionFlow<HttpResponse<?>> normalFlow() {
         return normalFlow(request);
     }
@@ -194,6 +188,12 @@ public class RequestLifecycle {
         return LoopbackHostCheck.check(request, routeExecutor.serverConfiguration);
     }
 
+    /**
+     * Execute this request normally.
+     *
+     * @param request The request
+     * @return The response to the request.
+     */
     protected final ExecutionFlow<HttpResponse<?>> normalFlow(@Nullable HttpRequest<?> request) {
         try {
             Objects.requireNonNull(request, "request");

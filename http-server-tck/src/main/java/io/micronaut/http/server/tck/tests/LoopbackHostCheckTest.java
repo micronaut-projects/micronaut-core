@@ -111,12 +111,13 @@ public class LoopbackHostCheckTest {
 
     /**
      * Skips the test when the server does not report the address its listener is bound to, which it then does not
-     * check.
+     * check. A server that reports an address must report the loopback address it was bound to.
      */
     private static void assumeListenerAddressReported(ServerUnderTest server) {
         String reported = server.exchange(HttpRequest.GET(PATH + "/listener").header(HttpHeaders.HOST, "localhost"), String.class)
             .body();
-        Assumptions.assumeTrue("loopback".equals(reported), "the server does not report a loopback listener address");
+        Assumptions.assumeFalse("none".equals(reported), "the server does not report its listener address");
+        assertEquals("loopback", reported, "the listener address of a server bound to 127.0.0.1");
     }
 
     @Requires(property = "spec.name", value = SPEC_NAME)
@@ -129,10 +130,15 @@ public class LoopbackHostCheckTest {
 
         @Get(value = "/listener", produces = "text/plain")
         String listener(HttpRequest<?> request) {
-            return request instanceof ServerHttpRequest<?> serverRequest
-                && serverRequest.getListenerAddress() instanceof InetSocketAddress address
+            if (!(request instanceof ServerHttpRequest<?> serverRequest) || serverRequest.getListenerAddress() == null) {
+                return "none";
+            }
+            if (serverRequest.getListenerAddress() instanceof InetSocketAddress address
                 && address.getAddress() != null
-                && address.getAddress().isLoopbackAddress() ? "loopback" : "unknown";
+                && address.getAddress().isLoopbackAddress()) {
+                return "loopback";
+            }
+            return "other: " + serverRequest.getListenerAddress();
         }
     }
 
