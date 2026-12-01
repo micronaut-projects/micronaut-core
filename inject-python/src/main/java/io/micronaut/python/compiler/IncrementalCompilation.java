@@ -58,6 +58,10 @@ import java.util.stream.Stream;
  */
 @Internal
 final class IncrementalCompilation {
+    // the characters of a Python identifier after the first (PEP 3131: XID_Continue, approximated by its categories)
+    static final String PYTHON_IDENTIFIER_PART = "\\p{L}\\p{Nl}\\p{Mn}\\p{Mc}\\p{Nd}\\p{Pc}";
+    // a Python identifier (PEP 3131), so a class or module named with non-ASCII letters is seen like the processor sees it
+    static final String PYTHON_IDENTIFIER = "[\\p{L}\\p{Nl}_][" + PYTHON_IDENTIFIER_PART + "]*";
     private static final int MAX_GLOBAL_FILE_DIGESTS = 8192;
     private static final Map<Path, FileDigest> GLOBAL_FILE_DIGESTS = new ConcurrentHashMap<>();
     private static final String STATE_FILE = "state.properties";
@@ -73,10 +77,6 @@ final class IncrementalCompilation {
     private static final String PYTHON_INIT_MODULE_SUFFIX = ".__init__";
     // a Java identifier, non-ASCII letters included (\w in a pattern is ASCII only)
     private static final String JAVA_IDENTIFIER = "\\p{javaJavaIdentifierStart}\\p{javaJavaIdentifierPart}*";
-    // the characters of a Python identifier after the first (PEP 3131: XID_Continue, approximated by its categories)
-    static final String PYTHON_IDENTIFIER_PART = "\\p{L}\\p{Nl}\\p{Mn}\\p{Mc}\\p{Nd}\\p{Pc}";
-    // a Python identifier (PEP 3131), so a class or module named with non-ASCII letters is seen like the processor sees it
-    static final String PYTHON_IDENTIFIER = "[\\p{L}\\p{Nl}_][" + PYTHON_IDENTIFIER_PART + "]*";
     private static final Pattern JAVA_PACKAGE = Pattern.compile("(?m)^\\s*package\\s+([\\p{javaJavaIdentifierPart}.]+)\\s*;");
     private static final Pattern JAVA_TYPE = Pattern.compile("\\b(?:class|interface|record|enum|@interface)\\s+(" + JAVA_IDENTIFIER + ")");
     private static final Pattern PYTHON_TYPE = Pattern.compile("(?m)^\\s*class\\s+(" + PYTHON_IDENTIFIER + ")");
