@@ -148,6 +148,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     private static final String AS_FLOAT = "asFloat";
     private static final String JAVA_LANG_STRING = "java.lang.String";
     private static final String SERIAL_VERSION_UID = "serialVersionUID";
+    private static final String CONTEXT_POOLED_ANNOTATION = "io.micronaut.context.python.scope.ContextPooled";
     private static final String CONVERT = "convert";
     private static final String AS_OBJECT_METHOD = "asObject";
     private static final String CONVERT_VALUE = "convertValue";
@@ -271,7 +272,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
      */
     private static final Set<String> INJECTION_ANNOTATION_PACKAGE_PREFIXES = Set.of("jakarta.inject.", "javax.inject.", "jakarta.annotation.", "javax.annotation.");
     private static final String JAVA_LANG_PACKAGE_PREFIX = "java.lang.";
-    private static final String WITH_VARARGS = "withVarargs";
+    static final String WITH_VARARGS = "withVarargs";
     private static final String PYTHON_METHOD_KEY_PREFIX = "python:";
     static final Set<String> TYPE_ANNOTATIONS_TO_SKIP_IN_SOURCE = Set.of(
         "io.micronaut.core.annotation.NonNull",
@@ -402,6 +403,36 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     }
 
     /**
+     * Whether the stub of a Python class has the public constructor wrapping an existing Python value
+     * ({@code Value}) and every Python superclass stub it delegates that value to has one too: no stub
+     * in the chain is a test, a pooled class or extends a host class, each of which is constructed
+     * otherwise. Such a stub only stores the value (an introspected one reads its bean properties from
+     * it unless it is {@code null}), so the stub of a subclass that overrides
+     * {@code asPolyglotValue()} can construct it with {@code null}.
+     *
+     * @param element The class element
+     * @return {@code true} when the stub and its Python superclass stubs wrap a value
+     */
+    static boolean hasValueConstructorChain(ClassElement element) {
+        ClassElement current = element;
+        while (current instanceof AbstractPythonClassElement) {
+            if (current.hasStereotype(CONTEXT_POOLED_ANNOTATION)
+                || current.getEnclosedElement(ElementQuery.ALL_METHODS.onlyInstance().annotated(PythonStubGenerator::isJunit5TestMethod)).isPresent()) {
+                return false;
+            }
+            ClassElement parent = current.getSuperType().orElse(null);
+            if (parent != null
+                && !(parent instanceof AbstractPythonClassElement)
+                && !Object.class.getName().equals(parent.getName())
+                && !parent.isInterface()) {
+                return false;
+            }
+            current = parent;
+        }
+        return true;
+    }
+
+    /**
      * Whether the stub of a Python class owns the Python object it creates through its no-argument
      * constructor: such a stub has the protected constructor taking the class reference of the object,
      * which the stubs of its subclasses create their objects through, and creates the object again in
@@ -473,7 +504,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                 if (decoratorDef != null) {
                     return;
                 }
-                if (scriptElement.hasStereotype("io.micronaut.context.python.scope.ContextPooled")) {
+                if (scriptElement.hasStereotype(CONTEXT_POOLED_ANNOTATION)) {
                     if (classBuilders.containsKey(scriptElement.getName())) {
                         return;
                     }
@@ -494,7 +525,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                     return;
                 }
 
-                if (classElement.hasStereotype("io.micronaut.context.python.scope.ContextPooled")) {
+                if (classElement.hasStereotype(CONTEXT_POOLED_ANNOTATION)) {
                     if (classBuilders.containsKey(classElement.getName())) {
                         return;
                     }
@@ -1226,9 +1257,14 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                                     assigns.add(aThis.field(pythonValueFinal).assign(val));
                                 }
                                 if (!beanProperties.isEmpty()) {
-                                    assigns.add(registerConverting(aThis, val));
+                                    // A null value is the stub of a pooled subclass constructing this one
+                                    // (see hasValueConstructorChain): it serves an object per context, so
+                                    // there are no properties to read here.
+                                    List<StatementDef> propertyAssigns = new ArrayList<>();
+                                    propertyAssigns.add(registerConverting(aThis, val));
+                                    propertyAssigns.addAll(polyglotValuePropertyAssignments(aThis, val, beanProperties, propertyFields, syncSnapshotFields));
+                                    assigns.add(val.isNonNull().doIf(StatementDef.multi(propertyAssigns)));
                                 }
-                                assigns.addAll(polyglotValuePropertyAssignments(aThis, val, beanProperties, propertyFields, syncSnapshotFields));
                                 return StatementDef.multi(assigns);
                             })
                         ));
@@ -5139,7 +5175,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
      * implementation declares {@code *args}. When the bridged method is the Java interface method itself
      * (the Python type hints did not match its signature), the Python method is looked up by name and arity.
      */
-    private static boolean spreadsVarargs(MethodElement methodElement, ClassElement owner) {
+    static boolean spreadsVarargs(MethodElement methodElement, ClassElement owner) {
         ParameterElement[] parameters = methodElement.getParameters();
         if (parameters.length == 0 || !parameters[parameters.length - 1].getType().isArray()) {
             return false;
