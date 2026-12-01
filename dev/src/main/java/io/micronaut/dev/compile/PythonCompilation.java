@@ -249,15 +249,7 @@ final class PythonCompilation implements AutoCloseable {
                 stubs.add(file.substring(0, file.length() - ".java".length()).replace('/', '.'));
             }
         }
-        Set<String> stubClasses = new LinkedHashSet<>(stubs);
-        for (String stub : stubs) {
-            String mapping = stub + TARGET_TYPE_MAPPING_SUFFIX;
-            // only a mapping the compiler registered for the stub is its own: a stub of an annotation with no
-            // generated mapping leaves a separately compiled class of that name to whoever wrote it
-            if (files.contains(TARGET_TYPE_MAPPING_SERVICE + mapping)) {
-                stubClasses.add(mapping);
-            }
-        }
+        Set<String> stubClasses = stubClasses(stubs, files);
         Set<String> built = new TreeSet<>();
         for (String file : files) {
             Set<String> classes = topLevelClasses(List.of(file));
@@ -267,6 +259,23 @@ final class PythonCompilation implements AutoCloseable {
             }
         }
         return built;
+    }
+
+    /**
+     * The classes of the stubs: the stubs themselves and the target type mapping the compiler generated for
+     * each, when its service descriptor registers it.
+     */
+    private static Set<String> stubClasses(Set<String> stubs, Set<String> files) {
+        Set<String> stubClasses = new LinkedHashSet<>(stubs);
+        for (String stub : stubs) {
+            String mapping = stub + TARGET_TYPE_MAPPING_SUFFIX;
+            // only a mapping the compiler registered for the stub is its own: a stub of an annotation with no
+            // generated mapping leaves a separately compiled class of that name to whoever wrote it
+            if (files.contains(TARGET_TYPE_MAPPING_SERVICE + mapping)) {
+                stubClasses.add(mapping);
+            }
+        }
+        return stubClasses;
     }
 
     private static boolean isIndexEntryOf(String file, Set<String> classes) {
