@@ -868,7 +868,9 @@ abstract class MultiplexedServerHandler {
                     return;
                 }
 
-                unacknowledged = Long.MIN_VALUE;
+                // the data received so far counts as consumed too: e.g. when the body is closed,
+                // what it buffered is dropped without being reported to onBytesConsumed
+                releaseUnacknowledged();
             }
 
             @Override

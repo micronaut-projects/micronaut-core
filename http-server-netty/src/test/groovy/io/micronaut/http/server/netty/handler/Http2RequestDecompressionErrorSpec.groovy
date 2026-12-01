@@ -71,6 +71,11 @@ class Http2RequestDecompressionErrorSpec extends Specification {
      * the body without an async step before.
      */
     boolean subscribeOnAccept
+    /**
+     * Whether the request handler closes the body right away, without reading it, and leaves
+     * the response pending.
+     */
+    boolean closeOnAccept
     List<Throwable> failures = []
     // netty logs, rather than propagates, failures of connection listeners such as the
     // decompressor cleanup
@@ -89,6 +94,9 @@ class Http2RequestDecompressionErrorSpec extends Specification {
                 requests.add(request)
                 bodies.add(body)
                 outbound.add(outboundAccess)
+                if (closeOnAccept) {
+                    body.close()
+                }
                 if (subscribeOnAccept) {
                     Flux.from(body.toByteArrayPublisher()).subscribe({}, { failures.add(it) })
                 }
@@ -275,6 +283,33 @@ class Http2RequestDecompressionErrorSpec extends Specification {
 
         where:
         sameRead << [true, false]
+    }
+
+    def "data buffered before the request was accepted is returned to flow control when the body is closed (#description)"() {
+        given:
+        closeOnAccept = true
+
+        when:
+        // headers and data in the same read: the data is buffered, then replayed into the body
+        // when the request is accepted (on read complete, or when the body fails)
+        def stream = sendHeaders()
+        client.write(new DefaultHttp2DataFrame(Unpooled.wrappedBuffer(data), false).stream(stream))
+        client.flush()
+        EmbeddedTestUtil.advance(server, client)
+
+        then:
+        server.checkException()
+        unboundErrors.isEmpty()
+        requests.size() == 1
+        // the stream stays open: no END_STREAM, and no response yet
+        unconsumedConnectionBytes() == 0
+        !duplex.received.any { it instanceof Http2ResetFrame }
+        server.isOpen()
+
+        where:
+        description           | data
+        'valid gzip'          | gzip('{"test":"prefix"}'.getBytes(StandardCharsets.UTF_8))
+        'prefix then garbage' | gzipPrefixThenGarbage()
     }
 
     def "no 100 Continue is sent when the body failed before the request was accepted"() {
