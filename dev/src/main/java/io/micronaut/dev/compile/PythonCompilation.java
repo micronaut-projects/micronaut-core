@@ -71,6 +71,10 @@ final class PythonCompilation implements AutoCloseable {
      * The suffix of the TargetTypeMapping the Pyronaut compiler generates, as a class file without a source, for a stub.
      */
     private static final String TARGET_TYPE_MAPPING_SUFFIX = "TargetTypeMapping";
+    /**
+     * The service descriptor directory under which the Pyronaut compiler registers the TargetTypeMapping of a stub.
+     */
+    private static final String TARGET_TYPE_MAPPING_SERVICE = INDEX_PREFIX + "io.micronaut.context.python.TargetTypeMapping/";
 
     private final PythonProcessingSession session = new PythonProcessingSession();
     // the class outputs compiled in this session: the first compilation of each starts over
@@ -233,7 +237,7 @@ final class PythonCompilation implements AutoCloseable {
      * The outputs of a build by the Pyronaut compiler: the Python modules under {@code META-INF/GRAALPY-VFS},
      * the generated application class, and the stubs, whose sources the compiler writes beside their classes,
      * with their classes, the classes generated for them (the target type mapping of a stub among them, which
-     * has no source) and their index entries. A module deleted before
+     * has no source, when its service descriptor registers it) and their index entries. A module deleted before
      * the first compilation in development mode takes these with it; the classes of a Java source deleted
      * then stay, as they do for the other compilers, until the build tool cleans them.
      */
@@ -247,7 +251,12 @@ final class PythonCompilation implements AutoCloseable {
         }
         Set<String> stubClasses = new LinkedHashSet<>(stubs);
         for (String stub : stubs) {
-            stubClasses.add(stub + TARGET_TYPE_MAPPING_SUFFIX);
+            String mapping = stub + TARGET_TYPE_MAPPING_SUFFIX;
+            // only a mapping the compiler registered for the stub is its own: a stub of an annotation with no
+            // generated mapping leaves a separately compiled class of that name to whoever wrote it
+            if (files.contains(TARGET_TYPE_MAPPING_SERVICE + mapping)) {
+                stubClasses.add(mapping);
+            }
         }
         Set<String> built = new TreeSet<>();
         for (String file : files) {

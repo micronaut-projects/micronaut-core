@@ -104,6 +104,19 @@ class PythonCompilationOutputsTest {
     }
 
     @Test
+    void aClassNamedLikeTheTargetTypeMappingOfAStubWithoutItsDescriptorIsNotAnOutputOfABuildByPyronaut() throws IOException {
+        Path classes = directory.resolve("classes");
+        // the stub of an annotation, for which the compiler generates no mapping
+        write(classes, "app/Tag.java", "x");
+        write(classes, "app/Tag.class", "x");
+        // a class of the mapping's name compiled separately, with no TargetTypeMapping descriptor
+        write(classes, "app/TagTargetTypeMapping.class", "x");
+        write(classes, "META-INF/micronaut/io.micronaut.inject.BeanDefinitionReference/app.$TagTargetTypeMapping$Definition$Reference", "");
+
+        assertEquals(Set.of("app/Tag.java", "app/Tag.class"), PythonCompilation.builtOutputs(classes));
+    }
+
+    @Test
     void theOutputsAreMirroredAndWhatAnotherToolWroteIsKept() throws IOException {
         Path work = directory.resolve("classes-python");
         Path classes = directory.resolve("classes");
