@@ -301,9 +301,10 @@ public final class PythonHostMembers {
      * The Python object a generated bridge passes to a Python method of the given context for an argument
      * that is a generated wrapper ({@link PythonObjectArguments}), handed over as
      * {@link #pythonElements(Value, int)} hands over the elements of a collection: the object is associated
-     * with the wrapper, so the attributes the method assigns reach the wrapper as they are written, the
-     * JavaBean accessors of the wrapper are available on it, and Java finds the wrapper again when the
-     * object is passed back. A wrapper of another context is handed over as a copy made in the context.
+     * with the wrapper, so the attributes the method assigns reach the wrapper as they are written and Java
+     * finds the wrapper again when the object is passed back. Unlike an element, the object gets no JavaBean
+     * accessor aliases: a Python method reads and assigns the attributes of its argument. A wrapper of another
+     * context is handed over as a copy made in the context.
      *
      * @param context The context of the Python method
      * @param wrapper The wrapper
@@ -314,7 +315,7 @@ public final class PythonHostMembers {
         if (!isHandedOver(wrapper)) {
             return null;
         }
-        Value object = handOver(context, new Object[] {wrapper}).getArrayElement(0);
+        Value object = handOver(context, new Object[] {wrapper}, false).getArrayElement(0);
         return object.isProxyObject() || object.isHostObject() ? null : object;
     }
 
@@ -328,10 +329,19 @@ public final class PythonHostMembers {
     }
 
     private static Value handOver(Object[] elements) {
-        return handOver(Context.getCurrent(), elements);
+        return handOver(Context.getCurrent(), elements, true);
     }
 
-    private static Value handOver(Context context, Object[] elements) {
+    /**
+     * Hands elements over to Python as the list of their Python objects (see {@link #pythonElements(Value, int)}).
+     *
+     * @param context The context the elements are handed to
+     * @param elements The elements
+     * @param accessorAliases Whether the classes of the handed-over objects get the JavaBean accessor aliases
+     * of their wrappers ({@link #accessorAliases(Value, Value)}): elements of a collection do, arguments do not
+     * @return The list
+     */
+    private static Value handOver(Context context, Object[] elements, boolean accessorAliases) {
         Object[] items = new Object[elements.length];
         int[] wrapperIndexes = new int[elements.length];
         int wrapperCount = 0;
@@ -354,15 +364,17 @@ public final class PythonHostMembers {
         if (wrapperCount == 0) {
             return PythonContextRuntime.helper(context, PYTHON_LIST_OF).execute(items);
         }
-        // the elements enter Python with the call, followed by a triple for each object of a wrapper: its
-        // index, the back-reference to the wrapper, which Python associates with an object that has none yet,
-        // and the wrapper, which replaces an object that cannot keep it
-        Object[] arguments = new Object[1 + items.length + wrapperCount * 3];
+        // the elements enter Python with the call, after their count and whether to install accessor aliases,
+        // followed by a triple for each object of a wrapper: its index, the back-reference to the wrapper,
+        // which Python associates with an object that has none yet, and the wrapper, which replaces an object
+        // that cannot keep it
+        Object[] arguments = new Object[2 + items.length + wrapperCount * 3];
         arguments[0] = items.length;
-        System.arraycopy(items, 0, arguments, 1, items.length);
+        arguments[1] = accessorAliases;
+        System.arraycopy(items, 0, arguments, 2, items.length);
         for (int i = 0; i < wrapperCount; i++) {
             Object wrapper = elements[wrapperIndexes[i]];
-            int at = 1 + items.length + i * 3;
+            int at = 2 + items.length + i * 3;
             arguments[at] = wrapperIndexes[i];
             arguments[at + 1] = handed[wrapperIndexes[i]].owner();
             arguments[at + 2] = wrapper;

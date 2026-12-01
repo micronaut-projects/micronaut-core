@@ -44,9 +44,9 @@ import org.jspecify.annotations.Nullable;
  * <p>
  * The object is handed over as Python is handed the elements of a Java collection
  * ({@link PythonHostMembers}): it is associated with its wrapper, so an attribute the method assigns
- * reaches the wrapper as it is written (also on a copy made in another context), the JavaBean
- * accessors of the wrapper are available on it, and Java finds the wrapper again when the object is
- * passed back to it.
+ * reaches the wrapper as it is written (also on a copy made in another context) and Java finds the
+ * wrapper again when the object is passed back to it. Unlike an element, the object gets no JavaBean
+ * accessor aliases ({@code getName()}, {@code setCount()}): the method uses its attributes.
  * <p>
  * The Java fields of an introspected wrapper hold its state for Java (getters read them). An
  * assignment that does not go through the wrapper or the hand-over (an object that cannot keep the
@@ -132,8 +132,8 @@ final class PythonObjectArguments {
      * elements ({@link PythonHostMembers#handedOverArgument(Context, ValueCoercible)}), within the
      * conversion scope of the call, so that the conversion of the arguments passes those objects: an
      * attribute the method assigns reaches the wrapper as it is written, also on a copy made in the
-     * context, the JavaBean accessors of the wrapper are available on the object, and Java finds the
-     * wrapper again when the object is passed back.
+     * context, and Java finds the wrapper again when the object is passed back. No JavaBean accessor
+     * aliases are installed on the class of the object.
      *
      * @param context The context of the Python method
      * @param arguments The arguments of the bridge

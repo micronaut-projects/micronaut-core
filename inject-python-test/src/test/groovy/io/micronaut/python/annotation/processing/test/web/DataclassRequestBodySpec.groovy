@@ -214,9 +214,12 @@ class OrderService:
         first.count += 1
         return f"{first is second}|{second.count}"
 
-    def through_accessors(self, order: Order) -> str:
-        order.setCount(order.getCount() + 1)
-        return f"{type(order) is Order}|{order.getName()}|{'__micronaut_value_coercible_host__' in vars(order)}"
+    def through_attributes(self, order: Order) -> str:
+        order.count = order.count + 1
+        return f"{type(order) is Order}|{order.name}|{'__micronaut_value_coercible_host__' in vars(order)}"
+
+    def accessors(self, order: Order) -> str:
+        return f"{hasattr(order, 'getName')}|{hasattr(order, 'setCount')}|{hasattr(Order, 'getName')}"
 
     def echo(self, order: Order) -> Order:
         return order
@@ -247,6 +250,9 @@ class PooledOrderService:
 
     def make(self, name: str) -> Order:
         return Order(name, 1)
+
+    def accessors(self, order: Order) -> str:
+        return f"{hasattr(order, 'getName')}|{hasattr(order, 'setCount')}"
 
     def describe(self, receipt: Receipt) -> str:
         return f"{dataclasses.asdict(receipt)}|{type(receipt.note).__name__}"
@@ -328,16 +334,19 @@ def drive_coroutine(coroutine):
         context?.close()
     }
 
-    void "test a dataclass argument is handed over as the elements of a Java collection are"() {
+    void "test a dataclass argument is handed over as the elements of a Java collection are, without JavaBean accessor aliases"() {
         given:
         def context = buildContext(ORDER, false, ["micronaut.python.pool.size": 1])
         def service = context.getBean(context.classLoader.loadClass("python.OrderService"))
         def pooled = context.getBean(context.classLoader.loadClass("python.PooledOrderService"))
         def order = newOrder(context, "x", 1)
 
-        expect: "the JavaBean accessors of the wrapper are available on the object, which keeps its own attributes"
-        service.through_accessors(order) == "True|x|False"
+        expect: "an attribute assigned on the object reaches the wrapper, and the object keeps its own attributes only"
+        service.through_attributes(order) == "True|x|False"
         order.count == 2
+
+        and: "a class whose objects are only ever passed as arguments gets no JavaBean accessor aliases"
+        service.accessors(order) == "False|False|False"
 
         and: "the object passed back to Java is the wrapper it was handed over from"
         service.echo(order).is(order)
@@ -347,6 +356,12 @@ def drive_coroutine(coroutine):
         pooled.update(order) == "Order"
         order.count == 3
         order.note == "pooled"
+
+        and: "the copy gets no JavaBean accessor aliases either"
+        pooled.accessors(order) == "False|False"
+
+        and: "the object is still the wrapper's own once passed back"
+        service.echo(order).is(order)
 
         cleanup:
         context?.close()

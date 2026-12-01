@@ -207,17 +207,21 @@ def _micronaut_members():
     return _micronaut_host_members
 
 
-def _micronaut_track_writes(cls, value, reference):
+def _micronaut_track_writes(cls, value, reference, accessor_aliases=True):
     """Makes an attribute written on a handed-over object reach its wrapper, and exposes the back-reference.
 
     The class reports writes of the attributes the wrapper maps to readable Java properties, and answers the
     back-reference member Java reads to find the wrapper of an object it is handed (repository.update(book)).
+    With accessor_aliases (the elements of a Java collection, not the arguments of a call), the class also
+    gets the JavaBean accessors of the wrapper, also when its writes were tracked before without them.
     """
     if cls.__dict__.get("__micronaut_writes_tracked__"):
+        if accessor_aliases and not cls.__dict__.get("__micronaut_accessor_aliases__"):
+            _micronaut_install_accessor_aliases(cls, value, reference, _micronaut_members())
         return
     host_members = _micronaut_members()
     original = cls.__setattr__
-    properties = _micronaut_install_accessor_aliases(cls, value, reference, host_members)
+    properties = _micronaut_install_accessor_aliases(cls, value, reference, host_members, accessor_aliases)
 
     def __setattr__(self, name, value):
         original(self, name, value)
@@ -264,13 +268,16 @@ def _micronaut_accessor_setter(alias, attribute):
     return setter
 
 
-def _micronaut_install_accessor_aliases(cls, value, reference, host_members):
+def _micronaut_install_accessor_aliases(cls, value, reference, host_members, install=True):
     """Installs the JavaBean accessors of the wrapper (point.getX(), point.setX(1)) on the class of its object.
 
     Code written against the wrapper calls them. They are methods of the class rather than answers of a
     __getattr__, which Truffle interop sees as members that are both readable and insertable; a class that
-    already has a member of the name keeps it. Returns the attributes the wrapper maps to readable properties.
+    already has a member of the name keeps it. Returns the attributes the wrapper maps to readable properties;
+    without install, it only returns them.
     """
+    if install:
+        type.__setattr__(cls, "__micronaut_accessor_aliases__", True)
     names = set(getattr(cls, "__dataclass_fields__", ()))
     names.update(name for name in value.__dict__ if not name.startswith("__"))
     for klass in cls.__mro__:
@@ -284,7 +291,7 @@ def _micronaut_install_accessor_aliases(cls, value, reference, host_members):
         alias, kind, attribute = str(aliases[i]), str(aliases[i + 1]), str(aliases[i + 2])
         if kind == "get":
             readable.add(attribute)
-        if hasattr(cls, alias):
+        if not install or hasattr(cls, alias):
             continue
         accessor = _micronaut_accessor_getter if kind == "get" else _micronaut_accessor_setter
         type.__setattr__(cls, alias, accessor(alias, attribute))
@@ -294,14 +301,15 @@ def _micronaut_install_accessor_aliases(cls, value, reference, host_members):
     return frozenset(readable)
 
 
-def __micronaut_hand_over(size, *arguments):
-    """The list handed to Python for the elements of a Java collection.
+def __micronaut_hand_over(size, accessor_aliases, *arguments):
+    """The list handed to Python for the elements of a Java collection (or the arguments of a call).
 
     The first size arguments are the elements, the rest triples of the index of an element that is the object
     of a generated wrapper, the back-reference to the wrapper and the wrapper. The object is associated with
     its wrapper, and its class reports attribute writes to the wrapper, so that Java reads what Python wrote;
     an object that cannot be (a class with __slots__ and no __dict__ or weak references) is replaced by the
-    wrapper.
+    wrapper. With accessor_aliases the class also gets the JavaBean accessors of the wrapper; the arguments of
+    a call are handed over without them.
     """
     result = list(arguments[:size])
     for i in range(size, len(arguments), 3):
@@ -322,7 +330,7 @@ def __micronaut_hand_over(size, *arguments):
         else:
             if preset is not None:
                 attributes.pop(_MICRONAUT_HOST_MEMBER, None)
-            _micronaut_track_writes(type(value), value, reference)
+            _micronaut_track_writes(type(value), value, reference, accessor_aliases)
     return result
 
 
