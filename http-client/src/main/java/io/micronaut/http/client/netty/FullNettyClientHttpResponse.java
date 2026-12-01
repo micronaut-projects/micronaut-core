@@ -287,7 +287,7 @@ public class FullNettyClientHttpResponse<B> implements HttpResponse<B>, NettyHtt
         }
         Charset charset = contentType.flatMap(MediaType::getCharset).orElse(StandardCharsets.UTF_8);
         return conversionService.convert(
-                unpooledContent.slice().toString(charset), type, ConversionContext.of(type, null, charset));
+                unpooledContent.slice().toString(charset), ConversionContext.of(type, null, charset));
     }
 
     private static boolean isTextual(Optional<MediaType> contentType) {
