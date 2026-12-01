@@ -18,8 +18,10 @@ package io.micronaut.http.server.netty.handler;
 import io.micronaut.core.annotation.Internal;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufAllocator;
+import io.netty.util.concurrent.FastThreadLocal;
 import org.jspecify.annotations.Nullable;
 
+import java.util.Objects;
 import java.util.concurrent.Executor;
 
 /**
@@ -61,21 +63,31 @@ final class PieceAccumulator implements Runnable {
      */
     static final int COMPACTION_LIMIT = AGGREGATION_LIMIT / 2;
 
+    /**
+     * Single-slot per-thread cache for the {@value #AGGREGATION_LIMIT}-byte staging array.
+     * Checked out when combining begins and returned once the staged bytes leave the accumulator,
+     * so concurrent accumulators on the same event loop never alias the same array, and an idle
+     * stream holds none.
+     */
+    private static final FastThreadLocal<byte @Nullable []> STAGING_POOL = new FastThreadLocal<>();
+
     private final Executor loop;
     private final ByteBufAllocator allocator;
     private final Output output;
     /**
-     * The bytes held back in this turn, or {@code null}.
+     * A lone piece held back in this turn, or {@code null}.
      */
     @Nullable
     private ByteBuf held;
     /**
-     * {@code true} iff {@link #held} is the accumulator's own {@value #AGGREGATION_LIMIT} byte
-     * buffer, which further pieces are appended to. Otherwise it is a lone piece as it arrived.
+     * Staging heap array used when two or more small pieces are combined in the same turn.
+     * Accumulating into a byte array avoids per-piece direct buffer writes; on drain the staged
+     * bytes are copied into a channel-allocator buffer in one write.
      */
-    private boolean combined;
+    private byte @Nullable [] staging;
+    private int stagingLength;
     /**
-     * The bytes of {@link #held} that have already been reported as consumed.
+     * The bytes of the held/staged data that have already been reported as consumed.
      */
     private int acknowledged;
     /**
@@ -98,12 +110,19 @@ final class PieceAccumulator implements Runnable {
         this.output = output;
     }
 
+    private int heldLength() {
+        if (stagingLength > 0) {
+            return stagingLength;
+        }
+        ByteBuf current = held;
+        return current == null ? 0 : current.readableBytes();
+    }
+
     /**
      * @return The bytes held that have not been reported as consumed yet
      */
     int unacknowledged() {
-        ByteBuf current = held;
-        return current == null ? 0 : current.readableBytes() - acknowledged;
+        return heldLength() - acknowledged;
     }
 
     /**
@@ -114,11 +133,10 @@ final class PieceAccumulator implements Runnable {
      * @return The bytes held that had not been acknowledged before, possibly {@code 0}
      */
     int acknowledge() {
-        ByteBuf current = held;
-        if (current == null) {
+        int size = heldLength();
+        if (size == 0) {
             return 0;
         }
-        int size = current.readableBytes();
         int n = size - acknowledged;
         acknowledged = size;
         return n;
@@ -147,18 +165,24 @@ final class PieceAccumulator implements Runnable {
             }
             return;
         }
-        ByteBuf current = held;
-        if (current != null && current.readableBytes() + size > AGGREGATION_LIMIT) {
+        int currentSize = heldLength();
+        if (currentSize > 0 && currentSize + size > AGGREGATION_LIMIT) {
             drain();
             if (closed) {
                 piece.release();
                 return;
             }
-            current = null;
+            currentSize = 0;
         }
-        current = current == null ? piece : combine(current, piece);
-        held = current;
-        if (current.readableBytes() == AGGREGATION_LIMIT) {
+        int newSize;
+        if (currentSize == 0 && held == null) {
+            held = piece;
+            newSize = size;
+        } else {
+            stageCombine(piece);
+            newSize = stagingLength;
+        }
+        if (newSize == AGGREGATION_LIMIT) {
             drain();
         } else if (!drainScheduled) {
             drainScheduled = true;
@@ -180,26 +204,24 @@ final class PieceAccumulator implements Runnable {
             return;
         }
         closed = true;
-        ByteBuf current = held;
+        int currentSize = heldLength();
         int ack = acknowledged;
-        held = null;
         acknowledged = 0;
-        if (current != null) {
-            if (!mergeLast) {
-                output.writePiece(compact(current), false, ack);
-                ack = 0;
-            } else if (!last.isReadable()) {
+        if (currentSize > 0 || held != null) {
+            if (mergeLast && !last.isReadable()) {
                 last.release();
-                last = compact(current);
-            } else if (last.readableBytes() <= SMALL_PIECE_LIMIT
-                && current.readableBytes() + last.readableBytes() <= AGGREGATION_LIMIT) {
-                last = compact(combine(current, last));
+                last = takeHeldBuffer();
+            } else if (mergeLast && last.readableBytes() <= SMALL_PIECE_LIMIT
+                && currentSize + last.readableBytes() <= AGGREGATION_LIMIT) {
+                stageCombine(last);
+                last = takeStagedBuffer();
             } else {
-                output.writePiece(compact(current), false, ack);
+                // not to be combined, or too large to: what is held goes first
+                output.writePiece(takeHeldBuffer(), false, ack);
                 ack = 0;
             }
         }
-        combined = false;
+        recycleStaging();
         output.writePiece(last, true, ack);
     }
 
@@ -207,15 +229,14 @@ final class PieceAccumulator implements Runnable {
      * Hand what is held to the output now, with the bytes of it already acknowledged.
      */
     void drain() {
-        ByteBuf current = held;
-        if (current == null) {
+        if (stagingLength == 0 && held == null) {
+            // nothing, or only empty pieces that were combined: the staging array they checked
+            // out goes back to the pool, so that an idle stream holds none
+            recycleStaging();
             return;
         }
-        // compacted while still held, so release() frees it if the copy cannot be allocated
-        current = compact(current);
+        ByteBuf current = takeHeldBuffer();
         int ack = acknowledged;
-        held = null;
-        combined = false;
         acknowledged = 0;
         output.writePiece(current, false, ack);
     }
@@ -227,8 +248,9 @@ final class PieceAccumulator implements Runnable {
         closed = true;
         ByteBuf current = held;
         held = null;
-        combined = false;
+        stagingLength = 0;
         acknowledged = 0;
+        recycleStaging();
         if (current != null) {
             current.release();
         }
@@ -246,42 +268,69 @@ final class PieceAccumulator implements Runnable {
         }
     }
 
-    private ByteBuf combine(ByteBuf current, ByteBuf next) {
-        if (!combined) {
-            // the allocator of the channel: a piece may come from another one, e.g. a wrapped array
-            ByteBuf copy = allocator.buffer(AGGREGATION_LIMIT, AGGREGATION_LIMIT);
-            append(copy, current);
-            current = copy;
-            combined = true;
+    private void stageCombine(ByteBuf next) {
+        byte[] buf = staging;
+        if (buf == null) {
+            buf = STAGING_POOL.get();
+            if (buf != null) {
+                STAGING_POOL.set(null);
+            } else {
+                buf = new byte[AGGREGATION_LIMIT];
+            }
+            staging = buf;
         }
-        append(current, next);
-        return current;
+        ByteBuf lone = held;
+        if (lone != null) {
+            held = null;
+            stagingLength = copyAndRelease(lone, buf, 0);
+        }
+        stagingLength += copyAndRelease(next, buf, stagingLength);
     }
 
-    /**
-     * @param buffer The buffer that leaves the accumulator
-     * @return The buffer, or a copy of its exact size if it is a sparsely filled combined buffer
-     */
-    private ByteBuf compact(ByteBuf buffer) {
-        int size = buffer.readableBytes();
-        if (!combined || size > COMPACTION_LIMIT) {
-            return buffer;
+    private ByteBuf takeHeldBuffer() {
+        ByteBuf lone = held;
+        if (lone != null) {
+            held = null;
+            // nothing is staged next to a lone piece, but empty pieces before it may have checked
+            // out the staging array
+            recycleStaging();
+            return lone;
         }
-        // a copy: reducing the capacity does not return memory with every allocator
-        ByteBuf exact = allocator.buffer(size, size);
-        append(exact, buffer);
-        return exact;
+        return takeStagedBuffer();
     }
 
-    private static void append(ByteBuf target, ByteBuf piece) {
+    private ByteBuf takeStagedBuffer() {
+        int size = stagingLength;
+        stagingLength = 0;
+        byte[] buf = Objects.requireNonNull(staging);
+        int capacity = size > COMPACTION_LIMIT ? AGGREGATION_LIMIT : size;
+        ByteBuf out = allocator.buffer(capacity, capacity);
+        out.writeBytes(buf, 0, size);
+        recycleStaging();
+        return out;
+    }
+
+    private void recycleStaging() {
+        byte[] buf = staging;
+        if (buf != null) {
+            staging = null;
+            if (STAGING_POOL.get() == null) {
+                STAGING_POOL.set(buf);
+            }
+        }
+    }
+
+    private static int copyAndRelease(ByteBuf piece, byte[] dest, int destOffset) {
         int n = piece.readableBytes();
-        if (piece.hasArray()) {
-            // straight from the array, without the NIO view a heap-to-direct copy goes through
-            target.writeBytes(piece.array(), piece.arrayOffset() + piece.readerIndex(), n);
-        } else {
-            target.writeBytes(piece, piece.readerIndex(), n);
+        if (n > 0) {
+            if (piece.hasArray()) {
+                System.arraycopy(piece.array(), piece.arrayOffset() + piece.readerIndex(), dest, destOffset, n);
+            } else {
+                piece.getBytes(piece.readerIndex(), dest, destOffset, n);
+            }
         }
         piece.release();
+        return n;
     }
 
     /**
