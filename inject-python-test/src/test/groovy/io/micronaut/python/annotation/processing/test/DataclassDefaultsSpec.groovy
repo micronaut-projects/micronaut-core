@@ -847,6 +847,131 @@ class Item(Named, Tagged):
         context?.close()
     }
 
+    void "test a base dataclass declaring only an init=False field keeps its position for a subclass"() {
+        given:
+        def pythonCode = '''
+from dataclasses import dataclass, field
+from micronaut.core.annotation import Introspected
+
+
+@dataclass
+class Reserved:
+    first: str = field(init=False)
+
+
+@Introspected
+@dataclass
+class Filled(Reserved):
+    second: str
+    first: str
+'''
+
+        when:
+        def context = buildContext(pythonCode)
+        def introspection = getBeanIntrospection(context, "python.Filled")
+
+        then: "Python generates Filled(first, second): first keeps the position Reserved declared it at"
+        introspection.constructorArguments*.name == ["first", "second"]
+
+        when:
+        def filled = introspection.instantiate("a", "b")
+
+        then:
+        filled.first == "a"
+        filled.second == "b"
+        filled.asPolyglotValue().getMember("first").asString() == "a"
+        filled.asPolyglotValue().getMember("second").asString() == "b"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "test a dataclass diamond takes the field each base inherits, not only the fields it declares"() {
+        given:
+        def pythonCode = '''
+from dataclasses import dataclass, field
+from micronaut.core.annotation import Introspected
+
+
+@dataclass
+class Root:
+    value: str = "root"
+
+
+@dataclass
+class Left(Root):
+    pass
+
+
+@dataclass
+class Right(Root):
+    value: str = field(init=False, default="right")
+
+
+@Introspected
+@dataclass
+class Both(Left, Right):
+    pass
+'''
+
+        when:
+        def context = buildContext(pythonCode)
+        def introspection = getBeanIntrospection(context, "python.Both")
+
+        then: "Left, merged after Right, contributes the value field it inherits from Root: Both(value='root')"
+        introspection.constructorArguments*.name == ["value"]
+
+        when:
+        def both = introspection.instantiate("given")
+
+        then:
+        both.value == "given"
+        both.asPolyglotValue().getMember("value").asString() == "given"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "test a dataclass subclass of a dataclass with a handwritten __init__ takes the fields of the base"() {
+        given:
+        def pythonCode = '''
+from dataclasses import dataclass
+from micronaut.core.annotation import Introspected
+
+
+@dataclass
+class Normalised:
+    name: str
+
+    def __init__(self, raw: str):
+        self.name = raw.upper()
+
+
+@Introspected
+@dataclass
+class Counted(Normalised):
+    count: int
+'''
+
+        when:
+        def context = buildContext(pythonCode)
+        def introspection = getBeanIntrospection(context, "python.Counted")
+
+        then: "the generated __init__ of Counted takes the fields, not the arguments of the handwritten __init__"
+        introspection.constructorArguments*.name == ["name", "count"]
+
+        when:
+        def counted = introspection.instantiate("n", 2)
+
+        then: "the generated __init__ assigns the field: the handwritten __init__ of the base does not run"
+        counted.name == "n"
+        counted.count == 2
+        counted.asPolyglotValue().getMember("name").asString() == "n"
+
+        cleanup:
+        context?.close()
+    }
+
     void "test a field excluded from __init__ is initialized by Python"() {
         given:
         def pythonCode = '''

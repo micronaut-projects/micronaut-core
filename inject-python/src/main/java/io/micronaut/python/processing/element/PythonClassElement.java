@@ -20,6 +20,7 @@ import io.micronaut.core.annotation.Internal;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -45,12 +46,14 @@ import io.micronaut.python.processing.model.ArgumentsDef;
 import io.micronaut.python.processing.model.AttributeDef;
 import io.micronaut.python.processing.model.ClassDef;
 import io.micronaut.python.processing.model.DecoratorDef;
+import io.micronaut.python.processing.model.DefaultFactoryDef;
 import io.micronaut.python.processing.model.ElementDef;
 import io.micronaut.python.processing.model.ExcludedFromInitDef;
 import io.micronaut.python.processing.model.FunctionDef;
 import io.micronaut.python.processing.model.PropertyDef;
 import io.micronaut.python.processing.model.TypeRef;
 import io.micronaut.python.processing.model.TypeVar;
+import io.micronaut.python.processing.model.UnevaluatedDefaultDef;
 import io.micronaut.python.processing.util.AnnotationNames;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.ConstructorElement;
@@ -77,6 +80,7 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
     private Map<String, ClassElement> resolvedTypeArguments;
     private FunctionDef constructor;
     private List<PythonClassElement> inheritedPythonClasses;
+    private @Nullable Map<String, @Nullable ArgumentDef> dataclassFields;
     private final List<ClassElement> introductionInterfaces = new ArrayList<>();
 
     public PythonClassElement(ClassDef classDef, PythonProcessingEnvironment environment) {
@@ -462,10 +466,11 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
 
     /**
      * Completes the {@code __init__} the processor derived from the fields of a dataclass with the fields of its
-     * dataclass bases. Python collects the fields of every dataclass in the method resolution order, walked from
-     * the most distant base to the class itself, plain classes in between contributing nothing: the fields of the
-     * bases come first and a field declared again keeps the position of its first declaration but takes the
-     * declaration of the most derived class, so a field a subclass declares again as {@code field(init=False)} is
+     * dataclass bases, as {@code dataclasses._process_class} does: it walks the method resolution order from the
+     * most distant base to the class itself and merges the fields of each base (its {@code __dataclass_fields__},
+     * which a plain class inherits from the nearest dataclass of its own method resolution order) into one map
+     * keyed by name, and then the fields the class declares. A field merged again keeps the position of its first
+     * declaration and takes the latest one, so a field a subclass declares again as {@code field(init=False)} is
      * not an argument of its {@code __init__}. An explicit {@code __init__} is used as declared, as in Python.
      *
      * @param constructor The constructor of the class definition, may be {@code null}
@@ -475,27 +480,17 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
         if (!isDataclass() || (constructor != null && !hasDataclassDecorator(constructor.decorators()))) {
             return constructor;
         }
-        // a null value marks a field that is not an __init__ argument (field(init=False)) but keeps its position:
-        // like dataclasses._process_class, which collects the __dataclass_fields__ of each dataclass base walking
-        // __mro__ in reverse, and then the fields of the class itself, into one dict keyed by name
-        Map<String, @Nullable ArgumentDef> fields = new LinkedHashMap<>();
-        boolean inherited = false;
-        List<PythonClassElement> mro = inheritedPythonClasses();
-        for (int i = mro.size() - 1; i >= 0; i--) {
-            PythonClassElement base = mro.get(i);
-            if (base.isDataclass()) {
-                inherited |= putDeclaredFields(base.getNativeType(), base.getNativeType().constructor(), fields);
-            }
-        }
-        if (!inherited) {
+        if (inheritedPythonClasses().stream().allMatch(base -> base.visibleDataclassFields().isEmpty())) {
             return constructor;
         }
-        putDeclaredFields(getNativeType(), constructor, fields);
-        List<ArgumentDef> arguments = new ArrayList<>(fields.size());
-        for (ArgumentDef field : fields.values()) {
+        List<ArgumentDef> arguments = new ArrayList<>();
+        for (ArgumentDef field : dataclassFields().values()) {
             if (field != null) {
                 arguments.add(field);
             }
+        }
+        if (arguments.isEmpty() && constructor == null) {
+            return null;
         }
         FunctionDef template = constructor != null ? constructor : new FunctionDef(FunctionDef.CONSTRUCTOR_NAME, dataclassConstructorDecorators());
         return new FunctionDef(
@@ -517,25 +512,60 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
     }
 
     /**
+     * The fields of this dataclass in the order of its generated {@code __init__}, as Python's
+     * {@code __dataclass_fields__}: a field that is an {@code __init__} argument maps to that argument, a field
+     * declared {@code field(init=False)} to {@code null}, which keeps its position for a subclass that makes it an
+     * argument again.
+     */
+    private Map<String, @Nullable ArgumentDef> dataclassFields() {
+        if (dataclassFields == null) {
+            Map<String, @Nullable ArgumentDef> fields = new LinkedHashMap<>();
+            List<PythonClassElement> mro = inheritedPythonClasses();
+            for (int i = mro.size() - 1; i >= 0; i--) {
+                fields.putAll(mro.get(i).visibleDataclassFields());
+            }
+            putDeclaredFields(getNativeType(), getNativeType().constructor(), fields);
+            dataclassFields = Collections.unmodifiableMap(fields);
+        }
+        return dataclassFields;
+    }
+
+    /**
+     * The fields {@code getattr(cls, "__dataclass_fields__")} returns: those of a dataclass, those of the nearest
+     * dataclass in the method resolution order of a plain class, none otherwise.
+     */
+    private Map<String, @Nullable ArgumentDef> visibleDataclassFields() {
+        if (isDataclass()) {
+            return dataclassFields();
+        }
+        for (PythonClassElement base : inheritedPythonClasses()) {
+            if (base.isDataclass()) {
+                return base.dataclassFields();
+            }
+        }
+        return Map.of();
+    }
+
+    /**
      * Records the fields a dataclass declares, in declaration order: a field that is an {@code __init__} argument
-     * maps to that argument, a field declared {@code field(init=False)} to {@code null}. A field a base already
-     * declared keeps the position of that declaration and takes this one, as in Python, so a base that declares
-     * {@code first} with {@code init=False} before {@code second} and a subclass that makes {@code first} an
-     * {@code __init__} argument again give {@code (first, second)}.
+     * maps to that argument, a field declared {@code field(init=False)} to {@code null}. A field already collected
+     * keeps its position and takes this declaration, as in Python. The argument is the one of the {@code __init__}
+     * the processor derived from the fields; a dataclass whose {@code __init__} is written by hand still has
+     * fields, which a dataclass subclass generates arguments for, so their arguments are derived from the field
+     * declarations.
      *
      * @param classDef The dataclass
-     * @param constructor The {@code __init__} of the class definition (derived from its own fields), may be {@code null}
+     * @param constructor The {@code __init__} of the class definition, may be {@code null}
      * @param fields The fields collected so far
-     * @return Whether the dataclass contributed an {@code __init__} argument
      */
-    private static boolean putDeclaredFields(ClassDef classDef, @Nullable FunctionDef constructor, Map<String, @Nullable ArgumentDef> fields) {
+    private static void putDeclaredFields(ClassDef classDef, @Nullable FunctionDef constructor, Map<String, @Nullable ArgumentDef> fields) {
+        boolean derived = constructor != null && hasDataclassDecorator(constructor.decorators());
         Map<String, ArgumentDef> arguments = new LinkedHashMap<>();
-        if (constructor != null) {
+        if (derived) {
             for (ArgumentDef argument : constructor.arguments().arguments()) {
                 arguments.put(argument.name(), argument);
             }
         }
-        boolean contributed = false;
         for (AttributeDef attribute : classDef.attributes()) {
             if (attribute.annotation() == null || attribute.isStatic()) {
                 continue;
@@ -545,20 +575,40 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
                 arguments.remove(attribute.name());
             } else {
                 ArgumentDef argument = arguments.remove(attribute.name());
+                if (argument == null && !derived) {
+                    argument = fieldArgument(attribute);
+                }
                 if (argument != null) {
                     fields.put(attribute.name(), argument);
-                    contributed = true;
                 }
             }
         }
-        if (constructor != null && hasDataclassDecorator(constructor.decorators())) {
-            // an argument of the derived __init__ without a matching annotated attribute
-            for (ArgumentDef argument : arguments.values()) {
-                fields.put(argument.name(), argument);
-                contributed = true;
-            }
+        // an argument of the derived __init__ without a matching annotated attribute
+        for (ArgumentDef argument : arguments.values()) {
+            fields.put(argument.name(), argument);
         }
-        return contributed;
+    }
+
+    /**
+     * The {@code __init__} argument the processor derives from a dataclass field (see {@code micronaut_processor}),
+     * for a dataclass whose own {@code __init__} is written by hand. A default that is not a literal is left to
+     * Python, as the processor does: a field's attribute does not tell an explicit {@code None} from a default
+     * Python has to evaluate, and Python applies either.
+     */
+    private static @Nullable ArgumentDef fieldArgument(AttributeDef attribute) {
+        TypeRef type = attribute.typeName();
+        if (type == null || type.name() == null || "None".equals(type.name())) {
+            return null;
+        }
+        Object defaultValue;
+        if (attribute.defaultFactoryName() != null) {
+            defaultValue = new DefaultFactoryDef(attribute.defaultFactoryName());
+        } else if (attribute.hasDefaultValue() && attribute.value() == null) {
+            defaultValue = new UnevaluatedDefaultDef("None");
+        } else {
+            defaultValue = attribute.value();
+        }
+        return ArgumentDef.of(attribute.name(), attribute.annotation(), type, defaultValue, attribute.hasDefaultValue(), attribute.decorators(), null);
     }
 
     private static List<DecoratorDef> dataclassConstructorDecorators() {
