@@ -1654,6 +1654,14 @@ class ProductMappers:
     }
 
     @Test
+    void aModuleNamedInDecomposedFormClashesWithItsComposedClassName() {
+        // a macOS file name is often NFD ("e" + combining acute); Python and the parser report the class NFKC
+        String decomposed = "éclair";
+        assertEquals("Éclair", ScriptDef.toJavaClassName(decomposed));
+        assertEquals("ÉclairModule", ScriptDef.toJavaClassName(decomposed, Set.of("Éclair")));
+    }
+
+    @Test
     void scriptsOfFileBackedSourcesAreKeyedByScriptName(@TempDir Path tempDir) throws IOException {
         Path appPackage = tempDir.resolve("app");
         Files.createDirectories(appPackage);

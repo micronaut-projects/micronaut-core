@@ -18,6 +18,7 @@ package io.micronaut.python.processing.model;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.core.annotation.Internal;
 
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -202,13 +203,16 @@ public record ScriptDef(
     /**
      * Converts a Python module name into the Java simple name used for its generated stub.
      * Separators and underscores are treated as word boundaries, and names beginning with a
-     * digit are prefixed with an underscore.
+     * digit are prefixed with an underscore. The name is NFKC-normalised first, as Python normalises
+     * identifiers, so a file name in decomposed form (common on macOS) gives the same Java name as
+     * the class names the parser reports.
      *
      * @param moduleName The Python module name without the {@code .py} suffix
      * @return A valid Java class name
      */
     public static String toJavaClassName(String moduleName) {
         Objects.requireNonNull(moduleName, "moduleName");
+        moduleName = Normalizer.normalize(moduleName, Normalizer.Form.NFKC);
         StringBuilder result = new StringBuilder();
         boolean capitalize = true;
         for (int i = 0; i < moduleName.length(); i++) {
