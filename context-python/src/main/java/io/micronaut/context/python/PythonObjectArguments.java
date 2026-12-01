@@ -18,6 +18,9 @@ package io.micronaut.context.python;
 import io.micronaut.aop.InterceptedProxy;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Value;
@@ -42,21 +45,33 @@ import org.jspecify.annotations.Nullable;
  * back to the fields, as an assignment made through the wrapper would have been. A call completes
  * when the method returns or, for an {@code async def}, when its coroutine does. The object the
  * call received is the wrapper's own, which the wrapper keeps handing to Python, so later calls see
- * the same object and the changes made to it.
+ * the same object and the changes made to it. Calls that overlap on one wrapper (an
+ * {@code async def} suspended while another call runs) compare the attributes with what the last of
+ * them wrote back, so the call that completes last leaves its values in the fields.
  * <p>
  * Not passed as Python objects: an AOP proxy, whose Python object would bypass the interceptors,
  * and a wrapper generated before the write-back existed (it declares no property names), whose
- * fields would go stale.
+ * fields would go stale. A pooled call also passes such a wrapper as the wrapper when its Python
+ * object belongs to the context of the call.
  */
 final class PythonObjectArguments {
 
     private static final String SYNC_AFTER = "__micronaut_sync_after";
 
+    /**
+     * The write-back state of the wrappers that calls in flight received the Python objects of, so
+     * that calls overlapping on one wrapper (an {@code async def} suspended while another call runs)
+     * compare the attributes with what the last of them wrote back rather than with what each saw
+     * when it started.
+     */
+    private static final Map<WrapperKey, SyncedWrapper> IN_FLIGHT = new ConcurrentHashMap<>();
+
     private final Context context;
     private final Object[] arguments;
-    private final List<WrittenBack> writtenBack;
+    private final List<SyncedWrapper> writtenBack;
+    private final AtomicBoolean synced = new AtomicBoolean();
 
-    private PythonObjectArguments(Context context, Object[] arguments, List<WrittenBack> writtenBack) {
+    private PythonObjectArguments(Context context, Object[] arguments, List<SyncedWrapper> writtenBack) {
         this.context = context;
         this.arguments = arguments;
         this.writtenBack = writtenBack;
@@ -79,31 +94,55 @@ final class PythonObjectArguments {
             Object[] pythonArguments = coerceAll
                 ? PythonCoercion.coerceArgumentsToContext(context, arguments)
                 : arguments.clone();
-            List<WrittenBack> writtenBack = new ArrayList<>(1);
+            List<SyncedWrapper> writtenBack = new ArrayList<>(1);
             for (int i = 0; i < arguments.length; i++) {
-                if (!isPassedAsPythonObject(arguments[i])) {
-                    continue;
-                }
-                PooledValueCoercible wrapper = (PooledValueCoercible) arguments[i];
-                if (!coerceAll) {
-                    pythonArguments[i] = PythonCoercion.coercePooledValue(wrapper, context);
-                }
-                // the attributes of an object of another context (a pooled copy) are not the wrapper's
-                if (wrapper instanceof ValueCoercible.GeneratedPropertyMembers members
-                    && pythonArguments[i] instanceof Value pythonObject
-                    && pythonObject.equals(wrapper.asPolyglotValue())) {
-                    String[] names = members.micronautValueCoerciblePropertyNames();
-                    if (names == null || names.length == 0) {
-                        continue;
+                Object argument = arguments[i];
+                if (isPassedAsPythonObject(argument)) {
+                    PooledValueCoercible wrapper = (PooledValueCoercible) argument;
+                    if (!coerceAll) {
+                        pythonArguments[i] = PythonCoercion.coercePooledValue(wrapper, context);
                     }
-                    Value[] values = new Value[names.length];
-                    for (int j = 0; j < names.length; j++) {
-                        values[j] = pythonObject.getMember(names[j]);
+                    SyncedWrapper syncedWrapper = acquire(wrapper, pythonArguments[i]);
+                    if (syncedWrapper != null) {
+                        writtenBack.add(syncedWrapper);
                     }
-                    writtenBack.add(new WrittenBack(members, pythonObject, names, values));
+                } else if (coerceAll && isKeptAsWrapper(argument, context)) {
+                    // the conversion to the context unwrapped it: pass the wrapper, as the bridge of a
+                    // bean of one context does, so that attribute writes reach its fields
+                    pythonArguments[i] = argument;
                 }
             }
             return new PythonObjectArguments(context, pythonArguments, writtenBack);
+        });
+    }
+
+    /**
+     * The write-back state of a wrapper whose Python object a call receives, shared with the calls in
+     * flight that received it too.
+     *
+     * @param wrapper The wrapper
+     * @param pythonArgument What the call receives in its place
+     * @return The state, or {@code null} when the attributes of what the call receives are not the
+     * wrapper's (a pooled copy, whose attributes stay in its context) or the wrapper keeps none in fields
+     */
+    private static @Nullable SyncedWrapper acquire(PooledValueCoercible wrapper, @Nullable Object pythonArgument) {
+        if (!(wrapper instanceof ValueCoercible.GeneratedPropertyMembers members)
+            || !(pythonArgument instanceof Value pythonObject)
+            || !pythonObject.equals(wrapper.asPolyglotValue())) {
+            return null;
+        }
+        String[] names = members.micronautValueCoerciblePropertyNames();
+        if (names == null || names.length == 0) {
+            return null;
+        }
+        Value[] current = new Value[names.length];
+        for (int j = 0; j < names.length; j++) {
+            current[j] = pythonObject.getMember(names[j]);
+        }
+        return IN_FLIGHT.compute(new WrapperKey(members), (key, existing) -> {
+            SyncedWrapper state = existing != null ? existing : new SyncedWrapper(key, members, pythonObject, names, current);
+            state.calls++;
+            return state;
         });
     }
 
@@ -124,7 +163,24 @@ final class PythonObjectArguments {
     private static boolean isPassedAsPythonObject(@Nullable Object argument) {
         return argument instanceof PooledValueCoercible
             && !(argument instanceof InterceptedProxy<?>)
-            && !(argument instanceof ValueCoercible.GeneratedPropertyMembers members && members.micronautValueCoerciblePropertyNames() == null);
+            && !isGeneratedWithoutPropertyNames(argument);
+    }
+
+    /**
+     * Whether a pooled call passes an argument as the wrapper rather than as what the conversion to
+     * the context made of it: a wrapper generated without property names whose Python object belongs
+     * to the context, as the bridge of a bean of one context passes it.
+     */
+    private static boolean isKeptAsWrapper(@Nullable Object argument, Context context) {
+        return argument instanceof PooledValueCoercible wrapper
+            && !(argument instanceof InterceptedProxy<?>)
+            && isGeneratedWithoutPropertyNames(argument)
+            && PythonCoercion.isValueInContext(wrapper.asPolyglotValue(), context);
+    }
+
+    private static boolean isGeneratedWithoutPropertyNames(@Nullable Object argument) {
+        return argument instanceof ValueCoercible.GeneratedPropertyMembers members
+            && members.micronautValueCoerciblePropertyNames() == null;
     }
 
     /**
@@ -146,43 +202,94 @@ final class PythonObjectArguments {
         if (writtenBack.isEmpty()) {
             return call.get();
         }
-        Value result;
+        boolean syncScheduled = false;
         try {
-            result = call.get();
-        } catch (RuntimeException | Error e) {
-            syncWrappers();
-            throw e;
-        }
-        return PythonContextRuntime.helper(context, SYNC_AFTER).execute(result, (ProxyExecutable) ignored -> {
-            syncWrappers();
-            return null;
-        });
-    }
-
-    /**
-     * Writes the attributes the Python method reassigned back to the fields of the wrappers it
-     * received the objects of.
-     */
-    private void syncWrappers() {
-        for (WrittenBack wrapper : writtenBack) {
-            for (int j = 0; j < wrapper.names().length; j++) {
-                Value after = wrapper.pythonObject().getMember(wrapper.names()[j]);
-                if (after != null && !after.equals(wrapper.before()[j])) {
-                    wrapper.members().micronautValueCoerciblePutMember(wrapper.names()[j], after);
-                }
+            Value result = PythonContextRuntime.helper(context, SYNC_AFTER).execute(call.get(), (ProxyExecutable) ignored -> {
+                syncWrappers();
+                return null;
+            });
+            syncScheduled = true;
+            return result;
+        } finally {
+            if (!syncScheduled) {
+                syncWrappers();
             }
         }
     }
 
     /**
-     * A wrapper whose Python object a call receives, with the attributes it keeps in fields and
-     * their values before the call.
-     *
-     * @param members The wrapper
-     * @param pythonObject Its Python object, which the call receives
-     * @param names The attributes the wrapper keeps in fields
-     * @param before The values of the attributes before the call
+     * Writes the attributes the Python method reassigned back to the fields of the wrappers it
+     * received the objects of, once per call.
      */
-    private record WrittenBack(ValueCoercible.GeneratedPropertyMembers members, Value pythonObject, String[] names, @Nullable Value[] before) {
+    private void syncWrappers() {
+        if (!synced.compareAndSet(false, true)) {
+            return;
+        }
+        for (SyncedWrapper wrapper : writtenBack) {
+            try {
+                wrapper.sync();
+            } finally {
+                wrapper.release();
+            }
+        }
+    }
+
+    /**
+     * The identity of a wrapper, whose own {@code equals} may compare the state of its Python object.
+     *
+     * @param wrapper The wrapper
+     */
+    private record WrapperKey(Object wrapper) {
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof WrapperKey other && other.wrapper == wrapper;
+        }
+
+        @Override
+        public int hashCode() {
+            return System.identityHashCode(wrapper);
+        }
+    }
+
+    /**
+     * A wrapper whose Python object calls in flight receive, with the attributes it keeps in fields
+     * and their values as last synchronised with the fields: when the first of the calls started, or
+     * when one of them last wrote an attribute back.
+     */
+    private static final class SyncedWrapper {
+        private final WrapperKey key;
+        private final ValueCoercible.GeneratedPropertyMembers members;
+        private final Value pythonObject;
+        private final String[] names;
+        private final @Nullable Value[] synced;
+        private int calls;
+
+        private SyncedWrapper(WrapperKey key, ValueCoercible.GeneratedPropertyMembers members, Value pythonObject, String[] names, @Nullable Value[] synced) {
+            this.key = key;
+            this.members = members;
+            this.pythonObject = pythonObject;
+            this.names = names;
+            this.synced = synced;
+        }
+
+        /**
+         * Writes back the attributes that now hold another object than the one last synchronised.
+         */
+        synchronized void sync() {
+            for (int j = 0; j < names.length; j++) {
+                Value after = pythonObject.getMember(names[j]);
+                if (after != null && !after.equals(synced[j])) {
+                    members.micronautValueCoerciblePutMember(names[j], after);
+                    synced[j] = after;
+                }
+            }
+        }
+
+        /**
+         * Ends a call that received the object, forgetting the state once no call is in flight.
+         */
+        void release() {
+            IN_FLIGHT.computeIfPresent(key, (k, state) -> --state.calls == 0 ? null : state);
+        }
     }
 }

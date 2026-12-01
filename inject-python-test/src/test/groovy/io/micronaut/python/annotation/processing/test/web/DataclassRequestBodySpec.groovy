@@ -200,6 +200,16 @@ class OrderService:
         order.note = "late"
         return "done"
 
+    async def clear_note_later(self, order: Order) -> str:
+        await asyncio.sleep(0)
+        seen = order.note
+        order.note = None
+        return f"cleared {seen}"
+
+    def annotate(self, order: Order, note: str) -> str:
+        order.note = note
+        return note
+
     def same(self, first: Order, second: Order) -> str:
         first.count += 1
         return f"{first is second}|{second.count}"
@@ -224,11 +234,24 @@ class PooledOrderService:
         order.count += 100
         return "done"
 
+    def touch(self, order) -> str:
+        order.count = 7
+        return str(type(order) is Order)
+
     def make(self, name: str) -> Order:
         return Order(name, 1)
 
     def describe(self, receipt: Receipt) -> str:
         return f"{dataclasses.asdict(receipt)}|{type(receipt.note).__name__}"
+"""
+
+    private static final String DRIVE_COROUTINE = """
+def drive_coroutine(coroutine):
+    try:
+        while True:
+            coroutine.send(None)
+    except StopIteration as stop:
+        return stop.value
 """
 
     private static Object newOrder(context, String name, int count) {
@@ -307,6 +330,49 @@ class PooledOrderService:
         then: "the method received the wrapper, whose assignment updated the field"
         result.asString() == "False"
         wrapper.count == 5
+
+        cleanup:
+        context?.close()
+    }
+
+    void "test a pooled call in the context of a wrapper generated without property names passes the wrapper"() {
+        given: "a pool of one context, which creates the order and then runs the pooled bean"
+        def context = buildContext(ORDER, false, ["micronaut.python.pool.size": 1])
+        def pooled = context.getBean(context.classLoader.loadClass("python.PooledOrderService"))
+        def wrapper = new PreviousProcessorWrapper(((ValueCoercible) pooled.make("x")).asPolyglotValue())
+
+        expect: "the pooled method runs in the context of the wrapper"
+        context.getBean(PythonPool).withContext { Context pooledContext -> pooledContext == wrapper.asPolyglotValue().context }
+
+        and: "it received the wrapper, whose assignment updated the field"
+        pooled.touch(wrapper) == "False"
+        wrapper.count == 7
+
+        cleanup:
+        context?.close()
+    }
+
+    void "test an async def that restores an attribute another call set while it was suspended writes it back"() {
+        given: "an order whose note starts as None"
+        def context = buildContext(ORDER)
+        def order = newOrder(context, "x", 1)
+        Value service = ((ValueCoercible) context.getBean(context.classLoader.loadClass("python.OrderService"))).asPolyglotValue()
+
+        when: "an async def that clears the note is called, and another call sets the note before its coroutine runs"
+        Value coroutine = PythonInvocation.invokePythonMethod(service, "clear_note_later", [order] as Object[])
+        PythonInvocation.invokePythonMethod(service, "annotate", [order, "set"] as Object[])
+
+        then: "the other call wrote its note back"
+        order.note == "set"
+
+        when: "the coroutine runs (stepped here, without an event loop), seeing the note the other call set and setting it back to None"
+        service.context.getBindings("python").putMember("pending_clear", coroutine)
+        service.context.eval("python", DRIVE_COROUTINE)
+        String cleared = service.context.eval("python", "drive_coroutine(pending_clear)").asString()
+
+        then: "the field follows the last assignment, not the value the async def saw when it was called"
+        cleared == "cleared set"
+        order.note == null
 
         cleanup:
         context?.close()
