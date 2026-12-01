@@ -449,10 +449,17 @@ final class IncrementalCompilation {
     }
 
     private static String pythonSourceKey(String path) {
+        Path source;
         try {
-            return normalizeSourcePath(Path.of(path)).toString();
-        } catch (IOException | java.nio.file.InvalidPathException e) {
-            return Path.of(path).toAbsolutePath().normalize().toString();
+            source = Path.of(path);
+        } catch (java.nio.file.InvalidPathException e) {
+            // not a file system path, so it cannot be the key of a scanned source either
+            return path;
+        }
+        try {
+            return normalizeSourcePath(source).toString();
+        } catch (IOException e) {
+            return source.toAbsolutePath().normalize().toString();
         }
     }
 
