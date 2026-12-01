@@ -356,23 +356,39 @@ class JsBeanTest {
         // Sixteen chains on one loop, each starting its next call from the completion of the last, with nothing in
         // between that waits. A future completed inside the promise job that settled it lets such a chain re-enter
         // JavaScript from the job, and the chains then stall after a few thousand calls. Completed as a task of the
-        // loop, they run until told to stop.
+        // loop, they run until they have made the calls asked for. What is checked is that they keep going, however
+        // fast the machine is: the test fails where no call completes for ten seconds.
         JsEventLoop loop = group.loops().get(0);
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
+        long calls = 8_000;
         java.util.concurrent.atomic.AtomicLong completed = new java.util.concurrent.atomic.AtomicLong();
         List<CompletableFuture<Void>> chains = new ArrayList<>();
+        long started = System.nanoTime();
         for (int i = 0; i < 16; i++) {
             CompletableFuture<Void> done = new CompletableFuture<>();
             chains.add(done);
-            loop.execute(() -> chain(deadline, completed, done));
+            loop.execute(() -> chain(calls, completed, done));
         }
-        CompletableFuture.allOf(chains.toArray(CompletableFuture[]::new)).get(10, TimeUnit.SECONDS);
-        System.out.printf("[model] %,d calls of an async method in a second on one loop, each started from the completion of the last%n", completed.get());
-        assertTrue(completed.get() > 10_000, String.valueOf(completed.get()));
+        CompletableFuture<Void> all = CompletableFuture.allOf(chains.toArray(CompletableFuture[]::new));
+        long seen = -1;
+        int idle = 0;
+        while (!all.isDone()) {
+            try {
+                all.get(1, TimeUnit.SECONDS);
+            } catch (java.util.concurrent.TimeoutException e) {
+                long now = completed.get();
+                idle = now == seen ? idle + 1 : 0;
+                seen = now;
+                assertTrue(idle < 10, "the chains stalled after " + now + " calls");
+            }
+        }
+        all.get();
+        System.out.printf("[model] %,d calls of an async method in %d ms on one loop, each started from the completion of the last%n",
+            completed.get(), TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
+        assertTrue(completed.get() >= calls, String.valueOf(completed.get()));
     }
 
-    private void chain(long deadline, java.util.concurrent.atomic.AtomicLong completed, CompletableFuture<Void> done) {
-        if (System.nanoTime() >= deadline) {
+    private void chain(long calls, java.util.concurrent.atomic.AtomicLong completed, CompletableFuture<Void> done) {
+        if (completed.get() >= calls) {
             done.complete(null);
             return;
         }
@@ -381,7 +397,7 @@ class JsBeanTest {
                 done.completeExceptionally(failure);
             } else {
                 completed.incrementAndGet();
-                chain(deadline, completed, done);
+                chain(calls, completed, done);
             }
         });
     }
