@@ -216,8 +216,11 @@ public final class DefaultRetryRunner {
      * @return A publisher that emits once the next attempt may start, or that fails with the
      * exception when there is no next attempt, or with what the retry state, the event emitter or
      * the delay threw, the exception of the attempt then being suppressed by it. That exception is
-     * mutated, as by try-with-resources: one shared by several calls collects their exceptions
+     * mutated, as by try-with-resources: one shared by several calls collects their exceptions.
+     * A failure of the decision itself ends the call without an outcome, so the retry state is
+     * released, as when a synchronous retry is interrupted: a state that holds a permit returns it
      */
+    @SuppressWarnings("java:S1181") // an Error of a listener reaches the subscriber, Reactor would drop it as fatal and hang the caller
     private Mono<?> onAttemptFailure(Throwable exception,
                                      MutableRetryState retryState,
                                      Object logContext,
@@ -225,14 +228,21 @@ public final class DefaultRetryRunner {
         try {
             return decideAfterFailure(exception, retryState, logContext, retryEventEmitter);
         } catch (Throwable thrown) {
-            return Mono.error(suppressing(thrown, exception));
+            return Mono.error(decisionFailure(thrown, exception, retryState));
         }
     }
 
-    private static Throwable suppressing(Throwable thrown, Throwable exception) {
+    /**
+     * @param thrown What the retry state, the event emitter or the delay threw
+     * @param exception The exception of the failed attempt, suppressed by what was thrown
+     * @param retryState The retry state, released since the call ends without an outcome
+     * @return What was thrown
+     */
+    private static Throwable decisionFailure(Throwable thrown, Throwable exception, MutableRetryState retryState) {
         if (thrown != exception) {
             thrown.addSuppressed(exception);
         }
+        retryState.release();
         return thrown;
     }
 
@@ -258,7 +268,7 @@ public final class DefaultRetryRunner {
         }
         return Mono.delay(Duration.ofMillis(delayMillis), delayScheduler())
             // e.g. a RejectedExecutionException of a disposed scheduler
-            .onErrorMap(delayFailure -> suppressing(delayFailure, exception));
+            .onErrorMap(delayFailure -> decisionFailure(delayFailure, exception, retryState));
     }
 
     private static boolean isCaptured(MutableRetryState retryState, Throwable exception) {

@@ -114,9 +114,10 @@ class SimpleRetry implements RetryState, MutableRetryState {
         if (!predicate.test(exception)) {
             return false;
         } else {
-            // <=, not < maxAttempts + 1, which wraps for Integer.MAX_VALUE; the attempt counter
-            // itself would only wrap after 2^31 attempts
-            return this.attemptNumber.incrementAndGet() <= maxAttempts && ((maxDelay == null) || overallDelay.get() < maxDelay.toMillis());
+            // the count saturates at Integer.MAX_VALUE, so that a policy of that many attempts
+            // ends there instead of wrapping to a negative count and retrying forever
+            int attemptsSoFar = this.attemptNumber.getAndUpdate(count -> count == Integer.MAX_VALUE ? count : count + 1);
+            return attemptsSoFar < maxAttempts && ((maxDelay == null) || overallDelay.get() < maxDelay.toMillis());
         }
     }
 

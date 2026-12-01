@@ -359,6 +359,45 @@ class WindowedCircuitBreakerCallSpec extends Specification {
         attempts.get() == 1
     }
 
+    void "a publisher whose retry decision fails returns its trial permit"() {
+        given: "a retry whose second delay is too long for Reactor"
+        CircuitBreakerWindow window = CircuitBreakerWindow.builder().requestVolumeThreshold(1).failureRatio(1).successThreshold(1).build()
+        CircuitBreakerOperations fast = registry.circuitBreaker("failing-decision", CircuitBreakerPolicy.builder()
+            .resetTimeout(Duration.ofSeconds(2)).maxAttempts(1).delay(Duration.ofMillis(1)).build(), window)
+        CircuitBreakerOperations overflowing = registry.circuitBreaker("failing-decision", CircuitBreakerPolicy.builder()
+            .resetTimeout(Duration.ofSeconds(2)).maxAttempts(3).delay(Duration.ofMillis(1)).multiplier(1e300d).build(), window)
+        AtomicInteger attempts = new AtomicInteger()
+
+        when: "a failure opens the circuit, and it half-opens"
+        try {
+            fast.execute { throw new IllegalStateException("down") }
+        } catch (IllegalStateException ignored) {
+        }
+        conditions.eventually {
+            assert registry.findState("failing-decision").get() == CircuitState.HALF_OPEN
+        }
+
+        and: "the trial call fails twice, and the delay of its second retry cannot be scheduled"
+        Throwable failure = null
+        try {
+            Mono.from(overflowing.executePublisher {
+                attempts.incrementAndGet()
+                Mono.<String>error(new IllegalStateException("still down"))
+            }).block()
+        } catch (ArithmeticException e) {
+            failure = e
+        }
+
+        then: "the call fails without an outcome for the circuit"
+        failure != null
+        attempts.get() == 2
+        registry.findState("failing-decision").get() == CircuitState.HALF_OPEN
+
+        and: "the trial permit is taken again at once"
+        fast.execute { "ok" } == "ok"
+        registry.findState("failing-decision").get() == CircuitState.CLOSED
+    }
+
     void "a completion stage cancelled while its retry is scheduled attempts no more"() {
         given:
         RetryOperations operations = context.getBean(RetryRegistry).retry("cancelled")

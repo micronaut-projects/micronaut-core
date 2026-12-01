@@ -16,6 +16,7 @@
 package io.micronaut.retry.intercept
 
 import groovy.transform.CompileStatic
+import org.junit.jupiter.api.Assumptions
 import org.jspecify.annotations.Nullable
 import org.reactivestreams.Publisher
 import reactor.core.Disposable
@@ -73,8 +74,11 @@ class DefaultRetryRunnerPublisherSpec extends Specification {
             smallDepth = smallStack.submit({ StackDepth.measure() } as Callable<Integer>).get()
             referenceDepth = StackDepth.measureOnThread(1024 * 1024)
         }
-        // about 6 when 256 KB is honoured, about 1 or less on a default stack of 1 MB or more
-        assert smallDepth * 2 < referenceDepth
+        // about 6 when 256 KB is honoured, about 1 or less on a default stack of 1 MB or more; a
+        // JVM may ignore the requested size, and then this test proves nothing: the end-to-end
+        // tests of ReactiveRetryDepthSpec run on the default stack whatever the platform does
+        Assumptions.assumeTrue(smallDepth * 2 < referenceDepth,
+            "the JVM ignores the requested stack size: " + smallDepth + " frames on 256 KB, " + referenceDepth + " on 1 MB")
 
         and: "a runner whose delays and attempts all run on one thread with a small stack"
         DefaultRetryRunner runner = new DefaultRetryRunner(smallStack, SLEEPER, Schedulers.fromExecutorService(smallStack))
@@ -133,7 +137,7 @@ class DefaultRetryRunnerPublisherSpec extends Specification {
         events.size() == 3
         events*.get(0).withIndex().every { Object exception, int i -> exception.is(failures[i]) }
         events*.get(1) == [1, 2, 3]
-        state.closed == [null]
+        closedOnce(state)
         state.cancels.get() == 0
         state.uncaptured.isEmpty()
     }
@@ -263,7 +267,7 @@ class DefaultRetryRunnerPublisherSpec extends Specification {
         calls.get() == 2
         events.size() == 1
         events[0][0].is(failure)
-        state.closed == [null]
+        closedOnce(state)
     }
 
     void "an exception the state does not capture is not retried and reaches the caller as is"() {
@@ -289,7 +293,7 @@ class DefaultRetryRunnerPublisherSpec extends Specification {
         state.closed.isEmpty()
     }
 
-    void "an exception thrown by a retry listener reaches the caller with the attempt's exception suppressed"() {
+    void "an exception thrown by a retry listener reaches the caller with the attempt's exception suppressed, and releases the state"() {
         given:
         DefaultRetryRunner runner = new DefaultRetryRunner(executor, SLEEPER)
         RecordingRetry state = new RecordingRetry(3, Duration.ZERO)
@@ -310,12 +314,13 @@ class DefaultRetryRunnerPublisherSpec extends Specification {
         failure.suppressed.any { it.is(attemptFailure) }
         calls.get() == 1
 
-        and: "as before #14627, the state is not ended"
+        and: "the call ends without an outcome"
+        state.releases.get() == 1
         state.closed.isEmpty()
         state.cancels.get() == 0
     }
 
-    void "an exception thrown by the retry state reaches the caller with the attempt's exception suppressed"() {
+    void "an exception thrown by the retry state reaches the caller with the attempt's exception suppressed, and releases the state"() {
         given:
         DefaultRetryRunner runner = new DefaultRetryRunner(executor, SLEEPER)
         IllegalStateException stateFailure = new IllegalStateException("canRetry")
@@ -340,11 +345,14 @@ class DefaultRetryRunnerPublisherSpec extends Specification {
         failure.suppressed.any { it.is(attemptFailure) }
         calls.get() == 1
         events.isEmpty()
+
+        and: "the call ends without an outcome"
+        state.releases.get() == 1
         state.closed.isEmpty()
         state.cancels.get() == 0
     }
 
-    void "a delay the scheduler rejects fails the call, and leaves the state as it was before #14627"() {
+    void "a delay the scheduler rejects fails the call, and releases the state"() {
         given: "a delay scheduler whose executor is shut down"
         ScheduledExecutorService rejecting = Executors.newSingleThreadScheduledExecutor()
         rejecting.shutdown()
@@ -366,12 +374,13 @@ class DefaultRetryRunnerPublisherSpec extends Specification {
         calls.get() == 1
         events.size() == 1
 
-        and: "the state is not ended"
+        and: "the call ends without an outcome"
+        state.releases.get() == 1
         state.closed.isEmpty()
         state.cancels.get() == 0
     }
 
-    void "a delay too long for Reactor fails the call with the attempt's exception suppressed"() {
+    void "a delay too long for Reactor fails the call with the attempt's exception suppressed, and releases the state"() {
         given: "a multiplier that makes the second delay overflow a Duration in nanoseconds"
         DefaultRetryRunner runner = new DefaultRetryRunner(executor, SLEEPER)
         RecordingRetry state = new RecordingRetry(3, Duration.ofMillis(1), 1e300d)
@@ -389,7 +398,8 @@ class DefaultRetryRunnerPublisherSpec extends Specification {
         failure.suppressed.any { it.is(failures[1]) }
         calls.get() == 2
 
-        and: "as before #14627, the state is not ended"
+        and: "the call ends without an outcome"
+        state.releases.get() == 1
         state.closed.isEmpty()
         state.cancels.get() == 0
     }
@@ -402,9 +412,12 @@ class DefaultRetryRunnerPublisherSpec extends Specification {
             Flux.concat(Flux.just("a"), Flux.<String>never())
         } as Supplier<Publisher<String>>
 
-        expect:
-        Flux.from(runner.executePublisher(supplier, state, "cancel-after-value", emitter)).take(1).collectList().block(TIMEOUT) == ["a"]
-        state.closed == [null]
+        when:
+        List<String> items = Flux.from(runner.executePublisher(supplier, state, "cancel-after-value", emitter)).take(1).collectList().block(TIMEOUT)
+
+        then:
+        items == ["a"]
+        closedOnce(state)
         state.cancels.get() == 0
         events.isEmpty()
     }
@@ -430,7 +443,7 @@ class DefaultRetryRunnerPublisherSpec extends Specification {
         calls.get() == 2
         events.size() == 1
         events[0][0].is(thrown)
-        state.closed == [null]
+        closedOnce(state)
     }
 
     void "a supplier that returns a null publisher fails each attempt with a NullPointerException"() {
@@ -453,6 +466,15 @@ class DefaultRetryRunnerPublisherSpec extends Specification {
         events.size() == 1
         state.closed.size() == 1
         state.closed[0].is(failure)
+    }
+
+    /**
+     * The close of a success runs in doFinally, after the blocked caller woke up: await it.
+     */
+    private void closedOnce(RecordingRetry state) {
+        conditions.eventually {
+            assert state.closed == [null]
+        }
     }
 
     private static Throwable failure(Publisher<?> publisher) {
@@ -538,6 +560,7 @@ class DefaultRetryRunnerPublisherSpec extends Specification {
         final List<Throwable> closed = new CopyOnWriteArrayList<>()
         final List<Throwable> uncaptured = new CopyOnWriteArrayList<>()
         final AtomicInteger cancels = new AtomicInteger()
+        final AtomicInteger releases = new AtomicInteger()
 
         RecordingRetry(int maxAttempts, Duration delay, @Nullable Class<? extends Throwable> capturedException = null) {
             this(maxAttempts, delay, 1d, capturedException)
@@ -560,6 +583,11 @@ class DefaultRetryRunnerPublisherSpec extends Specification {
         @Override
         void onUncaptured(Throwable exception) {
             uncaptured << exception
+        }
+
+        @Override
+        void release() {
+            releases.incrementAndGet()
         }
     }
 }

@@ -251,6 +251,24 @@ class SimpleRetryInstanceSpec extends Specification {
         retryContext.nextDelay() == 0
     }
 
+    void "a retry with Integer.MAX_VALUE attempts stops after its last attempt, and does not wrap around"() {
+        given: "a retry two attempts before its last"
+        SimpleRetry retryContext = new SimpleRetry(Integer.MAX_VALUE, 1, Duration.ZERO, 0)
+        retryContext.@attemptNumber.set(Integer.MAX_VALUE - 2)
+        RuntimeException r = new RuntimeException("bad")
+
+        expect: "the last two attempts are allowed"
+        retryContext.canRetry(r)
+        retryContext.currentAttempt() == Integer.MAX_VALUE - 1
+        retryContext.canRetry(r)
+        retryContext.currentAttempt() == Integer.MAX_VALUE
+
+        and: "the next ones are refused, and the count stays at the maximum"
+        !retryContext.canRetry(r)
+        !retryContext.canRetry(r)
+        retryContext.currentAttempt() == Integer.MAX_VALUE
+    }
+
     void "a retry with Integer.MAX_VALUE attempts stops at its maximum overall delay"() {
         given:
         SimpleRetry retryContext = new SimpleRetry(Integer.MAX_VALUE, 1, Duration.ofMillis(10), Duration.ofMillis(15), null, 0)
