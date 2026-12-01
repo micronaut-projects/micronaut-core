@@ -446,11 +446,17 @@ public class NettyHttpServer implements NettyEmbeddedServer {
     private void startInternal() {
         // a startup listener that starts the server again runs while this start holds the lock
         if (!isRunning() && starting == null) {
-            if (isDefault && !applicationContext.isRunning()) {
-                applicationContext.start();
-            }
             StartupState startup = new StartupState();
+            // set before the context starts: a StartupEvent listener may start this server too
             starting = startup;
+            if (isDefault && !applicationContext.isRunning()) {
+                try {
+                    applicationContext.start();
+                } catch (RuntimeException | Error e) {
+                    starting = null;
+                    throw e;
+                }
+            }
             RunState run = null;
             try {
                 //suppress unused
@@ -1428,12 +1434,7 @@ public class NettyHttpServer implements NettyEmbeddedServer {
                 session.close();
             }
             if (notifyShutdown) {
-                try {
-                    applicationContext.getEventPublisher(ServerShutdownEvent.class).publishEvent(new ServerShutdownEvent(this));
-                } catch (RuntimeException e) {
-                    // logged as before, but the run is still released below
-                    LOG.error("Error stopping Micronaut server: {}", e.getMessage(), e);
-                }
+                publishShutdownEvent();
             }
             for (Listener listener : listenersToClose) {
                 listener.clean();
@@ -1593,7 +1594,7 @@ public class NettyHttpServer implements NettyEmbeddedServer {
             // the configuration watch, which the refresh runs before this event, did the work
             return;
         }
-        refreshListeners();
+        refreshListeners(activeListeners());
     }
 
     /**
@@ -1618,16 +1619,16 @@ public class NettyHttpServer implements NettyEmbeddedServer {
                 .toList();
             if (!isCurrent(run)) {
                 // a callback of a watch that a stop, and possibly a later start, has already replaced
-                return ReloadingConfigurationWatcher.Outcome.APPLIED;
+                return ReloadingConfigurationWatcher.Outcome.IGNORED;
             }
             if (boundKeys.isEmpty()) {
-                applyConfigurationChange(change);
+                applyConfigurationChange(change, run.listeners);
                 return ReloadingConfigurationWatcher.Outcome.APPLIED;
             }
             if (boundKeys.size() < change.changed().size()) {
                 // the rest of the change still reaches new connections now
                 try {
-                    applyConfigurationChange(change);
+                    applyConfigurationChange(change, run.listeners);
                 } catch (RuntimeException e) {
                     LOG.warn("Failed to apply the configuration change to the running server: {}", e.getMessage(), e);
                 }
@@ -1651,25 +1652,34 @@ public class NettyHttpServer implements NettyEmbeddedServer {
         });
     }
 
+    @SuppressWarnings("java:S1181") // logged as the enclosing stop always has, but the run is still released
+    private void publishShutdownEvent() {
+        try {
+            applicationContext.getEventPublisher(ServerShutdownEvent.class).publishEvent(new ServerShutdownEvent(this));
+        } catch (Throwable e) {
+            LOG.error("Error stopping Micronaut server: {}", e.getMessage(), e);
+        }
+    }
+
     private boolean isCurrent(RunState run) {
         RunState current = runState.get();
         return current != null && current.listeners == run.listeners;
     }
 
-    private void applyConfigurationChange(ConfigurationChange change) {
+    private void applyConfigurationChange(ConfigurationChange change, List<Listener> listeners) {
         ServerSslBuilder sslBuilder = nettyEmbeddedServices.getServerSslBuilder();
         if (sslBuilder != null && (change.all() || change.touches(SslConfiguration.PREFIX) || change.touches(ServerSslConfiguration.PREFIX))) {
             // before the pipelines are rebuilt, and not after, as the legacy listener used to: a store file
             // replaced in place keeps its path, and must be read again
             sslBuilder.invalidate();
         }
-        refreshListeners();
+        // only the listeners of the run that owns the watch: a restart since the callback began has its own watch
+        refreshListeners(listeners);
     }
 
-    private void refreshListeners() {
+    private void refreshListeners(@Nullable List<Listener> listeners) {
         // rebuild the NettyHttpServerInitializer in the server bootstrap to apply changes: re-configuration
         // to HTTPS settings, read-timeouts, logging etc.; configuration properties are refreshed already
-        List<Listener> listeners = activeListeners();
         if (listeners != null) {
             for (Listener listener : listeners) {
                 listener.refresh();

@@ -309,10 +309,10 @@ class NettyRunStateSpec extends Specification {
         server.groups.every { it.shuttingDown }
     }
 
-    void 'a failing shutdown listener does not keep the run'() {
+    void 'a shutdown listener throwing #failure.class.simpleName does not keep the run'() {
         given:
         server.start()
-        context.getBean(ShutdownListener).action = { throw new IllegalStateException('shutdown listener failed') }
+        context.getBean(ShutdownListener).action = { throw failure }
 
         when:
         server.stopServerOnly()
@@ -323,6 +323,9 @@ class NettyRunStateSpec extends Specification {
         server.parentGroup == null
         server.channels.every { !it.open }
         server.groups.every { it.terminated }
+
+        where:
+        failure << [new IllegalStateException('shutdown listener failed'), new AssertionError('shutdown listener failed')]
     }
 
     void 'a later bind failure releases earlier listeners and both owned groups'() {
