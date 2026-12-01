@@ -772,6 +772,52 @@ class LocalModuleShadowsJavaAnnotationTest(unittest.TestCase):
                 sys.path.remove(source_dir)
                 sys.modules.pop("markers", None)
 
+    def test_a_bare_annotation_factory_of_another_source_root_is_called(self):
+        # service.py in one source root imports a zero-argument annotation factory from markers.py in another:
+        # the scan finds the factory there, so the bare @Tag becomes @Tag() instead of Tag(Service)
+        import sys
+        with tempfile.TemporaryDirectory() as service_root, tempfile.TemporaryDirectory() as markers_root:
+            with open(os.path.join(service_root, "service.py"), "w") as module:
+                module.write(self.SOURCE)
+            with open(os.path.join(markers_root, "markers.py"), "w") as module:
+                module.write(
+                    "def micronaut_annotation(name):\n"
+                    "    return lambda function: function\n"
+                    "@micronaut_annotation('app.Tag')\n"
+                    "def Tag():\n"
+                    "    def decorator(target):\n"
+                    "        target.tagged = True\n"
+                    "        return target\n"
+                    "    return decorator\n"
+                )
+            source_dirs = [service_root, markers_root]
+            compile_transformer = MicronautTransformer(self._java_tag, no_class_elements, source_root=service_root,
+                                                       python_source_dirs=source_dirs)
+            compile_code = unparse(compile_transformer.visit(ast.parse(self.SOURCE)))
+            self.assertEqual([], compile_transformer.validation_errors)
+            self.assertEqual({"Tag": False}, compile_transformer.annotation_functions)
+            self.assertIn("from markers import Tag", compile_code)
+            runtime_transformer = MicronautRuntimeTransformer(
+                self._java_tag, no_class_elements, None, source_root=service_root,
+                annotation_functions=compile_transformer.annotation_functions, python_source_dirs=source_dirs
+            )
+            runtime_code = unparse(runtime_transformer.visit(ast.parse(self.SOURCE)))
+            self.assertIn("from markers import Tag", runtime_code)
+            self.assertIn("@Tag()\nclass Service", runtime_code)
+            # the runtime pass scanning by itself finds the factory in the other root too
+            self.assertIn("@Tag()\nclass Service", unparse(MicronautRuntimeTransformer(
+                self._java_tag, no_class_elements, None, source_root=service_root, python_source_dirs=source_dirs
+            ).visit(ast.parse(self.SOURCE))))
+            sys.path.insert(0, markers_root)
+            sys.modules.pop("markers", None)
+            try:
+                namespace = {}
+                exec(compile(runtime_code, "service.py", "exec"), namespace)
+                self.assertTrue(namespace["Service"].tagged)
+            finally:
+                sys.path.remove(markers_root)
+                sys.modules.pop("markers", None)
+
 
 if __name__ == "__main__":
     unittest.main()

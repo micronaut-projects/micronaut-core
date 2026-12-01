@@ -200,25 +200,63 @@ def takes_target_directly(function: ast.FunctionDef) -> bool:
     return len(positional) - len(arguments.defaults) == 1
 
 
-def source_file_for_import(source_root: str, package_name: str, level: int, module_name: str | None) -> str | None:
+def project_source_roots(source_root: str, python_source_dirs) -> tuple:
     """
-    The source file of the module an import statement names, when it belongs to the source root.
+    The source roots an absolute import of a module may name: the Python source directories of the project, in
+    their order, and the module's own source root when it is not one of them.
     """
+    roots = []
+    for root in [*(python_source_dirs or []), source_root]:
+        root = str(root) if root else ''
+        if root and root not in roots:
+            roots.append(root)
+    return tuple(roots)
+
+
+def resolve_absolute_import(source_roots, module_name: str) -> tuple | None:
+    """
+    The source root and the source file of the module an absolute import names, when one of the source roots
+    has it: the package or else the module of the first root that has either, as Python finds it.
+    """
+    module_parts = module_name.split('.')
+    for root in source_roots:
+        module_path = os.path.join(root, *module_parts)
+        for candidate in (os.path.join(module_path, "__init__.py"), f"{module_path}.py"):
+            if os.path.isfile(candidate):
+                return root, candidate
+    return None
+
+
+def is_local_python_file_module(resolved: tuple | None, module_name: str) -> bool:
+    """
+    Whether an absolute import, resolved by ``resolve_absolute_import``, names a plain module (a .py file, with
+    no package directory of its name) of the project's sources outside the namespaces reserved for Java: the
+    module Python imports at run time, so never a Java import, whatever classes the class path has.
+    """
+    if resolved is None or module_name.split('.')[0] in JAVA_IMPORT_NAMESPACES:
+        return False
+    module_file = resolved[1]
+    return os.path.basename(module_file) != "__init__.py" and not os.path.isdir(module_file[:-len(".py")])
+
+
+def source_file_for_import(source_roots, source_root: str, package_name: str, level: int,
+                           module_name: str | None) -> tuple | None:
+    """
+    The source root and the source file of the module an import statement names: a relative import names a
+    module of the importing module's source root, an absolute import one of any of the source roots.
+    """
+    if level == 0:
+        return resolve_absolute_import(source_roots, module_name) if module_name else None
     if not source_root:
         return None
-    if level > 0:
-        parts = package_name.split('.') if package_name else []
-        module_parts = parts[:max(0, len(parts) - (level - 1))]
-        if module_name:
-            module_parts.extend(module_name.split('.'))
-    elif module_name:
-        module_parts = module_name.split('.')
-    else:
-        return None
+    parts = package_name.split('.') if package_name else []
+    module_parts = parts[:max(0, len(parts) - (level - 1))]
+    if module_name:
+        module_parts.extend(module_name.split('.'))
     module_path = os.path.join(source_root, *module_parts)
-    for candidate in (f"{module_path}.py", os.path.join(module_path, "__init__.py")):
+    for candidate in (os.path.join(module_path, "__init__.py"), f"{module_path}.py"):
         if os.path.isfile(candidate):
-            return candidate
+            return source_root, candidate
     return None
 
 
@@ -235,8 +273,9 @@ class AnnotationFunctionScanner:
     annotation function, as the processor recognises them. Each name maps to whether a bare application passes
     the function the decorated target (``takes_target_directly``): such a function, a wrapping decorator
     ``def Traced(func): ...`` or an annotation with a required member, is left bare, the others are rewritten
-    to a call. Imported modules of the same source root are scanned in turn, so a bare ``@Ann`` can be told
-    from a factory call ``@Ann(...)`` wherever ``Ann`` is used.
+    to a call. Imported modules of the project's source roots are scanned in turn (a relative import names one
+    of the importing module's root, an absolute import one of any root), so a bare ``@Ann`` can be told from a
+    factory call ``@Ann(...)`` wherever ``Ann`` is used.
 
     The scan results of imported modules are shared by the modules of one compilation, not kept across
     compilations: a module's answer depends on the modules it imports and on the class path. An answer
@@ -246,10 +285,12 @@ class AnnotationFunctionScanner:
 
     def __init__(self, callback_get_class_element, package_name: str = '', source_root: str = '',
                  cache: dict | None = None, loading: dict | None = None,
-                 import_files: dict | None = None):
+                 import_files: dict | None = None, python_source_dirs=None):
         self.callback_get_class_element = callback_get_class_element
         self.package_name = package_name or ''
         self.source_root = source_root or ''
+        self.python_source_dirs = python_source_dirs
+        self.source_roots = project_source_roots(self.source_root, python_source_dirs)
         # name -> whether a bare application passes the target directly
         self.annotation_functions: dict = {}
         self.annotation_type_targets: set = set()
@@ -258,8 +299,9 @@ class AnnotationFunctionScanner:
         self._loading: dict = {} if loading is None else loading
         # the smallest depth of a module whose circular import this scan cut short, or None
         self.cut_short_at: int | None = None
-        # (source root, package, level, module) -> the source file an import names, or None: the
-        # file system is asked once per compilation, not once per importing module
+        # (source roots, module) of an absolute import or (source root, package, level, module) of a relative
+        # one -> the source root and file it names, or None: the file system is asked once per compilation,
+        # not once per importing module
         self._import_files = {} if import_files is None else import_files
 
     def scan(self, module: ast.Module) -> dict:
@@ -288,30 +330,32 @@ class AnnotationFunctionScanner:
             if alias.name == '*':
                 continue
             bound_name = alias.asname or alias.name
-            import_key = (self.source_root, self.package_name, statement.level, statement.module)
-            if import_key in self._import_files:
-                module_file = self._import_files[import_key]
+            if statement.level == 0:
+                # an absolute import names the same module from every module of the compilation
+                import_key = (self.source_roots, statement.module)
             else:
-                module_file = source_file_for_import(self.source_root, self.package_name, statement.level, statement.module)
-                self._import_files[import_key] = module_file
-            # a plain module of the source root, outside the Java namespaces, is the module Python imports
-            local_module = (statement.level == 0 and module_file is not None
-                            and os.path.basename(module_file) != "__init__.py"
-                            and statement.module.split('.')[0] not in JAVA_IMPORT_NAMESPACES)
-            if statement.level == 0 and not local_module:
+                import_key = (self.source_root, self.package_name, statement.level, statement.module)
+            if import_key in self._import_files:
+                resolved = self._import_files[import_key]
+            else:
+                resolved = source_file_for_import(self.source_roots, self.source_root, self.package_name,
+                                                  statement.level, statement.module)
+                self._import_files[import_key] = resolved
+            # a plain module of a source root, outside the Java namespaces, is the module Python imports
+            if statement.level == 0 and not is_local_python_file_module(resolved, statement.module):
                 class_element = self.callback_get_class_element(f'{statement.module}.{alias.name}')
                 if class_element is not None:
                     if (_AnnotationTypes.isAnnotationType(class_element)
                             and _AnnotationTypes.targetsAnnotationType(class_element)):
                         self.annotation_type_targets.add(bound_name)
                     continue
-            if module_file is None:
+            if resolved is None:
                 continue
-            functions = self._module_annotation_functions(module_file)
+            functions = self._module_annotation_functions(*resolved)
             if alias.name in functions:
                 self.annotation_functions[bound_name] = functions[alias.name]
 
-    def _module_annotation_functions(self, module_file: str) -> dict:
+    def _module_annotation_functions(self, module_root: str, module_file: str) -> dict:
         key = os.path.abspath(module_file)
         cached = self._cache.get(key)
         if cached is not None:
@@ -330,11 +374,12 @@ class AnnotationFunctionScanner:
                 module = ast.parse(source.read(), filename=module_file)
             scanner = AnnotationFunctionScanner(
                 self.callback_get_class_element,
-                package_name_of_source_file(self.source_root, module_file),
-                self.source_root,
+                package_name_of_source_file(module_root, module_file),
+                module_root,
                 self._cache,
                 self._loading,
-                self._import_files
+                self._import_files,
+                self.python_source_dirs
             )
             names = scanner.scan(module)
         except (OSError, SyntaxError, ValueError):
@@ -428,6 +473,8 @@ class MicronautTransformer(ast.NodeTransformer):
         self.package_name = package_name or ''
         self.source_root = source_root or ''
         self.python_source_dirs = [str(source_dir) for source_dir in python_source_dirs if source_dir] if python_source_dirs else []
+        # where an absolute import finds a module of the project, as the annotation function scan looks
+        self.source_roots = project_source_roots(self.source_root, self.python_source_dirs)
         self.transformed_code = []
         self.imports_to_transform = []
         self.generated_decorators = set()
@@ -713,7 +760,8 @@ class MicronautTransformer(ast.NodeTransformer):
         """
         scanner = AnnotationFunctionScanner(
             self.callback_get_class_element, self.package_name, self.source_root,
-            self._caches.setdefault("scan", {}), self._caches.setdefault("loading", {}), self._caches.setdefault("imports", {})
+            self._caches.setdefault("scan", {}), self._caches.setdefault("loading", {}), self._caches.setdefault("imports", {}),
+            self.python_source_dirs
         )
         self.annotation_functions.update(scanner.scan(node))
 
@@ -1156,33 +1204,26 @@ class MicronautTransformer(ast.NodeTransformer):
 
     def _is_project_python_file_module(self, module_name: str) -> bool:
         """
-        Whether the module is a plain Python source file (.py, not a package directory) in the project's
-        source directories outside reserved Java namespaces.
+        Whether the module is a plain Python source file (.py, not a package directory) of the project's
+        source roots outside reserved Java namespaces, decided as the annotation function scan decides it.
         """
-        if not self.python_source_dirs:
-            return False
-        if module_name.split('.')[0] in JAVA_IMPORT_NAMESPACES:
+        if not self.source_roots or module_name.split('.')[0] in JAVA_IMPORT_NAMESPACES:
             return False
         cache = self._caches.setdefault("project_py_modules", {})
-        cached = cache.get(module_name)
+        key = (self.source_roots, module_name)
+        cached = cache.get(key)
         if cached is not None:
             return cached
-        module_path = os.path.join(*module_name.split('.'))
-        result = False
-        for source_dir in self.python_source_dirs:
-            if (os.path.isfile(os.path.join(source_dir, f"{module_path}.py"))
-                    and not os.path.isdir(os.path.join(source_dir, module_path))):
-                result = True
-                break
-        cache[module_name] = result
+        result = is_local_python_file_module(resolve_absolute_import(self.source_roots, module_name), module_name)
+        cache[key] = result
         return result
 
     def _is_project_python_module(self, module_name: str) -> bool:
         """
-        Whether the module is a Python module or package of the project's source directories.
+        Whether the module is a Python module or package of the project's source roots.
         """
         module_path = os.path.join(*module_name.split('.'))
-        for source_dir in self.python_source_dirs:
+        for source_dir in self.source_roots:
             if os.path.isdir(os.path.join(source_dir, module_path)) or os.path.isfile(os.path.join(source_dir, f"{module_path}.py")):
                 return True
         return False
