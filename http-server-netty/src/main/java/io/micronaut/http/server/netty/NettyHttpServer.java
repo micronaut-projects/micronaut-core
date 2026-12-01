@@ -1884,12 +1884,19 @@ public class NettyHttpServer implements NettyEmbeddedServer {
 
         final EventLoopGroup listenerWorkers;
 
+        private boolean cleaned;
+
         Listener(NettyHttpServerConfiguration.NettyListenerConfiguration config, EventLoopGroup listenerWorkers) {
             this.config = config;
             this.listenerWorkers = listenerWorkers;
         }
 
-        void clean() {
+        /**
+         * Release the SSL context of this listener for good: a refresh that was already under way when
+         * the run stopped must not load it again.
+         */
+        synchronized void clean() {
+            cleaned = true;
             contextWrapper.clear();
         }
 
@@ -1992,7 +1999,10 @@ public class NettyHttpServer implements NettyEmbeddedServer {
             return Math.max(1, timeout.toMillis());
         }
 
-        void refresh() {
+        synchronized void refresh() {
+            if (cleaned) {
+                return;
+            }
             boolean quic = config.getFamily() == NettyHttpServerConfiguration.NettyListenerConfiguration.Family.QUIC;
             httpPipelineBuilder = createPipelineBuilder(Objects.requireNonNull(listenerCustomizer), quic);
             if (config.isSsl() || quic) {

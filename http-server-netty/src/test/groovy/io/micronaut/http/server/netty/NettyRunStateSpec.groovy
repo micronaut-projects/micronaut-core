@@ -20,6 +20,9 @@ import io.netty.channel.EventLoopGroup
 import jakarta.inject.Singleton
 import spock.lang.Specification
 
+import java.lang.reflect.InvocationHandler
+import java.lang.reflect.Method
+import java.lang.reflect.Proxy
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -309,6 +312,50 @@ class NettyRunStateSpec extends Specification {
         server.groups.every { it.shuttingDown }
     }
 
+    void 'a context startup listener that starts the default server does not bind a second run'() {
+        given: 'a default server whose start starts a stopped context, and a StartupEvent listener that starts the server'
+        boolean contextStarted = false
+        // the context class is final: a proxy reports it stopped until the server starts it
+        ApplicationContext startingContext = (ApplicationContext) Proxy.newProxyInstance(
+                getClass().classLoader, [ApplicationContext] as Class[], { proxy, Method method, Object[] args ->
+            if (method.name == 'isRunning' && !args) {
+                return contextStarted
+            }
+            if (method.name == 'start' && !args) {
+                contextStarted = true
+                server.start()
+                return proxy
+            }
+            return method.invoke(context, args)
+        } as InvocationHandler)
+        def factory = context.getBean(DefaultNettyEmbeddedServerFactory)
+        server = new TrackingServer(context, new DelegateNettyEmbeddedServices() {
+            @Override
+            NettyEmbeddedServices getDelegate() {
+                return factory
+            }
+
+            @Override
+            ApplicationContext getApplicationContext() {
+                return startingContext
+            }
+        }, true)
+
+        when:
+        server.start()
+
+        then:
+        contextStarted
+        server.running
+        server.channels.size() == 1
+
+        when:
+        server.stopServerOnly()
+
+        then:
+        server.channels.every { !it.open }
+    }
+
     void 'a shutdown listener throwing #failure.class.simpleName does not keep the run'() {
         given:
         server.start()
@@ -380,7 +427,11 @@ class NettyRunStateSpec extends Specification {
         Runnable beforeParent
 
         TrackingServer(ApplicationContext context) {
-            super(context.getBean(NettyHttpServerConfiguration), context.getBean(DefaultNettyEmbeddedServerFactory), false)
+            this(context, context.getBean(DefaultNettyEmbeddedServerFactory), false)
+        }
+
+        TrackingServer(ApplicationContext context, NettyEmbeddedServices services, boolean isDefault) {
+            super(context.getBean(NettyHttpServerConfiguration), services, isDefault)
             register(new NettyServerCustomizer() {
                 @Override
                 NettyServerCustomizer specializeForChannel(Channel channel, ChannelRole role) {
