@@ -228,6 +228,111 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
                 polyglot.register_interop_type(wrapper_class, JavaWrapperView)
             except KeyError:
                 pass  # already registered in this context
+
+            # A wrapper Python reaches by iterating or indexing a Java collection (a repository result), as the
+            # content of a Java Optional (findById(...).orElse(None)), or as the result of a method of an AOP
+            # bean (a repository's findByTitle(...)), is handed over as the Python object
+            # it wraps, so that reading its attributes is plain Python attribute access rather than a call
+            # through the proxy for every read
+            import java
+            host_members = java.type('io.micronaut.context.python.PythonHostMembers')
+            collection_type = java.type('java.util.Collection')
+
+            def handed_over(value):
+                return host_members.pythonObject(value) if isinstance(value, JavaWrapperView) else value
+
+            def lazily_handed_over(iterable):
+                iterator = iterable.iterator()
+                while iterator.hasNext():
+                    yield handed_over(iterator.next())
+
+            def handed_over_in_batches(collection):
+                # one Java call hands over a batch of elements as a Python list; the batches grow, so a small
+                # collection takes one call, and a loop that stops early on a large one converts few elements
+                iterator = collection.iterator()
+                size = 64
+                while True:
+                    batch = host_members.pythonElements(iterator, size)
+                    yield from batch
+                    if len(batch) < size:
+                        return
+                    size = min(size * 4, 4096)
+
+            class UnwrappingJavaIterable:
+                __slots__ = ()
+
+                def __iter__(self):
+                    # a collection holds its elements already and is handed over in batches, where a lazy
+                    # iterable (a cursor, a generator) is handed over element by element
+                    if isinstance(self, collection_type):
+                        return handed_over_in_batches(self)
+                    return lazily_handed_over(self)
+
+            class UnwrappingJavaList:
+                __slots__ = ()
+
+                def __getitem__(self, index):
+                    item = super().__getitem__(index)
+                    if isinstance(index, slice):
+                        return [handed_over(element) for element in item]
+                    return handed_over(item)
+
+            class HandingOverJavaOptional:
+                __slots__ = ()
+
+                def get(self):
+                    return host_members.optionalElement(self)
+
+                def orElse(self, other):
+                    return host_members.optionalElementOrElse(self, other)
+
+                def orElseGet(self, supplier):
+                    return host_members.optionalElement(self) if self.isPresent() else supplier()
+
+                def orElseThrow(self, *exception_supplier):
+                    if exception_supplier and not self.isPresent():
+                        raise exception_supplier[0]()
+                    return host_members.optionalElement(self)
+
+                def ifPresent(self, action):
+                    if self.isPresent():
+                        action(host_members.optionalElement(self))
+
+                def ifPresentOrElse(self, action, empty_action):
+                    if self.isPresent():
+                        action(host_members.optionalElement(self))
+                    else:
+                        empty_action()
+
+            # A wrapper a method of an introduction bean returns (a repository's save(...) or findByTitle(...), a
+            # declarative client's call) is handed over too: the view wraps the bound Java methods of the bean.
+            # It is not registered for other AOP beans (@Transactional services), whose attribute reads it would
+            # all go through
+            foreign_executable = type(host_members.pythonObject)
+
+            def handing_over(method):
+                def call(*arguments):
+                    return handed_over(method(*arguments))
+                return call
+
+            class HandingOverIntroduced:
+                __slots__ = ()
+
+                def __getattribute__(self, name):
+                    member = super().__getattribute__(name)
+                    if type(member) is foreign_executable and not name.startswith('__'):
+                        return handing_over(member)
+                    return member
+
+            for java_type, view in (('java.lang.Iterable', UnwrappingJavaIterable), ('java.util.List', UnwrappingJavaList),
+                                    ('java.util.Optional', HandingOverJavaOptional),
+                                    ('io.micronaut.aop.Introduced', HandingOverIntroduced)):
+                try:
+                    polyglot.register_interop_type(java.type(java_type), view)
+                except KeyError:
+                    pass  # already registered in this context
+                except (ImportError, TypeError):
+                    pass  # excluded by graalpy.context.host-class-lookup
         """, "micronaut-java-wrapper-view.py").cached(true).buildLiteral();
 
     private final ApplicationContext applicationContext;
