@@ -32,6 +32,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
 import java.util.Set;
+import java.util.TreeSet;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -1703,6 +1705,71 @@ final class PyronautCompilerIncrementalTest {
         String content = packageMembers(initializer.getParent());
         assertTrue(content.contains("from .alpha import Added"));
         assertTrue(content.contains("from .beta import Beta"));
+    }
+
+    @Test
+    void filesListMatchesThePythonOutputsAfterClassesAndModulesChange(@TempDir Path directory)
+        throws Exception {
+        Path python = Files.createDirectories(directory.resolve("python/bookshelf"));
+        Path java = Files.createDirectories(directory.resolve("java"));
+        Path output = directory.resolve("classes");
+        Path cache = directory.resolve("incremental");
+        Path widget = python.resolve("widget.py");
+        Files.writeString(widget, "class Widget:\n    value: int = 1\n");
+        Files.writeString(python.resolve("other.py"), "def helper() -> int:\n    return 1\n");
+        compilePython(directory.resolve("python"), java, output, cache);
+        assertFilesListMatchesVfs(output);
+        Path packageDirectory = output.resolve("META-INF/GRAALPY-VFS/micronaut-application/src/bookshelf");
+
+        // renaming a class replaces the members module of the package, named after its content
+        Files.writeString(widget, "class Gadget:\n    value: int = 1\n");
+        compilePython(directory.resolve("python"), java, output, cache);
+        assertFilesListMatchesVfs(output);
+        assertTrue(packageMembers(packageDirectory).contains("from .widget import Gadget"));
+
+        // adding a class
+        Files.writeString(widget, "class Gadget:\n    value: int = 1\nclass Sprocket:\n    value: int = 2\n");
+        compilePython(directory.resolve("python"), java, output, cache);
+        assertFilesListMatchesVfs(output);
+        assertTrue(packageMembers(packageDirectory).contains("from .widget import Sprocket"));
+
+        // removing a class
+        Files.writeString(widget, "class Sprocket:\n    value: int = 2\n");
+        compilePython(directory.resolve("python"), java, output, cache);
+        assertFilesListMatchesVfs(output);
+        assertFalse(packageMembers(packageDirectory).contains("Gadget"));
+
+        // adding a module with a class, then deleting it
+        Path extra = python.resolve("extra.py");
+        Files.writeString(extra, "class Extra:\n    value: int = 3\n");
+        compilePython(directory.resolve("python"), java, output, cache);
+        assertFilesListMatchesVfs(output);
+        assertTrue(packageMembers(packageDirectory).contains("from .extra import Extra"));
+        Files.delete(extra);
+        compilePython(directory.resolve("python"), java, output, cache);
+        assertFilesListMatchesVfs(output);
+        assertFalse(packageMembers(packageDirectory).contains("Extra"));
+    }
+
+    /**
+     * Asserts that the VFS file list names exactly the files of the VFS: the GraalPy virtual
+     * file system fails to initialise for a listed file that is missing.
+     */
+    private static void assertFilesListMatchesVfs(Path output) throws IOException {
+        Path metaInf = output.resolve("META-INF");
+        Path vfsRoot = metaInf.resolve("GRAALPY-VFS/micronaut-application");
+        Path filesList = vfsRoot.resolve("fileslist.txt");
+        Set<String> files;
+        try (var paths = Files.walk(vfsRoot)) {
+            files = paths.filter(Files::isRegularFile)
+                .filter(path -> !path.equals(filesList))
+                .map(path -> "/META-INF/" + metaInf.relativize(path).toString().replace('\\', '/'))
+                .collect(Collectors.toCollection(TreeSet::new));
+        }
+        Set<String> listed = Files.readAllLines(filesList).stream()
+            .filter(line -> !line.isBlank())
+            .collect(Collectors.toCollection(TreeSet::new));
+        assertEquals(files, listed, "fileslist.txt entries of " + vfsRoot);
     }
 
     /**
