@@ -384,7 +384,8 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
      *
      * @return The inherited Python classes in method resolution order
      */
-    private List<PythonClassElement> inheritedPythonClasses() {
+    @Internal
+    public List<PythonClassElement> inheritedPythonClasses() {
         if (inheritedPythonClasses == null) {
             List<PythonClassElement> linearization = linearize(new LinkedHashSet<>());
             inheritedPythonClasses = List.copyOf(linearization.subList(1, linearization.size()));
@@ -474,34 +475,22 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
         if (!isDataclass() || (constructor != null && !hasDataclassDecorator(constructor.decorators()))) {
             return constructor;
         }
-        // a null value marks a field that is not an __init__ argument (field(init=False)) but keeps its position
+        // a null value marks a field that is not an __init__ argument (field(init=False)) but keeps its position:
+        // like dataclasses._process_class, which collects the __dataclass_fields__ of each dataclass base walking
+        // __mro__ in reverse, and then the fields of the class itself, into one dict keyed by name
         Map<String, @Nullable ArgumentDef> fields = new LinkedHashMap<>();
         boolean inherited = false;
-        List<PythonClassElement> mro = pythonMro();
+        List<PythonClassElement> mro = inheritedPythonClasses();
         for (int i = mro.size() - 1; i >= 0; i--) {
             PythonClassElement base = mro.get(i);
-            if (!base.isDataclass()) {
-                continue;
+            if (base.isDataclass()) {
+                inherited |= putDeclaredFields(base.getNativeType(), base.getNativeType().constructor(), fields);
             }
-            List<ArgumentDef> inheritedFields = base.getPrimaryConstructor()
-                .filter(PythonConstructorElement.class::isInstance)
-                .map(superConstructor -> ((PythonConstructorElement) superConstructor).getNativeType().arguments().arguments())
-                .orElse(List.of());
-            for (ArgumentDef inheritedField : inheritedFields) {
-                fields.put(inheritedField.name(), inheritedField);
-                inherited = true;
-            }
-            putFieldsExcludedFromInit(base.getNativeType(), fields);
         }
         if (!inherited) {
             return constructor;
         }
-        if (constructor != null) {
-            for (ArgumentDef field : constructor.arguments().arguments()) {
-                fields.put(field.name(), field);
-            }
-        }
-        putFieldsExcludedFromInit(getNativeType(), fields);
+        putDeclaredFields(getNativeType(), constructor, fields);
         List<ArgumentDef> arguments = new ArrayList<>(fields.size());
         for (ArgumentDef field : fields.values()) {
             if (field != null) {
@@ -528,79 +517,48 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
     }
 
     /**
-     * Records the fields a dataclass declares {@code field(init=False)}: a field it declares again replaces the
-     * declaration of a base, so an inherited {@code __init__} argument of that name is dropped (its position kept).
-     */
-    private static void putFieldsExcludedFromInit(ClassDef classDef, Map<String, @Nullable ArgumentDef> fields) {
-        for (AttributeDef attribute : classDef.attributes()) {
-            if (attribute.value() instanceof ExcludedFromInitDef && attribute.annotation() != null && !attribute.isStatic()) {
-                fields.put(attribute.name(), null);
-            }
-        }
-    }
-
-    /**
-     * The Python bases of the class in method resolution order (the C3 linearization Python uses), the class
-     * itself excluded. Bases that are not Python classes (Java types) carry no dataclass fields and are left out.
+     * Records the fields a dataclass declares, in declaration order: a field that is an {@code __init__} argument
+     * maps to that argument, a field declared {@code field(init=False)} to {@code null}. A field a base already
+     * declared keeps the position of that declaration and takes this one, as in Python, so a base that declares
+     * {@code first} with {@code init=False} before {@code second} and a subclass that makes {@code first} an
+     * {@code __init__} argument again give {@code (first, second)}.
      *
-     * @return The linearized Python bases
+     * @param classDef The dataclass
+     * @param constructor The {@code __init__} of the class definition (derived from its own fields), may be {@code null}
+     * @param fields The fields collected so far
+     * @return Whether the dataclass contributed an {@code __init__} argument
      */
-    private List<PythonClassElement> pythonMro() {
-        List<PythonClassElement> bases = new ArrayList<>();
-        for (TypeRef base : getNativeType().bases()) {
-            if (findPythonClass(base) instanceof PythonClassElement pythonBase && !pythonBase.getName().equals(getName())) {
-                bases.add(pythonBase);
+    private static boolean putDeclaredFields(ClassDef classDef, @Nullable FunctionDef constructor, Map<String, @Nullable ArgumentDef> fields) {
+        Map<String, ArgumentDef> arguments = new LinkedHashMap<>();
+        if (constructor != null) {
+            for (ArgumentDef argument : constructor.arguments().arguments()) {
+                arguments.put(argument.name(), argument);
             }
         }
-        List<List<PythonClassElement>> sequences = new ArrayList<>(bases.size() + 1);
-        for (PythonClassElement base : bases) {
-            List<PythonClassElement> baseMro = new ArrayList<>();
-            baseMro.add(base);
-            baseMro.addAll(base.pythonMro());
-            sequences.add(baseMro);
-        }
-        sequences.add(new ArrayList<>(bases));
-        return c3Merge(sequences);
-    }
-
-    /**
-     * Merges the linearizations of the bases: the next class is the first head that appears in no tail. Python
-     * rejects a hierarchy without such a head; here the first head is taken so that a constructor is still derived.
-     */
-    private static List<PythonClassElement> c3Merge(List<List<PythonClassElement>> sequences) {
-        List<PythonClassElement> result = new ArrayList<>();
-        while (true) {
-            sequences.removeIf(List::isEmpty);
-            if (sequences.isEmpty()) {
-                return result;
+        boolean contributed = false;
+        for (AttributeDef attribute : classDef.attributes()) {
+            if (attribute.annotation() == null || attribute.isStatic()) {
+                continue;
             }
-            PythonClassElement next = null;
-            for (List<PythonClassElement> sequence : sequences) {
-                PythonClassElement head = sequence.getFirst();
-                if (sequences.stream().noneMatch(other -> indexOfClass(other, head) > 0)) {
-                    next = head;
-                    break;
-                }
-            }
-            if (next == null) {
-                next = sequences.getFirst().getFirst();
-            }
-            result.add(next);
-            for (List<PythonClassElement> sequence : sequences) {
-                if (indexOfClass(sequence, next) == 0) {
-                    sequence.removeFirst();
+            if (attribute.value() instanceof ExcludedFromInitDef) {
+                fields.put(attribute.name(), null);
+                arguments.remove(attribute.name());
+            } else {
+                ArgumentDef argument = arguments.remove(attribute.name());
+                if (argument != null) {
+                    fields.put(attribute.name(), argument);
+                    contributed = true;
                 }
             }
         }
-    }
-
-    private static int indexOfClass(List<PythonClassElement> sequence, PythonClassElement classElement) {
-        for (int i = 0; i < sequence.size(); i++) {
-            if (sequence.get(i).getName().equals(classElement.getName())) {
-                return i;
+        if (constructor != null && hasDataclassDecorator(constructor.decorators())) {
+            // an argument of the derived __init__ without a matching annotated attribute
+            for (ArgumentDef argument : arguments.values()) {
+                fields.put(argument.name(), argument);
+                contributed = true;
             }
         }
-        return -1;
+        return contributed;
     }
 
     private static List<DecoratorDef> dataclassConstructorDecorators() {

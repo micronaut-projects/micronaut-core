@@ -743,6 +743,110 @@ class NotedOrder(ComputedOrder):
         context?.close()
     }
 
+    void "test a dataclass subclass making an init=False base field an __init__ argument again keeps its declared position"() {
+        given:
+        def pythonCode = '''
+from dataclasses import dataclass, field
+from micronaut.serde.annotation import Serdeable
+
+
+@Serdeable
+@dataclass
+class Pair:
+    first: str = field(init=False, default="unset")
+    second: str = ""
+
+
+@Serdeable
+@dataclass
+class OpenPair(Pair):
+    first: str = ""
+'''
+
+        when:
+        def context = buildContext(pythonCode, true)
+        def mapper = context.getBean(JsonMapper)
+        def introspection = getBeanIntrospection(context, "python.OpenPair")
+
+        then: "Python keeps the position of the first declaration of first: OpenPair(first, second)"
+        introspection.constructorArguments*.name == ["first", "second"]
+        getBeanIntrospection(context, "python.Pair").constructorArguments*.name == ["second"]
+
+        when: "the constructor is called positionally, as Python orders the arguments"
+        def positional = introspection.instantiate("a", "b")
+
+        then: "the two strings are not swapped"
+        positional.first == "a"
+        positional.second == "b"
+        positional.asPolyglotValue().getMember("first").asString() == "a"
+        positional.asPolyglotValue().getMember("second").asString() == "b"
+
+        when: "a document sets first: the read-only setter of the base does not apply to the subclass"
+        def read = mapper.readValue('{"second":"y","first":"x"}', context.classLoader.loadClass("python.OpenPair"))
+
+        then:
+        read.first == "x"
+        read.second == "y"
+        read.asPolyglotValue().getMember("first").asString() == "x"
+        read.asPolyglotValue().getMember("second").asString() == "y"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "test an init=False default factory of a second dataclass base is run by Python"() {
+        given:
+        def pythonCode = '''
+from dataclasses import dataclass, field
+from micronaut.core.annotation import Introspected
+
+
+@Introspected
+@dataclass
+class Named:
+    name: str
+
+
+@dataclass
+class Tagged:
+    tags: list[str] = field(init=False, default_factory=list)
+
+
+@Introspected
+@dataclass
+class Item(Named, Tagged):
+    def add(self, tag: str) -> None:
+        self.tags.append(tag)
+
+    def tag_count(self) -> int:
+        return len(self.tags)
+'''
+
+        when:
+        def context = buildContext(pythonCode)
+        def introspection = getBeanIntrospection(context, "python.Item")
+        def first = introspection.instantiate("a")
+        def second = introspection.instantiate("b")
+
+        then: "__init__ runs the default factory that Tagged, the second base, declares"
+        introspection.constructorArguments*.name == ["name"]
+        first.name == "a"
+        second.name == "b"
+        first.asPolyglotValue().getMember("tags").getArraySize() == 0
+        second.asPolyglotValue().getMember("tags").getArraySize() == 0
+
+        when:
+        first.add("x")
+
+        then: "each item has its own list"
+        first.tag_count() == 1
+        second.tag_count() == 0
+        second.asPolyglotValue().getMember("tags").getArraySize() == 0
+
+        cleanup:
+        context?.close()
+    }
+
     void "test a field excluded from __init__ is initialized by Python"() {
         given:
         def pythonCode = '''
