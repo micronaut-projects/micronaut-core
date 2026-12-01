@@ -119,7 +119,33 @@ jobs:
         # -Pmicronaut.typescript.provision has provisionTypeScriptTools download the compiler and the npm packages
         # that the lock pins for this platform. It refuses a package whose checksum is not the one of the lock. The
         # check fails where no compiler, no Vitest or no esbuild is installed, rather than skip the tests that need them.
-        run: ./gradlew ${{ matrix.part.tasks }} requireTypeScriptTools -Pmicronaut.typescript.provision --no-daemon --continue
+        #
+        # Two workers: a test JVM of these projects takes up to 2 GB, and each compilation starts a TypeScript compiler
+        # of several hundred MB, so four at once overran the memory of the runners (macOS swapped, Linux runners were
+        # stopped). A watcher prints the memory every five minutes, and the threads of the test JVMs after 35 minutes,
+        # so that a test that hangs says where.
+        run: |
+          (
+            elapsed=0
+            while sleep 300; do
+              elapsed=$((elapsed + 5))
+              echo "::group::memory after ${elapsed} minutes"
+              if command -v free > /dev/null; then free -m; else vm_stat | head -6; sysctl vm.swapusage; fi
+              echo "::endgroup::"
+              if [ "${elapsed}" -eq 35 ]; then
+                for pid in $(jps -l | awk '/GradleWorkerMain/ {print $1}'); do
+                  echo "::group::threads of the test JVM ${pid}"
+                  jcmd "${pid}" Thread.print || true
+                  echo "::endgroup::"
+                done
+              fi
+            done
+          ) &
+          watcher=$!
+          status=0
+          ./gradlew ${{ matrix.part.tasks }} requireTypeScriptTools -Pmicronaut.typescript.provision --no-daemon --continue --max-workers=2 || status=$?
+          kill "${watcher}" 2> /dev/null || true
+          exit "${status}"
       - name: "📊 Publish Test Report"
         if: always()
         uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6
