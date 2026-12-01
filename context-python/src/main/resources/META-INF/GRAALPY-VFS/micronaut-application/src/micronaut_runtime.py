@@ -124,10 +124,6 @@ def __micronaut_import_package_of_member(name):
     return module
 
 
-# the None a Java null becomes when it is assigned to an attribute, so Python reads None rather than ForeignNone
-__micronaut_none = None
-
-
 def __micronaut_sync_after(result, sync):
     # the body of an async def has not run when the call returns its coroutine: sync once the coroutine completes
     if inspect.iscoroutine(result):
@@ -453,7 +449,8 @@ def __micronaut_transferable_member_names(obj):
         return []
 
 
-# the None a proxy member answers for a Python None, so the caller reads None rather than ForeignNone
+# the None a proxy member answers for a Python None, and a Java null becomes when it is assigned to an
+# attribute, so Python reads None rather than ForeignNone
 __micronaut_none = None
 
 
