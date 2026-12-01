@@ -235,13 +235,27 @@ def requireTypeScriptTools = tasks.register("requireTypeScriptTools") {
         }
     }
 }
+// The TypeScript workflow runs the two halves in jobs of their own, the specifications of the compiler split further
+// with -Ptypescript-ci-shard: together they take longer than a runner of macOS allows a job.
+def typescriptCompilerProjects = [":micronaut-inject-typescript", ":micronaut-inject-typescript-test"]
+def typescriptCompilerCheck = tasks.register("typescriptCompilerCheck") {
+    group = "verification"
+    description = "Runs the checks of the TypeScript compiler and of its specifications."
+    dependsOn(requireTypeScriptTools)
+    dependsOn(typescriptCompilerProjects.collect { "${it}:check" })
+}
+def typescriptRuntimeCheck = tasks.register("typescriptRuntimeCheck") {
+    group = "verification"
+    description = "Runs the checks of the TypeScript run time, its test suites and the examples of the guide."
+    dependsOn(requireTypeScriptTools, checkTypeScriptSnippets)
+    dependsOn((typescriptTestProjects - typescriptCompilerProjects).collect { "${it}:check" })
+    // the application the benchmarks serve has no tests, and is compiled so that it keeps compiling
+    dependsOn(":test-suite-typescript-benchmark:compileTypeScript")
+}
 tasks.register("typescriptCheck") {
     group = "verification"
     description = "Runs the checks of the projects that compile or run TypeScript."
-    dependsOn(requireTypeScriptTools, checkTypeScriptSnippets)
-    dependsOn(typescriptTestProjects.collect { "${it}:check" })
-    // the application the benchmarks serve has no tests, and is compiled so that it keeps compiling
-    dependsOn(":test-suite-typescript-benchmark:compileTypeScript")
+    dependsOn(typescriptCompilerCheck, typescriptRuntimeCheck)
 }
 // The benchmarks have no tests: the Java CI already compiles them
 if (providers.gradleProperty("python-ci").isPresent()) {

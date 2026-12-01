@@ -33,14 +33,14 @@ permissions:
   checks: write
 jobs:
   build:
-    name: build (${{ matrix.platform }})
+    name: build (${{ matrix.platform.name }}, ${{ matrix.part.name }})
     if: github.repository == 'micronaut-projects/micronaut-core' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.platform.os }}
     timeout-minutes: 60
     # a platform that is experimental reports its tests without failing the run
-    continue-on-error: ${{ matrix.experimental }}
+    continue-on-error: ${{ matrix.platform.experimental }}
     strategy:
-      # every platform reports its own tests
+      # every platform and every part reports its own tests
       fail-fast: false
       matrix:
         # One entry for each platform. The build installs the packages of the lock that are for the machine it runs
@@ -50,23 +50,32 @@ jobs:
         #
         # A pull request is tested on Linux and macOS. A push to a branch and a manual run add Linux on ARM and
         # Windows, which are experimental until they have passed: take "experimental" off then.
-        include: >-
+        platform: >-
           ${{ fromJson(github.event_name == 'pull_request' && '[
-            {"platform": "linux-x64", "os": "ubuntu-latest", "experimental": false},
-            {"platform": "darwin-arm64", "os": "macos-latest", "experimental": false}
+            {"name": "linux-x64", "os": "ubuntu-latest", "experimental": false},
+            {"name": "darwin-arm64", "os": "macos-latest", "experimental": false}
           ]' || '[
-            {"platform": "linux-x64", "os": "ubuntu-latest", "experimental": false},
-            {"platform": "darwin-arm64", "os": "macos-latest", "experimental": false},
-            {"platform": "linux-arm64", "os": "ubuntu-24.04-arm", "experimental": true},
-            {"platform": "win32-x64", "os": "windows-latest", "experimental": true}
+            {"name": "linux-x64", "os": "ubuntu-latest", "experimental": false},
+            {"name": "darwin-arm64", "os": "macos-latest", "experimental": false},
+            {"name": "linux-arm64", "os": "ubuntu-24.04-arm", "experimental": true},
+            {"name": "win32-x64", "os": "windows-latest", "experimental": true}
           ]') }}
+        # All of it takes longer than a runner of macOS allows a job, so each platform runs it in three jobs: the
+        # specifications of the compiler in two shares of their classes, and the run time with the test suites
+        part:
+          - name: compiler 1/2
+            tasks: typescriptCompilerCheck -Ptypescript-ci-shard=1/2
+          - name: compiler 2/2
+            tasks: :micronaut-inject-typescript-test:check -Ptypescript-ci-shard=2/2
+          - name: runtime
+            tasks: typescriptRuntimeCheck
     defaults:
       run:
         shell: bash
     env:
       # as gradle.yml: branch pushes write to the remote build cache, and pull requests only read it. Only Linux
       # writes, as gradle.yml does: a test that passed on another system is no result for Linux
-      ORG_GRADLE_PROJECT_cachePush: ${{ github.event_name == 'push' && matrix.platform == 'linux-x64' }}
+      ORG_GRADLE_PROJECT_cachePush: ${{ github.event_name == 'push' && matrix.platform.name == 'linux-x64' }}
     steps:
       # https://github.com/actions/virtual-environments/issues/709
       - name: Remove system JDKs
@@ -100,6 +109,8 @@ jobs:
                 '' }}
       # among them a check that package.json and its lock agree, which an update by hand could break
       - name: "🧪 Test the build logic that installs the TypeScript tools"
+        # once for each platform
+        if: matrix.part.name == 'runtime'
         run: ./gradlew -p buildSrc test --no-daemon
       - name: "🟦 Run the TypeScript tests"
         env:
@@ -108,12 +119,12 @@ jobs:
         # -Pmicronaut.typescript.provision has provisionTypeScriptTools download the compiler and the npm packages
         # that the lock pins for this platform. It refuses a package whose checksum is not the one of the lock. The
         # check fails where no compiler, no Vitest or no esbuild is installed, rather than skip the tests that need them.
-        run: ./gradlew typescriptCheck -Pmicronaut.typescript.provision --no-daemon --continue
+        run: ./gradlew ${{ matrix.part.tasks }} requireTypeScriptTools -Pmicronaut.typescript.provision --no-daemon --continue
       - name: "📊 Publish Test Report"
         if: always()
         uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6
         with:
-          check_name: "TypeScript CI / Test Report (${{ matrix.platform }})"
+          check_name: "TypeScript CI / Test Report (${{ matrix.platform.name }}, ${{ matrix.part.name }})"
           report_paths: '**/build/test-results/test/TEST-*.xml'
           check_retries: 'true'
   # The native image of an application written in TypeScript. test-suite-typescript-graalvm has a nativeTest task
