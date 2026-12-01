@@ -48,5 +48,9 @@ CLAUDE.local.md
 **/.claude/settings.local.json
 .claude/worktrees/
 
+# Python bytecode
+__pycache__/
+*.pyc
+
 # npm packages of the TypeScript tests
 .github/typescript/node_modules/
