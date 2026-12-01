@@ -3173,8 +3173,8 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         if (definesPostInit(pythonClassElement)) {
             return true;
         }
-        for (ClassElement type = element; type instanceof AbstractPythonClassElement pythonType; type = pythonType.getSuperType().orElse(null)) {
-            if (type != element && !isPythonDataclass(type)) {
+        for (AbstractPythonClassElement pythonType : pythonClassAndMro(pythonClassElement)) {
+            if (pythonType != element && !isPythonDataclass(pythonType)) {
                 continue;
             }
             for (AttributeDef attribute : pythonType.getNativeType().attributes()) {
@@ -3191,12 +3191,30 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     }
 
     private static boolean definesPostInit(AbstractPythonClassElement element) {
-        for (ClassElement type = element; type instanceof AbstractPythonClassElement pythonType; type = pythonType.getSuperType().orElse(null)) {
+        for (AbstractPythonClassElement pythonType : pythonClassAndMro(element)) {
             if (pythonType.getNativeType().functions().stream().anyMatch(function -> "__post_init__".equals(function.name()))) {
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * The class followed by the Python classes it inherits from in Python's method resolution order: every
+     * base of a class with several bases ({@code class Item(Named, Tagged)}), not only the first one that
+     * {@link ClassElement#getSuperType()} follows.
+     */
+    private static List<AbstractPythonClassElement> pythonClassAndMro(AbstractPythonClassElement element) {
+        List<AbstractPythonClassElement> types = new ArrayList<>();
+        types.add(element);
+        if (element instanceof PythonClassElement pythonClassElement) {
+            types.addAll(pythonClassElement.inheritedPythonClasses());
+        } else {
+            for (ClassElement type = element.getSuperType().orElse(null); type instanceof AbstractPythonClassElement pythonType; type = pythonType.getSuperType().orElse(null)) {
+                types.add(pythonType);
+            }
+        }
+        return types;
     }
 
     private static boolean hasDataclassDefaultFactory(ParameterElement parameter, String factoryName) {
@@ -5954,14 +5972,23 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
      * {@code @JsonProperty} the property declares (its JSON name) are kept when the generated field carries that
      * annotation too (the reflection gate allows it), so that Jackson sees one renamed property; otherwise Jackson
      * sees neither and the setter keeps the name of the field, as a renamed setter would split the property.
+     * Jackson also applies the annotations of an overridden setter: a subclass that makes a read-only field of
+     * a base an {@code __init__} argument again marks its setter {@code AUTO}, which replaces that of the base.
      */
     private void addReadOnlyJsonProperty(PropertyElement beanProperty, MethodDef.MethodDefBuilder setter, VisitorContext visitorContext) {
-        if (!beanProperty.booleanValue(ANN_SERDE_CONFIG, "readOnly").orElse(false)
-            || beanProperty.getWriteMethod().filter(method -> !method.isSynthetic() && method.hasDeclaredAnnotation(ANN_JSON_PROPERTY)).isPresent()) {
+        if (beanProperty.getWriteMethod().filter(method -> !method.isSynthetic() && method.hasDeclaredAnnotation(ANN_JSON_PROPERTY)).isPresent()) {
+            return;
+        }
+        String access;
+        if (beanProperty.booleanValue(ANN_SERDE_CONFIG, "readOnly").orElse(false)) {
+            access = "READ_ONLY";
+        } else if (isReadOnlyInPythonSuperType(beanProperty)) {
+            access = "AUTO";
+        } else {
             return;
         }
         AnnotationValue<Annotation> declared = beanProperty.getAnnotation(ANN_JSON_PROPERTY);
-        if (declared != null && declared.stringValue(JSON_PROPERTY_ACCESS).filter(access -> !"AUTO".equals(access)).isPresent()) {
+        if (declared != null && declared.stringValue(JSON_PROPERTY_ACCESS).filter(declaredAccess -> !"AUTO".equals(declaredAccess)).isPresent()) {
             return;
         }
         String owningTypeName = beanProperty.getOwningType().getName();
@@ -5969,12 +5996,30 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             .filter(field -> field.hasDeclaredAnnotation(ANN_JSON_PROPERTY))
             .filter(field -> isCopiedRuntimeAnnotation(ANN_JSON_PROPERTY, ElementType.FIELD, owningTypeName, field, visitorContext))
             .isPresent();
-        AnnotationValue<Annotation> readOnly = (fieldCarriesJsonProperty ? AnnotationValue.builder(declared) : AnnotationValue.<Annotation>builder(ANN_JSON_PROPERTY))
-            .member(JSON_PROPERTY_ACCESS, "READ_ONLY")
+        AnnotationValue<Annotation> jsonPropertyAccess = (fieldCarriesJsonProperty ? AnnotationValue.builder(declared) : AnnotationValue.<Annotation>builder(ANN_JSON_PROPERTY))
+            .member(JSON_PROPERTY_ACCESS, access)
             .build();
         visitorContext.getClassElement(ANN_JSON_PROPERTY).ifPresent(jsonProperty -> setter.addAnnotation(
-            reflectiveAnnotationDef(readOnly, beanProperty, visitorContext)
+            reflectiveAnnotationDef(jsonPropertyAccess, beanProperty, visitorContext)
         ));
+    }
+
+    /**
+     * Whether a Python class the generated class extends (its super type chain, which the generated Java classes
+     * follow) has a read-only property of the same name, whose generated setter the setter of this property overrides.
+     */
+    private static boolean isReadOnlyInPythonSuperType(PropertyElement beanProperty) {
+        for (ClassElement type = beanProperty.getOwningType().getSuperType().orElse(null);
+             type instanceof AbstractPythonClassElement pythonType;
+             type = pythonType.getSuperType().orElse(null)) {
+            boolean readOnly = pythonType.getBeanProperties().stream()
+                .filter(property -> property.getName().equals(beanProperty.getName()))
+                .anyMatch(property -> property.booleanValue(ANN_SERDE_CONFIG, "readOnly").orElse(false));
+            if (readOnly) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private ExpressionDef convertPojoSetterValue(PropertyElement beanProperty, ExpressionDef methodParameter) {
