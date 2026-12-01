@@ -166,7 +166,7 @@ public class HttpServerConfiguration implements ServerContextPathProvider, Threa
     private String host;
     private boolean loopbackHostCheck = DEFAULT_LOOPBACK_HOST_CHECK;
     private List<String> allowedHostsOnLoopback = List.of();
-    private volatile @Nullable Set<String> loopbackHostNames;
+    private volatile @Nullable Set<String> loopbackHostNames; // NOSONAR java:S3077 an unmodifiable set, replaced whole
     @Nullable
     private Integer readTimeout;
     private long maxRequestSize = DEFAULT_MAX_REQUEST_SIZE;

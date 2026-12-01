@@ -2,6 +2,7 @@ package io.micronaut.http.server.netty
 
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Requires
+import io.micronaut.core.io.socket.SocketUtils
 import io.micronaut.http.HttpHeaders
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.HttpStatus
@@ -228,12 +229,13 @@ class LoopbackHostCheckSpec extends Specification {
 
     def 'the HTTP to HTTPS redirect of a loopback listener is not answered for a rebound host'() {
         given:
+        int sslPort = SocketUtils.findAvailableTcpPort()
         start('micronaut.server.host': '127.0.0.1',
             'micronaut.server.port': -1,
             'micronaut.server.dual-protocol': true,
             'micronaut.server.http-to-https-redirect': true,
             'micronaut.server.ssl.enabled': true,
-            'micronaut.server.ssl.port': -1,
+            'micronaut.server.ssl.port': sslPort,
             'micronaut.server.ssl.build-self-signed': true)
         int httpPort = (server.boundPorts - server.port).first()
 
@@ -245,7 +247,7 @@ class LoopbackHostCheckSpec extends Specification {
         refused.startsWith('HTTP/1.1 421 ')
         !refused.toLowerCase(Locale.ROOT).contains('location:')
         redirected.startsWith('HTTP/1.1 308 ')
-        redirected.toLowerCase(Locale.ROOT).contains('location: https://localhost')
+        redirected.readLines().find { it.toLowerCase(Locale.ROOT).startsWith('location:') } == "Location: https://localhost:$sslPort/loopback-host"
     }
 
     def 'the :authority of an HTTP/3 request is checked'() {
