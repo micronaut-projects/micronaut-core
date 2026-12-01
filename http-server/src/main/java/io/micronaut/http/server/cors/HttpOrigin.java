@@ -30,7 +30,8 @@ import java.util.Objects;
  * a host in lower case and a port, the one the scheme implies if none is written.
  *
  * <p>Two origins are {@link #equals(Object) equal} when their scheme, host and port are. Whether an origin is the
- * request's own is answered by {@link #isHostOf(HttpOrigin)}, which compares the host and the port only.</p>
+ * request's own is answered by {@link #isHostOf(HttpOrigin)}, which compares the host and the port, and the scheme only
+ * where the request is known to be over https.</p>
  *
  * @since 5.3.0
  */
@@ -38,6 +39,7 @@ final class HttpOrigin {
 
     private static final int HTTP_PORT = 80;
     private static final int HTTPS_PORT = 443;
+    private static final String HTTPS = "https";
     private static final int MAX_PORT = 65535;
 
     private final String scheme;
@@ -99,7 +101,7 @@ final class HttpOrigin {
         Integer port;
         if (explicitPort >= 0) {
             port = explicitPort;
-        } else if (scheme.equals("https")) {
+        } else if (scheme.equals(HTTPS)) {
             port = HTTPS_PORT;
         } else if (scheme.equals("http")) {
             port = HTTP_PORT;
@@ -152,16 +154,21 @@ final class HttpOrigin {
     }
 
     /**
-     * Whether this origin names the host and the port of a request, whatever the schemes. The scheme is not compared,
-     * since behind a proxy that terminates TLS a server sees a request over plain HTTP unless it reads a protocol
-     * header. A host without a written port is taken to be on the port 80 or 443, since a resolved host leaves out
-     * either, whatever its scheme.
+     * Whether this origin names the host and the port of a request. The scheme is compared only where the request is
+     * over https: then an origin on http is not the request's own. A request the server sees over http may have been
+     * sent over https to a proxy that terminates TLS, unless the server reads a protocol header, so any scheme is
+     * accepted then. A host without a written port is taken to be on the port 80 or 443, since a resolved host leaves
+     * out either, whatever its scheme.
      *
      * @param target The host of the request, see {@link #ofHost(String)}
      * @return Whether this origin is the request's own
      */
     boolean isHostOf(HttpOrigin target) {
         if (port == null || !host.equals(target.host)) {
+            return false;
+        }
+        if (HTTPS.equals(target.scheme) && !HTTPS.equals(scheme)) {
+            // the server knows it is reached over https, from its TLS or a protocol header: a page on http is not its own
             return false;
         }
         if (target.explicitPort) {

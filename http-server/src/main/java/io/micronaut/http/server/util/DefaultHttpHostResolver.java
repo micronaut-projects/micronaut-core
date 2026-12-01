@@ -80,31 +80,67 @@ public class DefaultHttpHostResolver implements HttpHostResolver {
 
     @Override
     public @Nullable String resolveRequested(HttpRequest<?> request) {
-        if (getClass() != DefaultHttpHostResolver.class) {
-            // a subclass may override how the host is resolved: only a rejected host is known to be no answer
-            String host = resolve(request);
-            return host.equals(DEFAULT_HOST) ? null : host;
+        String requested = requestedHost(request);
+        if (getClass() == DefaultHttpHostResolver.class) {
+            return requested;
         }
+        // a subclass may resolve the host otherwise. Where it answers as this class does, the host it falls back to
+        // is told apart as here; where it answers otherwise, only the fallback to DEFAULT_HOST is known to be no answer
+        String resolved = resolve(request);
+        if (resolved.equals(defaultResolve(request))) {
+            return requested;
+        }
+        return resolved.equals(DEFAULT_HOST) ? null : resolved;
+    }
+
+    /**
+     * The host of {@link #resolveRequested(HttpRequest)} as this class resolves it.
+     */
+    private @Nullable String requestedHost(HttpRequest<?> request) {
         HostResolutionConfiguration configuration = serverConfiguration.getHostResolution();
         String host;
         if (configuration != null && configuration.headersConfigured()) {
             String hostHeader = configuration.getHostHeader();
             boolean portInHost = configuration.isPortInHost();
             if (hostHeader == null) {
-                // no host header is configured, only the protocol or the port: the host is the one the client sent
+                // no host header is configured, only the protocol or the port: the host is the one the client sent,
+                // and a configured port header wins over the port in it, which may be the port of the backend
                 hostHeader = HttpHeaders.HOST;
-                portInHost = true;
+                portInHost = configuration.getPortHeader() == null;
             }
             host = configuredHost(request, configuration.getProtocolHeader(), hostHeader, configuration.getPortHeader(), portInHost, false);
         } else {
             host = defaultHost(request);
         }
-        if (host == null) {
-            return null;
+        // allowed-hosts applies to every host here, also to the DEFAULT_HOST that validateHost lets through
+        return host != null && isAllowedHost(host) ? host : null;
+    }
+
+    /**
+     * What {@link #resolve(HttpRequest)} answers with the methods of this class, whichever a subclass overrides.
+     */
+    private String defaultResolve(HttpRequest<?> request) {
+        HostResolutionConfiguration configuration = serverConfiguration.getHostResolution();
+        String host;
+        if (configuration != null && configuration.headersConfigured()) {
+            host = Objects.requireNonNull(configuredHost(request, configuration.getProtocolHeader(), configuration.getHostHeader(),
+                configuration.getPortHeader(), configuration.isPortInHost(), true));
+        } else {
+            String requested = defaultHost(request);
+            host = requested != null ? requested : embeddedHost();
         }
-        String validated = validateHost(host);
-        // validateHost answers DEFAULT_HOST for a host allowed-hosts rejects
-        return validated.equals(DEFAULT_HOST) && !host.equals(DEFAULT_HOST) ? null : validated;
+        return host.equals(DEFAULT_HOST) || isAllowedHost(host) ? host : DEFAULT_HOST;
+    }
+
+    private boolean isAllowedHost(String host) {
+        HostResolutionConfiguration configuration = serverConfiguration.getHostResolution();
+        if (configuration == null) {
+            return true;
+        }
+        List<Pattern> allowedHosts = configuration.getAllowedHosts();
+        return allowedHosts.isEmpty() || allowedHosts.stream()
+            .map(pattern -> pattern.matcher(host))
+            .anyMatch(Matcher::matches);
     }
 
     /**
@@ -113,16 +149,8 @@ public class DefaultHttpHostResolver implements HttpHostResolver {
      * @return The transformed host
      */
     protected String validateHost(String host) {
-        if (!host.equals(DEFAULT_HOST)) {
-            HostResolutionConfiguration configuration = serverConfiguration.getHostResolution();
-            if (configuration != null) {
-                List<Pattern> allowedHosts = configuration.getAllowedHosts();
-                if (!allowedHosts.isEmpty() && allowedHosts.stream()
-                        .map(pattern -> pattern.matcher(host))
-                        .noneMatch(Matcher::matches)) {
-                    return DEFAULT_HOST;
-                }
-            }
+        if (!host.equals(DEFAULT_HOST) && !isAllowedHost(host)) {
+            return DEFAULT_HOST;
         }
         return host;
     }
@@ -131,6 +159,10 @@ public class DefaultHttpHostResolver implements HttpHostResolver {
      * @return The host resolved from the embedded server
      */
     protected String getEmbeddedHost() {
+        return embeddedHost();
+    }
+
+    private String embeddedHost() {
         if (embeddedServer != null) {
             EmbeddedServer server = embeddedServer.get();
             return createHost(server.getScheme(), server.getHost(), server.getPort());

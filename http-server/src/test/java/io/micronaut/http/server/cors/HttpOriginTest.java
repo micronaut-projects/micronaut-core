@@ -66,6 +66,8 @@ class HttpOriginTest {
         assertFalse(origin.isHostOf("example.com:80"));
         assertFalse(origin.isHostOf("example.com:8443"));
         assertFalse(origin.isHostOf("other.com"));
+        assertFalse(HttpOrigin.parse("http://example.com").isHostOf("https://example.com"), "a request over https is not from a page on http");
+        assertTrue(HttpOrigin.parse("http://example.com").isHostOf("http://example.com"));
         assertFalse(origin.isHostOf((String) null));
         assertTrue(HttpOrigin.parse("http://localhost:8080").isHostOf("http://localhost:8080"));
         assertTrue(HttpOrigin.parse("https://localhost:8080").isHostOf("localhost:8080"));

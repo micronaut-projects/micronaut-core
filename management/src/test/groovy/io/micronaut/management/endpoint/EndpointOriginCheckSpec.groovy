@@ -141,6 +141,36 @@ class EndpointOriginCheckSpec extends Specification {
         status(refresh().header('Host', 'example.com').header('Origin', 'https://partner.example.com')) == 403
     }
 
+    void "a configuration that names the origin decides the preflight and the response headers, not one of any origin"() {
+        given:
+        start(['micronaut.server.cors.enabled': true,
+               'micronaut.server.cors.configurations.any.allowed-origins': ['*'],
+               'micronaut.server.cors.configurations.any.allow-credentials': true,
+               'micronaut.server.cors.configurations.partner.allowed-origins': ['https://partner.example.com'],
+               'micronaut.server.cors.configurations.partner.allowed-methods': ['GET'],
+               'micronaut.server.cors.configurations.partner.allow-credentials': false])
+
+        when:
+        HttpResponse<?> response = client.toBlocking().exchange(HttpRequest.GET('/health').header('Host', 'example.com')
+            .header('Origin', 'https://partner.example.com'))
+
+        then:
+        response.headers.get('Access-Control-Allow-Origin') == 'https://partner.example.com'
+        !response.headers.contains('Access-Control-Allow-Credentials')
+
+        expect:
+        status(HttpRequest.OPTIONS('/refresh').header('Host', 'example.com').header('Origin', 'https://partner.example.com')
+            .header('Access-Control-Request-Method', 'POST')) == 403
+    }
+
+    void "with the origin check off, a same-origin request with the opaque origin meets the drive-by localhost protection as before"() {
+        given:
+        start(['micronaut.server.cors.origin-check': 'none'])
+
+        expect:
+        status(refresh().header('Origin', 'null').header('Sec-Fetch-Site', 'same-origin')) == 403
+    }
+
     void "a same-origin request with the opaque origin still follows the methods of a CORS configuration"() {
         given:
         start(['micronaut.server.cors.enabled': true,

@@ -191,6 +191,43 @@ class CorsOriginCheckLoopbackSpec extends Specification {
         status(origin: "http://localhost:${server.port}", host: 'app.test') == 403
     }
 
+    void "with only a port header configured, the public port wins over the port of the backend in the Host"() {
+        given:
+        start(['micronaut.server.cors.origin-check': 'all',
+               'micronaut.server.host-resolution.port-header': 'X-Forwarded-Port'], false)
+
+        expect:
+        status(origin: 'https://app.test', host: 'app.test:8080', headers: ['X-Forwarded-Port': '443']) == 200
+        status(origin: 'http://app.test:8080', host: 'app.test:8080', headers: ['X-Forwarded-Port': '443']) == 403
+        status(origin: 'http://app.test:8080', host: 'app.test:8080') == 200
+    }
+
+    void "allowed-hosts applies to a request for localhost as well"() {
+        given:
+        start(['micronaut.server.cors.origin-check': 'all',
+               'micronaut.server.cors.localhost-pass-through': true,
+               'micronaut.server.host-resolution.allowed-hosts': ['http://app\\.test(:\\d+)?']] + extra, false)
+
+        expect:
+        status(origin: 'http://localhost', host: 'localhost') == 403
+        status(origin: 'http://app.test', host: 'app.test') == 200
+
+        where: 'the default resolver, and a subclass that resolves as it does'
+        extra << [[:], ['spec.subclass': true]]
+    }
+
+    void "a subclass of the resolver that resolves as the default one gets the same results"() {
+        given:
+        start(['micronaut.server.cors.origin-check': 'all', 'micronaut.server.cors.localhost-pass-through': true] + extra, false)
+
+        expect:
+        status(origin: 'http://localhost', host: 'localhost') == 200
+        status(origin: 'http://localhost:3000', host: 'localhost') == 403
+
+        where:
+        extra << [[:], ['spec.subclass': true]]
+    }
+
     void "the WebSocket handshake to a server bound to loopback is checked"() {
         given:
         start([:])
@@ -287,6 +324,16 @@ class CorsOriginCheckLoopbackSpec extends Specification {
         @OnMessage
         String onMessage(String message) {
             return message
+        }
+    }
+
+    @Requires(property = 'spec.subclass', value = 'true')
+    @io.micronaut.context.annotation.Replaces(io.micronaut.http.server.util.DefaultHttpHostResolver)
+    @jakarta.inject.Singleton
+    static class SubclassResolver extends io.micronaut.http.server.util.DefaultHttpHostResolver {
+        SubclassResolver(io.micronaut.http.server.HttpServerConfiguration serverConfiguration,
+                         io.micronaut.context.BeanProvider<EmbeddedServer> embeddedServer) {
+            super(serverConfiguration, embeddedServer)
         }
     }
 
