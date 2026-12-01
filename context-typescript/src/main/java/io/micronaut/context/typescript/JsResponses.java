@@ -43,6 +43,7 @@ final class JsResponses {
      * @param value What a method returned, on the thread of its loop
      * @return The response of the server, or {@code null} where the value is no {@code Response}
      */
+    @SuppressWarnings("resource") // the loop is the run time's, which closes it
     static @Nullable HttpResponse<?> of(Value value) {
         JsEventLoop loop = JsEventLoop.current();
         if (loop == null || value.isHostObject() || !value.hasMembers()) {

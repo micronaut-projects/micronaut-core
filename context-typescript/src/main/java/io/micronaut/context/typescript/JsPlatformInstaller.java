@@ -166,7 +166,7 @@ final class JsPlatformInstaller {
             }
             // the class of this loop's application, which need not be the one that last started
             JsBean statics = loops.statics(arguments[0].asString(), arguments[1].asString());
-            Object[] given = new Object[(int) arguments[4].getArraySize()];
+            @Nullable Object[] given = new Object[(int) arguments[4].getArraySize()];
             for (int i = 0; i < given.length; i++) {
                 Value argument = arguments[4].getArrayElement(i);
                 given[i] = argument.isNull() ? null : argument.isHostObject() ? argument.asHostObject()

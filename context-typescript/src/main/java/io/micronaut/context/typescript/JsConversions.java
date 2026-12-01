@@ -109,6 +109,7 @@ public final class JsConversions {
      *     is, the bean whose JavaScript object the value is, or what Java was handed for the object before. Null if
      *     the value has no such Java object yet.
      */
+    @SuppressWarnings("resource") // the loop is the run time's, which closes it
     public static @Nullable Object javaObject(Value value, Class<?> type) {
         Object host = hostObject(value, type);
         if (host != null) {
@@ -125,6 +126,7 @@ public final class JsConversions {
      * @param exportName The name a class is exported with
      * @return Whether it is that class
      */
+    @SuppressWarnings("resource") // the loop is the run time's, which closes it
     public static boolean isClass(Value type, String module, String exportName) {
         JsEventLoop loop = JsEventLoop.current();
         return loop != null && loop.exported(module, exportName).equals(type);
@@ -162,6 +164,7 @@ public final class JsConversions {
      * @param exportName The name a class is exported with
      * @return Whether the value is an object of that class, or of a class that extends it
      */
+    @SuppressWarnings("resource") // the loop is the run time's, which closes it
     public static boolean isInstance(Value value, String module, String exportName) {
         JsEventLoop loop = JsEventLoop.current();
         return loop != null && loop.isInstance(value, module, exportName);
@@ -175,6 +178,7 @@ public final class JsConversions {
      * @param type The Java type of a class
      * @return The Java type of the class that extends it and that the object is of, or null if it is of none
      */
+    @SuppressWarnings("resource") // the loop is the run time's, which closes it
     public static @Nullable Object laterSubclass(Value value, Class<?> type) {
         JsEventLoop loop = JsEventLoop.current();
         return loop == null ? null : loop.laterSubclass(value, type);
@@ -318,9 +322,10 @@ public final class JsConversions {
     /**
      * @param elements Converts an element
      * @param <T> The Java type of an element
-     * @return A converter that copies an array, or anything that can be iterated, into a list
+     * @return A converter that copies an array, or anything that can be iterated, into a list. An element the
+     *     converter gives null for is null in the list.
      */
-    public static <T> PolyglotValueConverter<List<T>> listOf(PolyglotValueConverter<T> elements) {
+    public static <T> PolyglotValueConverter<List<@Nullable T>> listOf(PolyglotValueConverter<T> elements) {
         return value -> isNull(value) ? null : copyElements(value, new ArrayList<>(), elements);
     }
 
@@ -328,9 +333,9 @@ public final class JsConversions {
      * @param elements Converts an element
      * @param <T> The Java type of an element
      * @return A converter that copies a set, an array, or anything that can be iterated, into a set that keeps the
-     *     order
+     *     order. An element the converter gives null for is null in the set.
      */
-    public static <T> PolyglotValueConverter<Set<T>> setOf(PolyglotValueConverter<T> elements) {
+    public static <T> PolyglotValueConverter<Set<@Nullable T>> setOf(PolyglotValueConverter<T> elements) {
         return value -> isNull(value) ? null : copyElements(value, new LinkedHashSet<>(), elements);
     }
 
@@ -339,10 +344,11 @@ public final class JsConversions {
      * @param values Converts a value
      * @param <K> The Java type of a key
      * @param <V> The Java type of a value
-     * @return A converter that copies a map of JavaScript, or a plain object, into a map that keeps the order
+     * @return A converter that copies a map of JavaScript, or a plain object, into a map that keeps the order. A key
+     *     or a value the converter gives null for is null in the map.
      */
     @SuppressWarnings("unchecked")
-    public static <K, V> PolyglotValueConverter<Map<K, V>> mapOf(PolyglotValueConverter<K> keys, PolyglotValueConverter<V> values) {
+    public static <K, V> PolyglotValueConverter<Map<@Nullable K, @Nullable V>> mapOf(PolyglotValueConverter<K> keys, PolyglotValueConverter<V> values) {
         return value -> {
             if (isNull(value)) {
                 return null;
@@ -351,16 +357,16 @@ public final class JsConversions {
             if (host != null) {
                 Map<?, ?> given = (Map<?, ?>) host;
                 if (!holdsValues(given.values())) {
-                    return (Map<K, V>) host;
+                    return (Map<@Nullable K, @Nullable V>) host;
                 }
                 // a map of Java that TypeScript was handed with its data as objects of JavaScript
-                Map<K, V> copy = new LinkedHashMap<>();
+                Map<@Nullable K, @Nullable V> copy = new LinkedHashMap<>();
                 given.forEach((key, held) -> copy.put((K) key, held instanceof Value object ? values.convert(object) : (V) held));
                 return copy;
             }
             if (value.hasHashEntries()) {
                 // a Map has members like any object, so it is read as a map first, into a copy that says what it was
-                Map<K, V> copy = new JsKeyedMap<>();
+                Map<@Nullable K, @Nullable V> copy = new JsKeyedMap<>();
                 Value entries = value.getHashEntriesIterator();
                 while (entries.hasIteratorNextElement()) {
                     Value entry = entries.getIteratorNextElement();
@@ -368,7 +374,7 @@ public final class JsConversions {
                 }
                 return copy;
             }
-            Map<K, V> copy = new LinkedHashMap<>();
+            Map<@Nullable K, @Nullable V> copy = new LinkedHashMap<>();
             for (String key : value.getMemberKeys()) {
                 copy.put((K) key, values.convert(value.getMember(key)));
             }
@@ -396,7 +402,7 @@ public final class JsConversions {
     }
 
     @SuppressWarnings("unchecked")
-    private static <T, C extends Collection<T>> C copyElements(Value value, C copy, PolyglotValueConverter<T> elements) {
+    private static <T, C extends Collection<@Nullable T>> C copyElements(Value value, C copy, PolyglotValueConverter<T> elements) {
         if (value.isHostObject() && value.asHostObject() instanceof Collection<?> host) {
             // a Java collection that passed through JavaScript. Where TypeScript was handed it with its data as
             // objects of JavaScript, those are converted as the elements of an array are
@@ -532,14 +538,14 @@ public final class JsConversions {
             return optional.isPresent() && isData(optional.get()) ? Optional.ofNullable(toJs(loop, optional.get())) : value;
         }
         if (value instanceof Collection<?> collection && holdsData(collection)) {
-            Collection<Object> copy = value instanceof Set<?> ? new LinkedHashSet<>() : new ArrayList<>(collection.size());
+            Collection<@Nullable Object> copy = value instanceof Set<?> ? new LinkedHashSet<>() : new ArrayList<>(collection.size());
             for (Object element : collection) {
                 copy.add(toJs(loop, element));
             }
             return copy;
         }
         if (value instanceof Map<?, ?> map && holdsData(map.values())) {
-            Map<Object, Object> copy = new LinkedHashMap<>();
+            Map<Object, @Nullable Object> copy = new LinkedHashMap<>();
             map.forEach((key, element) -> copy.put(key, toJs(loop, element)));
             return copy;
         }

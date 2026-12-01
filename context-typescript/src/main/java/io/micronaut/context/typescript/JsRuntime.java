@@ -216,6 +216,7 @@ public final class JsRuntime implements AutoCloseable, BeanPreDestroyEventListen
      * @throws IllegalStateException If no application runs TypeScript, or several do and the calling thread is an
      *     event loop of none of them
      */
+    @SuppressWarnings("resource") // the loops are the run time's, which closes them
     public static JsBean statics(String module, String exportName) {
         return running("A static method", module, exportName).statics(module, exportName);
     }

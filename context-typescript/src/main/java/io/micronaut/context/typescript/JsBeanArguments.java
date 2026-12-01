@@ -47,7 +47,7 @@ final class JsBeanArguments {
             case int[] values -> Arrays.stream(values).boxed().toArray();
             case long[] values -> Arrays.stream(values).boxed().toArray();
             case double[] values -> Arrays.stream(values).boxed().toArray();
-            default -> new Object[] {arguments[fixed]};
+            case Object value -> new Object[] {value};
         };
         @Nullable Object[] spread = Arrays.copyOf(arguments, fixed + rest.length, Object[].class);
         System.arraycopy(rest, 0, spread, fixed, rest.length);
@@ -63,6 +63,8 @@ final class JsBeanArguments {
     }
 
     static Object orDefault(@Nullable Object value) {
+        // a field that was not injected holds null, whatever the description declares
+        //noinspection ConstantValue
         return value == null || value instanceof JsBlockingMethods blocking && blocking.target() == null ? Absent.ABSENT : value;
     }
 
@@ -101,8 +103,8 @@ final class JsBeanArguments {
     }
 
     // The arguments of a call as the loop is given them
-    static Object[] prepared(JsEventLoop loop, String exportName, String method, Object[] arguments) {
-        Object[] given = arguments;
+    static @Nullable Object[] prepared(JsEventLoop loop, String exportName, String method, Object[] arguments) {
+        @Nullable Object[] given = arguments;
         boolean copied = false;
         for (int i = 0; i < arguments.length; i++) {
             Object argument = arguments[i];
@@ -234,11 +236,8 @@ final class JsBeanArguments {
         if (cause instanceof Error error) {
             throw error;
         }
-        if (cause != e) {
-            // a checked exception of Java, which the caller is thrown as the caller on the loop is
-            throw JsExceptions.sneak(cause);
-        }
-        return e;
+        // a checked exception of Java, which the caller is thrown as the caller on the loop is
+        throw JsExceptions.sneak(cause);
     }
 
     // Whether the last parameter of a method is the one a rest parameter of TypeScript is

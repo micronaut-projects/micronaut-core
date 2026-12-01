@@ -41,6 +41,7 @@ public final class TypeScriptApplication {
     /**
      * @param args The arguments of the command line
      */
+    @SuppressWarnings("UnnecessaryModifier") // dev mode finds the method with getMethod, which sees public ones only
     public static void main(String[] args) {
         ClassLoader loader = JsMain.loader();
         if (loader == null) {

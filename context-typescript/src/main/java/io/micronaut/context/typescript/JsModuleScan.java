@@ -316,10 +316,9 @@ final class JsModuleScan {
         }
         char c = text.charAt(at);
         if (Character.isJavaIdentifierStart(c) || c == '#' || c == '\\') {
-            at++;
-            while (at < limit && (Character.isJavaIdentifierPart(text.charAt(at)) || text.charAt(at) == '\\')) {
+            do {
                 at++;
-            }
+            } while (at < limit && (Character.isJavaIdentifierPart(text.charAt(at)) || text.charAt(at) == '\\'));
             type = IDENTIFIER;
             privateName |= c == '#';
             String word = token();

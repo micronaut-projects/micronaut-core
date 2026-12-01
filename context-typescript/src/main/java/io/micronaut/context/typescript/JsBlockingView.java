@@ -35,7 +35,7 @@ final class JsBlockingView implements ProxyObject {
 
     private final JsEventLoop loop;
     private final JsBlockingMethods methods;
-    private final Map<String, Object> resolved = new HashMap<>();
+    private final Map<String, @Nullable Object> resolved = new HashMap<>();
     private @Nullable Value host;
 
     JsBlockingView(JsEventLoop loop, JsBlockingMethods methods) {
@@ -45,7 +45,8 @@ final class JsBlockingView implements ProxyObject {
 
     @Override
     public @Nullable Object getMember(String key) {
-        Object member = resolved.get(key);
+        // a member the Java object does not have is null
+        @Nullable Object member = resolved.get(key);
         if (member == null) {
             JsBlockingMethods.Method method = methods.methods().get(key);
             JsBlockingMethods.Method direct = methods.directMethods().get(key);

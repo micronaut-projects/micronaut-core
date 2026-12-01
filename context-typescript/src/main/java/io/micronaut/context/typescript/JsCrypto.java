@@ -115,6 +115,7 @@ final class JsCrypto {
     // on the loop, the key is derived on a thread that may block, and the loop, which serves its requests in the
     // meantime, settles the promise of the caller with the result, which it has begun until then. That promise is
     // the caller's own, made in the context it runs in.
+    @SuppressWarnings("resource") // the loop is the run time's, which closes it
     private static @Nullable Object pbkdf2Later(String hash, byte[] password, byte[] salt, long iterations, int length, Value resolve, Value reject) throws GeneralSecurityException {
         JsEventLoop loop = JsEventLoop.current();
         if (loop == null) {

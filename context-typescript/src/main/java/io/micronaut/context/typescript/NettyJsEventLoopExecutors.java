@@ -52,6 +52,7 @@ final class NettyJsEventLoopExecutors implements JsEventLoopExecutors {
     }
 
     @Override
+    @SuppressWarnings("resource") // the group is the registry's, which shuts it down
     public List<? extends ScheduledExecutorService> executors() {
         List<EventExecutor> executors = new ArrayList<>();
         registry.getEventLoopGroup(workerGroup).orElseGet(registry::getDefaultEventLoopGroup).forEach(executors::add);

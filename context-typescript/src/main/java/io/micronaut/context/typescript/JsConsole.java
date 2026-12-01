@@ -24,7 +24,6 @@ import org.slf4j.LoggerFactory;
 import org.slf4j.helpers.NOPLoggerFactory;
 import org.slf4j.spi.LoggingEventBuilder;
 
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -193,8 +192,7 @@ final class JsConsole {
             return value.asHostObject();
         }
         if (value.isInstant()) {
-            Instant instant = value.asInstant();
-            return instant;
+            return value.asInstant();
         }
         if (depth >= DEPTH || value.canExecute() || value.isException()) {
             return value.toString();

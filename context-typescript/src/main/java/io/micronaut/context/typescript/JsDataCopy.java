@@ -73,6 +73,7 @@ public final class JsDataCopy {
      * @return The Java copy of the value, or {@code null} where it is not an object of exactly the class, or the
      *     thread runs no loop
      */
+    @SuppressWarnings("resource") // the loop is the run time's, which closes it
     public @Nullable Object copy(Value value) {
         JsEventLoop loop = JsEventLoop.current();
         if (loop == null) {
@@ -88,6 +89,7 @@ public final class JsDataCopy {
      *
      * @return The function that copies an object of this class, for the loop of the calling thread
      */
+    @SuppressWarnings("resource") // the loop is the run time's, which closes it
     public Value function() {
         JsEventLoop loop = JsEventLoop.current();
         if (loop == null) {
@@ -126,6 +128,7 @@ public final class JsDataCopy {
      * @return The class of JavaScript this copies the objects of, on the loop of the calling thread: what the function
      *     of a class that holds one compares the object with
      */
+    @SuppressWarnings("resource") // the loop is the run time's, which closes it
     public Value type() {
         JsEventLoop loop = JsEventLoop.current();
         if (loop == null) {

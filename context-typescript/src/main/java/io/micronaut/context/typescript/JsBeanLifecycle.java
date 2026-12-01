@@ -47,6 +47,7 @@ final class JsBeanLifecycle {
 
     static final PolyglotValueConverter<Object> NOTHING = value -> null;
 
+    @SuppressWarnings("LoggerInitializedWithForeignClass") // logs as JsBean, whose work this class does
     private static final Logger LOG = LoggerFactory.getLogger(JsBean.class);
     // what the module micronaut defines once a class has a parameter that a schema checks: it replaces the methods
     private static final String CHECKS_FUNCTION = "__micronautChecks";
@@ -74,7 +75,7 @@ final class JsBeanLifecycle {
         if (instance == null && made != null) {
             // what a method of a factory made: this loop has the method make its own
             Value product = made.factory().invoke(loop, made.method(), made.arguments());
-            if (product == null || product.isNull() || !JsEventLoop.isObject(product)) {
+            if (product.isNull() || !JsEventLoop.isObject(product)) {
                 throw new IllegalStateException("The method [" + made.method() + "] of the factory [" + made.factory().exportName + "] of [" + made.factory().module
                     + "] returned an object of the TypeScript class [" + bean.exportName + "] on the event loop the bean was created on, and none on another");
             }
@@ -99,6 +100,7 @@ final class JsBeanLifecycle {
         return instance;
     }
 
+    @SuppressWarnings("resource") // the loops are the run time's, which closes them
     static void callDuringCreation(JsBean bean, String method, Object[] arguments) {
         if (bean.boundGroup == null || bean.whereCreated && !bean.made) {
             // also what a scope calls once it has created the bean, as a bean of a request is handed the request
@@ -120,6 +122,7 @@ final class JsBeanLifecycle {
         reportLater(bean, method, loop.toCompletableFuture(bean.invoke(loop, method, arguments), NOTHING));
     }
 
+    @SuppressWarnings("resource") // the loops are the run time's, which closes them
     static void created(JsBean bean) {
         // a bean of one object creates it now, as a Java bean is constructed: what its constructor does happens as
         // Micronaut creates the bean, in the order it creates them. A bean of an object per loop leaves each loop to
@@ -162,10 +165,10 @@ final class JsBeanLifecycle {
         }
         @Nullable Object[] fields = injected.micronautJsFields();
         JsEventLoop current = group.current();
-        List<CompletableFuture<Object>> others = new ArrayList<>();
+        List<CompletableFuture<@Nullable Object>> others = new ArrayList<>();
         for (JsEventLoop loop : group.contexts()) {
             if (loop != current) {
-                others.add(loop.submit(() -> {
+                others.add(loop.<@Nullable Object>submit(() -> {
                     assign(bean, loop, fields);
                     return null;
                 }));
@@ -203,6 +206,7 @@ final class JsBeanLifecycle {
 
     // Reads what a method of a data class assigned into the Java object. A class the configuration is bound to has
     // one object, of which every loop has a copy: the other loops are told, as when Micronaut binds the object again.
+    @SuppressWarnings("resource") // the loops are the run time's, which closes them
     static void readBack(JsBean bean, JsDataObject copied, Value instance) {
         copied.readPolyglotValue(instance);
         if (copied instanceof JsSharedData shared) {
@@ -214,6 +218,8 @@ final class JsBeanLifecycle {
         // A proxy that stands in front of the bean, as Micronaut gives a refreshable one: the bean behind it is
         // another Java object, with JavaScript objects of its own, and is replaced when it is refreshed. What
         // a class is handed follows it.
+        // kept as an Object: the proxy is compared by identity below, which Error Prone warns of for its type
+        //noinspection UnnecessaryLocalVariable
         Object standsFor = proxy;
         // a method the proxy advises is called through the proxy, which finds the bean behind it itself
         Value host = bean.advisedMethods.isEmpty() ? null : loop.context().asValue(standsFor);
@@ -239,7 +245,7 @@ final class JsBeanLifecycle {
     }
 
     private static Value instantiate(JsBean bean, JsEventLoop loop, @Nullable List<CompletableFuture<?>> returned) {
-        Object[] arguments = new Object[bean.dependencies.length];
+        @Nullable Object[] arguments = new Object[bean.dependencies.length];
         for (int i = 0; i < arguments.length; i++) {
             Object dependency = bean.dependencies[i];
             arguments[i] = JsBeanArguments.given(loop, dependency);

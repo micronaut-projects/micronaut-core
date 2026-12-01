@@ -18,6 +18,7 @@ package io.micronaut.context.typescript;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.core.annotation.UsedByGeneratedCode;
 import org.graalvm.polyglot.Value;
+import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 
 import java.util.ArrayList;
@@ -112,10 +113,10 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
      * @param argument The argument JavaScript gave
      * @param type The type the Java method declares
      * @param <T> The type
-     * @return The Java value
+     * @return The Java value, null for null and undefined
      */
-    public static <T> T argument(Value argument, Class<T> type) {
-        T converted = argument.as(type);
+    public static <T> @Nullable T argument(Value argument, Class<T> type) {
+        @Nullable T converted = argument.as(type);
         if (converted == null || converted instanceof String || converted instanceof Number || converted instanceof Boolean || converted instanceof Character) {
             return converted;
         }
@@ -244,12 +245,12 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
                     continue;
                 }
                 try {
-                    Object[] converted = new Object[arguments.length];
+                    @Nullable Object[] converted = new Object[arguments.length];
                     for (int i = 0; i < converted.length; i++) {
                         // what stays on the loop may be anything GraalJS converts, a view of a JavaScript object included
                         Class<?> type = candidate.parameterTypes.get(i);
-                        Object viewed = arguments[i].isProxyObject() && arguments[i].asProxyObject() instanceof JsBlockingView view ? view.target() : null;
-                        if (viewed != null && type.isInstance(viewed)) {
+                        @Nullable Object viewed = arguments[i].isProxyObject() && arguments[i].asProxyObject() instanceof JsBlockingView view ? view.target() : null;
+                        if (type.isInstance(viewed)) {
                             // a view of a Java object goes back to Java as the object
                             converted[i] = viewed;
                         } else {
@@ -260,7 +261,7 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
                     int view = candidate.view;
                     boolean single = candidate.single;
                     // a list that may hold null
-                    List<Object> given = Collections.unmodifiableList(Arrays.asList(converted));
+                    List<@Nullable Object> given = Collections.unmodifiableList(Arrays.asList(converted));
                     return () -> {
                         Object result = calls.blockingCall(number, target, given);
                         if (single && result instanceof Publisher<?> publisher) {

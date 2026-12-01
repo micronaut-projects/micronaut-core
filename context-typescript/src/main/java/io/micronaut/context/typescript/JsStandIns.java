@@ -65,8 +65,9 @@ final class JsStandIns {
     }
 
     private void forgetCollected() {
-        Object gone;
-        while ((gone = collected.poll()) != null) {
+        // what the queue holds are the keys, which were made with it
+        Key gone;
+        while ((gone = (Key) collected.poll()) != null) {
             copies.remove(gone);
         }
     }

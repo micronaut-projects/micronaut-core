@@ -147,6 +147,8 @@ final class JsCoverage {
         JsSourceLines table = null;
         Provided provided = Provided.NONE;
         for (String line : javaScript.split("\\R")) {
+            // the table is there with the source, which NullAway does not see: it is asked for both
+            //noinspection ConstantValue
             if (line.startsWith(SOURCE_FILE)) {
                 String path = line.substring(SOURCE_FILE.length()).strip();
                 table = lines.apply(path);

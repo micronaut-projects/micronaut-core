@@ -198,6 +198,7 @@ final class JsHostAccess {
     }
 
     // An object of JavaScript that for await can iterate, on the loop that is handing it to Java
+    @SuppressWarnings("resource") // the loop is the run time's, which closes it
     private static boolean isAsyncIterable(Value value) {
         JsEventLoop loop = JsEventLoop.current();
         return loop != null && !value.isHostObject() && value.hasMembers() && loop.isAsyncIterable(value);
@@ -218,6 +219,7 @@ final class JsHostAccess {
     }
 
     // The Java type of a class of JavaScript, if it has one: that of the mapping an object of the class is known by
+    @SuppressWarnings("resource") // the loop is the run time's, which closes it
     private static @Nullable Class<?> javaType(List<JsClassMapping<?>> classes, Value type) {
         JsEventLoop loop = JsEventLoop.current();
         if (loop == null || type.isHostObject() || !type.canInstantiate() || !type.hasMember(PROTOTYPE)) {
@@ -231,6 +233,7 @@ final class JsHostAccess {
     // The mapping of the class an object is of, found once on each loop for each prototype. An object is of a class
     // where instanceof says so, which its prototype decides: a property named constructor says nothing, since
     // anything can be assigned to it.
+    @SuppressWarnings("resource") // the loop is the run time's, which closes it
     private static @Nullable JsClassMapping<?> classMapping(List<JsClassMapping<?>> classes, Value value) {
         JsEventLoop loop = JsEventLoop.current();
         if (loop == null) {
@@ -239,7 +242,7 @@ final class JsHostAccess {
         Value known = loop.classMappings();
         Value answer = known.execute(value);
         if (answer.isHostObject()) {
-            return (JsClassMapping<?>) answer.asHostObject();
+            return answer.asHostObject();
         }
         if (answer.isBoolean()) {
             return null;

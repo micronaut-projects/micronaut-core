@@ -149,6 +149,7 @@ final class JsExceptions implements Consumer<PolyglotException> {
     }
 
     // The Java exception of something JavaScript threw, with its cause
+    @SuppressWarnings("resource") // the loop is the run time's, which closes it
     private JsError toJava(Value thrown, @Nullable String description, int depth) {
         JsError error = null;
         if (JsEventLoop.current() != null && JsEventLoop.isObject(thrown)) {
@@ -167,9 +168,10 @@ final class JsExceptions implements Consumer<PolyglotException> {
         }
         if (error == null) {
             // as JavaScript writes the error: its name and its message
-            error = new JsError(description != null ? description : thrown.toString());
+            String described = description != null ? description : thrown.toString();
+            error = new JsError(described);
             error.micronautThrown(thrown);
-            error.micronautDescribed(description != null ? description : thrown.toString());
+            error.micronautDescribed(described);
         }
         if (thrown.hasMembers() && depth < MAX_CAUSES) {
             Value cause = thrown.getMember("cause");

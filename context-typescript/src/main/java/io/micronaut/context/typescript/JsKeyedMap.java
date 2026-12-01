@@ -17,6 +17,7 @@ package io.micronaut.context.typescript;
 
 import io.micronaut.core.annotation.Internal;
 
+import java.io.Serial;
 import java.util.LinkedHashMap;
 
 /**
@@ -31,5 +32,6 @@ import java.util.LinkedHashMap;
 @Internal
 final class JsKeyedMap<K, V> extends LinkedHashMap<K, V> {
 
+    @Serial
     private static final long serialVersionUID = 1L;
 }

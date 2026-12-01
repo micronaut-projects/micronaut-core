@@ -223,6 +223,15 @@ class JsBeanTest {
     }
 
     @Test
+    void aPropertyTheObjectDoesNotHaveIsReadAsNothing() throws Exception {
+        JsEventLoop first = group.loops().get(0);
+
+        // an accessor the object lacks reads as undefined does in JavaScript, on the loop and from another thread
+        assertNull(first.submit(() -> bean.call("get unknown", String.class, new Object[0])).get());
+        assertNull(bean.call("get unknown", String.class, new Object[0]));
+    }
+
+    @Test
     void aStageOfJavaAndAPublisherOfOneItemAreAwaited() throws Exception {
         List<Thread> completedOn = new CopyOnWriteArrayList<>();
 

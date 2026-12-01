@@ -79,6 +79,7 @@ final class RawJsHttpClient implements JsHttpClient {
     }
 
     @Override
+    @SuppressWarnings("resource") // the client is the registry's, which closes it with the application
     public ProxyObject send(JsEventLoop loop, String method, String url, String[] headers, byte @Nullable [] body, Value listener) {
         Exchange exchange = new Exchange(loop, listener);
         try {
@@ -304,7 +305,7 @@ final class RawJsHttpClient implements JsHttpClient {
             return null;
         }
 
-        private boolean onLoop(Consumer<Void> task) {
+        private boolean onLoop(Consumer<@Nullable Void> task) {
             try {
                 told.execute(context, () -> task.accept(null));
                 return true;
@@ -356,7 +357,7 @@ final class RawJsHttpClient implements JsHttpClient {
         private final class Parts implements Subscriber<ReadBuffer> {
 
             // What a part of the body brings, its bytes, its end or a failure, answers a pull of JavaScript
-            private boolean onLoop(Consumer<Void> task) {
+            private boolean onLoop(Consumer<@Nullable Void> task) {
                 return Exchange.this.onLoop(ignored -> {
                     try {
                         task.accept(null);

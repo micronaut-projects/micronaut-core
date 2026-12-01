@@ -113,7 +113,7 @@ final class JsMain {
     }
 
     private static @Nullable Integer runIn(Context context, JsModuleFileSystem modules, String[] args) {
-        Object[] settled = new Object[2];
+        @Nullable Object[] settled = new Object[2];
         try {
             context.eval(JsScript.MAIN_COMPILED.source());
             context.eval(JsScript.PROCESS.source()).executeVoid(
@@ -141,12 +141,11 @@ final class JsMain {
             throw new IllegalStateException("main.ts failed: " + e.getMessage() + ". It runs before the application does, with no event loop: it imports the "
                 + "Java API and no module of the application, and asks the context it starts for the beans it calls", e);
         }
-        if (settled[0] == null) {
+        if (!(settled[0] instanceof Boolean fulfilled) || !(settled[1] instanceof Value value)) {
             throw new IllegalStateException("main.ts returned a promise that nothing settled. It runs before the application does, with no event loop and no "
                 + "timers: what it awaits is what a call of Java returns, as a method of a bean");
         }
-        Value value = (Value) settled[1];
-        if (!(boolean) settled[0]) {
+        if (!fulfilled) {
             throw new IllegalStateException("main.ts failed: " + JsExceptions.rejection(value).getMessage(), JsExceptions.rejection(value));
         }
         return value.isNumber() && value.fitsInInt() ? value.asInt() : null;

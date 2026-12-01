@@ -138,11 +138,11 @@ final class JsInPlaceReloader implements InPlaceResourceReloader {
         long deadline = System.nanoTime() + CONTEXT_TIMEOUT.toNanos();
         Set<JsEventLoop> done = new HashSet<>();
         for (int pass = 0; pass < MAX_PASSES && !scripts.isEmpty(); pass++) {
-            Map<JsEventLoop, CompletableFuture<Void>> patches = new LinkedHashMap<>();
+            Map<JsEventLoop, CompletableFuture<@Nullable Void>> patches = new LinkedHashMap<>();
             for (JsEventLoop context : application.group().contexts()) {
                 if (done.add(context)) {
                     // on its thread, between two tasks: nothing the context runs sees a module half patched
-                    patches.put(context, context.submit(() -> {
+                    patches.put(context, context.<@Nullable Void>submit(() -> {
                         scripts.forEach(context::patchModule);
                         return null;
                     }));
@@ -151,7 +151,7 @@ final class JsInPlaceReloader implements InPlaceResourceReloader {
             if (patches.isEmpty()) {
                 break;
             }
-            for (CompletableFuture<Void> patch : patches.values()) {
+            for (CompletableFuture<@Nullable Void> patch : patches.values()) {
                 try {
                     patch.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
                 } catch (ExecutionException e) {

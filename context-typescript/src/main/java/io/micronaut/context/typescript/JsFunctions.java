@@ -234,8 +234,9 @@ final class JsFunctions {
     private record Carried(JsEventLoop loop, Value function, Returns returns) implements ProxyExecutable {
 
         @Override
+        @SuppressWarnings("resource") // the loop of the calling thread is the run time's, which closes it
         public @Nullable Object execute(Value... arguments) {
-            Object[] given = new Object[arguments.length];
+            @Nullable Object[] given = new Object[arguments.length];
             for (int i = 0; i < arguments.length; i++) {
                 Value argument = arguments[i];
                 if (argument.isNull()) {
@@ -258,7 +259,7 @@ final class JsFunctions {
                     loop.execute(() -> loop.toPublisher(call(given), JsFunctions::leaving).subscribe(subscriber));
                 case NOTHING, VALUE, ANY -> {
                     try {
-                        yield JsEventLoop.waitFor(loop.submit(() -> answer(call(given))));
+                        yield JsEventLoop.waitFor(loop.<@Nullable Object>submit(() -> answer(call(given))));
                     } catch (CompletionException e) {
                         throw JsBean.rethrow(e);
                     }
@@ -266,8 +267,8 @@ final class JsFunctions {
             };
         }
 
-        private Value call(Object[] given) {
-            Object[] arguments = new Object[given.length];
+        private Value call(@Nullable Object[] given) {
+            @Nullable Object[] arguments = new Object[given.length];
             for (int i = 0; i < given.length; i++) {
                 // the Java object that stands for an object of a TypeScript class is that object again
                 arguments[i] = given[i] instanceof Value ? given[i]
@@ -277,7 +278,7 @@ final class JsFunctions {
         }
 
         // The call of the loop itself, which is handed what the function returned as it is
-        private @Nullable Object here(Object[] given) {
+        private @Nullable Object here(@Nullable Object[] given) {
             Value result = call(given);
             return switch (returns) {
                 case NOTHING -> watched(result);

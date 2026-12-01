@@ -154,7 +154,7 @@ public final class JsEventLoop implements AutoCloseable {
     // what is told of a failure nothing awaits, until the application says what is
     private volatile Consumer<Throwable> uncaughtErrorHandler = error -> LOG.error("A timer, an immediate callback or another task of JavaScript failed, and nothing awaited it", error);
     // evaluates a script in the scope of a module of this context, where the modules can be patched
-    private @Nullable Value modulePatcher;
+    private final @Nullable Value modulePatcher;
 
     private JsEventLoop(Engine engine, ScheduledExecutorService executor, JsModuleFileSystem modules, HostAccess hostAccess, int index, Executor blockingExecutor, @Nullable String name, @Nullable Runnable onClose) {
         this.executor = executor;
@@ -869,9 +869,9 @@ public final class JsEventLoop implements AutoCloseable {
      * @param <T> The Java type
      * @return The converted value, completed on the loop's thread
      */
-    public <T> CompletableFuture<T> toCompletableFuture(Value result, PolyglotValueConverter<T> converter) {
+    public <T> CompletableFuture<@Nullable T> toCompletableFuture(Value result, PolyglotValueConverter<T> converter) {
         requireEventLoop();
-        CompletableFuture<T> future = new CompletableFuture<>();
+        CompletableFuture<@Nullable T> future = new CompletableFuture<>();
         // what Java does with the value runs with the propagated context of the call, whichever call settled it
         PropagatedContext carried = JsPropagation.current();
         if (result.isHostObject() && result.asHostObject() instanceof CompletionStage<?> stage) {
@@ -1098,7 +1098,7 @@ public final class JsEventLoop implements AutoCloseable {
         return host instanceof CompletionStage<?> stage ? toPromise(stage) : toPromise(publisherOf(value));
     }
 
-    private static <T> void complete(CompletableFuture<T> future, Value value, PolyglotValueConverter<T> converter) {
+    private static <T> void complete(CompletableFuture<@Nullable T> future, Value value, PolyglotValueConverter<T> converter) {
         try {
             future.complete(converter.convert(value));
         } catch (Exception e) {

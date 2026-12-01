@@ -66,6 +66,7 @@ final class JsPropagation {
      * @return What the function calls to let go of the context again, or {@code null} where the thread had the
      *     context already and nothing was bound: the case unless calls are interleaved
      */
+    @SuppressWarnings("resource") // the function it returns closes the scope
     static @Nullable ProxyExecutable resume(Value kept) {
         PropagatedContext context = kept.isHostObject() ? kept.asHostObject() : null;
         if (context == current()) {

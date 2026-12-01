@@ -245,16 +245,17 @@ public final class JsEventLoopGroup implements AutoCloseable {
      *
      * @param data The Java object
      */
+    @SuppressWarnings("resource") // the loops are the group's, which closes them
     void dataInjected(JsSharedData data) {
         if (!sharedData.contains(data)) {
             // no loop has a copy yet: each makes its own from the object as it is then
             return;
         }
         JsEventLoop current = current();
-        List<CompletableFuture<Object>> others = new ArrayList<>();
+        List<CompletableFuture<@Nullable Object>> others = new ArrayList<>();
         for (JsEventLoop loop : contexts()) {
             if (loop != current) {
-                others.add(loop.submit(() -> {
+                others.add(loop.<@Nullable Object>submit(() -> {
                     loop.refresh(data);
                     return null;
                 }));
@@ -294,10 +295,11 @@ public final class JsEventLoopGroup implements AutoCloseable {
      * @param engine The engine the contexts share
      * @param executors Schedulers that each run every task on one thread, as the event loops of a Netty group do
      * @param modules The modules the contexts can import
-     * @param hostAccess What JavaScript may reach of Java and how its values convert, from {@link JsEventLoop#hostAccess}
+     * @param hostAccess What JavaScript may reach of Java and how its values convert, from {@link JsEventLoop#hostAccess(java.util.Collection)}
      * @param blockingExecutor Runs the blocking calls of Java, or {@code null} to give each a virtual thread
      * @return The group
      */
+    @SuppressWarnings("resource") // the loop of the calling thread is the run time's; those started here go to the group
     public static JsEventLoopGroup create(Engine engine,
                                           Iterable<? extends ScheduledExecutorService> executors,
                                           JsModuleFileSystem modules,
@@ -350,6 +352,7 @@ public final class JsEventLoopGroup implements AutoCloseable {
      * @return The loop of this group the calling thread runs, or the worker context of this group the thread has
      *     entered, or {@code null} when the thread is neither
      */
+    @SuppressWarnings("resource") // the loops are the group's, which closes them
     public @Nullable JsEventLoop current() {
         JsEventLoop loop = JsEventLoop.current();
         return loop != null && loop.group() == this ? loop : null;
@@ -393,7 +396,7 @@ public final class JsEventLoopGroup implements AutoCloseable {
         CompletableFuture<?>[] ran = new CompletableFuture<?>[loops.size()];
         for (int i = 0; i < ran.length; i++) {
             JsEventLoop loop = loops.get(i);
-            ran[i] = loop.submit(() -> {
+            ran[i] = loop.<@Nullable Object>submit(() -> {
                 task.accept(loop);
                 return null;
             });
@@ -410,13 +413,13 @@ public final class JsEventLoopGroup implements AutoCloseable {
      * @return A stage that completes when a round of asking every context found none with something to finish. It
      *     does not fail.
      */
-    CompletableFuture<Void> idle() {
-        CompletableFuture<Void> idle = new CompletableFuture<>();
+    CompletableFuture<@Nullable Void> idle() {
+        CompletableFuture<@Nullable Void> idle = new CompletableFuture<>();
         awaitIdle(idle);
         return idle;
     }
 
-    private void awaitIdle(CompletableFuture<Void> idle) {
+    private void awaitIdle(CompletableFuture<@Nullable Void> idle) {
         List<CompletableFuture<Boolean>> asked = new ArrayList<>();
         for (JsEventLoop loop : contexts()) {
             asked.add(loop.idle());

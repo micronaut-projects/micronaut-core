@@ -393,6 +393,7 @@ public final class JsBean {
 
     // The worker contexts a call made by a thread that is no event loop runs in, where the method is marked to run
     // on an executor. An object of one loop is called on that loop, and so is a call that is given one.
+    @SuppressWarnings("resource") // the loops are the run time's, which closes them
     private JsWorkers.@Nullable Pool workers(String method, Object... arguments) {
         String[] marked = executedOn;
         if (marked.length == 0 || home != null) {
@@ -466,6 +467,7 @@ public final class JsBean {
      *
      * @return This bean
      */
+    @SuppressWarnings("resource") // the loops are the run time's, which closes them
     public JsBean onOneLoop() {
         this.home = group().first();
         return this;
@@ -473,6 +475,7 @@ public final class JsBean {
 
     // The loop that runs a call made by a thread that is no event loop. A call that is given an object of one loop,
     // which JavaScript created there, runs on that loop: the object cannot go to another.
+    @SuppressWarnings("resource") // the loops are the run time's, which closes them
     JsEventLoop assigned(Object... arguments) {
         JsEventLoop loop = home;
         if (loop != null) {
@@ -506,7 +509,7 @@ public final class JsBean {
     @Nullable Object readElsewhere(String member) {
         JsEventLoop owner = Objects.requireNonNull(home);
         try {
-            return JsEventLoop.waitFor(owner.submit(() -> {
+            return JsEventLoop.waitFor(owner.<@Nullable Object>submit(() -> {
                 Value value = instance(owner).getMember(member);
                 return value == null || value.canExecute() ? null : JsFunctions.leaving(value);
             }));
@@ -516,8 +519,8 @@ public final class JsBean {
     }
 
     // Whether a call made on a loop runs there: not the call of an object that lives on another loop
-    boolean runsOn(@Nullable JsEventLoop loop) {
-        return loop != null && (!(objectOnly || single) || loop == home);
+    boolean runsOn(JsEventLoop loop) {
+        return !(objectOnly || single) || loop == home;
     }
 
     /**
@@ -615,6 +618,7 @@ public final class JsBean {
      * @param <T> The Java type of the result
      * @return The converted result
      */
+    @SuppressWarnings("resource") // the loops are the run time's, which closes them
     public <T> @Nullable T call(String method, PolyglotValueConverter<T> converter, Object... arguments) {
         JsEventLoop loop = group(arguments).current();
         if (loop != null && runsOn(loop)) {
@@ -633,7 +637,7 @@ public final class JsBean {
         JsEventLoop assigned = assigned(arguments);
         try {
             // what the converter did not copy is a view of a JavaScript object, which the caller cannot be handed
-            return JsEventLoop.waitFor(assigned.submit(() -> JsBeanArguments.leaving(converter.convert(invoke(assigned, method, arguments)), exportName, method)));
+            return JsEventLoop.waitFor(assigned.<@Nullable T>submit(() -> JsBeanArguments.leaving(converter.convert(invoke(assigned, method, arguments)), exportName, method)));
         } catch (CompletionException e) {
             throw JsBeanArguments.rethrow(e);
         }
@@ -651,6 +655,7 @@ public final class JsBean {
      * @param <T> The Java type of the result
      * @return The converted result
      */
+    @SuppressWarnings("resource") // the loops are the run time's, which closes them
     public <T> @Nullable T call(String method, Class<T> type, Object[] arguments) {
         JsEventLoop loop = group(arguments).current();
         if (loop != null && runsOn(loop)) {
@@ -788,6 +793,7 @@ public final class JsBean {
      * @param arguments The arguments
      * @throws IllegalStateException On an event loop, which would wait for work only it can do
      */
+    @SuppressWarnings("resource") // the loops are the run time's, which closes them
     public void callAwaited(String method, Object[] arguments) {
         if (group(arguments).current() != null) {
             throw new IllegalStateException("The method [" + method + "] of the TypeScript class [" + exportName + "] of [" + module
@@ -837,7 +843,8 @@ public final class JsBean {
      * @return The converted result
      * @throws IllegalStateException On an event loop, which would wait for work only it can do
      */
-    public <T> T callWaited(String method, PolyglotValueConverter<T> converter, Object... arguments) {
+    @SuppressWarnings("resource") // the loops are the run time's, which closes them
+    public <T> @Nullable T callWaited(String method, PolyglotValueConverter<T> converter, Object... arguments) {
         if (group(arguments).current() != null) {
             throw new IllegalStateException("The method [" + method + "] of the TypeScript class [" + exportName + "] of [" + module
                 + "] returns a promise, and the Java method it implements returns the value: the caller waits for it, which an event loop cannot do. "
@@ -886,7 +893,8 @@ public final class JsBean {
      * @param <T> The Java type of the result
      * @return The converted result, completed on the loop's thread. The caller never waits, whichever thread it is.
      */
-    public <T> CompletableFuture<T> callAsync(String method, PolyglotValueConverter<T> converter, Object... arguments) {
+    @SuppressWarnings("resource") // the loops are the run time's, which closes them
+    public <T> CompletableFuture<@Nullable T> callAsync(String method, PolyglotValueConverter<T> converter, Object... arguments) {
         // a listener for beans that are created, which may be async, is bound by the event it is told of
         JsEventLoop loop = group(arguments).current();
         // The object of another loop is not called here. What arrives later can still be asked for: the call is
@@ -930,6 +938,7 @@ public final class JsBean {
      * @param <T> The Java type of an item
      * @return The publisher. It signals on the loop's thread.
      */
+    @SuppressWarnings("resource") // the loops are the run time's, which closes them
     public <T> Publisher<T> callPublisher(String method, PolyglotValueConverter<T> converter, Object... arguments) {
         return subscriber -> {
             JsEventLoop current = group(arguments).current();
@@ -1009,6 +1018,7 @@ public final class JsBean {
      * @return A stage that completes when the method has finished on every object, with the first failure if one
      *     failed. For a caller that is no event loop it has finished.
      */
+    @SuppressWarnings("resource") // the loops are the run time's, which closes them
     public CompletableFuture<@Nullable Void> callOnEveryObjectAsync(String method, Object[] arguments) {
         if (boundGroup == null) {
             return CompletableFuture.completedFuture(null);
@@ -1051,6 +1061,7 @@ public final class JsBean {
      *
      * @return A stage that completes when every loop has its object
      */
+    @SuppressWarnings("resource") // the loops are the run time's, which closes them
     public CompletableFuture<Void> warmUp() {
         return group().onEveryLoop(this::instance);
     }
@@ -1079,20 +1090,21 @@ public final class JsBean {
         return holder != null && holder.hasMember(kept) ? kept : method;
     }
 
+    @SuppressWarnings("resource") // the loops are the run time's, which closes them
     private void onEveryLoop(String method, Object[] arguments, boolean existing) {
         JsEventLoopGroup group = group();
         JsEventLoop current = group.current();
-        List<CompletableFuture<Object>> others = new ArrayList<>();
+        List<CompletableFuture<@Nullable Object>> others = new ArrayList<>();
         for (JsEventLoop loop : group.contexts()) {
             if (loop != current) {
-                others.add(loop.submit(() -> {
+                others.add(loop.<@Nullable Object>submit(() -> {
                     invoke(loop, method, arguments, existing);
                     return null;
                 }));
             }
         }
         if (current != null) {
-            for (CompletableFuture<Object> other : others) {
+            for (CompletableFuture<@Nullable Object> other : others) {
                 other.whenComplete((ignored, failure) -> {
                     if (failure != null) {
                         LOG.warn("The call of [{}.{}] failed on another event loop", exportName, method, JsEventLoop.unwrap(failure));
@@ -1109,6 +1121,7 @@ public final class JsBean {
         }
     }
 
+    @SuppressWarnings("resource") // the loops are the run time's, which closes them
     private CompletableFuture<@Nullable Void> onEveryLoopAsync(String method, Object[] arguments, boolean existing) {
         JsEventLoopGroup group = group();
         JsEventLoop current = group.current();
@@ -1178,12 +1191,14 @@ public final class JsBean {
     }
 
     Value invoke(JsEventLoop loop, String method, Object[] arguments) {
-        Object[] given = JsBeanArguments.prepared(loop, exportName, method, arguments);
+        @Nullable Object[] given = JsBeanArguments.prepared(loop, exportName, method, arguments);
         Value instance = instance(loop);
         Value result;
         if (method.startsWith(GETTER)) {
-            // a property that TypeScript writes as an accessor: Java calls a method, and the property is read
-            result = instance.getMember(method.substring(GETTER.length()));
+            // a property that TypeScript writes as an accessor: Java calls a method, and the property is read. One
+            // the object does not have is undefined, as JavaScript reads it.
+            Value property = instance.getMember(method.substring(GETTER.length()));
+            result = property != null ? property : loop.undefined();
         } else if (method.startsWith(SETTER)) {
             instance.putMember(method.substring(SETTER.length()), given.length > 0 ? given[0] : null);
             result = Value.asValue(null);
@@ -1198,7 +1213,7 @@ public final class JsBean {
             // What the method assigned, as far as it has run. A method that returns a promise goes on after it
             // returned: what it has assigned by the time the promise settles is read before anyone is told.
             JsBeanLifecycle.readBack(this, copied, instance);
-            if (result != null && !result.isHostObject() && result.canInvokeMember("then")) {
+            if (!result.isHostObject() && result.canInvokeMember("then")) {
                 ProxyExecutable settled = ignored -> {
                     JsBeanLifecycle.readBack(this, copied, instance);
                     return null;
