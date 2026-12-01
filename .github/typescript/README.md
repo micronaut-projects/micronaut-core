@@ -27,8 +27,8 @@ micronaut-project-template (`.github/renovate-global.json`):
 * every version is exact, and a release is a week old before it is proposed;
 * no pull request merges itself;
 * the nightly `-dev` builds of the compiler are left out;
-* a new major version waits for approval on the dependency dashboard, and then comes in a pull request of its own,
-  `renovate/major-typescript-test-tools`.
+* new major versions wait for approval on the dependency dashboard, and then come together in a second pull request,
+  `renovate/major-typescript-test-tools`, apart from the minor and patch updates.
 
 A pull request that updates the compiler fails to build until it has the syntax tables of the new release: in
 `inject-typescript`, with a checkout of microsoft/TypeScript at the tag of the release, run
