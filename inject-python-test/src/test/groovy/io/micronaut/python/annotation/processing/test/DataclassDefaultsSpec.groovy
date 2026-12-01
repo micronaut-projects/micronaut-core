@@ -676,6 +676,73 @@ class LabelledOrder(Order):
         context?.close()
     }
 
+    void "test a dataclass subclass declaring a base field again as init=False leaves it out of its __init__"() {
+        given:
+        def pythonCode = '''
+from dataclasses import dataclass, field
+from micronaut.serde.annotation import Serdeable
+
+
+@Serdeable
+@dataclass
+class Order:
+    product: str
+    summary: str = ""
+    quantity: int = 1
+
+
+@Serdeable
+@dataclass
+class ComputedOrder(Order):
+    summary: str = field(init=False, default="computed")
+
+
+@Serdeable
+@dataclass
+class NotedOrder(ComputedOrder):
+    note: str = ""
+'''
+
+        when:
+        def context = buildContext(pythonCode, true)
+        def mapper = context.getBean(JsonMapper)
+        def order = mapper.readValue('{"product":"pen","summary":"given","quantity":2}', context.classLoader.loadClass("python.Order"))
+        def computed = mapper.readValue('{"product":"ink","summary":"forged","quantity":3}', context.classLoader.loadClass("python.ComputedOrder"))
+        def noted = mapper.readValue('{"product":"nib","summary":"forged","quantity":4,"note":"fragile"}', context.classLoader.loadClass("python.NotedOrder"))
+
+        then: "the base takes summary: it is read from a document"
+        order.summary == "given"
+        order.quantity == 2
+        !getBeanIntrospection(context, "python.Order").getRequiredProperty("summary", String)
+            .booleanValue("io.micronaut.serde.config.annotation.SerdeConfig", "readOnly").orElse(false)
+
+        and: "the declaration of the subclass replaces that of the base: summary keeps the default of the subclass"
+        computed.summary == "computed"
+        computed.asPolyglotValue().getMember("summary").asString() == "computed"
+        computed.quantity == 3
+        getBeanIntrospection(context, "python.ComputedOrder").getRequiredProperty("summary", String)
+            .booleanValue("io.micronaut.serde.config.annotation.SerdeConfig", "readOnly").orElse(false)
+        getBeanIntrospection(context, "python.ComputedOrder").constructorArguments*.name == ["product", "quantity"]
+        mapper.writeValueAsString(computed).contains('"summary":"computed"')
+
+        and: "a dataclass deriving from the subclass leaves it out too, its fields after the inherited ones"
+        noted.summary == "computed"
+        noted.quantity == 4
+        noted.note == "fragile"
+        getBeanIntrospection(context, "python.NotedOrder").constructorArguments*.name == ["product", "quantity", "note"]
+
+        when: "the constructor is called positionally, as Python orders the arguments"
+        def positional = getBeanIntrospection(context, "python.ComputedOrder").instantiate("cap", 5)
+
+        then:
+        positional.product == "cap"
+        positional.quantity == 5
+        positional.summary == "computed"
+
+        cleanup:
+        context?.close()
+    }
+
     void "test a field excluded from __init__ is initialized by Python"() {
         given:
         def pythonCode = '''

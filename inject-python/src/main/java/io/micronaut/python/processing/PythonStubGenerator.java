@@ -3161,9 +3161,10 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
 
     /**
      * Whether only Python can initialize a dataclass: it defines (or inherits) {@code __post_init__}, which may
-     * normalize any field or set one its constructor does not take, or it declares a field that its constructor does
-     * not take ({@code field(init=False)}) with a default or default factory. Assigning the constructor arguments to
-     * the generated fields would skip {@code __post_init__} and leave such a field {@code null}.
+     * normalize any field or set one its constructor does not take, or it declares (or inherits from a dataclass
+     * base) a field that its constructor does not take ({@code field(init=False)}) with a default or default
+     * factory. Assigning the constructor arguments to the generated fields would skip {@code __post_init__} and
+     * leave such a field {@code null}.
      */
     private static boolean hasFieldInitializedOnlyByPython(ClassElement element, ParameterElement[] parameters) {
         if (!(element instanceof AbstractPythonClassElement pythonClassElement)) {
@@ -3172,15 +3173,19 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         if (definesPostInit(pythonClassElement)) {
             return true;
         }
-        io.micronaut.python.processing.model.ClassDef classDef = pythonClassElement.getNativeType();
-        for (AttributeDef attribute : classDef.attributes()) {
-            if (attribute.annotation() == null
-                || attribute.isStatic()
-                || !attribute.hasDefaultValue()
-                || indexOfParameter(parameters, attribute.name()) >= 0) {
+        for (ClassElement type = element; type instanceof AbstractPythonClassElement pythonType; type = pythonType.getSuperType().orElse(null)) {
+            if (type != element && !isPythonDataclass(type)) {
                 continue;
             }
-            return true;
+            for (AttributeDef attribute : pythonType.getNativeType().attributes()) {
+                if (attribute.annotation() == null
+                    || attribute.isStatic()
+                    || !attribute.hasDefaultValue()
+                    || indexOfParameter(parameters, attribute.name()) >= 0) {
+                    continue;
+                }
+                return true;
+            }
         }
         return false;
     }
