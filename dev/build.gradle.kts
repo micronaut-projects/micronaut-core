@@ -114,7 +114,9 @@ tasks.withType<Test>().configureEach {
 
 micronautBuild {
     binaryCompatibility {
-        enabledAfter("5.3.0")
+        // released first in 5.3.0, which is not released yet: on the 5.4.0 line there is no version to compare
+        // with. Back to enabledAfter("5.3.0") once 5.3.0 is released.
+        enabledAfter("5.4.0")
     }
 }
 
