@@ -213,30 +213,60 @@ def project_source_roots(source_root: str, python_source_dirs) -> tuple:
     return tuple(roots)
 
 
+def _find_module_in(locations, name: str) -> tuple | None:
+    """
+    The module or package ``name`` of the first of the locations, (source root, directory) pairs, that has
+    one, as Python's path based finder looks for it: in one location a regular package (a directory with an
+    ``__init__.py``) comes before a module ``name.py``, which comes before a directory without ``__init__.py``,
+    and such a directory is a portion of a namespace package only when no location has a regular package or a
+    module of the name. The result is (source root, source file, the locations of its submodules): no source
+    root or file and all the portions for a namespace package, no locations for a module.
+    """
+    portions = []
+    for root, directory in locations:
+        path = os.path.join(directory, name)
+        init_file = os.path.join(path, "__init__.py")
+        if os.path.isfile(init_file):
+            return root, init_file, ((root, path),)
+        module_file = f"{path}.py"
+        if os.path.isfile(module_file):
+            return root, module_file, ()
+        if os.path.isdir(path):
+            portions.append((root, path))
+    if portions:
+        return None, None, tuple(portions)
+    return None
+
+
 def resolve_absolute_import(source_roots, module_name: str) -> tuple | None:
     """
-    The source root and the source file of the module an absolute import names, when one of the source roots
-    has it: the package or else the module of the first root that has either, as Python finds it.
+    The source root and the source file of the module an absolute import names, when the source roots have it,
+    found component by component as Python finds it: the top-level package or module in the source roots, then
+    each next component in the locations of the package found before it (the directory of a regular package,
+    the portions of a namespace package in all the roots). None for a namespace package, which has no file.
     """
-    module_parts = module_name.split('.')
-    for root in source_roots:
-        module_path = os.path.join(root, *module_parts)
-        for candidate in (os.path.join(module_path, "__init__.py"), f"{module_path}.py"):
-            if os.path.isfile(candidate):
-                return root, candidate
-    return None
+    locations = tuple((root, root) for root in source_roots)
+    found = None
+    for part in module_name.split('.'):
+        found = _find_module_in(locations, part)
+        if found is None:
+            return None
+        locations = found[2]
+    if found is None or found[1] is None:
+        return None
+    return found[0], found[1]
 
 
 def is_local_python_file_module(resolved: tuple | None, module_name: str) -> bool:
     """
-    Whether an absolute import, resolved by ``resolve_absolute_import``, names a plain module (a .py file, with
-    no package directory of its name) of the project's sources outside the namespaces reserved for Java: the
-    module Python imports at run time, so never a Java import, whatever classes the class path has.
+    Whether an absolute import, resolved by ``resolve_absolute_import``, names a plain module (a .py file, not
+    a package's ``__init__.py``) of the project's sources outside the namespaces reserved for Java: the module
+    Python imports at run time, so never a Java import, whatever classes the class path has. The resolver
+    already prefers a module to a directory of its name without ``__init__.py``, as Python does.
     """
     if resolved is None or module_name.split('.')[0] in JAVA_IMPORT_NAMESPACES:
         return False
-    module_file = resolved[1]
-    return os.path.basename(module_file) != "__init__.py" and not os.path.isdir(module_file[:-len(".py")])
+    return os.path.basename(resolved[1]) != "__init__.py"
 
 
 def source_file_for_import(source_roots, source_root: str, package_name: str, level: int,
