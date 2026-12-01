@@ -13,18 +13,11 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package httparena;
-
-import io.micronaut.serde.annotation.Serdeable;
-
-import java.util.List;
-
 /**
- * The response of the JSON profile, {@code {"items":[...],"count":N}}.
- *
- * @param items The items
- * @param count How many
+ * JMH benchmarks of TypeScript on Micronaut: the routes of HttpArena's baseline and JSON profiles, written in Java and
+ * in TypeScript, and requests to them through the server's pipeline.
  */
-@Serdeable
-public record ItemsResponse(List<PricedItem> items, int count) {
-}
+@NullMarked
+package io.micronaut.typescript.benchmark;
+
+import org.jspecify.annotations.NullMarked;

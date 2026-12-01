@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package httparena;
+package io.micronaut.typescript.benchmark;
 
 import io.micronaut.core.type.Argument;
 import io.micronaut.serde.Encoder;

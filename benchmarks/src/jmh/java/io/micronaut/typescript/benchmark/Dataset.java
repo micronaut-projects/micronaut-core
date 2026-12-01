@@ -13,8 +13,9 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package httparena;
+package io.micronaut.typescript.benchmark;
 
+import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.type.Argument;
 import io.micronaut.json.JsonMapper;
 import jakarta.inject.Singleton;
@@ -22,24 +23,21 @@ import jakarta.inject.Singleton;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.List;
 
 /**
- * The dataset of the JSON profile, read once: from {@code DATASET_PATH} where it is set, as HttpArena mounts it, or
- * else the copy on the class path.
+ * The dataset of HttpArena's JSON profile, read once from the copy beside this class.
  */
+@Requires(property = "spec.name", value = JsonRouteBenchmark.SPEC_NAME)
 @Singleton
 public final class Dataset {
 
     private final List<Item> items;
 
     Dataset(JsonMapper jsonMapper) {
-        String path = System.getenv("DATASET_PATH");
-        try (InputStream in = path != null ? Files.newInputStream(Path.of(path)) : Dataset.class.getResourceAsStream("/dataset.json")) {
+        try (InputStream in = Dataset.class.getResourceAsStream("dataset.json")) {
             if (in == null) {
-                throw new IllegalStateException("No dataset.json on the class path");
+                throw new IllegalStateException("No dataset.json beside " + Dataset.class.getName());
             }
             List<Item> read = jsonMapper.readValue(in.readAllBytes(), Argument.listOf(Item.class));
             if (read == null) {

@@ -102,7 +102,6 @@ include "test-suite-python-corpus"
 include "test-suite-dev-python"
 include "test-suite-dev-typescript"
 include "test-suite-typescript"
-include "test-suite-typescript-benchmark"
 include "test-suite-typescript-graalvm"
 include "test-suite-logback"
 include "test-suite-logback-external-configuration"
@@ -121,7 +120,6 @@ include "test-suite-jdt"
 
 // benchmarks
 include "benchmarks"
-include "benchmarks-typescript"
 
 micronautBuild {
     useStandardizedProjectNames = true

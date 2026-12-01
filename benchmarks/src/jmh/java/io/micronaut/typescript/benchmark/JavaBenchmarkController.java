@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package httparena;
+package io.micronaut.typescript.benchmark;
 
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.http.MediaType;
@@ -33,7 +33,8 @@ import java.util.List;
  * The routes of HttpArena's baseline and JSON profiles in Java, as the {@code micronaut-production} entry of HttpArena
  * writes them (MIT licence, github.com/MDA2AV/HttpArena).
  */
-@Requires(property = "bench.lang", value = "java", defaultValue = "java")
+@Requires(property = "spec.name", value = JsonRouteBenchmark.SPEC_NAME)
+@Requires(property = "bench.lang", value = "java")
 @Controller
 final class JavaBenchmarkController {
 

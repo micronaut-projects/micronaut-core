@@ -1,2 +1,0 @@
-# raw HTTP requests: their line ends are CRLF and must stay so
-requests/*.raw -text

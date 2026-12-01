@@ -6,7 +6,7 @@ import { MediaType } from "java:io.micronaut.http";
 import { Body, Controller, Get, PathVariable, Post, QueryValue } from "java:io.micronaut.http.annotation";
 import { Serdeable } from "java:io.micronaut.serde.annotation";
 import type { bytes, int, long } from "micronaut";
-import { Dataset, FlatItems, FlatJsonBytes, FlatSerdeItems, ItemsResponse as JavaItemsResponse, PricedItem as JavaPricedItem } from "java:httparena";
+import { Dataset, FlatItems, FlatJsonBytes, FlatSerdeItems, ItemsResponse as JavaItemsResponse, PricedItem as JavaPricedItem } from "java:io.micronaut.typescript.benchmark";
 import { ArrayList } from "java:java.util";
 
 @Serdeable
@@ -47,6 +47,8 @@ interface Item {
     rating: Rating;
 }
 
+// only in the context of JsonRouteBenchmark, among the benchmarks of this module
+@Requires({ property: "spec.name", value: "JsonRouteBenchmark" })
 @Requires({ property: "bench.lang", value: "typescript" })
 @Controller
 export class TsBenchmarkController {

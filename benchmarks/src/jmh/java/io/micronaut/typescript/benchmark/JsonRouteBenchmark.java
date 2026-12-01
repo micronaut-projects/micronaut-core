@@ -62,11 +62,16 @@ import java.util.concurrent.TimeUnit;
  * <p>{@code route} picks what is asked for. The routes that start with {@code JSON_} but {@code JSON} itself are
  * experiments of the TypeScript controller, which the Java one answers with 404.</p>
  *
+ * <p>The TypeScript controller is compiled where the build has a TypeScript compiler, which
+ * {@code -Pmicronaut.typescript.provision} installs from {@code .github/typescript/package-lock.json}; without one,
+ * {@code lang=typescript} fails at set-up.</p>
+ *
  * <pre>
- * ./gradlew :benchmarks-typescript:jmh -Pmicronaut.typescript.tsc=&lt;tsc&gt;
- * ./gradlew :benchmarks-typescript:jmh -Pmicronaut.typescript.tsc=&lt;tsc&gt; -Pjmh.benchmarkParameters='lang=typescript;route=JSON' \
+ * ./gradlew :benchmarks:jmh -Pmicronaut.typescript.provision -Pjmh.includes=io.micronaut.typescript.benchmark.JsonRouteBenchmark
+ * ./gradlew :benchmarks:jmh -Pmicronaut.typescript.provision -Pjmh.includes=io.micronaut.typescript.benchmark.JsonRouteBenchmark \
+ *     -Pjmh.benchmarkParameters='lang=typescript;route=JSON' \
  *     -Pjmh.profilers='async:libPath=&lt;libasyncProfiler&gt;;output=collapsed;event=cpu;interval=200000'
- * ./gradlew :benchmarks-typescript:jmh -Pmicronaut.typescript.tsc=&lt;tsc&gt; -Pjmh.profilers=gc
+ * ./gradlew :benchmarks:jmh -Pmicronaut.typescript.provision -Pjmh.includes=io.micronaut.typescript.benchmark.JsonRouteBenchmark -Pjmh.profilers=gc
  * </pre>
  */
 @State(Scope.Benchmark)
@@ -74,6 +79,9 @@ import java.util.concurrent.TimeUnit;
 @OutputTimeUnit(TimeUnit.NANOSECONDS)
 @Fork(value = 1, jvmArgsAppend = {"-Xmx1g", "--enable-native-access=ALL-UNNAMED", "--sun-misc-unsafe-memory-access=allow"})
 public class JsonRouteBenchmark {
+
+    /** What the beans of this benchmark require as {@code spec.name}, so that no other benchmark of the module has them. */
+    static final String SPEC_NAME = "JsonRouteBenchmark";
 
     private static final int BATCH = 1_000;
 
@@ -94,7 +102,10 @@ public class JsonRouteBenchmark {
     @Setup(Level.Trial)
     public void setUp() throws Exception {
         context = ApplicationContext.run(Map.of(
+            "spec.name", SPEC_NAME,
             "bench.lang", lang,
+            // keep "items":[] in the response where the list is empty, as HttpArena's Micronaut entry does
+            "micronaut.serde.serialization.inclusion", "always",
             "micronaut.netty.event-loops.default.num-threads", 1,
             "micronaut.server.port", -1,
             "micronaut.server.date-header", false));

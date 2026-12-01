@@ -2,11 +2,11 @@ from dataclasses import dataclass
 from typing import Annotated
 
 from micronaut.context.python.scope import ContextPooled
-from micronaut.core.annotation import Introspected
 from micronaut.http.annotation import Body, Controller, Post
+from micronaut.serde.annotation import Serdeable
 
 
-@Introspected
+@Serdeable
 @dataclass
 class BenchmarkOrder:
     customer: str

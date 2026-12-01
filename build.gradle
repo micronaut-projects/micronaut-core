@@ -249,8 +249,8 @@ def typescriptRuntimeCheck = tasks.register("typescriptRuntimeCheck") {
     description = "Runs the checks of the TypeScript run time, its test suites and the examples of the guide."
     dependsOn(requireTypeScriptTools, checkTypeScriptSnippets)
     dependsOn((typescriptTestProjects - typescriptCompilerProjects).collect { "${it}:check" })
-    // the application the benchmarks serve has no tests, and is compiled so that it keeps compiling
-    dependsOn(":test-suite-typescript-benchmark:compileTypeScript")
+    // the TypeScript of the benchmarks has no tests, and is compiled so that it keeps compiling
+    dependsOn(":benchmarks:compileJmhTypeScript")
 }
 tasks.register("typescriptCheck") {
     group = "verification"

@@ -13,10 +13,18 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-/**
- * Spike S5 of the TypeScript study: the routes of HttpArena's baseline and JSON profiles.
- */
-@NullMarked
-package httparena;
+package io.micronaut.typescript.benchmark;
 
-import org.jspecify.annotations.NullMarked;
+import io.micronaut.serde.annotation.Serdeable;
+
+import java.util.List;
+
+/**
+ * The response of the JSON profile, {@code {"items":[...],"count":N}}.
+ *
+ * @param items The items
+ * @param count How many
+ */
+@Serdeable
+public record ItemsResponse(List<PricedItem> items, int count) {
+}

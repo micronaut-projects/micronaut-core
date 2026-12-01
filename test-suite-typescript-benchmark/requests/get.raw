@@ -1,3 +1,0 @@
-GET /baseline11?a=13&b=42 HTTP/1.1
-Host: localhost:8080
-

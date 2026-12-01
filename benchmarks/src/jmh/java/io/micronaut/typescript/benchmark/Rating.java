@@ -13,25 +13,16 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package httparena;
+package io.micronaut.typescript.benchmark;
 
 import io.micronaut.serde.annotation.Serdeable;
 
-import java.util.List;
-
 /**
- * An item with its total, in the order of fields the JSON profile asks for.
+ * The rating of an item of the dataset.
  *
- * @param id The id
- * @param name The name
- * @param category The category
- * @param price The price
- * @param quantity The quantity
- * @param active Whether it is active
- * @param tags The tags
- * @param rating The rating
- * @param total The price times the quantity times the multiplier
+ * @param score The score
+ * @param count The number of ratings
  */
 @Serdeable
-public record PricedItem(long id, String name, String category, long price, long quantity, boolean active, List<String> tags, Rating rating, long total) {
+public record Rating(long score, long count) {
 }

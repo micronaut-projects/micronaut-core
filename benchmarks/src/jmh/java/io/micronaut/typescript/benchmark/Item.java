@@ -13,16 +13,24 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package httparena;
+package io.micronaut.typescript.benchmark;
 
 import io.micronaut.serde.annotation.Serdeable;
 
+import java.util.List;
+
 /**
- * The rating of an item of the dataset.
+ * An item of the dataset, as HttpArena's {@code data/dataset.json} has it.
  *
- * @param score The score
- * @param count The number of ratings
+ * @param id The id
+ * @param name The name
+ * @param category The category
+ * @param price The price
+ * @param quantity The quantity
+ * @param active Whether it is active
+ * @param tags The tags
+ * @param rating The rating
  */
 @Serdeable
-public record Rating(long score, long count) {
+public record Item(long id, String name, String category, long price, long quantity, boolean active, List<String> tags, Rating rating) {
 }

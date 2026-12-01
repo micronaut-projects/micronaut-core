@@ -1,5 +1,6 @@
 package io.micronaut.http.netty.body;
 
+import io.micronaut.serde.annotation.Serdeable;
 import io.micronaut.buffer.netty.NettyByteBufferFactory;
 import io.micronaut.core.io.buffer.ByteBuffer;
 import io.netty.buffer.Unpooled;
@@ -22,6 +23,7 @@ public final class PieceReaderBenchmarkSupport {
      * The element type of the benchmarks: a class, as Jackson creates a record with
      * {@code MethodHandle.invokeWithArguments}, which costs more than the reading measured here.
      */
+    @Serdeable
     public static final class Book {
         public int id;
         public String title;
