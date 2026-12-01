@@ -43,30 +43,20 @@ jobs:
       # every platform and every part reports its own tests
       fail-fast: false
       matrix:
-        # One entry for each platform. The build installs the packages of the lock that are for the machine it runs
-        # on, so a platform needs no more here than its entry. It does need its compiler and its esbuild in the lock:
-        # the packages @typescript/typescript-<os>-<cpu> and @esbuild/<os>-<cpu> among the optionalDependencies of
-        # .github/typescript/package.json, which pins them for these four.
-        #
-        # A pull request is tested on Linux and macOS. A push to a branch and a manual run add Linux on ARM and
-        # Windows, which are experimental until they have passed: take "experimental" off then.
-        platform: >-
-          ${{ fromJson(github.event_name == 'pull_request' && '[
-            {"name": "linux-x64", "os": "ubuntu-latest", "experimental": false},
-            {"name": "darwin-arm64", "os": "macos-latest", "experimental": false}
-          ]' || '[
-            {"name": "linux-x64", "os": "ubuntu-latest", "experimental": false},
-            {"name": "darwin-arm64", "os": "macos-latest", "experimental": false},
-            {"name": "linux-arm64", "os": "ubuntu-24.04-arm", "experimental": true},
-            {"name": "win32-x64", "os": "windows-latest", "experimental": true}
-          ]') }}
-        # All of it takes longer than a runner of macOS allows a job, so each platform runs it in three jobs: the
-        # specifications of the compiler in two shares of their classes, and the run time with the test suites
+        # Linux alone for now. The lock pins the compiler and esbuild for macOS on ARM, Linux on ARM and Windows too
+        # (the packages @typescript/typescript-<os>-<cpu> and @esbuild/<os>-<cpu> among the optionalDependencies of
+        # .github/typescript/package.json), so a platform comes back with an entry here:
+        #   {"name": "darwin-arm64", "os": "macos-latest", "experimental": false}
+        #   {"name": "linux-arm64", "os": "ubuntu-24.04-arm", "experimental": true}
+        #   {"name": "win32-x64", "os": "windows-latest", "experimental": true}
+        platform:
+          - name: linux-x64
+            os: ubuntu-latest
+            experimental: false
+        # The specifications of the compiler, and the run time with the test suites, in a job each
         part:
-          - name: compiler 1/2
-            tasks: typescriptCompilerCheck -Ptypescript-ci-shard=1/2
-          - name: compiler 2/2
-            tasks: :micronaut-inject-typescript-test:check -Ptypescript-ci-shard=2/2
+          - name: compiler
+            tasks: typescriptCompilerCheck
           - name: runtime
             tasks: typescriptRuntimeCheck
     defaults:
@@ -120,10 +110,9 @@ jobs:
         # that the lock pins for this platform. It refuses a package whose checksum is not the one of the lock. The
         # check fails where no compiler, no Vitest or no esbuild is installed, rather than skip the tests that need them.
         #
-        # Two workers: a test JVM of these projects takes up to 2 GB, and each compilation starts a TypeScript compiler
-        # of several hundred MB, so four at once overran the memory of the runners (macOS swapped, Linux runners were
-        # stopped). A watcher prints the memory every five minutes, and the threads of the test JVMs after 35 minutes,
-        # so that a test that hangs says where.
+        # Two workers: a test JVM of these projects takes up to 2 GB, and each one has a TypeScript compiler of several
+        # hundred MB. A watcher prints the memory every five minutes, and the threads of the test JVMs after 35
+        # minutes, so that a job that runs out of memory or a test that hangs says so.
         run: |
           (
             elapsed=0

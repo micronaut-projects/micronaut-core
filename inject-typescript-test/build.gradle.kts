@@ -91,22 +91,6 @@ tasks.withType<Test>().configureEach {
     }
 }
 
-// -Ptypescript-ci-shard=<index>/<count> runs one share of the test classes, as the TypeScript workflow does in jobs of
-// its own: these specifications take the longest of the TypeScript tests, longer than a runner of macOS allows a job.
-// A class is in the share that the name of its file hashes to, which does not change from one run to the next.
-providers.gradleProperty("typescript-ci-shard").orNull?.let { shard ->
-    val parts = shard.split("/").mapNotNull { it.trim().toIntOrNull() }
-    require(parts.size == 2 && parts[1] > 0 && parts[0] in 1..parts[1]) { "-Ptypescript-ci-shard=$shard is not <index>/<count>" }
-    val index = parts[0] - 1
-    val count = parts[1]
-    tasks.withType<Test>().configureEach {
-        exclude { element ->
-            !element.isDirectory && element.name.endsWith(".class") && !element.name.contains('$')
-                && Math.floorMod(element.relativePath.pathString.hashCode(), count) != index
-        }
-    }
-}
-
 // PARITY.md says what answers each compiler specification of the other languages. A specification that is added or
 // moved needs an entry, and so does the answer that an entry names.
 val checkTypeScriptParity = tasks.register("checkTypeScriptParity") {

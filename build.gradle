@@ -235,8 +235,7 @@ def requireTypeScriptTools = tasks.register("requireTypeScriptTools") {
         }
     }
 }
-// The TypeScript workflow runs the two halves in jobs of their own, the specifications of the compiler split further
-// with -Ptypescript-ci-shard: together they take longer than a runner of macOS allows a job.
+// The TypeScript workflow runs the two halves in a job each.
 def typescriptCompilerProjects = [":micronaut-inject-typescript", ":micronaut-inject-typescript-test"]
 def typescriptCompilerCheck = tasks.register("typescriptCompilerCheck") {
     group = "verification"

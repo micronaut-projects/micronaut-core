@@ -32,6 +32,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -546,14 +547,21 @@ public final class TypeScriptCompile {
 
     /**
      * The compilations of one JVM that share the process of the TypeScript compiler: one process for each project
-     * directory, which serves every compilation of that directory until the session is closed. Each compilation
-     * sends the sources it compiles, so the process keeps nothing that a later compilation would read out of date.
+     * directory, which serves every compilation of that directory until the session is closed, for the few project
+     * directories compiled last: the process of the one compiled longest ago is ended where another needs one, as it
+     * holds several hundred MB. Each compilation sends the sources it compiles, so the process keeps nothing that a
+     * later compilation would read out of date.
      * The declarations of the Java API of a project directory are kept too, and written again where the class path
      * changed or the sources import other packages or other types of the JDK.
      */
     public static final class Session implements AutoCloseable {
 
-        private final Map<Path, Running> compilers = new LinkedHashMap<>();
+        // how many processes of the compiler a session keeps: development mode compiles a project directory or two,
+        // the main sources and the tests
+        private static final int KEPT_COMPILERS = 4;
+
+        // in the order they were last used, the one used longest ago first
+        private final Map<Path, Running> compilers = new LinkedHashMap<>(16, 0.75f, true);
         private final Map<Path, Declared> declarations = new LinkedHashMap<>();
         // what a compilation that keeps its output read of its record, by its work directory
         private final Map<Path, Object> records = new LinkedHashMap<>();
@@ -575,6 +583,12 @@ public final class TypeScriptCompile {
             if (running != null) {
                 compilers.remove(project);
                 running.compiler().close();
+            }
+            while (compilers.size() >= KEPT_COMPILERS) {
+                Iterator<Running> eldest = compilers.values().iterator();
+                Running ended = eldest.next();
+                eldest.remove();
+                ended.compiler().close();
             }
             TypeScriptCompiler started = TypeScriptCompiler.start(tsc, project, names);
             compilers.put(project, new Running(tsc, Map.copyOf(names), started));

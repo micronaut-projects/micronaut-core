@@ -141,6 +141,8 @@ public final class TypeScriptCompiler implements AutoCloseable {
     private final TscSyntax syntax = TscSyntax.forVersion(TscApiClient.COMPILER_VERSION);
     // the process of the compiler, started again where it dies
     private TscApiClient client;
+    // the snapshots the compilation in progress opened, which the server keeps until they are released
+    private final List<Long> openSnapshots = new ArrayList<>();
 
     private TypeScriptCompiler(Path tsc, Path project) {
         this.tsc = tsc;
@@ -376,7 +378,31 @@ public final class TypeScriptCompiler implements AutoCloseable {
         return client.getProcess();
     }
 
+    // The server keeps every snapshot until it is released, a program and a checker each: one that serves a whole
+    // test run or a session of development mode grows by tens of MB a compilation. Nothing of a compilation's result
+    // refers to its snapshots, so they are released once it ends, whether it succeeds or fails.
     private Result compileOnce(Map<String, String> sources, Map<String, String> library, Map<String, TypeScriptModel.Module> compiledBefore) {
+        try {
+            return compileInSnapshots(sources, library, compiledBefore);
+        } finally {
+            releaseSnapshots();
+        }
+    }
+
+    private void releaseSnapshots() {
+        for (Long snapshot : openSnapshots) {
+            try {
+                client.request("release", Map.of("snapshot", snapshot));
+            } catch (RuntimeException e) {
+                // a server that failed or ended has released everything already, and the compilation's own failure
+                // is the one to report
+                break;
+            }
+        }
+        openSnapshots.clear();
+    }
+
+    private Result compileInSnapshots(Map<String, String> sources, Map<String, String> library, Map<String, TypeScriptModel.Module> compiledBefore) {
         Map<String, String> files = new LinkedHashMap<>();
         Map<String, String> all = new LinkedHashMap<>();
         library.forEach((path, source) -> all.put(compilerPath(project.resolve(SOURCE_DIRECTORY).resolve(path)), source));
@@ -387,6 +413,7 @@ public final class TypeScriptCompiler implements AutoCloseable {
         request.put("fileSystem", Map.of("kind", "layer", "files", all));
         JsonNode snapshot = client.request("createSnapshot", request);
         long snapshotId = TscResponse.member(snapshot, "snapshot").getLongValue();
+        openSnapshots.add(snapshotId);
         JsonNode opened = TscResponse.element(TscResponse.member(snapshot, "projects"), 0);
         if (opened == null) {
             throw new TypeScriptCompilationException(List.of("The compiler opened no project for " + project));
@@ -585,6 +612,7 @@ public final class TypeScriptCompiler implements AutoCloseable {
         request.put("openProjects", List.of(compilerPath(project.resolve("tsconfig.json"))));
         request.put("fileSystem", Map.of("kind", "layer", "files", files));
         JsonNode snapshot = client.request("createSnapshot", request);
+        openSnapshots.add(TscResponse.member(snapshot, "snapshot").getLongValue());
         JsonNode opened = TscResponse.element(TscResponse.member(snapshot, "projects"), 0);
         if (opened == null) {
             return null;
