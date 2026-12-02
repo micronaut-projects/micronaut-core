@@ -6,17 +6,38 @@ Python semantics that host interop does not provide (object.__new__ without __in
 datetime construction, async member adaptation).
 """
 import datetime
+import enum
 import importlib
 import inspect
 import keyword
 import pkgutil
 import sys
+import threading
 import uuid
 import weakref
 
 
+class _MicronautJavaWrites(threading.local):
+    """Whether the current thread is writing the attributes Java holds to a Python object, which the write
+    tracking of a handed-over object does not report back to Java."""
+    active = False
+
+
+_micronaut_java_writes = _MicronautJavaWrites()
+
+
 def __micronaut_new_uninitialized_instance(cls):
     return object.__new__(cls)
+
+
+def __micronaut_new_instance_omitting_defaults(cls, names, defaulted, *args):
+    """Calls cls with every argument by name, leaving out a defaulted argument that is None, wherever it is,
+    so that the default of the class applies. Passing by name keeps keyword-only fields working."""
+    keywords = {}
+    for i in range(len(args)):
+        if args[i] is not None or not defaulted[i]:
+            keywords[str(names[i])] = args[i]
+    return cls(**keywords)
 
 
 def __micronaut_allocate_instance(cls, *args):
@@ -43,7 +64,7 @@ def __micronaut_initialize_instance(instance, cls, *args):
 
 
 def __micronaut_set_instance_property(instance, name, value):
-    object.__setattr__(instance, name, value)
+    object.__setattr__(instance, name, None if value is None else value)
     return instance
 
 
@@ -263,8 +284,15 @@ def __micronaut_raise(kind, message):
 
 
 def __micronaut_set_instance_properties(instance, names, values):
-    for i in range(len(names)):
-        setattr(instance, names[i], values[i])
+    previous = _micronaut_java_writes.active
+    _micronaut_java_writes.active = True
+    try:
+        for i in range(len(names)):
+            value = values[i]
+            # the null element of a Java array reads as a foreign null: store this context's None
+            setattr(instance, names[i], None if value is None else value)
+    finally:
+        _micronaut_java_writes.active = previous
     return instance
 
 
@@ -310,12 +338,217 @@ def __micronaut_import_package_of_member(name):
     return module
 
 
+def __micronaut_sync_after(result, sync):
+    # the body of an async def has not run when the call returns its coroutine: sync once the coroutine completes
+    if inspect.iscoroutine(result):
+        return __micronaut_sync_after_coroutine(result, sync)
+    sync()
+    return result
+
+
+async def __micronaut_sync_after_coroutine(coroutine, sync):
+    try:
+        return await coroutine
+    finally:
+        sync()
+
+
 def __micronaut_put_member(target, name, value):
-    setattr(target, name, value)
+    previous = _micronaut_java_writes.active
+    _micronaut_java_writes.active = True
+    try:
+        # a Java null read from a host array or argument may arrive as a foreign null: store this context's None
+        setattr(target, name, None if value is None else value)
+    finally:
+        _micronaut_java_writes.active = previous
 
 
 def __micronaut_python_list(items):
     return list(items)
+
+
+def __micronaut_python_list_of(*items):
+    """A list of the arguments: they enter Python with the call, rather than through an element read each."""
+    return list(items)
+
+
+_MICRONAUT_HOST_MEMBER = "__micronaut_value_coercible_host__"
+_micronaut_host_members = None
+
+
+# The back-references of the handed-over objects of this context, by the id of the object: the weak reference
+# to the object and the back-reference to its wrapper (PythonHostMembers.HandedOverOwner, which refers to the
+# wrapper weakly). They are kept outside the object, which a user may compare, serialize or copy, and a copy
+# of an object (copy.copy, copy.deepcopy, pickle) is another object, which is not taken for the original.
+_micronaut_owners = {}
+
+
+def _micronaut_forget_owner(key):
+    def forget(reference):
+        entry = _micronaut_owners.get(key)
+        if entry is not None and entry[0] is reference:
+            del _micronaut_owners[key]
+    return forget
+
+
+def _micronaut_owner(value):
+    """The back-reference to the wrapper of a handed-over object, or None."""
+    entry = _micronaut_owners.get(id(value))
+    if entry is not None and entry[0]() is value:
+        return entry[1]
+    return None
+
+
+def _micronaut_associate(value, reference):
+    """Associates an object with the back-reference to its wrapper; False for one without weak references."""
+    key = id(value)
+    entry = _micronaut_owners.get(key)
+    if entry is not None and entry[0]() is value:
+        _micronaut_owners[key] = (entry[0], reference)
+        return True
+    try:
+        _micronaut_owners[key] = (weakref.ref(value, _micronaut_forget_owner(key)), reference)
+    except TypeError:
+        return False
+    return True
+
+
+def _micronaut_members():
+    global _micronaut_host_members
+    if _micronaut_host_members is None:
+        import java
+        _micronaut_host_members = java.type("io.micronaut.context.python.PythonHostMembers")
+    return _micronaut_host_members
+
+
+def _micronaut_track_writes(cls, value, reference, accessor_aliases=True):
+    """Makes an attribute written on a handed-over object reach its wrapper, and exposes the back-reference.
+
+    The class reports writes of the attributes the wrapper maps to readable Java properties, and answers the
+    back-reference member Java reads to find the wrapper of an object it is handed (repository.update(book)).
+    With accessor_aliases (the elements of a Java collection, not the arguments of a call), the class also
+    gets the JavaBean accessors of the wrapper, also when its writes were tracked before without them.
+    """
+    if cls.__dict__.get("__micronaut_writes_tracked__"):
+        if accessor_aliases and not cls.__dict__.get("__micronaut_accessor_aliases__"):
+            _micronaut_install_accessor_aliases(cls, value, reference, _micronaut_members())
+        return
+    host_members = _micronaut_members()
+    original = cls.__setattr__
+    properties = _micronaut_install_accessor_aliases(cls, value, reference, host_members, accessor_aliases)
+
+    def __setattr__(self, name, value):
+        original(self, name, value)
+        if name in properties and not _micronaut_java_writes.active:
+            reference = _micronaut_owner(self)
+            if reference is not None:
+                try:
+                    value = getattr(self, name)
+                except AttributeError:
+                    return  # a property without a getter: there is nothing Java could read back
+                host_members.written(reference, name, value)
+
+    def get_owner(self):
+        reference = _micronaut_owner(self)
+        if reference is None:
+            # set otherwise (a pooled instance that was not handed over), or None
+            return self.__dict__.get(_MICRONAUT_HOST_MEMBER)
+        # None once the wrapper is collected: Java then wraps the object anew
+        return host_members.hostObjectReference(reference)
+
+    def set_owner(self, reference):
+        self.__dict__[_MICRONAUT_HOST_MEMBER] = reference
+
+    def delete_owner(self):
+        self.__dict__.pop(_MICRONAUT_HOST_MEMBER, None)
+
+    type.__setattr__(cls, "__setattr__", __setattr__)
+    if _MICRONAUT_HOST_MEMBER not in cls.__dict__:
+        type.__setattr__(cls, _MICRONAUT_HOST_MEMBER, property(get_owner, set_owner, delete_owner))
+    type.__setattr__(cls, "__micronaut_writes_tracked__", True)
+
+
+def _micronaut_accessor_getter(alias, attribute):
+    def getter(self):
+        return getattr(self, attribute)
+    getter.__name__ = getter.__qualname__ = alias
+    return getter
+
+
+def _micronaut_accessor_setter(alias, attribute):
+    def setter(self, value):
+        setattr(self, attribute, value)
+    setter.__name__ = setter.__qualname__ = alias
+    return setter
+
+
+def _micronaut_install_accessor_aliases(cls, value, reference, host_members, install=True):
+    """Installs the JavaBean accessors of the wrapper (point.getX(), point.setX(1)) on the class of its object.
+
+    Code written against the wrapper calls them. They are methods of the class rather than answers of a
+    __getattr__, which Truffle interop sees as members that are both readable and insertable; a class that
+    already has a member of the name keeps it. Returns the attributes the wrapper maps to readable properties;
+    without install, it only returns them.
+    """
+    if install:
+        type.__setattr__(cls, "__micronaut_accessor_aliases__", True)
+    names = set(getattr(cls, "__dataclass_fields__", ()))
+    names.update(name for name in value.__dict__ if not name.startswith("__"))
+    for klass in cls.__mro__:
+        names.update(name for name, member in vars(klass).items() if isinstance(member, property))
+    if not names:
+        return frozenset()
+    aliases = list(host_members.accessorAliases(reference, sorted(names)))
+    readable = set()
+    installed = []
+    for i in range(0, len(aliases), 3):
+        alias, kind, attribute = str(aliases[i]), str(aliases[i + 1]), str(aliases[i + 2])
+        if kind == "get":
+            readable.add(attribute)
+        if not install or hasattr(cls, alias):
+            continue
+        accessor = _micronaut_accessor_getter if kind == "get" else _micronaut_accessor_setter
+        type.__setattr__(cls, alias, accessor(alias, attribute))
+        installed.append(alias)
+    if installed:
+        host_members.accessorAliasesInstalled(reference, installed)
+    return frozenset(readable)
+
+
+def __micronaut_hand_over(size, accessor_aliases, *arguments):
+    """The list handed to Python for the elements of a Java collection (or the arguments of a call).
+
+    The first size arguments are the elements, the rest triples of the index of an element that is the object
+    of a generated wrapper, the back-reference to the wrapper and a function returning the wrapper (which is
+    converted only when it is needed), or None for the arguments of a call. The object is associated with
+    its wrapper, and its class reports attribute writes to the wrapper, so that Java reads what Python wrote;
+    an object that cannot be (a class with __slots__ and no __dict__ or weak references) is replaced by the
+    wrapper. With accessor_aliases the class also gets the JavaBean accessors of the wrapper; the arguments of
+    a call are handed over without them.
+    """
+    result = list(arguments[:size])
+    for i in range(size, len(arguments), 3):
+        index, reference = arguments[i], arguments[i + 1]
+        value = result[index]
+        attributes = getattr(value, "__dict__", None)
+        # the back-reference a pooled instance's owner set (PythonPooledInstance.attachOwner) moves out of the
+        # object, which a copy would otherwise carry, and resolve to the original's wrapper
+        preset = attributes.get(_MICRONAUT_HOST_MEMBER) if attributes is not None else None
+        if preset is not None:
+            owner = _micronaut_members().handedOverOwner(preset)
+            if owner is not None:
+                reference = owner
+            else:
+                preset = None
+        if attributes is None or not _micronaut_associate(value, reference):
+            # an argument that cannot keep the back-reference is not handed over: the call converts it itself
+            fallback = arguments[i + 2]
+            result[index] = None if fallback is None else fallback()
+        else:
+            if preset is not None:
+                attributes.pop(_MICRONAUT_HOST_MEMBER, None)
+            _micronaut_track_writes(type(value), value, reference, accessor_aliases)
+    return result
 
 
 def __micronaut_python_dict(keys, values):
@@ -445,6 +678,27 @@ def __micronaut_transferable_member_names(obj):
         return [name for name in vars(obj).keys() if not name.startswith("__micronaut_")]
     except TypeError:
         return []
+
+
+# the None a proxy member answers for a Python None, and a Java null becomes when it is assigned to an
+# attribute, so Python reads None rather than ForeignNone
+__micronaut_none = None
+
+
+def __micronaut_enum_member_key(value):
+    """The module, qualified class name and member name of an Enum member, or None for any other value."""
+    if isinstance(value, enum.Enum):
+        cls = type(value)
+        return [cls.__module__, cls.__qualname__, value._name_]
+    return None
+
+
+def __micronaut_enum_member(module, qualname, name):
+    """The member of the Enum class module.qualname named name, as this context imports it."""
+    target = importlib.import_module(module)
+    for part in qualname.split("."):
+        target = getattr(target, part)
+    return target[name]
 
 
 def __micronaut_utc_offset(value):

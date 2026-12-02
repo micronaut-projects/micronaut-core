@@ -16,9 +16,18 @@
 package io.micronaut.python.compiler
 
 import io.micronaut.context.ApplicationContext
+import io.micronaut.http.HttpRequest
+import io.micronaut.http.MediaType
+import io.micronaut.http.client.HttpClient
+import io.micronaut.runtime.server.EmbeddedServer
 import io.micronaut.context.python.PythonContextRuntime
 import io.micronaut.python.processing.PythonAnnotationProcessor
+import io.micronaut.python.processing.staticcompile.StaticCompilationDecision
+import io.micronaut.python.processing.staticcompile.StaticCompilationMode
 import spock.lang.Specification
+import spock.lang.Unroll
+
+import java.lang.reflect.Modifier
 
 /**
  * Failures of the Python compiler that used to be silent or opaque: a Python package coinciding
@@ -338,6 +347,68 @@ class ServiceB:
         classLoader?.close()
     }
 
+    def "renaming, adding and removing a class in an incremental re-compile keeps the package loadable"() {
+        given: "a package with a plain class and an unrelated sibling module whose bean reads the package members"
+        def cacheDir = File.createTempDir("python-silent-failure-cache", "")
+        writeSource("bookshelf/widget.py", '''
+class Widget:
+    pass
+''')
+        writeSource("bookshelf/other.py", '''
+from jakarta.inject import Singleton
+from micronaut.context.annotation import Executable
+
+
+@Singleton
+class Shelf:
+    @Executable
+    def members(self) -> str:
+        import bookshelf
+        return ','.join(name for name in ['Widget', 'Gadget', 'Sprocket'] if hasattr(bookshelf, name))
+''')
+
+        expect:
+        compileIncrementally(cacheDir)
+        shelfMembers() == "Widget"
+
+        when: "the class is renamed"
+        writeSource("bookshelf/widget.py", '''
+class Gadget:
+    pass
+''')
+        compileIncrementally(cacheDir)
+
+        then:
+        shelfMembers() == "Gadget"
+
+        when: "a class is added"
+        writeSource("bookshelf/widget.py", '''
+class Gadget:
+    pass
+
+
+class Sprocket:
+    pass
+''')
+        compileIncrementally(cacheDir)
+
+        then:
+        shelfMembers() == "Gadget,Sprocket"
+
+        when: "a class is removed"
+        writeSource("bookshelf/widget.py", '''
+class Sprocket:
+    pass
+''')
+        compileIncrementally(cacheDir)
+
+        then:
+        shelfMembers() == "Sprocket"
+
+        cleanup:
+        cacheDir?.deleteDir()
+    }
+
     def "an annotated class of one name wins over a plain class of another module whatever the module order"() {
         given: "the plain class sorts after the bean"
         writeSource("app/${beanModule}.py", '''
@@ -439,6 +510,603 @@ class Service:
         e.message.contains("Duplicate Python type [python.Service]")
     }
 
+    def "a module with a route and a class named like the module is generated as the Java class <Name>Module"() {
+        given: "bookshelf/widget.py and its class Widget would both map to bookshelf.Widget"
+        writeSource("bookshelf/widget.py", WIDGET_ROUTES)
+
+        when:
+        compile()
+        def classLoader = new URLClassLoader(targetDir.toURI().toURL())
+        def context = ApplicationContext.builder()
+            .classLoader(classLoader)
+            .properties("micronaut.server.port": -1)
+            .build()
+            .start()
+        def server = context.getBean(EmbeddedServer).start()
+        def client = context.createBean(HttpClient, server.URL)
+
+        then: "the class keeps its name and the module's Java class carries the routes"
+        new File(targetDir, "bookshelf/Widget.class").isFile()
+        new File(targetDir, "bookshelf/WidgetModule.class").isFile()
+        classLoader.loadClass("bookshelf.WidgetModule").getMethod("show", int) != null
+
+        and: "the routes run and the Serdeable dataclass is written and read as JSON"
+        client.toBlocking().retrieve("/widgets/3").contains('"name":"w3"')
+        client.toBlocking().retrieve(HttpRequest.POST("/widgets", '{"name":"posted"}')
+            .contentType(MediaType.APPLICATION_JSON_TYPE), String).contains("posted")
+
+        cleanup:
+        client?.close()
+        context?.close()
+        classLoader?.close()
+    }
+
+    def "an executable module function and a plain class named like the module are both generated"() {
+        given:
+        writeSource("app/service.py", '''
+from micronaut.context.annotation import Executable
+
+
+class Service:
+    def name(self) -> str:
+        return "service"
+
+
+@Executable
+def run() -> str:
+    return "run:" + Service().name()
+''')
+
+        when:
+        compile()
+        def classLoader = new URLClassLoader(targetDir.toURI().toURL())
+        def context = ApplicationContext.builder().classLoader(classLoader).build().start()
+
+        then:
+        new File(targetDir, "app/Service.class").isFile()
+        context.getBeanDefinition(classLoader.loadClass("app.ServiceModule")).executableMethods*.methodName == ["run"]
+        context.getBean(classLoader.loadClass("app.ServiceModule")).run() == "run:service"
+
+        cleanup:
+        context?.close()
+        classLoader?.close()
+    }
+
+    def "a module whose <Name>Module class name is also taken by one of its classes is a compile error"() {
+        given:
+        writeSource("bookshelf/widget.py", '''
+from micronaut.http.annotation import Get
+
+
+class Widget:
+    pass
+
+
+class WidgetModule:
+    pass
+
+
+@Get("/widgets/{id}")
+def show(id: int) -> str:
+    return str(id)
+''')
+
+        when:
+        compile()
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("widget.py] defines the classes [Widget] and [WidgetModule]")
+        e.message.contains("is generated as the Java class [bookshelf.WidgetModule]")
+        e.message.contains("rename one of the classes or the module")
+    }
+
+    def "a module of plain helper functions may define a class named like the module"() {
+        given:
+        writeSource("bookshelf/widget.py", '''
+from dataclasses import dataclass
+from jakarta.inject import Singleton
+from micronaut.context.annotation import Executable
+from micronaut.core.annotation import Introspected
+
+
+@Introspected
+@dataclass
+class Widget:
+    name: str
+
+
+def make(id: int) -> Widget:
+    return Widget(name=f"w{id}")
+
+
+@Singleton
+class WidgetService:
+    @Executable
+    def name(self, id: int) -> str:
+        return make(id).name
+''')
+
+        when:
+        compile()
+        def classLoader = new URLClassLoader(targetDir.toURI().toURL())
+        def context = ApplicationContext.builder().classLoader(classLoader).build().start()
+
+        then:
+        context.getBean(classLoader.loadClass("bookshelf.WidgetService")).name(1) == "w1"
+        classLoader.loadClass("bookshelf.Widget") != null
+
+        cleanup:
+        context?.close()
+        classLoader?.close()
+    }
+
+    def "an incremental re-compile keeps the <Name>Module class of a module defining a class named like it"() {
+        given:
+        def cacheDir = File.createTempDir("python-silent-failure-cache", "")
+        writeSource("bookshelf/widget.py", WIDGET_ROUTES)
+        writeSource("bookshelf/other_routes.py", OTHER_ROUTES)
+
+        when: "the sources are compiled, then compiled again unchanged, then after an edit of the other module and of the widget module"
+        compileIncrementally(cacheDir)
+        def initial = new File(targetDir, "bookshelf/WidgetModule.class").isFile()
+        compileIncrementally(cacheDir)
+        def unchanged = new File(targetDir, "bookshelf/WidgetModule.class").isFile()
+        writeSource("bookshelf/other_routes.py", OTHER_ROUTES.replace('"other"', '"other edited"'))
+        compileIncrementally(cacheDir)
+        def otherEdited = new File(targetDir, "bookshelf/WidgetModule.class").isFile()
+            && new File(targetDir, "bookshelf/OtherRoutes.class").isFile()
+        writeSource("bookshelf/widget.py", WIDGET_ROUTES.replace('f"w{id}"', 'f"edited{id}"'))
+        compileIncrementally(cacheDir)
+        def classLoader = new URLClassLoader(targetDir.toURI().toURL())
+        def context = ApplicationContext.builder()
+            .classLoader(classLoader)
+            .properties("micronaut.server.port": -1)
+            .build()
+            .start()
+        def server = context.getBean(EmbeddedServer).start()
+        def client = context.createBean(HttpClient, server.URL)
+
+        then:
+        initial
+        unchanged
+        otherEdited
+        new File(targetDir, "bookshelf/WidgetModule.class").isFile()
+        new File(targetDir, "bookshelf/Widget.class").isFile()
+        client.toBlocking().retrieve("/widgets/4").contains('"name":"edited4"')
+        client.toBlocking().retrieve("/other") == "other edited"
+
+        cleanup:
+        client?.close()
+        context?.close()
+        classLoader?.close()
+        cacheDir?.deleteDir()
+    }
+
+    @Unroll
+    def "incremental compilation names the module #expected like the processor when #description"() {
+        given:
+        writeSource("bookshelf/widget.py", source)
+
+        when:
+        compile()
+        def types = IncrementalCompilation.pythonTypes(source, "bookshelf/widget.py")
+
+        then: "the processor generates the module as #expected"
+        new File(targetDir, "bookshelf/${expected}.class").isFile()
+        expected == "WidgetModule" || !new File(targetDir, "bookshelf/WidgetModule.class").exists()
+
+        and: "the incremental scan records the same Java class for the module"
+        types.contains("bookshelf.${expected}".toString())
+        expected == "WidgetModule" || !types.contains("bookshelf.WidgetModule")
+
+        where:
+        description                                          | source                    | expected
+        "the module defines a top-level class Widget"        | WIDGET_ROUTES             | "WidgetModule"
+        "a docstring contains a class Widget line"           | WIDGET_IN_DOCSTRING       | "Widget"
+        "a string assigned in the module spans a class line" | WIDGET_IN_STRING          | "Widget"
+        "class Widget is guarded by if TYPE_CHECKING"        | WIDGET_UNDER_TYPE_CHECKING | "Widget"
+        "class Widget is the fallback of a try import"       | WIDGET_UNDER_TRY          | "Widget"
+    }
+
+    def "an incremental re-compile keeps the module class of a module whose docstring contains a class line"() {
+        given: "widget_module.py is generated as WidgetModule, the name widget.py would take if its docstring class were real"
+        def cacheDir = File.createTempDir("python-silent-failure-cache", "")
+        writeSource("bookshelf/widget.py", WIDGET_IN_DOCSTRING)
+        writeSource("bookshelf/widget_module.py", '''
+from micronaut.http.annotation import Get
+
+
+@Get(value="/widget-module", produces="text/plain")
+def module_route() -> str:
+    return "module"
+''')
+
+        when: "the sources are compiled, then compiled again after an edit of widget.py"
+        compileIncrementally(cacheDir)
+        writeSource("bookshelf/widget.py", WIDGET_IN_DOCSTRING.replace('f"w{id}"', 'f"edited{id}"'))
+        compileIncrementally(cacheDir)
+        def classLoader = new URLClassLoader(targetDir.toURI().toURL())
+        def context = ApplicationContext.builder()
+            .classLoader(classLoader)
+            .properties("micronaut.server.port": -1)
+            .build()
+            .start()
+        def server = context.getBean(EmbeddedServer).start()
+        def client = context.createBean(HttpClient, server.URL)
+
+        then: "the edit of widget.py neither drops the class of widget_module.py nor renames widget.py"
+        new File(targetDir, "bookshelf/Widget.class").isFile()
+        new File(targetDir, "bookshelf/WidgetModule.class").isFile()
+        client.toBlocking().retrieve("/widgets/4") == "edited4"
+        client.toBlocking().retrieve("/widget-module") == "module"
+
+        cleanup:
+        client?.close()
+        context?.close()
+        classLoader?.close()
+        cacheDir?.deleteDir()
+    }
+
+    @Unroll
+    def "incremental compilation records the WidgetModule class only when the processor generates it: #description"() {
+        given:
+        def source = """
+from dataclasses import dataclass
+
+
+@dataclass
+class Widget:
+    name: str
+${extra}"""
+        writeSource("bookshelf/widget.py", source)
+
+        when:
+        compile()
+        def types = IncrementalCompilation.pythonTypes(source, "bookshelf/widget.py")
+        def generated = new File(targetDir, "bookshelf/WidgetModule.class").isFile()
+
+        then: "the processor generates the module class as expected"
+        generated == expected
+
+        and: "the incremental scan records WidgetModule exactly when the processor generates it"
+        types.contains("bookshelf.WidgetModule") == generated
+        types.contains("bookshelf.Widget")
+
+        where:
+        description                                   | extra                                                                                                   | expected
+        "the module defines only the class"           | ""                                                                                                      | false
+        "an undecorated helper function"              | "\n\ndef make() -> Widget:\n    return Widget(name='w')\n"                                              | false
+        "a private module-level name"                 | "\n_cache = {}\n"                                                                                       | false
+        "a name bound under if"                       | "\nif True:\n    LIMIT = 10\n"                                                                          | false
+        "a name bound in a loop of a helper function" | "\n\ndef make() -> Widget:\n    for i in range(1):\n        name = str(i)\n    return Widget(name='w')\n" | false
+        "a multi-line call in a helper function"      | "\n\ndef make() -> Widget:\n    return Widget(\n        name='w',\n    )\n"                            | false
+        "a method assigning a local"                  | "\n\nclass Gadget:\n    def make(self) -> Widget:\n        name = 'w'\n        return Widget(name=name)\n" | false
+        "an untyped public module-level name"         | "\nLIMIT = 10\n"                                                                                        | false
+        "an annotated module-level name"              | "\nLIMIT: int = 10\n"                                                                                   | true
+        "a local of a helper function"                | "\n\ndef make() -> Widget:\n    name = 'w'\n    return Widget(name=name)\n"                             | false
+        "an annotated local of a helper function"     | "\n\ndef make() -> Widget:\n    name: str = 'w'\n    return Widget(name=name)\n"                        | true
+        "an annotated local in an inline body"        | "\n\ndef make(): limit: int = 1\n"                                                                    | true
+        "an untyped local in an inline body"          | "\n\ndef make(): limit = 1\n"                                                                         | false
+        "an annotated attribute in an inline class"   | "\n\nclass Gadget: limit: int = 1\n"                                                                  | false
+        "a route"                                     | "\nfrom micronaut.http.annotation import Get\n\n\n@Get(\n    '/widgets'\n)\ndef show() -> str:\n    return 'w'\n" | true
+    }
+
+    @Unroll
+    def "an incremental re-compile of a module defining only a class named like it keeps a sibling widget_module.py: #description"() {
+        given: "widget.py has no module class, so WidgetModule is the class of widget_module.py alone"
+        def cacheDir = File.createTempDir("python-silent-failure-cache", "")
+        writeSource("bookshelf/widget.py", widget)
+        writeSource("bookshelf/widget_module.py", '''
+from micronaut.http.annotation import Get
+
+
+@Get(value="/widget-module", produces="text/plain")
+def module_route() -> str:
+    return "module"
+''')
+
+        when: "the sources are compiled, then compiled again after the class in widget.py is edited"
+        compileIncrementally(cacheDir)
+        def initial = new File(targetDir, "bookshelf/WidgetModule.class").isFile()
+        def widgetOutputs = recordedOutputs(cacheDir, "bookshelf/widget.py")
+        def widgetModuleOutputs = recordedOutputs(cacheDir, "bookshelf/widget_module.py")
+        writeSource("bookshelf/widget.py", widget.replace("name: str", "name: str\n    size: int = 0"))
+        compileIncrementally(cacheDir)
+        def editedWidgetOutputs = recordedOutputs(cacheDir, "bookshelf/widget.py")
+        def editedWidgetModuleOutputs = recordedOutputs(cacheDir, "bookshelf/widget_module.py")
+        def classLoader = new URLClassLoader(targetDir.toURI().toURL())
+        def context = ApplicationContext.builder()
+            .classLoader(classLoader)
+            .properties("micronaut.server.port": -1)
+            .build()
+            .start()
+        def server = context.getBean(EmbeddedServer).start()
+        def client = context.createBean(HttpClient, server.URL)
+
+        then: "the scan of widget.py predicts WidgetModule exactly as the case expects"
+        IncrementalCompilation.pythonTypes(widget, "bookshelf/widget.py").contains("bookshelf.WidgetModule") == scanPredictsModule
+
+        and: "the class file of WidgetModule is recorded as an output of widget_module.py, not of widget.py"
+        initial
+        widgetOutputs.any { it.startsWith("bookshelf/Widget.class") || it.startsWith("bookshelf/Widget\$") }
+        !widgetOutputs.any { it.contains("WidgetModule") }
+        widgetModuleOutputs.contains("bookshelf/WidgetModule.class")
+        !editedWidgetOutputs.any { it.contains("WidgetModule") }
+        editedWidgetModuleOutputs.contains("bookshelf/WidgetModule.class")
+
+        and: "the class of widget_module.py and its route survive the edit of widget.py"
+        new File(targetDir, "bookshelf/WidgetModule.class").isFile()
+        client.toBlocking().retrieve("/widget-module") == "module"
+
+        cleanup:
+        client?.close()
+        context?.close()
+        classLoader?.close()
+        cacheDir?.deleteDir()
+
+        where:
+        description                                          | widget                         | scanPredictsModule
+        "the module defines only the class"                  | WIDGET_CLASS_ONLY              | false
+        // the scan cannot tell that the processor ignores a decorator defined in the module itself
+        "a helper with a decorator defined in the module"    | WIDGET_WITH_PASSTHROUGH_HELPER | true
+    }
+
+    def "a function compiled statically in a module defining a class named like it goes to the Java class <Name>Module"() {
+        given: "widget.py has no module class of its own until static compilation gives its plain function one"
+        def cacheDir = File.createTempDir("python-silent-failure-cache", "")
+        def decisions = []
+        writeSource("bookshelf/widget.py", '''
+class Widget:
+    pass
+
+
+def doubled(n: int) -> int:
+    return n * 2
+''')
+
+        when:
+        PyronautCompiler.builder()
+            .pythonSrc(srcDir.absolutePath)
+            .targetDir(targetDir)
+            .staticCompilation(StaticCompilationMode.ALL)
+            .staticCompilationDecisionCallback { decisions << it }
+            .incremental(true)
+            .incrementalCacheDirectory(cacheDir)
+            .build()
+            .compile()
+        def classLoader = new URLClassLoader(targetDir.toURI().toURL())
+
+        then: "the function is compiled into a static method of WidgetModule, and the class keeps its name"
+        decisions.find { it.qualifiedName() == 'doubled' }.outcome() == StaticCompilationDecision.Outcome.COMPILED
+        new File(targetDir, "bookshelf/Widget.class").isFile()
+        def method = classLoader.loadClass("bookshelf.WidgetModule").getMethod("doubled", int)
+        Modifier.isStatic(method.modifiers)
+        method.invoke(null, 21) == 42
+
+        and: "the class file of WidgetModule is recorded as an output of widget.py, although the scan does not predict it"
+        !IncrementalCompilation.pythonTypes(new File(srcDir, "bookshelf/widget.py").text, "bookshelf/widget.py").contains("bookshelf.WidgetModule")
+        recordedOutputs(cacheDir, "bookshelf/widget.py").contains("bookshelf/WidgetModule.class")
+
+        cleanup:
+        classLoader?.close()
+        cacheDir?.deleteDir()
+    }
+
+    def "incremental compilation records the class of a module spelled in a compatibility form under its NFKC name"() {
+        given: "widget.py defines the class Ｗidget, a fullwidth W, which Python reads as Widget"
+        def cacheDir = File.createTempDir("python-silent-failure-cache", "")
+        def source = '''
+from dataclasses import dataclass
+
+
+@dataclass
+class \uFF37idget:
+    name: str
+'''
+        writeSource("bookshelf/widget.py", source)
+
+        when:
+        compileIncrementally(cacheDir)
+        def types = IncrementalCompilation.pythonTypes(source, "bookshelf/widget.py")
+        def widgetOutputs = recordedOutputs(cacheDir, "bookshelf/widget.py")
+
+        then: "the processor generates the class as Widget"
+        new File(targetDir, "bookshelf/Widget.class").isFile()
+
+        and: "the scan records the class under the name the processor gives it"
+        types.contains("bookshelf.Widget")
+        !types.contains("bookshelf.\uFF37idget")
+
+        and: "the class file of Widget is an output of widget.py"
+        widgetOutputs.contains("bookshelf/Widget.class")
+
+        cleanup:
+        cacheDir?.deleteDir()
+    }
+
+    def "incremental compilation names a module and its class with non-ASCII letters like the processor"() {
+        given: "éclair.py defines the class Éclair and a route"
+        def cacheDir = File.createTempDir("python-silent-failure-cache", "")
+        def source = '''
+from micronaut.http.annotation import Get
+
+
+class Éclair:
+    pass
+
+
+@Get(value="/eclairs", produces="text/plain")
+def show() -> str:
+    return "eclair"
+'''
+        writeSource("bookshelf/éclair.py", source)
+
+        when:
+        compileIncrementally(cacheDir)
+        def types = IncrementalCompilation.pythonTypes(source, "bookshelf/éclair.py")
+        def outputs = recordedOutputs(cacheDir, "bookshelf/éclair.py")
+
+        then: "the processor generates the module as ÉclairModule"
+        new File(targetDir, "bookshelf/ÉclairModule.class").isFile()
+
+        and: "the incremental scan records the class and the module under the same names"
+        types.contains("bookshelf.Éclair")
+        types.contains("bookshelf.ÉclairModule")
+
+        and: "the class files are outputs of éclair.py, whose transformed source reports a percent-encoded path"
+        outputs.contains("bookshelf/Éclair.class")
+        outputs.contains("bookshelf/ÉclairModule.class")
+
+        cleanup:
+        cacheDir?.deleteDir()
+    }
+
+    /**
+     * The outputs the incremental state records for a source, decoded from the state file.
+     */
+    private static Set<String> recordedOutputs(File cacheDir, String relativePath) {
+        def properties = new Properties()
+        File stateFile = null
+        cacheDir.eachFileRecurse { if (it.name == "state.properties") { stateFile = it } }
+        assert stateFile : "no incremental state in ${cacheDir}"
+        stateFile.withInputStream { properties.load(it) }
+        def decode = { String value -> new String(Base64.urlDecoder.decode(value), "UTF-8") }
+        def prefix = properties.stringPropertyNames().find {
+            it.startsWith("source.") && it.endsWith(".relative") && properties.getProperty(it) == relativePath
+        }
+        assert prefix : "no incremental state for ${relativePath}"
+        def outputs = properties.getProperty(prefix.substring(0, prefix.length() - "relative".length()) + "outputs")
+        outputs ? outputs.split(",").collect(decode) as Set<String> : [] as Set<String>
+    }
+
+    private static final String WIDGET_CLASS_ONLY = '''
+from dataclasses import dataclass
+
+
+@dataclass
+class Widget:
+    name: str
+'''
+
+    // the processor takes make() as a script function only for the decorators it knows, not for one defined here
+    private static final String WIDGET_WITH_PASSTHROUGH_HELPER = '''
+from dataclasses import dataclass
+
+
+def passthrough(function):
+    return function
+
+
+@dataclass
+class Widget:
+    name: str
+
+
+@passthrough
+def make() -> Widget:
+    return Widget(name="w")
+'''
+
+    private static final String WIDGET_IN_DOCSTRING = '''"""
+Widgets, which used to be declared as
+
+class Widget:
+    pass
+"""
+from micronaut.http.annotation import Get
+
+
+@Get(value="/widgets/{id}", produces="text/plain")
+def show(id: int) -> str:
+    return f"w{id}"
+'''
+
+    private static final String WIDGET_IN_STRING = '''
+from micronaut.http.annotation import Get
+
+TEMPLATE = """
+class Widget:
+    pass
+"""
+
+
+@Get(value="/widgets/{id}", produces="text/plain")
+def show(id: int) -> str:
+    return f"w{id}"
+'''
+
+    private static final String WIDGET_UNDER_TYPE_CHECKING = '''
+from typing import TYPE_CHECKING
+from micronaut.http.annotation import Get
+
+if TYPE_CHECKING:
+    class Widget:
+        pass
+
+
+@Get(value="/widgets/{id}", produces="text/plain")
+def show(id: int) -> str:
+    return f"w{id}"
+'''
+
+    private static final String WIDGET_UNDER_TRY = '''
+from micronaut.http.annotation import Get
+
+try:
+    from fancy_widgets import Widget
+except ImportError:
+    class Widget:
+        pass
+
+
+@Get(value="/widgets/{id}", produces="text/plain")
+def show(id: int) -> str:
+    return f"w{id}"
+'''
+
+    private static final String OTHER_ROUTES = '''
+from micronaut.http.annotation import Get
+
+
+@Get(value="/other", produces="text/plain")
+def other() -> str:
+    return "other"
+'''
+
+    private static final String WIDGET_ROUTES = '''
+from dataclasses import dataclass
+from typing import Annotated
+from micronaut.serde.annotation import Serdeable
+from micronaut.http.annotation import Body, Get, Post
+
+
+@Serdeable
+@dataclass
+class Widget:
+    name: str
+
+
+@Get("/widgets/{id}")
+def show(id: int) -> Widget:
+    return Widget(name=f"w{id}")
+
+
+@Post("/widgets")
+def create(widget: Annotated[Widget, Body]) -> str:
+    return widget.name
+'''
+
+    private void compileIncrementally(File cacheDir) {
+        PyronautCompiler.builder()
+            .pythonSrc(srcDir.absolutePath)
+            .targetDir(targetDir)
+            .incremental(true)
+            .incrementalCacheDirectory(cacheDir)
+            .build()
+            .compile()
+    }
+
     private void writeSource(String relativePath, String code) {
         def file = new File(srcDir, relativePath)
         file.parentFile.mkdirs()
@@ -451,6 +1119,22 @@ class Service:
             .targetDir(targetDir)
             .build()
             .compile()
+    }
+
+    /**
+     * Starts the compiled application in a fresh Python context and returns the members of the
+     * bookshelf package the Shelf bean sees.
+     */
+    private String shelfMembers() {
+        PythonContextRuntime.resetContext()
+        try (def classLoader = new URLClassLoader(targetDir.toURI().toURL())) {
+            // started inside the loader's scope, so a startup failure still closes the loader
+            try (def context = ApplicationContext.builder().classLoader(classLoader).build().start()) {
+                return context.getBean(classLoader.loadClass("bookshelf.Shelf")).members()
+            }
+        } finally {
+            PythonContextRuntime.resetContext()
+        }
     }
 
     private File vfsFile(String relativePath) {
