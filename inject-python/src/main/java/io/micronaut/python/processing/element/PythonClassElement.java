@@ -43,6 +43,7 @@ import io.micronaut.core.annotation.Introspected;
 import io.micronaut.core.annotation.Nullable;
 import io.micronaut.python.processing.model.ArgumentDef;
 import io.micronaut.python.processing.model.ArgumentsDef;
+import io.micronaut.python.processing.model.AssignedInInitDef;
 import io.micronaut.python.processing.model.AttributeDef;
 import io.micronaut.python.processing.model.ClassDef;
 import io.micronaut.python.processing.model.DecoratorDef;
@@ -489,9 +490,6 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
                 arguments.add(field);
             }
         }
-        if (arguments.isEmpty() && constructor == null) {
-            return null;
-        }
         FunctionDef template = constructor != null ? constructor : new FunctionDef(FunctionDef.CONSTRUCTOR_NAME, dataclassConstructorDecorators());
         return new FunctionDef(
             template.name(),
@@ -567,7 +565,8 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
             }
         }
         for (AttributeDef attribute : classDef.attributes()) {
-            if (attribute.annotation() == null || attribute.isStatic()) {
+            if (attribute.annotation() == null || attribute.isStatic() || attribute.value() instanceof AssignedInInitDef) {
+                // a class variable, or an attribute a handwritten __init__ assigns: not a dataclass field
                 continue;
             }
             if (attribute.value() instanceof ExcludedFromInitDef) {

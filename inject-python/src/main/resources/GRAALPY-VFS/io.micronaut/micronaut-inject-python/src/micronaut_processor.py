@@ -26,6 +26,7 @@ ArgumentDef = java.type("io.micronaut.python.processing.model.ArgumentDef")
 DefaultFactoryDef = java.type("io.micronaut.python.processing.model.DefaultFactoryDef")
 UnevaluatedDefaultDef = java.type("io.micronaut.python.processing.model.UnevaluatedDefaultDef")
 ExcludedFromInitDef = java.type("io.micronaut.python.processing.model.ExcludedFromInitDef")
+AssignedInInitDef = java.type("io.micronaut.python.processing.model.AssignedInInitDef")
 ReturnDef = java.type("io.micronaut.python.processing.model.ReturnDef")
 TypeRef = java.type("io.micronaut.python.processing.model.TypeRef")
 ScriptDef = java.type("io.micronaut.python.processing.model.ScriptDef")
@@ -1170,8 +1171,9 @@ class MicronautAstVisitor(ast.NodeVisitor):
             # Constructor-assigned instance attributes need to be part of the Python
             # source model so generated stubs expose host-readable bean properties.
             # Do not copy injection decorators like @Parameter to the attribute; the
-            # constructor parameter remains the injection point.
-            attr_def = JavaAttributeDef(attr_name, parameter.annotation(), parameter.typeAnnotation(), None, False, [], parameter.documentation(), False, None)
+            # constructor parameter remains the injection point. The value marks an attribute the class body does
+            # not declare: it is not a dataclass field a dataclass subclass takes as an __init__ argument.
+            attr_def = JavaAttributeDef(attr_name, parameter.annotation(), parameter.typeAnnotation(), AssignedInInitDef(stmt.value.id), False, [], parameter.documentation(), False, None)
             self.current_class_attributes.append(attr_def)
             existing_attributes.add(attr_name)
 

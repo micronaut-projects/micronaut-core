@@ -972,6 +972,85 @@ class Counted(Normalised):
         context?.close()
     }
 
+    void "test a dataclass subclass redeclaring every base field init=False generates an __init__ without arguments"() {
+        given:
+        def pythonCode = '''
+from dataclasses import dataclass, field
+from micronaut.core.annotation import Introspected
+
+
+@dataclass
+class Labelled:
+    name: str
+
+
+@Introspected
+@dataclass
+class Fixed(Labelled):
+    name: str = field(init=False, default="fixed")
+'''
+
+        when:
+        def context = buildContext(pythonCode)
+        def introspection = getBeanIntrospection(context, "python.Fixed")
+
+        then: "Python generates Fixed(): the (name) __init__ of Labelled is not inherited"
+        introspection.constructorArguments.length == 0
+
+        when:
+        def fixed = introspection.instantiate()
+
+        then:
+        fixed.name == "fixed"
+        fixed.asPolyglotValue().getMember("name").asString() == "fixed"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "test an attribute a handwritten __init__ of a dataclass base assigns is not an argument of a dataclass subclass"() {
+        given:
+        def pythonCode = '''
+from dataclasses import dataclass
+from typing import Annotated
+from micronaut.context.annotation import Parameter
+from micronaut.core.annotation import Introspected
+
+
+@dataclass
+class Aliased:
+    name: str = "n"
+
+    def __init__(self, raw: Annotated[str, Parameter]):
+        self.alias = raw
+        self.name = raw
+
+
+@Introspected
+@dataclass
+class Counted(Aliased):
+    count: int = 0
+'''
+
+        when:
+        def context = buildContext(pythonCode)
+        def introspection = getBeanIntrospection(context, "python.Counted")
+
+        then: "alias is not a dataclass field: Python generates Counted(name, count)"
+        introspection.constructorArguments*.name == ["name", "count"]
+
+        when:
+        def counted = introspection.instantiate("x", 1)
+
+        then:
+        counted.name == "x"
+        counted.count == 1
+        !counted.asPolyglotValue().hasMember("alias")
+
+        cleanup:
+        context?.close()
+    }
+
     void "test a field excluded from __init__ is initialized by Python"() {
         given:
         def pythonCode = '''
