@@ -498,7 +498,7 @@ public final class PythonContextRuntime {
      * An instance of a class with coroutine methods is constructed with its dependencies adapted for async code: a
      * Java bean returns awaitables for its async results, a Python bean of the same context is its Python object.
      */
-    private static Object[] constructorArguments(Context context, PythonClassReference classReference, Value pythonClass, Object[] args) {
+    private static Object[] constructorArguments(Context context, PythonClassReference classReference, Value pythonClass, @Nullable Object[] args) {
         if (args.length == 0 || !hasCoroutineMethods(context, classReference, pythonClass)) {
             return args;
         }
@@ -1235,9 +1235,9 @@ public final class PythonContextRuntime {
     public static Value newInstanceOmittingDefaultedNulls(PythonClassReference classReference,
                                                           String[] parameterNames,
                                                           boolean[] defaulted,
-                                                          Object... args) {
+                                                          @Nullable Object... args) {
         Context context = getContext();
-        Object[] givenArgs = withoutEmptyDefaultedOptionals(defaulted, args);
+        @Nullable Object[] givenArgs = withoutEmptyDefaultedOptionals(defaulted, args);
         return PythonContextRegistry.withExecutionFrame(context, () -> {
             Value pythonClass = findClass(classReference, context);
             Object[] constructorArguments = PythonCoercion.coerceArgumentsToContext(
@@ -1259,8 +1259,8 @@ public final class PythonContextRuntime {
      * The arguments with every empty {@link Optional} of a defaulted parameter replaced by {@code null}, so
      * that it gets the default of the class rather than overriding it.
      */
-    private static Object[] withoutEmptyDefaultedOptionals(boolean[] defaulted, Object[] args) {
-        Object[] result = args;
+    private static @Nullable Object[] withoutEmptyDefaultedOptionals(boolean[] defaulted, @Nullable Object[] args) {
+        @Nullable Object[] result = args;
         for (int i = 0; i < args.length && i < defaulted.length; i++) {
             if (defaulted[i] && args[i] instanceof Optional<?> optional && optional.isEmpty()) {
                 if (result == args) {

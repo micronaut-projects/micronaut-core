@@ -7447,7 +7447,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             .filter(field -> field.hasDeclaredAnnotation(ANN_JSON_PROPERTY))
             .filter(field -> isCopiedRuntimeAnnotation(ANN_JSON_PROPERTY, ElementType.FIELD, owningTypeName, field, visitorContext))
             .isPresent();
-        AnnotationValue<Annotation> jsonPropertyAccess = (fieldCarriesJsonProperty ? AnnotationValue.builder(declared) : AnnotationValue.<Annotation>builder(ANN_JSON_PROPERTY))
+        AnnotationValue<Annotation> jsonPropertyAccess = (fieldCarriesJsonProperty ? AnnotationValue.builder(declared) : AnnotationValue.builder(ANN_JSON_PROPERTY))
             .member(JSON_PROPERTY_ACCESS, access)
             .build();
         visitorContext.getClassElement(ANN_JSON_PROPERTY).ifPresent(jsonProperty -> setter.addAnnotation(
