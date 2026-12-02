@@ -282,7 +282,7 @@ public class FullNettyClientHttpResponse<B> implements HttpResponse<B>, NettyHtt
         // into a list of their text. Use the response charset, not the context default.
         // Limit the fallback to textual media types: decoding arbitrary binary with a charset
         // and offering it as a String would let String converters claim octet-stream bodies.
-        if (!isTextual(contentType)) {
+        if (!isTextual(contentType.orElse(null))) {
             return Optional.empty();
         }
         Charset charset = contentType.flatMap(MediaType::getCharset).orElse(StandardCharsets.UTF_8);
@@ -290,11 +290,10 @@ public class FullNettyClientHttpResponse<B> implements HttpResponse<B>, NettyHtt
                 unpooledContent.slice().toString(charset), ConversionContext.of(type, null, charset));
     }
 
-    private static boolean isTextual(Optional<MediaType> contentType) {
-        if (contentType.isEmpty()) {
+    private static boolean isTextual(@Nullable MediaType mediaType) {
+        if (mediaType == null) {
             return false;
         }
-        MediaType mediaType = contentType.get();
         if ("text".equals(mediaType.getType())) {
             return true;
         }

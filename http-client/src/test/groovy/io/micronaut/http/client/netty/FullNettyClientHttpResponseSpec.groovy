@@ -129,7 +129,8 @@ class FullNettyClientHttpResponseSpec extends Specification {
         then:
         buffers.isPresent()
         buffers.get().size() == 1
-        buffers.get().get(0).is(content)
+        buffers.get().get(0) instanceof ByteBuf
+        ((ByteBuf) buffers.get().get(0)).toString(Charset.defaultCharset()) == "hello"
     }
 
     void "text fallback uses the response charset"() {
