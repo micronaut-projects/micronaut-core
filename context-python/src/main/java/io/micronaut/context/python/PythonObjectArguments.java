@@ -113,6 +113,7 @@ final class PythonObjectArguments {
                 ? PythonCoercion.coerceArgumentsToContext(context, arguments)
                 : arguments.clone();
             List<SyncedWrapper> writtenBack = new ArrayList<>(1);
+            boolean acquiredAll = false;
             try {
                 for (int i = 0; i < arguments.length; i++) {
                     Object argument = arguments[i];
@@ -131,12 +132,14 @@ final class PythonObjectArguments {
                         pythonArguments[i] = argument;
                     }
                 }
-            } catch (RuntimeException | Error e) {
-                // the call is not made: release what the arguments before the failing one acquired
-                for (SyncedWrapper acquired : writtenBack) {
-                    acquired.release();
+                acquiredAll = true;
+            } finally {
+                if (!acquiredAll) {
+                    // the call is not made: release what the arguments before the failing one acquired
+                    for (SyncedWrapper acquired : writtenBack) {
+                        acquired.release();
+                    }
                 }
-                throw e;
             }
             return new PythonObjectArguments(context, pythonArguments, writtenBack);
         });
@@ -218,7 +221,7 @@ final class PythonObjectArguments {
      * Removes the entries whose state was collected: every call that shared it was abandoned.
      */
     private static void expungeAbandoned() {
-        for (Reference<? extends SyncedWrapper> collected; (collected = ABANDONED.poll()) != null; ) {
+        for (Reference<?> collected; (collected = ABANDONED.poll()) != null; ) {
             StateReference reference = (StateReference) collected;
             IN_FLIGHT.remove(reference.key, reference);
         }
@@ -315,26 +318,32 @@ final class PythonObjectArguments {
         if (!synced.compareAndSet(false, true)) {
             return;
         }
-        Throwable failure = null;
-        for (SyncedWrapper wrapper : writtenBack) {
-            try {
-                wrapper.sync();
-            } catch (RuntimeException | Error e) {
-                // write the other wrappers back and release them too, then report the first failure
-                if (failure == null) {
-                    failure = e;
-                } else {
-                    failure.addSuppressed(e);
+        RuntimeException failure = null;
+        int index = 0;
+        try {
+            for (; index < writtenBack.size(); index++) {
+                SyncedWrapper wrapper = writtenBack.get(index);
+                try {
+                    wrapper.sync();
+                } catch (RuntimeException e) {
+                    // write the other wrappers back and release them too, then report the first failure
+                    if (failure == null) {
+                        failure = e;
+                    } else {
+                        failure.addSuppressed(e);
+                    }
+                } finally {
+                    wrapper.release();
                 }
-            } finally {
-                wrapper.release();
+            }
+        } finally {
+            // an error ends the loop: release the wrappers it did not reach
+            for (int i = index + 1; i < writtenBack.size(); i++) {
+                writtenBack.get(i).release();
             }
         }
-        if (failure instanceof RuntimeException runtimeException) {
-            throw runtimeException;
-        }
-        if (failure instanceof Error error) {
-            throw error;
+        if (failure != null) {
+            throw failure;
         }
     }
 
