@@ -74,6 +74,14 @@ public final class LogbackLoggingSystem implements LoggingSystem {
         this(logbackExternalConfigLocation, logbackXmlLocation, applicationResources(environment));
     }
 
+    private LogbackLoggingSystem(@Nullable String logbackExternalConfigLocation,
+                                 @Nullable String logbackXmlLocation,
+                                 @Nullable ClassLoader developmentResources) {
+        this.logbackExternalConfigLocation = logbackExternalConfigLocation;
+        this.logbackXmlLocation = logbackXmlLocation;
+        this.developmentResources = developmentResources;
+    }
+
     /**
      * @param environment The environment
      * @return The class loader that holds the application's resources where Logback's own lookup does not find them:
@@ -81,14 +89,6 @@ public final class LogbackLoggingSystem implements LoggingSystem {
      */
     static @Nullable ClassLoader applicationResources(Environment environment) {
         return environment.isDevelopmentMode() || DevelopmentMode.isTestMode(environment) ? environment.getClassLoader() : null;
-    }
-
-    private LogbackLoggingSystem(@Nullable String logbackExternalConfigLocation,
-                                 @Nullable String logbackXmlLocation,
-                                 @Nullable ClassLoader developmentResources) {
-        this.logbackExternalConfigLocation = logbackExternalConfigLocation;
-        this.logbackXmlLocation = logbackXmlLocation;
-        this.developmentResources = developmentResources;
     }
 
     @Override

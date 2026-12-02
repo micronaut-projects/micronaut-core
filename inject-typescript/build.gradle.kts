@@ -44,6 +44,11 @@ dependencies {
     testRuntimeOnly(libs.junit.platform.launcher)
 }
 
+// The module's sources are large enough that Checkstyle ran out of the default heap of its worker on CI
+tasks.withType<Checkstyle>().configureEach {
+    maxHeapSize.set("1g")
+}
+
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
     testLogging {
