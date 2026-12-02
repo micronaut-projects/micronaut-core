@@ -26,6 +26,7 @@ import io.micronaut.python.annotation.processing.test.AbstractPythonTypeElementS
 import io.micronaut.runtime.server.EmbeddedServer
 import org.graalvm.polyglot.Context
 import org.graalvm.polyglot.Value
+import spock.util.concurrent.PollingConditions
 
 import java.util.concurrent.CompletionStage
 import java.util.concurrent.TimeUnit
@@ -186,6 +187,18 @@ class Order:
 
 
 @Serdeable
+@dataclass
+class Fragile:
+    name: str
+    count: int = 0
+
+    def __getattribute__(self, item):
+        if item == "count" and object.__getattribute__(self, "__dict__").get("armed"):
+            raise RuntimeError("count is unreadable")
+        return object.__getattribute__(self, item)
+
+
+@Serdeable
 @dataclass(frozen=True)
 class Receipt:
     name: str
@@ -203,8 +216,17 @@ class OrderService:
     async def clear_note_later(self, order: Order) -> str:
         await asyncio.sleep(0)
         seen = order.note
-        order.note = None
+        # bypasses the hand-over hook: only the write-back when the coroutine completes reaches the field
+        object.__setattr__(order, 'note', None)
         return f"cleared {seen}"
+
+    def pair(self, order: Order, fragile: Fragile) -> str:
+        return "paired"
+
+    def arm(self, fragile: Fragile, order: Order) -> str:
+        order.count += 1
+        fragile.armed = True
+        return "armed"
 
     def annotate(self, order: Order, note: str) -> str:
         order.note = note
@@ -425,6 +447,87 @@ def drive_coroutine(coroutine):
 
         cleanup:
         context?.close()
+    }
+
+    void "test closing an unstarted async def releases the write-back state of its arguments"() {
+        given:
+        def context = buildContext(ORDER)
+        def order = newOrder(context, "x", 1)
+        Value service = ((ValueCoercible) context.getBean(context.classLoader.loadClass("python.OrderService"))).asPolyglotValue()
+
+        when: "an async def is called and its coroutine is closed before its first step"
+        Value coroutine = PythonInvocation.invokePythonMethod(service, "clear_note_later", [order] as Object[])
+
+        then:
+        inFlight(order)
+
+        when:
+        coroutine.invokeMember("close")
+        coroutine = null
+
+        then: "nothing keeps the state of the abandoned call"
+        new PollingConditions(timeout: 30, delay: 0.2).eventually {
+            collectGarbage(service.context)
+            assert !inFlight(order)
+        }
+
+        cleanup:
+        context?.close()
+    }
+
+    void "test a call whose later argument cannot be read releases the arguments it already received"() {
+        given: "a second argument whose count raises when it is read"
+        def context = buildContext(ORDER)
+        def order = newOrder(context, "x", 1)
+        def fragile = newFragile(context)
+        ((ValueCoercible) fragile).asPolyglotValue().putMember("armed", true)
+        Value service = ((ValueCoercible) context.getBean(context.classLoader.loadClass("python.OrderService"))).asPolyglotValue()
+
+        when:
+        PythonInvocation.invokePythonMethod(service, "pair", [order, fragile] as Object[])
+
+        then:
+        thrown(RuntimeException)
+        !inFlight(order)
+        !inFlight(fragile)
+
+        cleanup:
+        context?.close()
+    }
+
+    void "test a call whose write-back fails for one argument writes back and releases the others"() {
+        given:
+        def context = buildContext(ORDER)
+        def order = newOrder(context, "x", 1)
+        def fragile = newFragile(context)
+        Value service = ((ValueCoercible) context.getBean(context.classLoader.loadClass("python.OrderService"))).asPolyglotValue()
+
+        when: "the method makes the count of its first argument unreadable"
+        PythonInvocation.invokePythonMethod(service, "arm", [fragile, order] as Object[])
+
+        then:
+        thrown(RuntimeException)
+        order.count == 2
+        !inFlight(order)
+        !inFlight(fragile)
+
+        cleanup:
+        context?.close()
+    }
+
+    private static Object newFragile(context) {
+        return context.classLoader.loadClass("python.Fragile").constructors.find { it.parameterCount == 2 }.newInstance("f", 0)
+    }
+
+    private static void collectGarbage(Context context) {
+        context.eval("python", "__import__('gc').collect()")
+        System.gc()
+    }
+
+    private static boolean inFlight(Object wrapper) {
+        def method = Class.forName("io.micronaut.context.python.PythonObjectArguments").getDeclaredMethod("isInFlight", Object)
+        method.accessible = true
+        return method.invoke(null, wrapper)
     }
 
     void "test a frozen dataclass reconstructed in another context has None for a null field"() {

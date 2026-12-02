@@ -366,8 +366,9 @@ public final class PythonHostMembers {
         }
         // the elements enter Python with the call, after their count and whether to install accessor aliases,
         // followed by a triple for each object of a wrapper: its index, the back-reference to the wrapper,
-        // which Python associates with an object that has none yet, and the wrapper, which replaces an object
-        // that cannot keep it
+        // which Python associates with an object that has none yet, and a function returning the wrapper, which
+        // replaces an object that cannot keep it. The wrapper is passed only then: converting it reads its own
+        // Python object, which may belong to another context that a call of another lease holds
         Object[] arguments = new Object[2 + items.length + wrapperCount * 3];
         arguments[0] = items.length;
         arguments[1] = accessorAliases;
@@ -377,7 +378,7 @@ public final class PythonHostMembers {
             int at = 2 + items.length + i * 3;
             arguments[at] = wrapperIndexes[i];
             arguments[at + 1] = handed[wrapperIndexes[i]].owner();
-            arguments[at + 2] = wrapper;
+            arguments[at + 2] = (ProxyExecutable) ignored -> wrapper;
         }
         return PythonContextRuntime.helper(context, HAND_OVER).execute(arguments);
     }

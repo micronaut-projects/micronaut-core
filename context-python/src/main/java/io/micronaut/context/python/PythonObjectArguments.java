@@ -16,6 +16,9 @@
 package io.micronaut.context.python;
 
 import io.micronaut.aop.InterceptedProxy;
+import java.lang.ref.Reference;
+import java.lang.ref.ReferenceQueue;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
@@ -57,7 +60,9 @@ import org.jspecify.annotations.Nullable;
  * call received is the wrapper's own, which the wrapper keeps handing to Python, so later calls see
  * the same object and the changes made to it. Calls that overlap on one wrapper (an
  * {@code async def} suspended while another call runs) compare the attributes with what the last of
- * them wrote back, so the call that completes last leaves its values in the fields.
+ * them wrote back, so the call that completes last leaves its values in the fields. The state is
+ * only weakly reachable from here: a call abandoned before it completes (a coroutine closed before
+ * its first step, or dropped) holds it no longer once that coroutine is collected.
  * <p>
  * Not passed as Python objects: an AOP proxy, whose Python object would bypass the interceptors,
  * and a wrapper generated before the write-back existed (it declares no property names), whose
@@ -72,9 +77,11 @@ final class PythonObjectArguments {
      * The write-back state of the wrappers that calls in flight received the Python objects of, so
      * that calls overlapping on one wrapper (an {@code async def} suspended while another call runs)
      * compare the attributes with what the last of them wrote back rather than with what each saw
-     * when it started.
+     * when it started. Each call holds the state it shares; the map refers to it, and to the wrapper,
+     * weakly, so the state of calls that never complete is collected with them.
      */
-    private static final Map<WrapperKey, SyncedWrapper> IN_FLIGHT = new ConcurrentHashMap<>();
+    private static final Map<WrapperKey, StateReference> IN_FLIGHT = new ConcurrentHashMap<>();
+    private static final ReferenceQueue<SyncedWrapper> ABANDONED = new ReferenceQueue<>();
 
     private final Context context;
     private final Object[] arguments;
@@ -106,22 +113,30 @@ final class PythonObjectArguments {
                 ? PythonCoercion.coerceArgumentsToContext(context, arguments)
                 : arguments.clone();
             List<SyncedWrapper> writtenBack = new ArrayList<>(1);
-            for (int i = 0; i < arguments.length; i++) {
-                Object argument = arguments[i];
-                if (isPassedAsPythonObject(argument)) {
-                    PooledValueCoercible wrapper = (PooledValueCoercible) argument;
-                    if (!coerceAll) {
-                        pythonArguments[i] = PythonCoercion.coercePooledValue(wrapper, context);
+            try {
+                for (int i = 0; i < arguments.length; i++) {
+                    Object argument = arguments[i];
+                    if (isPassedAsPythonObject(argument)) {
+                        PooledValueCoercible wrapper = (PooledValueCoercible) argument;
+                        if (!coerceAll) {
+                            pythonArguments[i] = PythonCoercion.coercePooledValue(wrapper, context);
+                        }
+                        SyncedWrapper syncedWrapper = acquire(wrapper, pythonArguments[i]);
+                        if (syncedWrapper != null) {
+                            writtenBack.add(syncedWrapper);
+                        }
+                    } else if (coerceAll && isKeptAsWrapper(argument, context)) {
+                        // the conversion to the context unwrapped it: pass the wrapper, as the bridge of a
+                        // bean of one context does, so that attribute writes reach its fields
+                        pythonArguments[i] = argument;
                     }
-                    SyncedWrapper syncedWrapper = acquire(wrapper, pythonArguments[i]);
-                    if (syncedWrapper != null) {
-                        writtenBack.add(syncedWrapper);
-                    }
-                } else if (coerceAll && isKeptAsWrapper(argument, context)) {
-                    // the conversion to the context unwrapped it: pass the wrapper, as the bridge of a
-                    // bean of one context does, so that attribute writes reach its fields
-                    pythonArguments[i] = argument;
                 }
+            } catch (RuntimeException | Error e) {
+                // the call is not made: release what the arguments before the failing one acquired
+                for (SyncedWrapper acquired : writtenBack) {
+                    acquired.release();
+                }
+                throw e;
             }
             return new PythonObjectArguments(context, pythonArguments, writtenBack);
         });
@@ -181,11 +196,44 @@ final class PythonObjectArguments {
         for (int j = 0; j < names.length; j++) {
             current[j] = pythonObject.getMember(names[j]);
         }
-        return IN_FLIGHT.compute(new WrapperKey(members), (key, existing) -> {
-            SyncedWrapper state = existing != null ? existing : new SyncedWrapper(key, members, pythonObject, names, current);
+        expungeAbandoned();
+        SyncedWrapper[] acquired = new SyncedWrapper[1];
+        IN_FLIGHT.compute(new WrapperKey(members), (key, existing) -> {
+            SyncedWrapper state = existing != null ? existing.get() : null;
+            StateReference reference = existing;
+            if (state == null) {
+                // keep the key the map holds, so that the reference of a collected state removes its own entry only
+                WrapperKey heldKey = existing != null ? existing.key : key;
+                state = new SyncedWrapper(heldKey, members, pythonObject, names, current);
+                reference = new StateReference(state, heldKey);
+            }
             state.calls++;
-            return state;
+            acquired[0] = state;
+            return reference;
         });
+        return acquired[0];
+    }
+
+    /**
+     * Removes the entries whose state was collected: every call that shared it was abandoned.
+     */
+    private static void expungeAbandoned() {
+        for (Reference<? extends SyncedWrapper> collected; (collected = ABANDONED.poll()) != null; ) {
+            StateReference reference = (StateReference) collected;
+            IN_FLIGHT.remove(reference.key, reference);
+        }
+    }
+
+    /**
+     * Whether calls in flight received the Python object of a wrapper.
+     *
+     * @param wrapper The wrapper
+     * @return {@code true} while the write-back state of the wrapper is kept
+     */
+    static boolean isInFlight(Object wrapper) {
+        expungeAbandoned();
+        StateReference reference = IN_FLIGHT.get(new WrapperKey(wrapper));
+        return reference != null && reference.get() != null;
     }
 
     private static int firstWrapper(Object[] arguments) {
@@ -267,29 +315,65 @@ final class PythonObjectArguments {
         if (!synced.compareAndSet(false, true)) {
             return;
         }
+        Throwable failure = null;
         for (SyncedWrapper wrapper : writtenBack) {
             try {
                 wrapper.sync();
+            } catch (RuntimeException | Error e) {
+                // write the other wrappers back and release them too, then report the first failure
+                if (failure == null) {
+                    failure = e;
+                } else {
+                    failure.addSuppressed(e);
+                }
             } finally {
                 wrapper.release();
             }
         }
+        if (failure instanceof RuntimeException runtimeException) {
+            throw runtimeException;
+        }
+        if (failure instanceof Error error) {
+            throw error;
+        }
     }
 
     /**
-     * The identity of a wrapper, whose own {@code equals} may compare the state of its Python object.
-     *
-     * @param wrapper The wrapper
+     * The identity of a wrapper, whose own {@code equals} may compare the state of its Python object,
+     * referred to weakly.
      */
-    private record WrapperKey(Object wrapper) {
+    private static final class WrapperKey extends WeakReference<Object> {
+        private final int hash;
+
+        private WrapperKey(Object wrapper) {
+            super(wrapper);
+            this.hash = System.identityHashCode(wrapper);
+        }
+
         @Override
         public boolean equals(Object o) {
-            return o instanceof WrapperKey other && other.wrapper == wrapper;
+            if (o == this) {
+                return true;
+            }
+            Object wrapper = get();
+            return wrapper != null && o instanceof WrapperKey other && other.get() == wrapper;
         }
 
         @Override
         public int hashCode() {
-            return System.identityHashCode(wrapper);
+            return hash;
+        }
+    }
+
+    /**
+     * The weak reference of the map to the state that calls in flight share.
+     */
+    private static final class StateReference extends WeakReference<SyncedWrapper> {
+        private final WrapperKey key;
+
+        private StateReference(SyncedWrapper state, WrapperKey key) {
+            super(state, ABANDONED);
+            this.key = key;
         }
     }
 
@@ -331,7 +415,7 @@ final class PythonObjectArguments {
          * Ends a call that received the object, forgetting the state once no call is in flight.
          */
         void release() {
-            IN_FLIGHT.computeIfPresent(key, (k, state) -> --state.calls == 0 ? null : state);
+            IN_FLIGHT.computeIfPresent(key, (k, reference) -> reference.get() != this || --calls > 0 ? reference : null);
         }
     }
 }
