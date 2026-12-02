@@ -4498,7 +4498,9 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         boolean listOfPython = genericType.isAssignable(List.class) && genericType.getTypeArguments().get("E") instanceof PythonClassElement;
         if (targetContext != null) {
             // Generated Python-class arguments stay as host bridges for ordinary methods, including
-            // inside lists and maps, so Python consistently uses their generated Java accessors; enum
+            // inside lists and maps, so Python consistently uses their generated Java accessors; an
+            // introspected one passed directly is replaced by its Python object when the method is
+            // invoked (PythonInvocation.invokePythonMethod), so that it is an instance of its class; enum
             // constants inside them become Python enum members, as bare enum arguments do.
             // Pooled bridges instead pass raw arguments to invokePooled, which converts them after
             // borrowing the target context.
@@ -7235,6 +7237,19 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             .addParameter("key", TypeDef.STRING)
             .returns(TypeDef.STRING)
             .build((aThis, methodParameters) -> propertyNameMatchBody(methodParameters.getFirst(), setterMappings)));
+        List<ExpressionDef> propertyNames = new ArrayList<>(beanProperties.size());
+        for (PropertyElement beanProperty : beanProperties) {
+            if (propertyFields.containsKey(beanProperty.getName())) {
+                propertyNames.add(ExpressionDef.constant(beanProperty.getName()));
+            }
+        }
+        // declared even when empty: the interface default (null) marks a wrapper generated before the
+        // method existed, which the runtime keeps passing to Python methods as the wrapper
+        builder.addMethod(MethodDef.builder("micronautValueCoerciblePropertyNames")
+            .addAnnotation(Override.class)
+            .addModifiers(Modifier.PUBLIC)
+            .returns(TypeDef.STRING.array())
+            .build((aThis, methodParameters) -> TypeDef.STRING.array().instantiate(propertyNames).returning()));
         if (!overridePropertyMemberHooks) {
             // the interface defaults return false, which is all the bodies below would do without property fields
             return;

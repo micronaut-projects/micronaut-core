@@ -447,7 +447,10 @@ public final class PythonContextRuntime {
 
     /**
      * The {@code None} of a context, which a proxy member returns for a Python {@code None} so the
-     * caller reads its own {@code None} rather than a {@code ForeignNone} for a Java {@code null}.
+     * caller reads its own {@code None} rather than a {@code ForeignNone} for a Java {@code null}, and
+     * which a Java {@code null} becomes when it is assigned to an attribute of a Python object: a
+     * {@code ForeignNone} is not {@code None} ({@code type(x)} is not {@code NoneType}), and
+     * {@code copy.deepcopy}, and so {@code dataclasses.asdict}, cannot copy it.
      *
      * @param context The context
      * @return The {@code None} object of the context
@@ -861,11 +864,7 @@ public final class PythonContextRuntime {
      */
     @UsedByGeneratedCode
     public static Value invokePooled(PythonClassReference classReference, String methodName, Object... args) {
-        return withPooled(classReference, v -> PythonInvocation.invokePythonMethod(
-            v,
-            methodName,
-            PythonCoercion.coerceArgumentsToContext(v.getContext(), args)
-        ));
+        return withPooled(classReference, v -> PythonInvocation.invokePooledMethod(v, methodName, args));
     }
 
     /**
@@ -880,11 +879,9 @@ public final class PythonContextRuntime {
      */
     @UsedByGeneratedCode
     public static CompletionStage<?> invokePooledAsync(PythonClassReference classReference, String methodName, Object... args) {
-        return withPooledStage(classReference, v -> PythonAsyncioRuntime.toCompletionStage(PythonInvocation.invokePythonMethod(
-            v,
-            methodName,
-            PythonCoercion.coerceArgumentsToContext(v.getContext(), args)
-        )));
+        return withPooledStage(classReference, v -> PythonAsyncioRuntime.toCompletionStage(
+            PythonInvocation.invokePooledMethod(v, methodName, args)
+        ));
     }
 
     /**
@@ -900,9 +897,9 @@ public final class PythonContextRuntime {
      */
     @UsedByGeneratedCode
     public static CompletionStage<?> invokePooledScriptAsync(String packageName, String scriptName, String methodName, Object... args) {
-        return withPooledScriptStage(packageName, scriptName, v -> PythonAsyncioRuntime.toCompletionStage(v.getMember(methodName).execute(
-            PythonCoercion.coerceArgumentsToContext(v.getContext(), args)
-        )));
+        return withPooledScriptStage(packageName, scriptName, v -> PythonAsyncioRuntime.toCompletionStage(
+            PythonInvocation.executePooledFunction(v, methodName, args)
+        ));
     }
 
     /**
@@ -919,11 +916,9 @@ public final class PythonContextRuntime {
      */
     @UsedByGeneratedCode
     public static Publisher<?> invokePooledPublisher(PythonClassReference classReference, String methodName, Object... args) {
-        return withPooled(classReference, v -> PythonAsyncioRuntime.generatorToPublisher(PythonInvocation.invokePythonMethod(
-            v,
-            methodName,
-            PythonCoercion.coerceArgumentsToContext(v.getContext(), args)
-        )));
+        return withPooled(classReference, v -> PythonAsyncioRuntime.generatorToPublisher(
+            PythonInvocation.invokePooledMethod(v, methodName, args)
+        ));
     }
 
     /**
@@ -939,9 +934,9 @@ public final class PythonContextRuntime {
      */
     @UsedByGeneratedCode
     public static Publisher<?> invokePooledScriptPublisher(String packageName, String scriptName, String methodName, Object... args) {
-        return withPooledScript(packageName, scriptName, v -> PythonAsyncioRuntime.generatorToPublisher(v.getMember(methodName).execute(
-            PythonCoercion.coerceArgumentsToContext(v.getContext(), args)
-        )));
+        return withPooledScript(packageName, scriptName, v -> PythonAsyncioRuntime.generatorToPublisher(
+            PythonInvocation.executePooledFunction(v, methodName, args)
+        ));
     }
 
     private static CompletionStage<?> withPooledStage(PythonClassReference classReference, Function<Value, CompletionStage<?>> fn) {
@@ -1015,9 +1010,7 @@ public final class PythonContextRuntime {
 
     @UsedByGeneratedCode
     public static Value invokePooledScript(String packageName, String scriptName, String methodName, Object... args) {
-        return withPooledScript(packageName, scriptName, v -> v.getMember(methodName).execute(
-            PythonCoercion.coerceArgumentsToContext(v.getContext(), args)
-        ));
+        return withPooledScript(packageName, scriptName, v -> PythonInvocation.executePooledFunction(v, methodName, args));
     }
 
     /**
@@ -1465,11 +1458,7 @@ public final class PythonContextRuntime {
         if (props != null && !props.isEmpty()) {
             Value propertySetter = propertySetter(instance.getContext());
             for (java.util.Map.Entry<String, Object> e : props.entrySet()) {
-                propertySetter.execute(
-                    instance,
-                    e.getKey(),
-                    PythonCoercion.coerceToContext(e.getValue(), instance.getContext())
-                );
+                propertySetter.execute(instance, e.getKey(), attributeValue(e.getValue(), instance.getContext()));
             }
         }
     }
@@ -1484,11 +1473,15 @@ public final class PythonContextRuntime {
      */
     @UsedByGeneratedCode
     public static void setInstanceProperty(Value instance, String name, @Nullable Object value) {
-        propertySetter(instance.getContext()).execute(
-            instance,
-            name,
-            PythonCoercion.coerceToContext(value, instance.getContext())
-        );
+        propertySetter(instance.getContext()).execute(instance, name, attributeValue(value, instance.getContext()));
+    }
+
+    /**
+     * The value an attribute is set to for a Java value: a Java {@code null} is the {@link #none(Context) None}
+     * of the context, as it is when a wrapper writes the attribute.
+     */
+    private static @Nullable Object attributeValue(@Nullable Object value, Context context) {
+        return value == null ? none(context) : PythonCoercion.coerceToContext(value, context);
     }
 
     private static Value uninitializedInstanceFactory(Context context, PythonClassReference classReference) {

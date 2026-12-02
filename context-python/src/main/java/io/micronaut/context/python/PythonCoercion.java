@@ -639,8 +639,19 @@ public final class PythonCoercion {
      * @return The Python object of the entered context and its back-reference
      */
     static HandedOver handedOverObject(ValueCoercible coercible) {
+        return handedOverObject(coercible, enteredContext());
+    }
+
+    /**
+     * The Python object a wrapper is handed over as in the given context; see
+     * {@link #handedOverObject(ValueCoercible)}.
+     *
+     * @param coercible The generated wrapper
+     * @param current The context the object is handed to, or {@code null} for the wrapper's own object
+     * @return The Python object of the context and its back-reference
+     */
+    static HandedOver handedOverObject(ValueCoercible coercible, @Nullable Context current) {
         Value value = coercible.asPolyglotValue();
-        Context current = enteredContext();
         if (!(coercible instanceof PooledValueCoercible pooled) || current == null || isValueInContext(value, current)) {
             return new HandedOver(value, new PythonHostMembers.HandedOverOwner(coercible, null));
         }
@@ -803,6 +814,19 @@ public final class PythonCoercion {
             throw new IllegalStateException("No matching Python context conversion is active");
         }
         CURRENT_CONTEXT_CONVERSION.get().remember(source, value);
+    }
+
+    /**
+     * Runs an operation within one conversion scope for a context, so that a wrapper converted more
+     * than once by it (the same object passed as two arguments, say) becomes one Python object.
+     *
+     * @param context The target context
+     * @param operation The operation
+     * @param <T> The result type
+     * @return The result of the operation
+     */
+    static <T> T withConversionScope(Context context, Supplier<T> operation) {
+        return withContextConversion(context, operation);
     }
 
     private static <T> T withContextConversion(Context context, Supplier<T> operation) {
@@ -1056,7 +1080,7 @@ public final class PythonCoercion {
     @UsedByGeneratedCode
     public static void putMember(Value target, String name, @Nullable Object value) {
         Context context = target.getContext();
-        memberSetter(context).executeVoid(target, name, coerceToContext(value, context));
+        memberSetter(context).executeVoid(target, name, value == null ? PythonContextRuntime.none(context) : coerceToContext(value, context));
     }
 
     /**
@@ -1078,7 +1102,7 @@ public final class PythonCoercion {
     public static void putMemberByReference(Value target, String name, @Nullable Object value) {
         Context context = target.getContext();
         Object member = switch (value) {
-            case null -> null;
+            case null -> PythonContextRuntime.none(context);
             case Collection<?> _, Map<?, ?> _ when !isGuestBackedCollection(value) -> value;
             case PooledValueCoercible _, ValueCoercible _ when !(value instanceof Enum<?>) -> value;
             default -> coerceToContext(value, context);
@@ -1105,7 +1129,18 @@ public final class PythonCoercion {
             return;
         }
         Context context = target.getContext();
-        PythonContextRuntime.propertiesSetter(context).executeVoid(target, names, coerceArgumentsToContext(context, values));
+        @Nullable Object[] members = coerceArgumentsToContext(context, values);
+        for (int i = 0; i < members.length; i++) {
+            if (members[i] == null) {
+                if (members == values || members.getClass() != Object[].class) {
+                    // the values may be a String[] (or another array type) passed as Object[], which
+                    // cannot hold the None Value
+                    members = Arrays.copyOf(members, members.length, Object[].class);
+                }
+                members[i] = PythonContextRuntime.none(context);
+            }
+        }
+        PythonContextRuntime.propertiesSetter(context).executeVoid(target, names, members);
     }
 
     /**
