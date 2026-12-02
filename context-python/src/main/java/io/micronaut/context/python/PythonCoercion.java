@@ -680,7 +680,7 @@ public final class PythonCoercion {
             return null;
         }
         Collection<BeanProperty<Object, Object>> properties = introspection.getBeanProperties();
-        @Nullable Object[] state = new @Nullable Object[properties.size()];
+        @Nullable Object[] state = new Object[properties.size()];
         int i = 0;
         for (BeanProperty<Object, Object> property : properties) {
             Object propertyValue = property.isWriteOnly() ? null : property.get(coercible);
