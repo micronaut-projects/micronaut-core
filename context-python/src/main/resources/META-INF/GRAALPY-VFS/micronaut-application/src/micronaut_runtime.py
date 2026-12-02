@@ -30,6 +30,16 @@ def __micronaut_new_uninitialized_instance(cls):
     return object.__new__(cls)
 
 
+def __micronaut_new_instance_omitting_defaults(cls, names, defaulted, *args):
+    """Calls cls with every argument by name, leaving out a defaulted argument that is None, wherever it is,
+    so that the default of the class applies. Passing by name keeps keyword-only fields working."""
+    keywords = {}
+    for i in range(len(args)):
+        if args[i] is not None or not defaulted[i]:
+            keywords[str(names[i])] = args[i]
+    return cls(**keywords)
+
+
 def __micronaut_allocate_instance(cls, *args):
     """Allocates an instance as cls(*args) would, through the __new__ of the class, without __init__.
 

@@ -66,6 +66,7 @@ public final class PythonContextRuntime {
     public static final String PYTHON = "python";
 
     private static final String NEW_UNINITIALIZED_INSTANCE = "__micronaut_new_uninitialized_instance";
+    private static final String NEW_INSTANCE_OMITTING_DEFAULTS = "__micronaut_new_instance_omitting_defaults";
     private static final String ALLOCATE_INSTANCE = "__micronaut_allocate_instance";
     private static final String INITIALIZE_INSTANCE = "__micronaut_initialize_instance";
     private static final String SET_INSTANCE_PROPERTY = "__micronaut_set_instance_property";
@@ -494,7 +495,7 @@ public final class PythonContextRuntime {
      * An instance of a class with coroutine methods is constructed with its dependencies adapted for async code: a
      * Java bean returns awaitables for its async results, a Python bean of the same context is its Python object.
      */
-    private static Object[] constructorArguments(Context context, PythonClassReference classReference, Value pythonClass, Object[] args) {
+    private static Object[] constructorArguments(Context context, PythonClassReference classReference, Value pythonClass, @Nullable Object[] args) {
         if (args.length == 0 || !hasCoroutineMethods(context, classReference, pythonClass)) {
             return args;
         }
@@ -1214,6 +1215,68 @@ public final class PythonContextRuntime {
                                                               int requiredArgCount,
                                                               Object... args) {
         return newInstance(context, classReference, trimDefaultedTrailingNulls(requiredArgCount, args));
+    }
+
+    /**
+     * Create a new instance through the constructor of the Python class, leaving out every defaulted
+     * argument that is {@code null}, wherever it is, so that Python applies its default. Every argument
+     * is passed by name, so keyword-only parameters work too: a dataclass deserialized from a document
+     * that omits a field gets the default the class declares for it, whatever its kind (an enum member,
+     * a call, a {@code default_factory}), and its {@code __post_init__} runs.
+     *
+     * <p>A {@code null} argument means that there is no value: as a deserializer passes {@code null} both
+     * for a property the document omits and for an explicit {@code null}, a defaulted argument that is
+     * {@code null} gets the default, even where the default is not {@code None}. An empty
+     * {@link Optional}, which a deserializer passes for an {@code Optional[T]} property that is omitted or
+     * {@code null}, is no value either.</p>
+     *
+     * @param classReference The Python class reference
+     * @param parameterNames The names of the constructor parameters, in the order of the arguments
+     * @param defaulted Whether each constructor parameter declares a default, in the order of the arguments
+     * @param args The arguments
+     * @return The new instance
+     * @since 5.2.27
+     */
+    @Internal
+    @UsedByGeneratedCode
+    public static Value newInstanceOmittingDefaultedNulls(PythonClassReference classReference,
+                                                          String[] parameterNames,
+                                                          boolean[] defaulted,
+                                                          @Nullable Object... args) {
+        Context context = getContext();
+        @Nullable Object[] givenArgs = withoutEmptyDefaultedOptionals(defaulted, args);
+        return PythonContextRegistry.withExecutionFrame(context, () -> {
+            Value pythonClass = findClass(classReference, context);
+            Object[] constructorArguments = PythonCoercion.coerceArgumentsToContext(
+                context,
+                constructorArguments(context, classReference, pythonClass, givenArgs)
+            );
+            return withContextClassLoader(() -> {
+                Object[] helperArguments = new Object[constructorArguments.length + 3];
+                helperArguments[0] = pythonClass;
+                helperArguments[1] = parameterNames;
+                helperArguments[2] = defaulted;
+                System.arraycopy(constructorArguments, 0, helperArguments, 3, constructorArguments.length);
+                return helper(context, NEW_INSTANCE_OMITTING_DEFAULTS).execute(helperArguments);
+            });
+        });
+    }
+
+    /**
+     * The arguments with every empty {@link Optional} of a defaulted parameter replaced by {@code null}, so
+     * that it gets the default of the class rather than overriding it.
+     */
+    private static @Nullable Object[] withoutEmptyDefaultedOptionals(boolean[] defaulted, @Nullable Object[] args) {
+        @Nullable Object[] result = args;
+        for (int i = 0; i < args.length && i < defaulted.length; i++) {
+            if (defaulted[i] && args[i] instanceof Optional<?> optional && optional.isEmpty()) {
+                if (result == args) {
+                    result = args.clone();
+                }
+                result[i] = null;
+            }
+        }
+        return result;
     }
 
     /**
