@@ -138,7 +138,7 @@ class LoopbackHostCheckSpec extends Specification {
     def 'the hosts of explicit listeners are answered'() {
         given:
         def configuration = new io.micronaut.http.server.netty.configuration.NettyHttpServerConfiguration()
-        def listener = new io.micronaut.http.server.netty.configuration.NettyHttpServerConfiguration.NettyListenerConfiguration()
+        def listener = new io.micronaut.http.server.netty.configuration.NettyHttpServerConfiguration.NettyListenerConfiguration('devbox')
         listener.host = 'DevBox.Test'
         configuration.listeners = [listener]
         configuration.host = '0.0.0.0'
@@ -247,7 +247,7 @@ class LoopbackHostCheckSpec extends Specification {
         refused.startsWith('HTTP/1.1 421 ')
         !refused.toLowerCase(Locale.ROOT).contains('location:')
         redirected.startsWith('HTTP/1.1 308 ')
-        redirected.readLines().find { it.toLowerCase(Locale.ROOT).startsWith('location:') } == "Location: https://localhost:$sslPort/loopback-host"
+        locationOf(redirected) == "https://localhost:$sslPort/loopback-host"
     }
 
     def 'the :authority of an HTTP/3 request is checked'() {
@@ -278,6 +278,11 @@ class LoopbackHostCheckSpec extends Specification {
 
         cleanup:
         client?.close()
+    }
+
+    private static String locationOf(String response) {
+        String line = response.readLines().find { it.toLowerCase(Locale.ROOT).startsWith('location:') }
+        return line == null ? null : line.substring(line.indexOf(':') + 1).trim()
     }
 
     private String http1(String method, String path, String host) {
