@@ -1104,7 +1104,7 @@ public final class PythonAstParser {
     private static @Language("python") String getTransformSource() {
         return """
             import ast
-            from micronaut_transformer import MicronautRuntimeTransformer, MicronautTransformer, _Diagnostic, ast_equal, unparse
+            from micronaut_transformer import MicronautRuntimeTransformer, MicronautTransformer, _Diagnostic, unparse
             from micronaut_facades import FacadeImportRewriter, FacadeRegistry
 
             facades = FacadeRegistry(callback_get_facade, facade_module_names) if len(facade_module_names) > 0 else None
@@ -1126,13 +1126,11 @@ public final class PythonAstParser {
             def diagnostic_runtime_code(source=src, package_name=package_name, source_root=source_root):
                 diagnostic_runtime_transformer = MicronautTransformer(
                     callback_get_class_element, callback_get_class_elements, True, package_name, source_root,
+                    python_source_dirs=python_source_dirs,
                     callback_is_dependency_python_module=callback_is_dependency_python_module
                 )
                 return unparse(diagnostic_runtime_transformer.visit(ast.parse(source)))
             executable_runtime_tree = ast.parse(src)
-            # Transformers mutate in place, so a pristine parse (cheaper than a deep copy) is kept for
-            # the change check; ast_equal stops at the first difference instead of serialising both trees.
-            pristine_runtime_tree = ast.parse(src)
             missing_decorator_code = transformer.get_missing_runtime_decorator_code(executable_runtime_tree)
             runtime_transformer = MicronautRuntimeTransformer(
                 callback_get_class_element,
@@ -1140,16 +1138,20 @@ public final class PythonAstParser {
                 missing_decorator_code,
                 package_name,
                 source_root,
-                facades=facades
+                facades=facades,
+                caches=_mn_transform_caches,
+                annotation_functions=transformer.annotation_functions,
+                python_source_dirs=python_source_dirs
             )
             transformed_runtime_tree = runtime_transformer.visit(executable_runtime_tree)
-            ast.fix_missing_locations(transformed_runtime_tree)
+            if runtime_transformer.modified:
+                ast.fix_missing_locations(transformed_runtime_tree)
             {
                 "tree": transformed_tree,
                 "code": lambda tree=transformed_tree: unparse(tree),
                 "runtimeCode": diagnostic_runtime_code,
                 "runtimeTree": transformed_runtime_tree,
-                "runtimeRequired": not ast_equal(pristine_runtime_tree, transformed_runtime_tree),
+                "runtimeRequired": runtime_transformer.modified,
                 "decorators": transformer.get_generated_decorator_code(),
                 "javaClassImports": transformer.get_java_class_imports(),
                 "exportedTypes": transformer.get_exported_types(),
