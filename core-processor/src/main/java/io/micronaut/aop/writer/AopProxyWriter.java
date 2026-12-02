@@ -1002,6 +1002,8 @@ public class AopProxyWriter extends ProxyingBeanDefinitionWriter {
             .invoke(METHOD_FIND_BEAN_DEFINITION_BY_DEFINITION_CLASS, ExpressionDef.constant(definitionType))
             .invoke(METHOD_OPTIONAL_OR_ELSE, ExpressionDef.nullValue())
             .cast(definitionType);
+        int interceptorsParamIndex = constructor.findParameterIndex(INTERCEPTORS_PARAMETER);
+        VariableDef.MethodParameter interceptorsParam = parameters.get(interceptorsParamIndex);
         AtomicInteger index = new AtomicInteger();
         return definition.newLocal("definition", definitionVar -> definitionVar.ifNonNull(
             definitionVar.invoke(proxyExecutableMethods),
@@ -1017,21 +1019,23 @@ public class AopProxyWriter extends ProxyingBeanDefinitionWriter {
                         )).toList()
                 )
             ),
-            aThis.field(interceptorsField).assign(
-                ClassTypeDef.of(Interceptor.class).array(2).instantiate(
-                    methods.stream().map(methodElement -> {
-                            boolean introduction = isIntroduction && (methodElement.isAbstract() || (methodElement.getDeclaringType().isInterface() && !methodElement.isDefault()));
+            aThis.field(FIELD_CHAIN_FACTORY).invoke(GET_CANDIDATE_RESOLVER).newLocal("candidateResolver", candidateResolverVar ->
+                aThis.field(interceptorsField).assign(
+                    ClassTypeDef.of(Interceptor.class).array(2).instantiate(
+                        methods.stream().map(methodElement -> {
+                                boolean introduction = isIntroduction && (methodElement.isAbstract() || (methodElement.getDeclaringType().isInterface() && !methodElement.isDefault()));
 
-                            return aThis.field(FIELD_CHAIN_FACTORY).invoke(GET_CANDIDATE_RESOLVER).invoke(
-                                RESOLVE_METHOD_INTERCEPTORS,
-                                // The executable method
-                                aThis.field(proxyMethodsField).arrayElement(index.getAndIncrement()),
-                                // The acquired candidates
-                                parameters.get(constructor.findParameterIndex(INTERCEPTORS_PARAMETER)),
-                                ExpressionDef.constant(introduction ? InterceptorKind.INTRODUCTION : InterceptorKind.AROUND)
-                            );
-                        }
-                    ).toList()
+                                return candidateResolverVar.invoke(
+                                    RESOLVE_METHOD_INTERCEPTORS,
+                                    // The executable method
+                                    aThis.field(proxyMethodsField).arrayElement(index.getAndIncrement()),
+                                    // The acquired candidates
+                                    interceptorsParam,
+                                    ExpressionDef.constant(introduction ? InterceptorKind.INTRODUCTION : InterceptorKind.AROUND)
+                                );
+                            }
+                        ).toList()
+                    )
                 )
             )
         )));
@@ -1126,20 +1130,24 @@ public class AopProxyWriter extends ProxyingBeanDefinitionWriter {
                 ))
             );
         }
+        VariableDef.MethodParameter interceptorsParam = parameters.get(constructor.findParameterIndex(INTERCEPTORS_PARAMETER));
+        ExpressionDef kindExpr = ExpressionDef.constant(isIntroduction ? InterceptorKind.INTRODUCTION : InterceptorKind.AROUND);
         return StatementDef.multi(
             proxyMethods,
-            aThis.field(interceptorsField).assign(
-                ClassTypeDef.of(Interceptor.class).array(2).instantiate(
-                    methods.stream().map(methodElement ->
-                        aThis.field(FIELD_CHAIN_FACTORY).invoke(GET_CANDIDATE_RESOLVER).invoke(
-                            RESOLVE_METHOD_INTERCEPTORS,
-                            // The executable method
-                            aThis.field(proxyMethodsField).arrayElement(index.getAndIncrement()),
-                            // The acquired candidates
-                            parameters.get(constructor.findParameterIndex(INTERCEPTORS_PARAMETER)),
-                            ExpressionDef.constant(isIntroduction ? InterceptorKind.INTRODUCTION : InterceptorKind.AROUND)
-                        )
-                    ).toList()
+            aThis.field(FIELD_CHAIN_FACTORY).invoke(GET_CANDIDATE_RESOLVER).newLocal("candidateResolver", candidateResolverVar ->
+                aThis.field(interceptorsField).assign(
+                    ClassTypeDef.of(Interceptor.class).array(2).instantiate(
+                        methods.stream().map(methodElement ->
+                            candidateResolverVar.invoke(
+                                RESOLVE_METHOD_INTERCEPTORS,
+                                // The executable method
+                                aThis.field(proxyMethodsField).arrayElement(index.getAndIncrement()),
+                                // The acquired candidates
+                                interceptorsParam,
+                                kindExpr
+                            )
+                        ).toList()
+                    )
                 )
             )
         );

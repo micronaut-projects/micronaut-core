@@ -175,12 +175,7 @@ final class ServiceScanner<S> {
             private void collect(Consumer<? super S> consumer, boolean allowFork) {
                 boolean fork = allowFork && ForkJoinPool.getCommonPoolParallelism() > 1;
                 ServiceEntriesLoader<S> task = new ServiceEntriesLoader<>(serviceName, classLoader, lineCondition, transformer, fork, index);
-                if (fork) {
-                    ForkJoinPool.commonPool().invoke(task);
-                } else {
-                    task.compute();
-                }
-                task.consume(consumer);
+                task.run(consumer);
             }
         };
     }
@@ -223,6 +218,87 @@ final class ServiceScanner<S> {
             } else {
                 serviceEntries = null;
                 this.fork = fork;
+            }
+        }
+
+        void run(Consumer<? super S> consumer) {
+            if (!fork) {
+                compute();
+                consume(consumer);
+                return;
+            }
+            try {
+                if (serviceEntries != null) {
+                    loadEntriesInline(serviceEntries, consumer);
+                    return;
+                }
+                if (index != null) {
+                    List<String> standardNames = index.standardServices().get(serviceName);
+                    Set<String> micronautNames = index.micronautServices().getOrDefault(serviceName, Set.of());
+                    if (standardNames != null && standardNames.size() + micronautNames.size() <= 1) {
+                        loadEntriesInline(standardNames, consumer);
+                        loadEntriesInline(micronautNames, consumer);
+                        return;
+                    }
+                    ForkJoinPool.commonPool().invoke(this);
+                    consume(consumer);
+                    return;
+                }
+                Enumeration<URL> serviceConfigs = classLoader.getResources(SoftServiceLoader.META_INF_SERVICES + '/' + serviceName);
+                List<URL> urls = null;
+                while (serviceConfigs.hasMoreElements()) {
+                    if (urls == null) {
+                        urls = new ArrayList<>(2);
+                    }
+                    urls.add(serviceConfigs.nextElement());
+                }
+                Set<String> metaEntries = MicronautMetaServiceLoaderUtils.findMicronautMetaServiceEntries(classLoader, serviceName, null);
+                int urlCount = urls == null ? 0 : urls.size();
+                if (urlCount == 0 && metaEntries.isEmpty()) {
+                    return;
+                }
+                if (urlCount <= 1 && metaEntries.size() <= 1) {
+                    if (urls != null) {
+                        UrlServicesLoader<S> loader = new UrlServicesLoader<>(urls.get(0), lineCondition, transformer, false);
+                        loader.compute();
+                        loader.consume(consumer);
+                    }
+                    if (!metaEntries.isEmpty()) {
+                        loadEntriesInline(metaEntries, consumer);
+                    }
+                    return;
+                }
+                List<URL> finalUrls = urls;
+                ForkJoinPool.commonPool().invoke(new RecursiveAction() {
+                    @Override
+                    protected void compute() {
+                        if (finalUrls != null) {
+                            for (URL url : finalUrls) {
+                                UrlServicesLoader<S> task = new UrlServicesLoader<>(url, lineCondition, transformer, true);
+                                tasks.add(task);
+                                task.fork();
+                            }
+                        }
+                        if (!metaEntries.isEmpty()) {
+                            loadEntries(metaEntries);
+                        }
+                    }
+                });
+                consume(consumer);
+            } catch (IOException e) {
+                throw new ServiceConfigurationError("Failed to load resources for service: " + serviceName, e);
+            }
+        }
+
+        private void loadEntriesInline(Collection<String> entries, Consumer<? super S> consumer) {
+            for (String serviceEntry : entries) {
+                if (!lineCondition.test(serviceEntry)) {
+                    continue;
+                }
+                S val = transformer.apply(serviceEntry);
+                if (val != null) {
+                    consumer.accept(val);
+                }
             }
         }
 

@@ -19,7 +19,8 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.naming.NameUtils;
 import io.micronaut.core.util.StringUtils;
 
-import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -32,29 +33,51 @@ import java.util.Optional;
 @Internal
 public final class CharSequenceToEnumConverter<T extends Enum<T>> implements TypeConverter<CharSequence, T> {
 
+    private static final ClassValue<EnumLookup> ENUM_LOOKUPS = new ClassValue<>() {
+        @Override
+        protected EnumLookup computeValue(Class<?> type) {
+            Enum<?>[] constants = (Enum<?>[]) type.getEnumConstants();
+            if (constants == null || constants.length == 0) {
+                return new EnumLookup(new Enum<?>[0], Map.of());
+            }
+            Map<String, Enum<?>> byName = HashMap.newHashMap(constants.length);
+            for (Enum<?> constant : constants) {
+                byName.put(constant.name(), constant);
+            }
+            return new EnumLookup(constants, byName);
+        }
+    };
+
     @Override
+    @SuppressWarnings("unchecked")
     public Optional<T> convert(CharSequence charSequence, Class<T> targetType, ConversionContext context) {
         if (StringUtils.isEmpty(charSequence)) {
             return Optional.empty();
         }
         String stringValue = charSequence.toString();
-        try {
-            T val = Enum.valueOf(targetType, stringValue);
-            return Optional.of(val);
-        } catch (IllegalArgumentException e) {
-            try {
-                T val = Enum.valueOf(targetType, NameUtils.environmentName(stringValue));
-                return Optional.of(val);
-            } catch (Exception e1) {
-                Optional<T> valOpt = Arrays.stream(targetType.getEnumConstants())
-                        .filter(val -> val.toString().equals(stringValue))
-                        .findFirst();
-                if (valOpt.isPresent()) {
-                    return valOpt;
-                }
-                context.reject(charSequence, e);
-                return Optional.empty();
+        EnumLookup lookup = ENUM_LOOKUPS.get(targetType);
+        Enum<?> val = lookup.byName.get(stringValue);
+        if (val != null) {
+            return Optional.of((T) val);
+        }
+        String envName = NameUtils.environmentName(stringValue);
+        if (!envName.equals(stringValue)) {
+            val = lookup.byName.get(envName);
+            if (val != null) {
+                return Optional.of((T) val);
             }
         }
+        for (Enum<?> constant : lookup.constants) {
+            if (constant.toString().equals(stringValue)) {
+                return Optional.of((T) constant);
+            }
+        }
+        context.reject(charSequence, new IllegalArgumentException(
+            "No enum constant " + targetType.getName() + "." + stringValue
+        ));
+        return Optional.empty();
+    }
+
+    private record EnumLookup(Enum<?>[] constants, Map<String, Enum<?>> byName) {
     }
 }

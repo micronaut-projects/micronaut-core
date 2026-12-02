@@ -38,10 +38,11 @@ import java.util.stream.Stream;
 @Internal
 final class DefaultConditionContext<B extends AnnotationMetadataProvider> implements ConditionContext<B> {
 
+    private final BeanContext beanContext;
     private final B component;
-    private final List<Failure> failures = new ArrayList<>(0);
+    private @Nullable List<Failure> failures;
     private final @Nullable BeanResolutionContext originalResolutionContext;
-    private final BeanResolutionContext resolutionContext;
+    private @Nullable BeanResolutionContext resolutionContext;
 
     /**
      * @param beanContext The bean context
@@ -49,11 +50,30 @@ final class DefaultConditionContext<B extends AnnotationMetadataProvider> implem
      * @param resolutionContext The resolution context
      */
     DefaultConditionContext(BeanContext beanContext, B component, @Nullable BeanResolutionContext resolutionContext) {
+        this.beanContext = beanContext;
         this.component = component;
         this.originalResolutionContext = resolutionContext;
-        this.resolutionContext = resolutionContext == null ? new DefaultBeanResolutionContext(beanContext, null) : resolutionContext;
+        this.resolutionContext = resolutionContext;
         // Note: The behavior of the conditions is to skip the check if the resolutionContext is null.
         // This is because the conditions are evaluated before the context is initialized.
+    }
+
+    private BeanResolutionContext resolutionContext() {
+        BeanResolutionContext ctx = resolutionContext;
+        if (ctx == null) {
+            ctx = new DefaultBeanResolutionContext(beanContext, null);
+            resolutionContext = ctx;
+        }
+        return ctx;
+    }
+
+    private @Nullable PropertyResolver propertyResolver() {
+        if (resolutionContext != null) {
+            return resolutionContext.getPropertyResolver();
+        }
+        return beanContext instanceof DefaultApplicationContext applicationContext
+            ? applicationContext.unwrappedPropertyResolver()
+            : null;
     }
 
     @Override
@@ -63,7 +83,7 @@ final class DefaultConditionContext<B extends AnnotationMetadataProvider> implem
 
     @Override
     public BeanContext getBeanContext() {
-        return resolutionContext.getContext();
+        return beanContext;
     }
 
     @Override
@@ -73,6 +93,9 @@ final class DefaultConditionContext<B extends AnnotationMetadataProvider> implem
 
     @Override
     public ConditionContext<B> fail(Failure failure) {
+        if (failures == null) {
+            failures = new ArrayList<>(2);
+        }
         failures.add(failure);
         return this;
     }
@@ -84,12 +107,12 @@ final class DefaultConditionContext<B extends AnnotationMetadataProvider> implem
 
     @Override
     public List<Failure> getFailures() {
-        return Collections.unmodifiableList(failures);
+        return failures == null ? List.of() : Collections.unmodifiableList(failures);
     }
 
     @Override
     public <K> Collection<BeanDefinition<K>> findBeanDefinitions(Class<K> beanType) {
-        if (resolutionContext instanceof AbstractBeanResolutionContext abstractBeanResolutionContext) {
+        if (resolutionContext() instanceof AbstractBeanResolutionContext abstractBeanResolutionContext) {
             if (component instanceof BeanDefinition<?> beanDefinition) {
                 return abstractBeanResolutionContext.findBeanDefinitions(Argument.of(beanType), beanDefinition);
             }
@@ -100,70 +123,71 @@ final class DefaultConditionContext<B extends AnnotationMetadataProvider> implem
 
     @Override
     public <T> T getBean(BeanDefinition<T> definition) {
-        return resolutionContext.getBean(definition);
+        return resolutionContext().getBean(definition);
     }
 
     @Override
     public <T> T getBean(Class<T> beanType, @Nullable Qualifier<T> qualifier) {
-        return resolutionContext.getBean(beanType, qualifier);
+        return resolutionContext().getBean(beanType, qualifier);
     }
 
     @Override
     public <T> T getBean(Argument<T> beanType, @Nullable Qualifier<T> qualifier) {
-        return resolutionContext.getBean(beanType, qualifier);
+        return resolutionContext().getBean(beanType, qualifier);
     }
 
     @Override
     public <T> Optional<T> findBean(Class<T> beanType, @Nullable Qualifier<T> qualifier) {
-        return resolutionContext.findBean(Argument.of(beanType), qualifier);
+        return resolutionContext().findBean(Argument.of(beanType), qualifier);
     }
 
     @Override
     public <T> Collection<T> getBeansOfType(Class<T> beanType) {
-        return resolutionContext.getBeansOfType(beanType);
+        return resolutionContext().getBeansOfType(beanType);
     }
 
     @Override
     public <T> Collection<T> getBeansOfType(Class<T> beanType, @Nullable Qualifier<T> qualifier) {
-        return resolutionContext.getBeansOfType(Argument.of(beanType), qualifier);
+        return resolutionContext().getBeansOfType(Argument.of(beanType), qualifier);
     }
 
     @Override
     public <T> Collection<T> getBeansOfType(Argument<T> beanType, @Nullable Qualifier<T> qualifier) {
-        return resolutionContext.getBeansOfType(beanType, qualifier);
+        return resolutionContext().getBeansOfType(beanType, qualifier);
     }
 
     @Override
     public <T> Stream<T> streamOfType(Class<T> beanType, @Nullable Qualifier<T> qualifier) {
-        return resolutionContext.streamOfType(Argument.of(beanType), qualifier);
+        return resolutionContext().streamOfType(Argument.of(beanType), qualifier);
     }
 
     @Override
     public <T> Stream<T> streamOfType(Argument<T> beanType, @Nullable Qualifier<T> qualifier) {
-        return resolutionContext.streamOfType(beanType, qualifier);
+        return resolutionContext().streamOfType(beanType, qualifier);
     }
 
     @Override
     public <T> T getProxyTargetBean(Class<T> beanType, @Nullable Qualifier<T> qualifier) {
-        return resolutionContext.getProxyTargetBean(beanType, qualifier);
+        return resolutionContext().getProxyTargetBean(beanType, qualifier);
     }
 
     @Override
     public <T> Optional<T> findBean(Argument<T> beanType, @Nullable Qualifier<T> qualifier) {
-        return resolutionContext.findBean(beanType, qualifier);
+        return resolutionContext().findBean(beanType, qualifier);
     }
 
     @Override
     public boolean containsProperty(String name) {
-        PropertyResolver propertyResolver = resolutionContext.getPropertyResolver();
+        PropertyResolver propertyResolver = propertyResolver();
         if (propertyResolver != null) {
             return propertyResolver.containsProperty(name);
         }
-        return false;    }
+        return false;
+    }
 
     @Override
     public boolean containsProperties(String name) {
-        PropertyResolver propertyResolver = resolutionContext.getPropertyResolver();
+        PropertyResolver propertyResolver = propertyResolver();
         if (propertyResolver != null) {
             return propertyResolver.containsProperties(name);
         }
@@ -172,7 +196,7 @@ final class DefaultConditionContext<B extends AnnotationMetadataProvider> implem
 
     @Override
     public <T> Optional<T> getProperty(String name, ArgumentConversionContext<T> conversionContext) {
-        PropertyResolver propertyResolver = resolutionContext.getPropertyResolver();
+        PropertyResolver propertyResolver = propertyResolver();
         if (propertyResolver != null) {
             return propertyResolver.getProperty(name, conversionContext);
         }
@@ -181,7 +205,7 @@ final class DefaultConditionContext<B extends AnnotationMetadataProvider> implem
 
     @Override
     public Collection<List<String>> getPropertyPathMatches(String pathPattern) {
-        PropertyResolver propertyResolver = resolutionContext.getPropertyResolver();
+        PropertyResolver propertyResolver = propertyResolver();
         if (propertyResolver != null) {
             return propertyResolver.getPropertyPathMatches(pathPattern);
         }

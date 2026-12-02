@@ -24,7 +24,10 @@ import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 
 import java.io.InputStream;
+import java.util.Collections;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -68,6 +71,8 @@ public class YamlPropertySourceLoader extends AbstractPropertySourceLoader {
      */
     public static final int DEFAULT_MAX_ALIASES_FOR_COLLECTIONS = 50;
 
+    private static final Set<String> EXTENSIONS = Collections.unmodifiableSet(new LinkedHashSet<>(List.of("yml", "yaml")));
+
     private final AtomicBoolean relaxedAliasLimitWarned = new AtomicBoolean();
 
     public YamlPropertySourceLoader() {
@@ -84,7 +89,7 @@ public class YamlPropertySourceLoader extends AbstractPropertySourceLoader {
 
     @Override
     public Set<String> getExtensions() {
-        return CollectionUtils.setOf("yml", "yaml");
+        return EXTENSIONS;
     }
 
     @Override

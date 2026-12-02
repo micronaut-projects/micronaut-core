@@ -16,6 +16,7 @@
 package io.micronaut.inject.provider;
 
 import io.micronaut.context.BeanContext;
+import io.micronaut.context.BeanRegistration;
 import io.micronaut.context.BeanResolutionContext;
 import io.micronaut.context.DefaultBeanContext;
 import io.micronaut.context.Qualifier;
@@ -42,6 +43,10 @@ final class CreatedSingletonLookup {
      * singleton. A stale value only skips the shortcut, it never returns a wrong bean.
      */
     private volatile boolean prototypeTarget;
+    private volatile @Nullable CachedSingleton cachedSingleton;
+
+    private record CachedSingleton(BeanRegistration<Object> registration, long epoch) {
+    }
 
     CreatedSingletonLookup(BeanContext context,
                            BeanResolutionContext retained,
@@ -81,10 +86,22 @@ final class CreatedSingletonLookup {
      */
     Object get() {
         if (!prototypeTarget && context instanceof DefaultBeanContext defaultBeanContext) {
-            Object created = defaultBeanContext.findCreatedSingleton(argument, qualifier);
-            if (created != null) {
-                return created;
+            CachedSingleton cached = cachedSingleton;
+            if (cached != null
+                && defaultBeanContext.isFastSingletonLookupAllowed()
+                && cached.epoch() == defaultBeanContext.beanDefinitionsEpoch()
+                && defaultBeanContext.isActiveRegistration(cached.registration())) {
+                return cached.registration().getBean();
             }
+            long epoch = defaultBeanContext.beanDefinitionsEpoch();
+            BeanRegistration<Object> created = defaultBeanContext.findCreatedSingletonRegistration(argument, qualifier);
+            if (created != null) {
+                if (defaultBeanContext.beanDefinitionsEpoch() == epoch && defaultBeanContext.isActiveRegistration(created)) {
+                    cachedSingleton = new CachedSingleton(created, epoch);
+                }
+                return created.getBean();
+            }
+            cachedSingleton = null;
             prototypeTarget = defaultBeanContext.isSelectedCandidateNotSingleton(argument, qualifier);
         }
         return retained.copy().getBean(argument, qualifier);

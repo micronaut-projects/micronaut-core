@@ -21,7 +21,6 @@ import org.jspecify.annotations.Nullable;
 import io.micronaut.core.naming.NameUtils;
 import io.micronaut.core.util.ArrayUtils;
 import io.micronaut.core.util.CollectionUtils;
-import io.micronaut.core.util.ObjectUtils;
 
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
@@ -30,6 +29,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Deque;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -293,6 +293,9 @@ public class DefaultArgument<T> implements Argument<T>, ArgumentCoercible<T> {
 
     @Override
     public Optional<Argument<?>> getFirstTypeVariable() {
+        if (typeParameterArray != null && typeParameterArray.length > 0 && typeParameters.size() == typeParameterArray.length) {
+            return Optional.of(typeParameterArray[0]);
+        }
         if (!typeParameters.isEmpty()) {
             return Optional.of(typeParameters.values().iterator().next());
         }
@@ -419,8 +422,15 @@ public class DefaultArgument<T> implements Argument<T>, ArgumentCoercible<T> {
      * @return Whether they have the same types
      */
     private static boolean equalsTypeVariables(Map<String, Argument<?>> typeParameters, Map<String, Argument<?>> other) {
-        if (typeParameters.size() != other.size()) {
+        if (typeParameters == other) {
+            return true;
+        }
+        int size = typeParameters.size();
+        if (size != other.size()) {
             return false;
+        }
+        if (size == 0) {
+            return true;
         }
         for (Map.Entry<String, Argument<?>> entry : typeParameters.entrySet()) {
             Argument<?> otherTypeParameter = other.get(entry.getKey());
@@ -433,21 +443,30 @@ public class DefaultArgument<T> implements Argument<T>, ArgumentCoercible<T> {
 
     @Override
     public int hashCode() {
-        return ObjectUtils.hash(type, getName(), typeParameters);
+        int result = 31 + Objects.hashCode(type);
+        result = 31 * result + Objects.hashCode(getName());
+        result = 31 * result + typeParameters.hashCode();
+        return result;
     }
 
     private static Map<String, Argument<?>> initializeTypeParameters(Argument<?> @Nullable [] genericTypes) {
-        Map<String, Argument<?>> typeParameters;
-        if (genericTypes != null && genericTypes.length > 0) {
-            typeParameters = CollectionUtils.newLinkedHashMap(genericTypes.length);
-            for (Argument<?> genericType : genericTypes) {
-                String genericTypeName = genericType.getName();
-                if (genericTypeName != null) {
-                    typeParameters.put(genericTypeName, genericType);
-                }
+        if (genericTypes == null || genericTypes.length == 0) {
+            return Collections.emptyMap();
+        }
+        if (genericTypes.length == 1) {
+            Argument<?> genericType = genericTypes[0];
+            String genericTypeName = genericType.getName();
+            if (genericTypeName != null) {
+                return Collections.singletonMap(genericTypeName, genericType);
             }
-        } else {
-            typeParameters = Collections.emptyMap();
+            return Collections.emptyMap();
+        }
+        Map<String, Argument<?>> typeParameters = LinkedHashMap.newLinkedHashMap(genericTypes.length);
+        for (Argument<?> genericType : genericTypes) {
+            String genericTypeName = genericType.getName();
+            if (genericTypeName != null) {
+                typeParameters.put(genericTypeName, genericType);
+            }
         }
         return typeParameters;
     }

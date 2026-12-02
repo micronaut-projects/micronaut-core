@@ -283,41 +283,40 @@ final class DefaultEnvironmentAndPackageDeducer implements EnvironmentNamesDeduc
     }
 
     private void performStackTraceInspection(boolean deducePackage, boolean deduceEnvironments, Set<String> environments) {
-        StackTraceElement[] stackTrace = Thread.currentThread().getStackTrace();
-        int len = stackTrace.length;
-        for (int i = 0; i < len; i++) {
-            StackTraceElement stackTraceElement = stackTrace[i];
-            String className = stackTraceElement.getClassName();
-
-            analyzeStackTraceElement(deducePackage, deduceEnvironments, environments, stackTrace, len, i, stackTraceElement, className);
-        }
-    }
-
-    private void analyzeStackTraceElement(boolean deducePackage, boolean deduceEnvironments, Set<String> environments, StackTraceElement[] stackTrace, int len, int i, StackTraceElement stackTraceElement, String className) {
-        if (deducePackage) {
-            if (className.startsWith("io.micronaut")) {
-                int nextIndex = i + 1;
-                if (nextIndex < len) {
-                    StackTraceElement next = stackTrace[nextIndex];
-                    if (!next.getClassName().startsWith("io.micronaut")) {
-                        packageName = NameUtils.getPackageName(next.getClassName());
+        StackWalker.getInstance().walk(frames -> {
+            boolean foundTest = !deduceEnvironments || environments.contains(TEST);
+            boolean foundAndroid = !deduceEnvironments || environments.contains(ANDROID);
+            boolean prevIsMicronaut = false;
+            var it = frames.iterator();
+            while (it.hasNext()) {
+                StackWalker.StackFrame frame = it.next();
+                String className = frame.getClassName();
+                if (deducePackage) {
+                    boolean isMicronaut = className.startsWith("io.micronaut");
+                    if (prevIsMicronaut && !isMicronaut) {
+                        packageName = NameUtils.getPackageName(className);
+                    }
+                    prevIsMicronaut = isMicronaut;
+                    if (frame.getMethodName().contains("$spock_")) {
+                        packageName = NameUtils.getPackageName(className);
+                    }
+                }
+                if (deduceEnvironments) {
+                    if (!foundTest && (className.startsWith("org.spockframework")
+                        || className.startsWith("org.junit")
+                        || className.startsWith("io.kotlintest")
+                        || className.startsWith("io.kotest"))) {
+                        environments.add(TEST);
+                        foundTest = true;
+                    }
+                    if (!foundAndroid && className.startsWith("com.android")) {
+                        environments.add(ANDROID);
+                        foundAndroid = true;
                     }
                 }
             }
-
-            if (stackTraceElement.getMethodName().contains("$spock_")) {
-                packageName = NameUtils.getPackageName(className);
-            }
-        }
-        if (deduceEnvironments) {
-            if (Stream.of("org.spockframework", "org.junit", "io.kotlintest", "io.kotest").anyMatch(className::startsWith)) {
-                environments.add(TEST);
-            }
-
-            if (className.startsWith("com.android")) {
-                environments.add(ANDROID);
-            }
-        }
+            return null;
+        });
     }
 
     private static ComputePlatform determineCloudProvider() {

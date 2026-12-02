@@ -51,11 +51,11 @@ public final class RandomPropertyExpressionResolver implements RememberingProper
 
     @Override
     public <T> Optional<T> resolve(PropertyResolver propertyResolver, ConversionService conversionService, String expression, Class<T> requiredType, Memory memory) {
-        String randomExpression = expression.toLowerCase(Locale.ROOT);
-        if (!randomExpression.startsWith(RANDOM_PREFIX)) {
+        if (!expression.regionMatches(true, 0, RANDOM_PREFIX, 0, RANDOM_PREFIX.length())) {
             return Optional.empty();
         }
-        String value = randomExpression.substring(RANDOM_PREFIX.length()).toLowerCase(Locale.ROOT);
+        String randomExpression = expression.toLowerCase(Locale.ROOT);
+        String value = randomExpression.substring(RANDOM_PREFIX.length());
         // The value drawn, not the converted one, so that each lookup converts it to the type it asks for.
         // An expression that cannot be resolved fails here, and nothing is remembered.
         Object random = memory.remember(() -> resolveRandomValue(value, randomExpression));

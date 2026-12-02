@@ -18,12 +18,13 @@ package io.micronaut.core.util;
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
 
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.function.Function;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * A mapping from environment variable names to Micronaut
@@ -34,7 +35,8 @@ import java.util.function.Function;
  */
 @Internal
 public final class EnvironmentProperties {
-    private static final char[] DOT_DASH = new char[] {'.', '-'};
+    private static final int SHARED_CACHE_MAX_SIZE = 512;
+    private static final Map<String, List<String>> SHARED_CACHE = new ConcurrentHashMap<>();
     @Nullable
     private final EnvironmentProperties delegate;
 
@@ -99,58 +101,52 @@ public final class EnvironmentProperties {
                 return result;
             }
         }
-        // Keep the anonymous class instead of Lambda to reduce the Lambda invocation overhead during the startup
-        return cache.computeIfAbsent(env, new Function<String, List<String>>() {
-            @Override
-            public List<String> apply(String env1) {
-                return computePropertiesFor(env1);
+        List<String> result = cache.get(env);
+        if (result == null) {
+            result = SHARED_CACHE.get(env);
+            if (result == null) {
+                result = computePropertiesFor(env);
+                if (SHARED_CACHE.size() < SHARED_CACHE_MAX_SIZE) {
+                    SHARED_CACHE.putIfAbsent(env, result);
+                }
             }
-        });
+            cache.put(env, result);
+        }
+        return result;
     }
 
     private static List<String> computePropertiesFor(String env) {
-        env = env.toLowerCase(Locale.ENGLISH);
+        String lower = env.toLowerCase(Locale.ENGLISH);
+        int len = lower.length();
+        int firstUnderscore = lower.indexOf('_');
+        if (firstUnderscore == -1) {
+            return List.of(lower);
+        }
 
-        char[] charArray = env.toCharArray();
-        int[] separatorIndexes = new int[charArray.length];
+        char[] charArray = lower.toCharArray();
+        int[] separatorIndexes = new int[len];
         int separatorCount = 0;
-        for (int i = 0; i < charArray.length; i++) {
+        for (int i = firstUnderscore; i < len; i++) {
             if (charArray[i] == '_') {
                 separatorIndexes[separatorCount++] = i;
+                charArray[i] = '.';
             }
         }
 
-        if (separatorCount == 0) {
-            return List.of(env);
-        }
-        //halves is used to determine when to flip the separator
-        int[] halves = new int[separatorCount];
-        //stores the separator per half
-        byte[] separator = new byte[separatorCount];
-        //the total number of permutations. 2 to the power of the number of separators
-        int permutations = (int) Math.pow(2, separatorCount);
-
-        //initialize the halves
-        //ex 4, 2, 1 for A_B_C_D
-        for (int i = 0; i < halves.length; i++) {
-            int start = (i == 0) ? permutations : halves[i - 1];
-            halves[i] = start / 2;
-        }
-
+        int permutations = 1 << separatorCount;
         String[] properties = new String[permutations];
+        properties[0] = new String(charArray);
 
-        for (int i = 0; i < permutations; i++) {
-            int round = i + 1;
-            for (int s = 0; s < separatorCount; s++) {
-                //mutate the array with the separator
-                charArray[separatorIndexes[s]] = DOT_DASH[separator[s]];
-                if (round % halves[s] == 0) {
-                    separator[s] ^= 1;
-                }
+        int last = separatorCount - 1;
+        for (int i = 1; i < permutations; i++) {
+            int tz = Integer.numberOfTrailingZeros(i);
+            charArray[separatorIndexes[last - tz]] = '-';
+            for (int k = 0; k < tz; k++) {
+                charArray[separatorIndexes[last - k]] = '.';
             }
             properties[i] = new String(charArray);
         }
 
-        return List.of(properties);
+        return Collections.unmodifiableList(Arrays.asList(properties));
     }
 }

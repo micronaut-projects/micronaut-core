@@ -21,6 +21,7 @@ import io.micronaut.core.util.ObjectUtils;
 import org.jspecify.annotations.Nullable;
 
 import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
@@ -40,7 +41,9 @@ import java.util.Optional;
 class DefaultArgumentConversionContext<T> implements ArgumentConversionContext<T> {
 
     private final Argument<T> argument;
+    @Nullable
     private final Locale finalLocale;
+    @Nullable
     private final Charset finalCharset;
     @Nullable
     private List<ConversionError> conversionErrors;
@@ -50,7 +53,7 @@ class DefaultArgumentConversionContext<T> implements ArgumentConversionContext<T
      * @param finalLocale  The final locale
      * @param finalCharset The final charset
      */
-    DefaultArgumentConversionContext(Argument<T> argument, Locale finalLocale, Charset finalCharset) {
+    DefaultArgumentConversionContext(Argument<T> argument, @Nullable Locale finalLocale, @Nullable Charset finalCharset) {
         this.argument = argument;
         this.finalLocale = finalLocale;
         this.finalCharset = finalCharset;
@@ -58,12 +61,12 @@ class DefaultArgumentConversionContext<T> implements ArgumentConversionContext<T
 
     @Override
     public Locale getLocale() {
-        return finalLocale;
+        return finalLocale != null ? finalLocale : Locale.getDefault();
     }
 
     @Override
     public Charset getCharset() {
-        return finalCharset;
+        return finalCharset != null ? finalCharset : StandardCharsets.UTF_8;
     }
 
     @Override
@@ -132,13 +135,13 @@ class DefaultArgumentConversionContext<T> implements ArgumentConversionContext<T
         }
         DefaultArgumentConversionContext<?> that = (DefaultArgumentConversionContext<?>) o;
         return Objects.equals(getArgument(), that.getArgument()) &&
-            Objects.equals(finalLocale, that.finalLocale) &&
-            Objects.equals(finalCharset, that.finalCharset);
+            Objects.equals(getLocale(), that.getLocale()) &&
+            Objects.equals(getCharset(), that.getCharset());
     }
 
     @Override
     public int hashCode() {
-        return ObjectUtils.hash(argument, finalLocale, finalCharset);
+        return ObjectUtils.hash(argument, getLocale(), getCharset());
     }
 
     @Override

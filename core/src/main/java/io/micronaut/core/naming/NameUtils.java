@@ -23,7 +23,6 @@ import org.jetbrains.annotations.Contract;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Locale;
-import java.util.regex.Pattern;
 
 /**
  * <p>Naming convention utilities.</p>
@@ -38,8 +37,6 @@ public class NameUtils {
     private static final String PREFIX_GET = "get";
     private static final String PREFIX_SET = "set";
     private static final String PREFIX_IS = "is";
-    private static final Pattern ENVIRONMENT_VAR_SEQUENCE = Pattern.compile("^[\\p{Lu}_{0-9}]+");
-    private static final Pattern KEBAB_CASE_SEQUENCE = Pattern.compile("^(([a-z0-9])+([-.:])?)*([a-z0-9])+$");
 
     /**
      * Checks whether the given name is a valid service identifier.
@@ -125,12 +122,45 @@ public class NameUtils {
      * @return The hyphenated string
      */
     public static String hyphenate(String name, boolean lowerCase) {
+        if (lowerCase && isAlreadyHyphenatedLowerCaseOrDotted(name)) {
+            return name;
+        }
         String kebabReplaced = name.replace('_', '-').replace(' ', '-');
         if (isHyphenatedLowerCase(name)) {
             return kebabReplaced;
         } else {
             return separateCamelCase(kebabReplaced, lowerCase, '-');
         }
+    }
+
+    private static boolean isAlreadyHyphenatedLowerCaseOrDotted(String name) {
+        int len = name.length();
+        if (len == 0) {
+            return true;
+        }
+        boolean hasDot = false;
+        char prev = 0;
+        for (int i = 0; i < len; i++) {
+            char c = name.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+                prev = c;
+            } else if (c == '.') {
+                hasDot = true;
+                prev = c;
+            } else if (c == '-') {
+                if (prev == '-') {
+                    return false;
+                }
+                prev = c;
+            } else {
+                return false;
+            }
+        }
+        if (!hasDot) {
+            char first = name.charAt(0);
+            return first >= 'a' && first <= 'z';
+        }
+        return name.charAt(0) != '-' && name.charAt(len - 1) != '-';
     }
 
     /**
@@ -729,16 +759,57 @@ public class NameUtils {
      * @return The new string in camel case
      */
     public static String camelCase(String str, boolean lowerCaseFirstLetter) {
-        StringBuilder sb = new StringBuilder(str.length());
-        for (String s : str.split("[\\s_-]")) {
-            String capitalize = capitalize(s);
-            sb.append(capitalize);
+        int len = str.length();
+        if (len == 0) {
+            return str;
+        }
+        int end = len;
+        while (end > 0 && isCamelCaseDelimiter(str.charAt(end - 1))) {
+            end--;
+        }
+        StringBuilder sb = new StringBuilder(end);
+        int tokenStart = 0;
+        for (int i = 0; i <= end; i++) {
+            if (i == end || isCamelCaseDelimiter(str.charAt(i))) {
+                if (i == tokenStart) {
+                    // Match capitalize("") behavior on empty non-trailing tokens if any
+                    if (end == 0) {
+                        break;
+                    }
+                    sb.append(capitalize(""));
+                } else {
+                    appendCapitalized(sb, str, tokenStart, i);
+                }
+                tokenStart = i + 1;
+            }
         }
         String result = sb.toString();
         if (lowerCaseFirstLetter) {
             return decapitalize(result);
         }
         return result;
+    }
+
+    private static boolean isCamelCaseDelimiter(char c) {
+        return c == '_' || c == '-' || c == ' ' || c == '\t' || c == '\n' || c == '\u000B' || c == '\f' || c == '\r';
+    }
+
+    private static void appendCapitalized(StringBuilder sb, String str, int start, int end) {
+        char first = str.charAt(start);
+        if (end - start > 1 && Character.isLowerCase(first) && Character.isUpperCase(str.charAt(start + 1))) {
+            sb.append(str, start, end);
+            return;
+        }
+        if (first >= 'a' && first <= 'z') {
+            sb.append((char) (first - 32));
+        } else if (first < 128) {
+            sb.append(first);
+        } else {
+            sb.append(str.substring(start, start + 1).toUpperCase(Locale.ENGLISH));
+        }
+        if (end > start + 1) {
+            sb.append(str, start + 1, end);
+        }
     }
 
     /**
@@ -768,7 +839,25 @@ public class NameUtils {
      * @return Whether is valid kebab-case or not
      */
     public static boolean isValidHyphenatedPropertyName(String str) {
-        return KEBAB_CASE_SEQUENCE.matcher(str).matches();
+        int len = str.length();
+        if (len == 0) {
+            return false;
+        }
+        boolean prevSeparator = true;
+        for (int i = 0; i < len; i++) {
+            char c = str.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+                prevSeparator = false;
+            } else if (c == '-' || c == '.' || c == ':') {
+                if (prevSeparator) {
+                    return false;
+                }
+                prevSeparator = true;
+            } else {
+                return false;
+            }
+        }
+        return !prevSeparator;
     }
 
     /**
@@ -778,7 +867,20 @@ public class NameUtils {
      * @return Whether is valid environment-style property name or not
      */
     public static boolean isEnvironmentName(String str) {
-        return ENVIRONMENT_VAR_SEQUENCE.matcher(str).matches();
+        int len = str.length();
+        if (len == 0) {
+            return false;
+        }
+        for (int i = 0; i < len; i++) {
+            char c = str.charAt(i);
+            if ((c >= 'A' && c <= 'Z') || c == '_' || (c >= '0' && c <= '9') || c == '{' || c == '}') {
+                continue;
+            }
+            if (c < 128 || Character.getType(c) != Character.UPPERCASE_LETTER) {
+                return false;
+            }
+        }
+        return true;
     }
 
 }

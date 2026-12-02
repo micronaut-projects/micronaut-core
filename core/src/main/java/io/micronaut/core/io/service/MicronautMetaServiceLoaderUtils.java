@@ -749,7 +749,6 @@ public final class MicronautMetaServiceLoaderUtils {
         @Nullable
         private final ServiceIndex index;
         private final List<RecursiveActionValuesCollector<S>> tasks = new ArrayList<>();
-        private int size;
 
         MicronautServiceCollector(ClassLoader classLoader, String serviceName, @Nullable Predicate<S> predicate) {
             this.classLoader = classLoader;
@@ -763,7 +762,6 @@ public final class MicronautMetaServiceLoaderUtils {
         protected void compute() {
             try {
                 Set<String> serviceEntries = MicronautMetaServiceLoaderUtils.findMicronautMetaServiceEntries(classLoader, serviceName, index);
-                size = serviceEntries.size();
                 for (String serviceEntry : serviceEntries) {
                     final ServiceInstanceLoader<S> task = new ServiceInstanceLoader<>(classLoader, serviceEntry, predicate);
                     tasks.add(task);
@@ -775,39 +773,101 @@ public final class MicronautMetaServiceLoaderUtils {
         }
 
         public List<S> collect(boolean allowFork) {
-            if (allowFork && ForkJoinPool.getCommonPoolParallelism() > 1) {
-                ForkJoinPool.commonPool().invoke(this);
-                List<S> collection = null;
-                for (RecursiveActionValuesCollector<S> task : tasks) {
-                    task.join();
-                    if (collection == null) {
-                        collection = new ArrayList<>(size);
-                    }
-                    task.collect(collection);
-                }
-                if (collection == null) {
-                    return List.of();
-                }
-                return collection;
-            }
+            Set<String> serviceEntries;
             try {
-                Set<String> serviceEntries = MicronautMetaServiceLoaderUtils.findMicronautMetaServiceEntries(classLoader, serviceName, index);
-                List<S> collection = new ArrayList<>(serviceEntries.size());
-                for (String serviceEntry : serviceEntries) {
-                    S val = instantiate(serviceEntry, classLoader);
-                    if (val != null && (predicate == null || predicate.test(val))) {
-                        collection.add(val);
-                    }
-                }
-                return collection;
+                serviceEntries = MicronautMetaServiceLoaderUtils.findMicronautMetaServiceEntries(classLoader, serviceName, index);
             } catch (IOException e) {
                 throw new ServiceConfigurationError("Failed to load resources for service: " + serviceName, e);
             }
+            int entryCount = serviceEntries.size();
+            if (entryCount == 0) {
+                return List.of();
+            }
+            int parallelism = ForkJoinPool.getCommonPoolParallelism();
+            boolean wrapFailures = allowFork && parallelism > 1;
+            if (!wrapFailures || entryCount <= 8) {
+                List<S> collection = new ArrayList<>(entryCount);
+                for (String serviceEntry : serviceEntries) {
+                    try {
+                        S val = instantiate(serviceEntry, classLoader);
+                        if (val != null && (predicate == null || predicate.test(val))) {
+                            collection.add(val);
+                        }
+                    } catch (Throwable e) {
+                        if (wrapFailures) {
+                            throw new SoftServiceLoader.ServiceLoadingException("Failed to load a service: " + e.getMessage(), e);
+                        }
+                        ExceptionUtils.sneakyThrow(e);
+                    }
+                }
+                return collection;
+            }
+            String[] entries = serviceEntries.toArray(new String[0]);
+            int numChunks = Math.min(entryCount, parallelism * 2);
+            int chunkSize = (entryCount + numChunks - 1) / numChunks;
+            List<ServiceChunkLoader<S>> chunkTasks = new ArrayList<>(numChunks);
+            for (int start = 0; start < entryCount; start += chunkSize) {
+                int end = Math.min(start + chunkSize, entryCount);
+                chunkTasks.add(new ServiceChunkLoader<>(classLoader, entries, start, end, predicate));
+            }
+            ForkJoinPool.commonPool().invoke(new RecursiveAction() {
+                @Override
+                protected void compute() {
+                    invokeAll(chunkTasks);
+                }
+            });
+            List<S> collection = new ArrayList<>(entryCount);
+            for (ServiceChunkLoader<S> task : chunkTasks) {
+                if (task.throwable != null) {
+                    throw new SoftServiceLoader.ServiceLoadingException("Failed to load a service: " + task.throwable.getMessage(), task.throwable);
+                }
+                if (task.results != null) {
+                    collection.addAll(task.results);
+                }
+            }
+            return collection;
         }
 
         @Override
         public void collect(Collection<S> values) {
             throw new IllegalStateException("Only constructor method is supported!");
+        }
+
+        private static final class ServiceChunkLoader<S> extends RecursiveAction {
+            private final ClassLoader classLoader;
+            private final String[] entries;
+            private final int start;
+            private final int end;
+            @Nullable
+            private final Predicate<S> predicate;
+            @Nullable
+            private List<S> results;
+            @Nullable
+            private Throwable throwable;
+
+            private ServiceChunkLoader(ClassLoader classLoader, String[] entries, int start, int end, @Nullable Predicate<S> predicate) {
+                this.classLoader = classLoader;
+                this.entries = entries;
+                this.start = start;
+                this.end = end;
+                this.predicate = predicate;
+            }
+
+            @Override
+            protected void compute() {
+                List<S> list = new ArrayList<>(end - start);
+                try {
+                    for (int i = start; i < end; i++) {
+                        S val = instantiate(entries[i], classLoader);
+                        if (val != null && (predicate == null || predicate.test(val))) {
+                            list.add(val);
+                        }
+                    }
+                    this.results = list;
+                } catch (Throwable e) {
+                    this.throwable = e;
+                }
+            }
         }
     }
 

@@ -17,6 +17,7 @@ package io.micronaut.core.util;
 
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.core.annotation.NextMajorVersion;
+import org.jspecify.annotations.Nullable;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.util.AbstractMap;
@@ -26,6 +27,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ThreadLocalRandom;
@@ -148,8 +150,24 @@ public final class CopyOnWriteMap<K, V> extends AbstractMap<K, V> implements Con
     }
 
     @Override
+    @Nullable
     public V remove(Object key) {
-        return update(m -> m.remove(key));
+        if (!actual().containsKey(key)) {
+            return null;
+        }
+        return removeLocked(key);
+    }
+
+    @Nullable
+    private synchronized V removeLocked(Object key) {
+        Map<? extends K, ? extends V> current = actual();
+        if (!current.containsKey(key)) {
+            return null;
+        }
+        Map<K, V> next = new HashMap<>(current);
+        V ret = next.remove(key);
+        actual(next);
+        return ret;
     }
 
     @Override
@@ -246,12 +264,46 @@ public final class CopyOnWriteMap<K, V> extends AbstractMap<K, V> implements Con
 
     @Override
     public boolean remove(Object key, Object value) {
-        return update(m -> m.remove(key, value));
+        Map<? extends K, ? extends V> current = actual();
+        if (!current.containsKey(key) || !Objects.equals(current.get(key), value)) {
+            return false;
+        }
+        return removeLocked(key, value);
+    }
+
+    private synchronized boolean removeLocked(Object key, Object value) {
+        Map<? extends K, ? extends V> current = actual();
+        if (!current.containsKey(key) || !Objects.equals(current.get(key), value)) {
+            return false;
+        }
+        Map<K, V> next = new HashMap<>(current);
+        boolean ret = next.remove(key, value);
+        if (ret) {
+            actual(next);
+        }
+        return ret;
     }
 
     @Override
     public boolean replace(K key, V oldValue, V newValue) {
-        return update(m -> m.replace(key, oldValue, newValue));
+        Map<? extends K, ? extends V> current = actual();
+        if (!current.containsKey(key) || !Objects.equals(current.get(key), oldValue)) {
+            return false;
+        }
+        return replaceLocked(key, oldValue, newValue);
+    }
+
+    private synchronized boolean replaceLocked(K key, V oldValue, V newValue) {
+        Map<? extends K, ? extends V> current = actual();
+        if (!current.containsKey(key) || !Objects.equals(current.get(key), oldValue)) {
+            return false;
+        }
+        Map<K, V> next = new HashMap<>(current);
+        boolean ret = next.replace(key, oldValue, newValue);
+        if (ret) {
+            actual(next);
+        }
+        return ret;
     }
 
     @Override
@@ -263,19 +315,56 @@ public final class CopyOnWriteMap<K, V> extends AbstractMap<K, V> implements Con
     }
 
     @Override
+    @Nullable
     public V computeIfAbsent(K key, Function<? super K, ? extends V> mappingFunction) {
         V present = get(key);
         if (present != null) {
             // fast path without sync
             return present;
-        } else {
-            return update(m -> m.computeIfAbsent(key, mappingFunction));
         }
+        return computeIfAbsentLocked(key, mappingFunction);
+    }
+
+    @Nullable
+    private synchronized V computeIfAbsentLocked(K key, Function<? super K, ? extends V> mappingFunction) {
+        Map<? extends K, ? extends V> current = actual();
+        V present = current.get(key);
+        if (present != null) {
+            return present;
+        }
+        V computed = mappingFunction.apply(key);
+        if (computed == null) {
+            return null;
+        }
+        Map<K, V> next = new HashMap<>(current);
+        next.put(key, computed);
+        int newSize = next.size();
+        if (newSize >= maxSizeWithEvictionMargin) {
+            evict(next, EVICTION_BATCH);
+        }
+        actual(next);
+        return computed;
     }
 
     @Override
+    @Nullable
     public V computeIfPresent(K key, BiFunction<? super K, ? super V, ? extends V> remappingFunction) {
-        return update(m -> m.computeIfPresent(key, remappingFunction));
+        if (get(key) == null) {
+            return null;
+        }
+        return computeIfPresentLocked(key, remappingFunction);
+    }
+
+    @Nullable
+    private synchronized V computeIfPresentLocked(K key, BiFunction<? super K, ? super V, ? extends V> remappingFunction) {
+        Map<? extends K, ? extends V> current = actual();
+        if (current.get(key) == null) {
+            return null;
+        }
+        Map<K, V> next = new HashMap<>(current);
+        V ret = next.computeIfPresent(key, remappingFunction);
+        actual(next);
+        return ret;
     }
 
     @Override
@@ -289,13 +378,51 @@ public final class CopyOnWriteMap<K, V> extends AbstractMap<K, V> implements Con
     }
 
     @Override
+    @Nullable
     public V putIfAbsent(K key, V value) {
-        return update(m -> m.putIfAbsent(key, value));
+        V present = get(key);
+        if (present != null) {
+            return present;
+        }
+        return putIfAbsentLocked(key, value);
+    }
+
+    @Nullable
+    private synchronized V putIfAbsentLocked(K key, V value) {
+        Map<? extends K, ? extends V> current = actual();
+        V present = current.get(key);
+        if (present != null) {
+            return present;
+        }
+        Map<K, V> next = new HashMap<>(current);
+        next.put(key, value);
+        int newSize = next.size();
+        if (newSize >= maxSizeWithEvictionMargin) {
+            evict(next, EVICTION_BATCH);
+        }
+        actual(next);
+        return null;
     }
 
     @Override
+    @Nullable
     public V replace(K key, V value) {
-        return update(m -> m.replace(key, value));
+        if (!actual().containsKey(key)) {
+            return null;
+        }
+        return replaceLocked(key, value);
+    }
+
+    @Nullable
+    private synchronized V replaceLocked(K key, V value) {
+        Map<? extends K, ? extends V> current = actual();
+        if (!current.containsKey(key)) {
+            return null;
+        }
+        Map<K, V> next = new HashMap<>(current);
+        V ret = next.replace(key, value);
+        actual(next);
+        return ret;
     }
 
     private final class EntrySetIterator implements Iterator<Entry<K, V>> {

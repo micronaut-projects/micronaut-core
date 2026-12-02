@@ -18,9 +18,9 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.AbstractCollection;
 import java.util.AbstractMap;
+import java.util.AbstractSet;
 import java.util.Arrays;
 import java.util.Collection;
-import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.NoSuchElementException;
@@ -32,9 +32,8 @@ import java.util.function.BiConsumer;
  * The immutable map which is using the advantage of compile-time processing an ability to have
  * map's keys sorted.
  * <p>
- * The implementation is using two arrays and should be memory evitient.
- * The lookup is implemented using {@link Arrays#binarySearch(Object[], Object)}
- * which should guarantee performance of O(log N).
+ * The implementation uses compact parallel arrays and an open-addressed power-of-two index table
+ * (or linear scan for very small maps) for fast O(1) lookups with minimal heap footprint.
  *
  * @param <V> The value type
  * @author Denis Stepanov
@@ -45,53 +44,106 @@ import java.util.function.BiConsumer;
 @UsedByGeneratedCode
 final class ImmutableSortedStringsArrayMap<V> implements Map<String, V> {
 
-    private final int[] index;
-    private final String[] keys;
-    private final Object[] values;
+    private static final int LINEAR_SCAN_THRESHOLD = 4;
+
+    final String[] keys;
+    final Object[] values;
+    private final byte @Nullable [] byteIndex;
+    private final int @Nullable [] intIndex;
+    private final int mask;
 
     ImmutableSortedStringsArrayMap(String[] keys, Object[] values) {
-        this.index = computeIndex(keys);
         this.keys = keys;
         this.values = values;
-    }
-
-    private static int[] computeIndex(String[] keys) {
         int len = keys.length;
-        int[] filter = new int[8 * len];
-        Arrays.fill(filter, (byte) -1);
-        for (int i = 0; i < keys.length; i++) {
-            String key = keys[i];
-            int reduced = reduceHashCode(key.hashCode(), len);
-            filter[reduced] = i;
+        if (len <= LINEAR_SCAN_THRESHOLD) {
+            this.byteIndex = null;
+            this.intIndex = null;
+            this.mask = 0;
+        } else {
+            int tableSize = tableSizeFor(len);
+            int tableMask = tableSize - 1;
+            this.mask = tableMask;
+            if (len <= Byte.MAX_VALUE) {
+                byte[] table = new byte[tableSize];
+                Arrays.fill(table, (byte) -1);
+                for (int i = 0; i < len; i++) {
+                    int slot = spread(keys[i].hashCode()) & tableMask;
+                    while (table[slot] != -1) {
+                        slot = (slot + 1) & tableMask;
+                    }
+                    table[slot] = (byte) i;
+                }
+                this.byteIndex = table;
+                this.intIndex = null;
+            } else {
+                int[] table = new int[tableSize];
+                Arrays.fill(table, -1);
+                for (int i = 0; i < len; i++) {
+                    int slot = spread(keys[i].hashCode()) & tableMask;
+                    while (table[slot] != -1) {
+                        slot = (slot + 1) & tableMask;
+                    }
+                    table[slot] = i;
+                }
+                this.byteIndex = null;
+                this.intIndex = table;
+            }
         }
-        return filter;
     }
 
-    private static int reduceHashCode(int hashCode, int mod) {
-        return (hashCode & 0xFFFFFF) % mod;
+    private static int tableSizeFor(int len) {
+        int minCapacity = len * 2 + 1;
+        int highest = Integer.highestOneBit(minCapacity - 1);
+        int size = highest << 1;
+        return size > 0 ? size : (1 << 30);
+    }
+
+    private static int spread(int h) {
+        return h ^ (h >>> 16);
     }
 
     private int findKeyIndex(Object key) {
-        // Performance optimization to check for the String first to avoid the type-check pollution
-        if (!(key instanceof String) && !(key instanceof Comparable)) {
+        if (!(key instanceof String)) {
             return -1;
         }
-        int v = index[reduceHashCode(key.hashCode(), keys.length)];
-        if (v < 0) {
-            // Bloom filter will be more efficient if the index is sparse
-            // that is to say that it contains more -1 than positive values
-            // for this reason we build an index which length is 8*key length
-            // which will be reasonable in most cases given the uses cases of
-            // this map which is for storing small maps
-            return -1;
+        String[] k = this.keys;
+        byte[] bIdx = this.byteIndex;
+        if (bIdx != null) {
+            int m = this.mask;
+            int slot = spread(key.hashCode()) & m;
+            while (true) {
+                int v = bIdx[slot];
+                if (v < 0) {
+                    return -1;
+                }
+                if (k[v].equals(key)) {
+                    return v;
+                }
+                slot = (slot + 1) & m;
+            }
         }
-        String k = keys[v];
-        if (k.equals(key)) {
-            // Because there are collisions we need to double-check
-            // that the key found at the index location is the right one
-            return v;
+        int[] iIdx = this.intIndex;
+        if (iIdx != null) {
+            int m = this.mask;
+            int slot = spread(key.hashCode()) & m;
+            while (true) {
+                int v = iIdx[slot];
+                if (v < 0) {
+                    return -1;
+                }
+                if (k[v].equals(key)) {
+                    return v;
+                }
+                slot = (slot + 1) & m;
+            }
         }
-        return Arrays.binarySearch(keys, key);
+        for (int i = 0, len = k.length; i < len; i++) {
+            if (k[i].equals(key)) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     @Override
@@ -155,7 +207,42 @@ final class ImmutableSortedStringsArrayMap<V> implements Map<String, V> {
 
     @Override
     public Set<String> keySet() {
-        return new HashSet<>(Arrays.asList(keys));
+        return new AbstractSet<>() {
+            @Override
+            public Iterator<String> iterator() {
+                return new Iterator<>() {
+                    private int index = 0;
+
+                    @Override
+                    public boolean hasNext() {
+                        return index < keys.length;
+                    }
+
+                    @Override
+                    public String next() {
+                        if (index < keys.length) {
+                            return keys[index++];
+                        }
+                        throw new NoSuchElementException();
+                    }
+                };
+            }
+
+            @Override
+            public int size() {
+                return keys.length;
+            }
+
+            @Override
+            public boolean isEmpty() {
+                return keys.length == 0;
+            }
+
+            @Override
+            public boolean contains(Object o) {
+                return o != null && findKeyIndex(o) >= 0;
+            }
+        };
     }
 
     @Override
@@ -219,11 +306,88 @@ final class ImmutableSortedStringsArrayMap<V> implements Map<String, V> {
 
     @Override
     public Set<Entry<String, V>> entrySet() {
-        Set<Entry<String, V>> set = new HashSet<>();
-        for (int i = 0; i < keys.length; i += 1) {
-            set.add(new AbstractMap.SimpleEntry<>(keys[i], (V) values[i]));
+        return new AbstractSet<>() {
+            @Override
+            public Iterator<Entry<String, V>> iterator() {
+                return new Iterator<>() {
+                    private int index = 0;
+
+                    @Override
+                    public boolean hasNext() {
+                        return index < keys.length;
+                    }
+
+                    @Override
+                    @SuppressWarnings("unchecked")
+                    public Entry<String, V> next() {
+                        if (index < keys.length) {
+                            int i = index++;
+                            return new AbstractMap.SimpleImmutableEntry<>(keys[i], (V) values[i]);
+                        }
+                        throw new NoSuchElementException();
+                    }
+                };
+            }
+
+            @Override
+            public int size() {
+                return keys.length;
+            }
+
+            @Override
+            public boolean isEmpty() {
+                return keys.length == 0;
+            }
+
+            @Override
+            public boolean contains(Object o) {
+                if (!(o instanceof Entry<?, ?> entry)) {
+                    return false;
+                }
+                Object k = entry.getKey();
+                if (k == null) {
+                    return false;
+                }
+                int idx = findKeyIndex(k);
+                return idx >= 0 && Objects.equals(values[idx], entry.getValue());
+            }
+        };
+    }
+
+    @Override
+    public boolean equals(Object o) {
+        if (o == this) {
+            return true;
         }
-        return set;
+        if (!(o instanceof Map<?, ?> other)) {
+            return false;
+        }
+        if (other.size() != keys.length) {
+            return false;
+        }
+        if (other instanceof ImmutableSortedStringsArrayMap<?> otherArray) {
+            return Arrays.equals(keys, otherArray.keys) && Arrays.equals(values, otherArray.values);
+        }
+        for (int i = 0; i < keys.length; i++) {
+            Object val = values[i];
+            if (val == null) {
+                if (other.get(keys[i]) != null || !other.containsKey(keys[i])) {
+                    return false;
+                }
+            } else if (!val.equals(other.get(keys[i]))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    @Override
+    public int hashCode() {
+        int h = 0;
+        for (int i = 0; i < keys.length; i++) {
+            h += keys[i].hashCode() ^ Objects.hashCode(values[i]);
+        }
+        return h;
     }
 
 }

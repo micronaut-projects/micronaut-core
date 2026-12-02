@@ -90,6 +90,7 @@ final class DefaultApplicationContext extends DefaultBeanContext implements Conf
 
     private final ApplicationContextConfiguration configuration;
     private final Environment environment;
+    private final PropertyResolver unwrappedPropertyResolver;
     /**
      * True if the {@link #environment} was created by this context.
      */
@@ -149,6 +150,7 @@ final class DefaultApplicationContext extends DefaultBeanContext implements Conf
         this.configuration = configuration;
         this.environmentManaged = true;
         this.environment = createEnvironment(withConversionService(configuration, conversionService));
+        this.unwrappedPropertyResolver = unwrapPropertyResolver(this.environment);
         this.conversionService = environment.getConversionService();
     }
 
@@ -179,8 +181,21 @@ final class DefaultApplicationContext extends DefaultBeanContext implements Conf
         ArgumentUtils.requireNonNull("environment", environment);
         this.configuration = configuration;
         this.environment = environment;
+        this.unwrappedPropertyResolver = unwrapPropertyResolver(this.environment);
         this.environmentManaged = false;
         this.conversionService = environment.getConversionService();
+    }
+
+    private static PropertyResolver unwrapPropertyResolver(PropertyResolver propertyResolver) {
+        PropertyResolver current = propertyResolver;
+        while (current instanceof PropertyResolverDelegate delegate) {
+            current = delegate.delegate();
+        }
+        return current;
+    }
+
+    PropertyResolver unwrappedPropertyResolver() {
+        return unwrappedPropertyResolver;
     }
 
     @Override
