@@ -517,7 +517,7 @@ public final class PythonContextRuntime {
     public static Value findPooledClass(PythonClassReference classReference) {
         if (usePrimaryContext()) {
             // the primary context is shared: the load runs inside a frame of it
-            return withPrimaryContext(context -> pooledInstance(classReference, context));
+            return Objects.requireNonNull(withPrimaryContext(context -> pooledInstance(classReference, context)));
         }
         Context entered = enteredContext();
         if (entered != null) {
@@ -565,7 +565,7 @@ public final class PythonContextRuntime {
             return offloadPooledExecution(() -> withPooled(classReference, fn));
         }
         if (usePrimaryContext()) {
-            return withPrimaryContext(context -> fn.apply(pooledInstance(classReference, context)));
+            return Objects.requireNonNull(withPrimaryContext(context -> fn.apply(pooledInstance(classReference, context))));
         }
         Context entered = enteredContext();
         if (entered != null) {
@@ -897,7 +897,7 @@ public final class PythonContextRuntime {
             return offloadPooledExecution(() -> withPooledStage(classReference, fn));
         }
         if (usePrimaryContext()) {
-            return withPrimaryContext(context -> fn.apply(pooledInstance(classReference, context)));
+            return Objects.requireNonNull(withPrimaryContext(context -> fn.apply(pooledInstance(classReference, context))));
         }
         Context entered = enteredContext();
         if (entered != null) {
@@ -1429,14 +1429,6 @@ public final class PythonContextRuntime {
     }
 
     /**
-     * Find a Python class by pre-split class reference.
-     *
-     * @param classReference The Python class reference
-     * @return The class Value
-     * @since 5.2.0
-     */
-    @UsedByGeneratedCode
-    /**
      * The instance used for {@code @ContextPooled} calls when there is no Python pool: a no-arg
      * constructor is invoked once per context and cached, matching {@link PythonPool} behavior.
      */
@@ -1456,6 +1448,14 @@ public final class PythonContextRuntime {
         return prior != null ? prior : created;
     }
 
+    /**
+     * Find a Python class by pre-split class reference.
+     *
+     * @param classReference The Python class reference
+     * @return The class Value
+     * @since 5.2.0
+     */
+    @UsedByGeneratedCode
     public static Value findClass(PythonClassReference classReference) {
         // the primary context is shared: the import runs inside a frame of it
         return withPrimaryContext(context -> findClass(classReference, context));
