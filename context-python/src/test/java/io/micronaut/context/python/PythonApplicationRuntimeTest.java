@@ -3,6 +3,7 @@ package io.micronaut.context.python;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.inject.qualifiers.Qualifiers;
 import org.graalvm.polyglot.Context;
+import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.PolyglotException;
 import org.junit.jupiter.api.Test;
 
@@ -48,6 +49,32 @@ final class PythonApplicationRuntimeTest {
             PythonApplicationRuntime runtime = applicationContext.getBean(PythonApplicationRuntime.class);
             assertNull(runtime.pool());
             assertSame(applicationContext.getBean(PythonPool.class), applicationContext.getBean(PythonPool.class));
+        }
+    }
+
+    @Test
+    void invokePooledUsesAnInstanceWhenThePoolIsDisabled() {
+        try (ApplicationContext applicationContext = ApplicationContext.run(Map.of("micronaut.python.pool.enabled", false))) {
+            Context context = applicationContext.getBean(Context.class);
+            context.eval(PYTHON, """
+                class Greeter:
+                    def greet(self, name: str) -> str:
+                        return f"hello {name}"
+                """);
+            var reference = new PythonContextRuntime.PythonClassReference(
+                "__main__",
+                "Greeter",
+                new String[0],
+                "Greeter",
+                "class-instance:__main__.Greeter"
+            );
+
+            Value result = PythonContextRuntime.invokePooled(reference, "greet", "pen");
+
+            assertEquals("hello pen", result.asString());
+            Value first = PythonContextRuntime.withPooled(reference, value -> value);
+            Value second = PythonContextRuntime.withPooled(reference, value -> value);
+            assertSame(first, second, "the unpooled path should cache the no-arg instance");
         }
     }
 

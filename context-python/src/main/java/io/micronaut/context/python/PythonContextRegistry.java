@@ -1024,6 +1024,11 @@ final class PythonContextRegistry {
         final AtomicReference<@Nullable Value> runtimeModule = new AtomicReference<>();
         /** Python classes resolved in this context, keyed by their qualified name. */
         final Map<String, Value> classes = new ConcurrentHashMap<>();
+        /**
+         * Cached no-arg instances of {@code @ContextPooled} classes used when the Python pool is
+         * disabled and calls run on the primary context.
+         */
+        final Map<String, Value> instances = new ConcurrentHashMap<>();
         /** The Python scoped proxies standing in for generated AOP proxies of Python classes, by proxy instance. */
         final IdentityHashMap<Object, Value> scopedProxies = new IdentityHashMap<>();
         /**

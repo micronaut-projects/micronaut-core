@@ -517,7 +517,7 @@ public final class PythonContextRuntime {
     public static Value findPooledClass(PythonClassReference classReference) {
         if (usePrimaryContext()) {
             // the primary context is shared: the load runs inside a frame of it
-            return withPrimaryContext(context -> findClass(classReference, context));
+            return withPrimaryContext(context -> pooledInstance(classReference, context));
         }
         Context entered = enteredContext();
         if (entered != null) {
@@ -546,7 +546,7 @@ public final class PythonContextRuntime {
         // the caller owns the context (a borrowed pooled context, its loop's context); the load is
         // still counted as an execution so a close waits for it
         return PythonContextRegistry.withExecutionFrame(context, () -> useGivenContext()
-            ? findClass(classReference, context)
+            ? pooledInstance(classReference, context)
             : getPythonPool().getClass(context, classReference));
     }
 
@@ -565,7 +565,7 @@ public final class PythonContextRuntime {
             return offloadPooledExecution(() -> withPooled(classReference, fn));
         }
         if (usePrimaryContext()) {
-            return withPrimaryContext(context -> fn.apply(findClass(classReference, context)));
+            return withPrimaryContext(context -> fn.apply(pooledInstance(classReference, context)));
         }
         Context entered = enteredContext();
         if (entered != null) {
@@ -897,7 +897,7 @@ public final class PythonContextRuntime {
             return offloadPooledExecution(() -> withPooledStage(classReference, fn));
         }
         if (usePrimaryContext()) {
-            return withPrimaryContext(context -> fn.apply(findClass(classReference, context)));
+            return withPrimaryContext(context -> fn.apply(pooledInstance(classReference, context)));
         }
         Context entered = enteredContext();
         if (entered != null) {
@@ -1436,6 +1436,26 @@ public final class PythonContextRuntime {
      * @since 5.2.0
      */
     @UsedByGeneratedCode
+    /**
+     * The instance used for {@code @ContextPooled} calls when there is no Python pool: a no-arg
+     * constructor is invoked once per context and cached, matching {@link PythonPool} behavior.
+     */
+    private static Value pooledInstance(PythonClassReference classReference, Context context) {
+        Value pythonClass = findClass(classReference, context);
+        if (!pythonClass.canInstantiate()) {
+            return pythonClass;
+        }
+        Map<String, Value> instances = PythonContextRegistry.state(context).instances;
+        String key = classReference.cacheKey();
+        Value existing = instances.get(key);
+        if (existing != null) {
+            return existing;
+        }
+        Value created = pythonClass.newInstance();
+        Value prior = instances.putIfAbsent(key, created);
+        return prior != null ? prior : created;
+    }
+
     public static Value findClass(PythonClassReference classReference) {
         // the primary context is shared: the import runs inside a frame of it
         return withPrimaryContext(context -> findClass(classReference, context));
