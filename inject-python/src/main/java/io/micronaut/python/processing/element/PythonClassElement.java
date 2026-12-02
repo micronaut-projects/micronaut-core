@@ -478,7 +478,9 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
      * @return The constructor to use, may be {@code null}
      */
     private @Nullable FunctionDef withInheritedDataclassFields(@Nullable FunctionDef constructor) {
-        if (!isDataclass() || (constructor != null && !hasDataclassDecorator(constructor.decorators()))) {
+        if (!isDataclass() || !generatesDataclassInit()
+            || (constructor != null && !hasDataclassDecorator(constructor.decorators()))) {
+            // @dataclass(init=False) generates no __init__: the class inherits one, as in Python
             return constructor;
         }
         if (inheritedPythonClasses().stream().allMatch(base -> base.visibleDataclassFields().isEmpty())) {
@@ -608,6 +610,17 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
             defaultValue = attribute.value();
         }
         return ArgumentDef.of(attribute.name(), attribute.annotation(), type, defaultValue, attribute.hasDefaultValue(), attribute.decorators(), null);
+    }
+
+    /**
+     * Whether the {@code @dataclass} decorator of this class generates an {@code __init__}: not with
+     * {@code init=False}, which the processor records as the {@code init} member of the decorator.
+     */
+    private boolean generatesDataclassInit() {
+        return getNativeType().decorators().stream()
+            .filter(decorator -> hasDataclassDecorator(List.of(decorator)))
+            .map(DecoratorDef::members)
+            .noneMatch(members -> members != null && "false".equalsIgnoreCase(String.valueOf(members.get("init"))));
     }
 
     private static List<DecoratorDef> dataclassConstructorDecorators() {

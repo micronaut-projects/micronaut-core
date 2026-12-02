@@ -2200,7 +2200,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                         List.of(pythonClassReference(element, pythonClassReference))
                     ));
                 } else if (isIntrospectedBean && !hasConfigurationBuilderProperty && !appliesPythonDefaults
-                    && (!extendsPythonClass || isPythonConstructibleWithoutArguments(superType))) {
+                    && (!extendsPythonClass || isCallableWithoutArguments(superType))) {
                     // Keep ordinary introspected beans lazy; resolving their Python class here
                     // would break beans whose Python constructor requires arguments. A lazy constructor calls the
                     // no-argument constructor of the stub of a Python base, which a base whose __init__ requires
@@ -2403,6 +2403,17 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
      * Whether the Python class can be instantiated without arguments: the {@code __init__} it declares or
      * inherits from the nearest Python base class that declares one takes no required parameter.
      */
+    /**
+     * Whether the effective constructor of a class (for a dataclass, the {@code __init__} completed with the fields
+     * of its dataclass bases) takes no required argument, so that the stub of the class has a no-argument
+     * constructor.
+     */
+    private static boolean isCallableWithoutArguments(ClassElement type) {
+        return type.getPrimaryConstructor()
+            .map(constructor -> requiredConstructorParameterCount(constructor.getParameters()) == 0)
+            .orElse(true);
+    }
+
     private static boolean isPythonConstructibleWithoutArguments(ClassElement element) {
         ClassElement current = element;
         while (current instanceof AbstractPythonClassElement pythonClassElement) {
