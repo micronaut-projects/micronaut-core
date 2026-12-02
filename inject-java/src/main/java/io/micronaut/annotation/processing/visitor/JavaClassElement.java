@@ -109,6 +109,10 @@ public class JavaClassElement extends AbstractTypeAwareJavaElement implements Ar
     @Nullable
     private String packageName;
     @Nullable
+    private PackageElement resolvedPackage;
+    @Nullable
+    private Boolean packageNullMarked;
+    @Nullable
     private Map<String, ClassElement> resolvedTypeArguments;
     @Nullable
     private Map<String, Map<String, ClassElement>> resolvedAllTypeArguments;
@@ -330,7 +334,12 @@ public class JavaClassElement extends AbstractTypeAwareJavaElement implements Ar
 
     @Override
     protected boolean hasNullMarked() {
-        return getPackage().hasStereotype(NullMarked.class) || hasStereotype(NullMarked.class);
+        Boolean pkgNullMarked = packageNullMarked;
+        if (pkgNullMarked == null) {
+            pkgNullMarked = getPackage().hasStereotype(NullMarked.class);
+            packageNullMarked = pkgNullMarked;
+        }
+        return pkgNullMarked || hasStereotype(NullMarked.class);
     }
 
     @Override
@@ -692,19 +701,25 @@ public class JavaClassElement extends AbstractTypeAwareJavaElement implements Ar
 
     @Override
     public PackageElement getPackage() {
+        PackageElement cached = resolvedPackage;
+        if (cached != null) {
+            return cached;
+        }
         Element enclosingElement = classElement.getEnclosingElement();
         while (enclosingElement != null && enclosingElement.getKind() != ElementKind.PACKAGE) {
             enclosingElement = enclosingElement.getEnclosingElement();
         }
         if (enclosingElement instanceof javax.lang.model.element.PackageElement packageElement) {
-            return new JavaPackageElement(
+            cached = new JavaPackageElement(
                 packageElement,
                 elementAnnotationMetadataFactory,
                 visitorContext
             );
         } else {
-            return PackageElement.DEFAULT_PACKAGE;
+            cached = PackageElement.DEFAULT_PACKAGE;
         }
+        resolvedPackage = cached;
+        return cached;
     }
 
     @Override

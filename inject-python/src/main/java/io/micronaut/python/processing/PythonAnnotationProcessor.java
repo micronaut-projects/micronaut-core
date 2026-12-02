@@ -73,6 +73,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -320,6 +321,8 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
     private boolean compilePythonBytecode;
     private PythonBytecodeCompiler bytecodeCompiler;
     private Set<String> incrementalSources;
+    // the source path each generated Java type is built from, as the parser resolved it
+    private final Map<String, String> generatedTypeSources = new LinkedHashMap<>();
     private boolean processAggregatingVisitors = true;
     private Path outputDirectory;
     private PythonProcessingSession processingSession;
@@ -452,6 +455,19 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
     }
 
     /**
+     * The path of the Python source each Java type the processing generates is built from, keyed by the
+     * qualified name of the type: the classes, and the modules that have a Java class of their own. Incremental
+     * compilation records each type's class files as outputs of that source, rather than of the source its text
+     * scan predicts declares the type.
+     *
+     * @return The source paths of the generated types, for every source the processing parsed
+     */
+    @Internal
+    public Map<String, String> generatedTypeSources() {
+        return Collections.unmodifiableMap(generatedTypeSources);
+    }
+
+    /**
      * Sets whether aggregating Python type visitors should run.
      *
      * @param processAggregatingVisitors Whether aggregating visitors should run
@@ -518,6 +534,7 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
 
     @Override
     public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment roundEnv) {
+        javaVisitorContext.newRound();
         if (roundEnv.processingOver()) {
             if (parser != null && processingSession == null) {
                 parser.close();
@@ -873,7 +890,8 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
                 sourceName = sourceName.substring(0, sourceName.length() - ".py".length());
             }
             if (!sourceName.isEmpty()) {
-                names.add(packageName + '.' + ScriptDef.toJavaClassName(sourceName));
+                // the Java class of the module, named as the parser names it (widget.py defining Widget is WidgetModule)
+                names.add(packageName + '.' + ScriptDef.toJavaClassName(sourceName, transformed.allClassNames()));
             }
         }
         return element -> names.contains(element.getName());
@@ -886,17 +904,21 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
                                          String[] srcDirs,
                                          ClassElement originatingElement) {
         try (var _ = CompilationProfiler.span(profiler, "python.model")) {
-            PythonEnvironment environment = parser.parseTransformed(
+            PythonAstParser.ParsedModel model = parser.parseTransformedModel(
                 transformedList,
                 Arrays.asList(srcDirs),
                 javaVisitorContext,
                 typeCheckConfiguration(),
                 staticCompilationConfiguration()
             );
+            PythonEnvironment environment = model.environment();
             Map<String, ClassDef> retained = PythonClassExclusions.retain(
                 environment.classes(),
                 processingEnv.getOptions().get(PythonClassExclusions.OPTION)
             );
+            Set<String> excludedTypes = new HashSet<>(environment.classes().keySet());
+            excludedTypes.removeAll(retained.keySet());
+            generatedTypeSources.putAll(generatedTypeSources(transformedList, model.typeSources(), excludedTypes));
             if (retained.size() == environment.classes().size()) {
                 return environment;
             }
@@ -917,6 +939,40 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
     }
 
     /**
+     * The source each generated Java type is built from, by the path of the original source file: a transformed
+     * source can report its path percent-encoded ({@code %C3%A9clair.py} for {@code éclair.py}), while incremental
+     * compilation keys a source by its file. A class left out of the generation is not a generated type.
+     *
+     * @param transformedList The transformed sources the parser was handed
+     * @param typeSources The source of each generated type, by the path the parsed source reports
+     * @param excludedTypes The classes left out of the generation
+     * @return The source of each generated type, by the path of its file
+     */
+    static Map<String, String> generatedTypeSources(List<PythonAstParser.TransformResult> transformedList,
+                                                    Map<String, String> typeSources,
+                                                    Set<String> excludedTypes) {
+        Map<String, String> originalPaths = new HashMap<>();
+        for (PythonAstParser.TransformResult transformed : transformedList) {
+            originalPaths.put(sourcePath(transformed.transformedSource()), sourcePath(transformed.originalSource()));
+        }
+        Map<String, String> generated = new LinkedHashMap<>();
+        typeSources.forEach((type, source) -> {
+            if (!excludedTypes.contains(type)) {
+                generated.put(type, originalPaths.getOrDefault(source, source));
+            }
+        });
+        return generated;
+    }
+
+    /**
+     * The path of a source as the parser records it: its file, or its name when it has none.
+     */
+    private static String sourcePath(Source source) {
+        String path = source.getPath();
+        return path != null ? path : source.getName();
+    }
+
+    /**
      * Decides which function bodies could be compiled statically, hands every decision to the
      * callback, writes the report when a directory is configured, and reports the explicit
      * switches that cannot be honoured.
@@ -929,7 +985,15 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
         StaticCompilationPlan plan = parser.staticPlan(processingEnvironment.visitorContext()).withTrace(configuration.trace());
         processingEnvironment.staticCompilationPlan().set(plan);
         // a module without a generated class gets one for the functions it compiles into static methods
-        parser.staticScripts().forEach(processingEnvironment::addScript);
+        for (ScriptDef script : parser.staticScripts()) {
+            processingEnvironment.addScript(script);
+            if (script.span() != null) {
+                // its class is built from the module, which incremental compilation records as the owner of its class files
+                String simpleName = script.javaSimpleName();
+                String typeName = StringUtils.isEmpty(script.packageName()) ? simpleName : script.packageName() + '.' + simpleName;
+                generatedTypeSources.putIfAbsent(typeName, script.span().path());
+            }
+        }
         boolean planned = configuration.mode() != StaticCompilationMode.OFF || !plan.decisions().isEmpty();
         if (!planned && plan.diagnostics().isEmpty()) {
             return;

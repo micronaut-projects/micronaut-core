@@ -127,7 +127,6 @@ public final class PythonTypeElementVisitorProcessor {
                         boolean applyMixins,
                         boolean writeAssociatedBeans) {
         PythonVisitorContext pythonVisitorContext = environment.visitorContext();
-        visitors.start(pythonVisitorContext);
 
         if (applyMixins) {
             applyMixins(environment, pythonVisitorContext, sourceFilter);

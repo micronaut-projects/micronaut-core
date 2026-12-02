@@ -706,5 +706,226 @@ class UnresolvedJavaImportTest(unittest.TestCase):
             self.assertEqual(2, len(self._errors(source)))
 
 
+    def test_known_local_module_import_makes_no_java_lookups(self):
+        lookups = []
+
+        def recording_class_element(name):
+            lookups.append(name)
+            return None
+
+        def recording_class_elements(package):
+            lookups.append(package)
+            return []
+
+        with tempfile.TemporaryDirectory() as source_dir:
+            with open(os.path.join(source_dir, "helpers.py"), "w") as module:
+                module.write("value = 1\n")
+            transformer = MicronautTransformer(recording_class_element, recording_class_elements, source_root=source_dir,
+                                               python_source_dirs=[source_dir])
+            transformer.visit(ast.parse("from helpers import value\n"))
+            self.assertEqual([], transformer.validation_errors)
+            self.assertEqual([], lookups)
+
+
+class LocalModuleShadowsJavaAnnotationTest(unittest.TestCase):
+    """
+    A module of the project's sources that shares its name with a Java package is the module Python imports,
+    so the compile-time and the runtime transformers both leave the import, and its decorator, as written.
+    """
+
+    SOURCE = (
+        "from markers import Tag\n"
+        "@Tag\n"
+        "class Service:\n"
+        "    pass\n"
+    )
+
+    @staticmethod
+    def _java_tag(name):
+        # a Java annotation markers.Tag on the compile classpath
+        return java_class_element("io.micronaut.context.annotation.Executable") if name == "markers.Tag" else None
+
+    def _runtime_code(self, python_source_dirs):
+        transformer = MicronautRuntimeTransformer(self._java_tag, no_class_elements, None, python_source_dirs=python_source_dirs)
+        return unparse(transformer.visit(ast.parse(self.SOURCE)))
+
+    def test_runtime_transformer_keeps_a_local_decorator_that_takes_the_class(self):
+        import sys
+        with tempfile.TemporaryDirectory() as source_dir:
+            with open(os.path.join(source_dir, "markers.py"), "w") as module:
+                module.write("def Tag(target):\n    target.tagged = True\n    return target\n")
+            compile_transformer = MicronautTransformer(self._java_tag, no_class_elements, python_source_dirs=[source_dir])
+            compile_code = unparse(compile_transformer.visit(ast.parse(self.SOURCE)))
+            runtime_code = self._runtime_code([source_dir])
+            self.assertIn("from markers import Tag", compile_code)
+            self.assertIn("from markers import Tag", runtime_code)
+            self.assertIn("@Tag\nclass Service", runtime_code)
+            # without the source roots the runtime pass took Tag for the Java annotation
+            self.assertIn("@Tag()", self._runtime_code(None))
+            sys.path.insert(0, source_dir)
+            sys.modules.pop("markers", None)
+            try:
+                namespace = {}
+                exec(compile(runtime_code, "service.py", "exec"), namespace)
+                self.assertTrue(namespace["Service"].tagged)
+            finally:
+                sys.path.remove(source_dir)
+                sys.modules.pop("markers", None)
+
+    def test_a_bare_annotation_factory_of_another_source_root_is_called(self):
+        # service.py in one source root imports a zero-argument annotation factory from markers.py in another:
+        # the scan finds the factory there, so the bare @Tag becomes @Tag() instead of Tag(Service)
+        import sys
+        with tempfile.TemporaryDirectory() as service_root, tempfile.TemporaryDirectory() as markers_root:
+            with open(os.path.join(service_root, "service.py"), "w") as module:
+                module.write(self.SOURCE)
+            with open(os.path.join(markers_root, "markers.py"), "w") as module:
+                module.write(
+                    "def micronaut_annotation(name):\n"
+                    "    return lambda function: function\n"
+                    "@micronaut_annotation('app.Tag')\n"
+                    "def Tag():\n"
+                    "    def decorator(target):\n"
+                    "        target.tagged = True\n"
+                    "        return target\n"
+                    "    return decorator\n"
+                )
+            source_dirs = [service_root, markers_root]
+            compile_transformer = MicronautTransformer(self._java_tag, no_class_elements, source_root=service_root,
+                                                       python_source_dirs=source_dirs)
+            compile_code = unparse(compile_transformer.visit(ast.parse(self.SOURCE)))
+            self.assertEqual([], compile_transformer.validation_errors)
+            self.assertEqual({"Tag": False}, compile_transformer.annotation_functions)
+            self.assertIn("from markers import Tag", compile_code)
+            runtime_transformer = MicronautRuntimeTransformer(
+                self._java_tag, no_class_elements, None, source_root=service_root,
+                annotation_functions=compile_transformer.annotation_functions, python_source_dirs=source_dirs
+            )
+            runtime_code = unparse(runtime_transformer.visit(ast.parse(self.SOURCE)))
+            self.assertIn("from markers import Tag", runtime_code)
+            self.assertIn("@Tag()\nclass Service", runtime_code)
+            # the runtime pass scanning by itself finds the factory in the other root too
+            self.assertIn("@Tag()\nclass Service", unparse(MicronautRuntimeTransformer(
+                self._java_tag, no_class_elements, None, source_root=service_root, python_source_dirs=source_dirs
+            ).visit(ast.parse(self.SOURCE))))
+            sys.path.insert(0, markers_root)
+            sys.modules.pop("markers", None)
+            try:
+                namespace = {}
+                exec(compile(runtime_code, "service.py", "exec"), namespace)
+                self.assertTrue(namespace["Service"].tagged)
+            finally:
+                sys.path.remove(markers_root)
+                sys.modules.pop("markers", None)
+
+    @staticmethod
+    def _write(path, source):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as module:
+            module.write(source)
+
+    @staticmethod
+    def _exec_with_path(code, roots, module_names):
+        import importlib
+        import sys
+        for name in module_names:
+            sys.modules.pop(name, None)
+        sys.path[0:0] = roots
+        importlib.invalidate_caches()
+        try:
+            namespace = {}
+            exec(compile(code, "service.py", "exec"), namespace)
+            return namespace
+        finally:
+            for root in roots:
+                sys.path.remove(root)
+            for name in module_names:
+                sys.modules.pop(name, None)
+
+    def test_a_regular_package_of_a_later_root_wins_over_a_namespace_portion_of_an_earlier_one(self):
+        # pkg/markers.py of the first root sits in a namespace directory, the second root has the regular
+        # package pkg with the package pkg.markers: Python imports the latter, whose Tag takes the class, so
+        # the factory of the shadowed file must not turn @Tag into @Tag(), which would raise TypeError
+        from micronaut_transformer import resolve_absolute_import
+        source = (
+            "from pkg.markers import Tag\n"
+            "@Tag\n"
+            "class Service:\n"
+            "    pass\n"
+        )
+        with tempfile.TemporaryDirectory() as early_root, tempfile.TemporaryDirectory() as late_root:
+            self._write(os.path.join(early_root, "pkg", "markers.py"),
+                        "def micronaut_annotation(name):\n"
+                        "    return lambda function: function\n"
+                        "@micronaut_annotation('app.Tag')\n"
+                        "def Tag():\n"
+                        "    def decorator(target):\n"
+                        "        target.shadowed = True\n"
+                        "        return target\n"
+                        "    return decorator\n")
+            self._write(os.path.join(late_root, "pkg", "__init__.py"), "")
+            selected = os.path.join(late_root, "pkg", "markers", "__init__.py")
+            self._write(selected, "def Tag(target):\n    target.tagged = True\n    return target\n")
+            source_dirs = [early_root, late_root]
+            self.assertEqual((late_root, selected), resolve_absolute_import(tuple(source_dirs), "pkg.markers"))
+            compile_transformer = MicronautTransformer(no_class_element, no_class_elements,
+                                                       python_source_dirs=source_dirs)
+            compile_code = unparse(compile_transformer.visit(ast.parse(source)))
+            self.assertEqual([], compile_transformer.validation_errors)
+            self.assertEqual({}, compile_transformer.annotation_functions)
+            self.assertIn("from pkg.markers import Tag", compile_code)
+            runtime_code = unparse(MicronautRuntimeTransformer(
+                no_class_element, no_class_elements, None,
+                annotation_functions=compile_transformer.annotation_functions, python_source_dirs=source_dirs
+            ).visit(ast.parse(source)))
+            self.assertIn("@Tag\nclass Service", runtime_code)
+            self.assertIn("@Tag\nclass Service", unparse(MicronautRuntimeTransformer(
+                no_class_element, no_class_elements, None, python_source_dirs=source_dirs
+            ).visit(ast.parse(source))))
+            namespace = self._exec_with_path(runtime_code, source_dirs, ["pkg", "pkg.markers"])
+            self.assertTrue(namespace["Service"].tagged)
+            self.assertFalse(hasattr(namespace["Service"], "shadowed"))
+
+    def test_a_module_wins_over_a_namespace_directory_of_its_name(self):
+        # markers.py beside a markers/ directory without __init__.py: Python imports markers.py, so the
+        # Java annotation markers.Tag on the class path must not replace its decorator
+        from micronaut_transformer import resolve_absolute_import
+        with tempfile.TemporaryDirectory() as source_dir:
+            module_file = os.path.join(source_dir, "markers.py")
+            self._write(module_file, "def Tag(target):\n    target.tagged = True\n    return target\n")
+            self._write(os.path.join(source_dir, "markers", "extra.py"), "VALUE = 1\n")
+            self.assertEqual((source_dir, module_file), resolve_absolute_import((source_dir,), "markers"))
+            compile_transformer = MicronautTransformer(self._java_tag, no_class_elements, python_source_dirs=[source_dir])
+            compile_code = unparse(compile_transformer.visit(ast.parse(self.SOURCE)))
+            self.assertEqual([], compile_transformer.validation_errors)
+            self.assertIn("from markers import Tag", compile_code)
+            runtime_code = self._runtime_code([source_dir])
+            self.assertIn("from markers import Tag", runtime_code)
+            self.assertIn("@Tag\nclass Service", runtime_code)
+            namespace = self._exec_with_path(runtime_code, [source_dir], ["markers"])
+            self.assertTrue(namespace["Service"].tagged)
+
+    def test_a_namespace_directory_only_counts_without_a_package_or_module_in_any_root(self):
+        from micronaut_transformer import resolve_absolute_import
+        with tempfile.TemporaryDirectory() as early_root, tempfile.TemporaryDirectory() as late_root:
+            # a namespace directory of the first root, a module of the second: the module
+            self._write(os.path.join(early_root, "markers", "extra.py"), "VALUE = 1\n")
+            late_module = os.path.join(late_root, "markers.py")
+            self._write(late_module, "VALUE = 2\n")
+            roots = (early_root, late_root)
+            self.assertEqual((late_root, late_module), resolve_absolute_import(roots, "markers"))
+            # a namespace package spanning both roots: its submodules are found in each portion
+            late_sub = os.path.join(late_root, "ns", "sub.py")
+            self._write(os.path.join(early_root, "ns", "other.py"), "VALUE = 1\n")
+            self._write(late_sub, "VALUE = 2\n")
+            self.assertEqual((late_root, late_sub), resolve_absolute_import(roots, "ns.sub"))
+            self.assertIsNone(resolve_absolute_import(roots, "ns"))
+            # a module has no submodules, whatever directory of its name a later root has
+            self._write(os.path.join(early_root, "mod.py"), "VALUE = 1\n")
+            self._write(os.path.join(late_root, "mod", "__init__.py"), "")
+            self._write(os.path.join(late_root, "mod", "child.py"), "VALUE = 2\n")
+            self.assertIsNone(resolve_absolute_import(roots, "mod.child"))
+
+
 if __name__ == "__main__":
     unittest.main()
