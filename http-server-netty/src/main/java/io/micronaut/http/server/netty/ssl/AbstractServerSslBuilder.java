@@ -17,6 +17,7 @@ package io.micronaut.http.server.netty.ssl;
 import io.micronaut.core.io.ResourceResolver;
 import io.micronaut.http.HttpVersion;
 import io.micronaut.http.netty.NettyTlsUtils;
+import io.micronaut.http.netty.QuicTlsUtils;
 import io.micronaut.http.server.HttpServerConfiguration;
 import io.micronaut.http.ssl.ClientAuthentication;
 import io.micronaut.http.ssl.ServerSslConfiguration;
@@ -71,17 +72,31 @@ public abstract class AbstractServerSslBuilder extends SslBuilder<SslContext> im
 
     @Override
     public final Optional<SslContext> build(SslConfiguration ssl, HttpVersion httpVersion) {
-        SslContextBuilder sslBuilder = SslContextBuilder
-            .forServer(getKeyManagerFactory(ssl))
-            .trustManager(getTrustManagerFactory(ssl));
-
-        NettyTlsUtils.setupServerBuilder(sslBuilder, ssl, httpVersion);
-        processBuilder(sslBuilder, ssl, httpVersion);
         try {
-            return Optional.of(sslBuilder.build());
+            return Optional.of(NettyTlsUtils.withKeyExchangeGroups(createSslContext(ssl, httpVersion), ssl));
         } catch (SSLException ex) {
             throw new SslConfigurationException("An error occurred while setting up SSL", ex);
         }
+    }
+
+    /**
+     * Builds the TCP context, retaining material loading and stock builder processing by default.
+     * Alternative implementations must preserve configured TLS policy and any required
+     * {@link #processBuilder} customization, including ACME ALPN challenges.
+     *
+     * @param ssl The SSL configuration
+     * @param httpVersion The HTTP version
+     * @return The SSL context
+     * @throws SSLException If the context cannot be built
+     * @since 5.3.0
+     */
+    protected SslContext createSslContext(SslConfiguration ssl, HttpVersion httpVersion) throws SSLException {
+        SslContextBuilder sslBuilder = SslContextBuilder
+            .forServer(getKeyManagerFactory(ssl))
+            .trustManager(getTrustManagerFactory(ssl));
+        NettyTlsUtils.setupServerBuilder(sslBuilder, ssl, httpVersion);
+        processBuilder(sslBuilder, ssl, httpVersion);
+        return sslBuilder.build();
     }
 
     /**
@@ -102,6 +117,7 @@ public abstract class AbstractServerSslBuilder extends SslBuilder<SslContext> im
         QuicSslContextBuilder sslBuilder = QuicSslContextBuilder.forServer(getKeyManagerFactory(ssl), ssl.getKeyStore().getPassword().orElse(null))
             .trustManager(getTrustManagerFactory(ssl))
             .applicationProtocols(Http3.supportedApplicationProtocols());
+        QuicTlsUtils.applyKeyExchangeGroups(sslBuilder, QuicTlsUtils.keyExchangeGroups(ssl));
         Optional<ClientAuthentication> clientAuthentication = ssl.getClientAuthentication();
         if (clientAuthentication.isPresent()) {
             ClientAuthentication clientAuth = clientAuthentication.get();

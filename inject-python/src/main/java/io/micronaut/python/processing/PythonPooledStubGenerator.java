@@ -29,6 +29,10 @@ import io.micronaut.inject.ast.TypedElement;
 import io.micronaut.inject.ast.PropertyElement;
 import io.micronaut.inject.processing.ProcessingException;
 import io.micronaut.inject.visitor.VisitorContext;
+import io.micronaut.python.processing.element.PythonMethodElement;
+import io.micronaut.python.processing.staticcompile.StaticCompilationPlan;
+import io.micronaut.python.processing.staticcompile.StaticBodyGenerator;
+import io.micronaut.python.processing.staticcompile.Ir;
 import io.micronaut.python.processing.element.AbstractPythonClassElement;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.python.processing.element.PythonScriptElement;
@@ -46,11 +50,13 @@ import org.jspecify.annotations.Nullable;
 import javax.lang.model.element.Modifier;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 
 import static io.micronaut.python.processing.PythonStubGenerator.AS_POLYGLOT_VALUE;
 import static io.micronaut.python.processing.PythonStubGenerator.PYTHON_CONTEXT_RUNTIME;
@@ -290,7 +296,10 @@ final class PythonPooledStubGenerator {
                 .build((aThis, params) -> ExpressionDef.nullValue().returning()));
         }
 
-        List<PropertyElement> beanProperties = element.getBeanProperties();
+        Map<String, FieldDef> injectedParameterFields = addInjectedParameterFields(element, builder);
+        List<PropertyElement> beanProperties = element.getBeanProperties().stream()
+            .filter(property -> !injectedParameterFields.containsKey(property.getName()))
+            .toList();
         if (!beanProperties.isEmpty()) {
             throw new ProcessingException(element, "@Pooled does not support introspected bean properties on Python classes.");
         }
@@ -417,7 +426,8 @@ final class PythonPooledStubGenerator {
         addReferencedPythonClassReferenceFields(builder, element, methodsToBridge);
 
         for (MethodElement methodElement : methodsToBridge) {
-            addBridgeMethodPooledClass(methodElement, builder, element, allClasses, pooledInstanceField, hasConstructorArguments);
+            addBridgeMethodPooledClass(methodElement, builder, element, allClasses, pooledInstanceField, hasConstructorArguments,
+                injectedParameterFields);
         }
 
         return builder;
@@ -491,14 +501,19 @@ final class PythonPooledStubGenerator {
         );
         boolean hasAsyncBridgeMethod = methodsToBridge.stream().anyMatch(PythonStubGenerator::isAsyncPythonMethod);
 
+        Set<String> bridged = new HashSet<>();
         for (MethodElement methodElement : methodsToBridge) {
-            addBridgeMethodPooledScript(methodElement, builder, pkg, script, allClasses, pooledInstanceField);
+            addBridgeMethodPooledScript(scriptElement, methodElement, builder, pkg, script, allClasses, context, pooledInstanceField);
+            bridged.add(methodElement.getName());
         }
+        // the plain functions the plan compiled: static methods, reaching no instance and no context
+        PythonStubGenerator.addCompiledModuleFunctions(builder, typeName, bridged, context, PythonStubGenerator.pooledStaticAccess(context));
 
         List<PropertyElement> beanProperties = scriptElement.getBeanProperties();
         for (PropertyElement beanProperty : beanProperties) {
             if (beanProperty.hasStereotype(AnnotationUtil.INJECT)) {
-                addSetterScriptPooled(beanProperty, builder, pkg, script, hasAsyncBridgeMethod);
+                FieldDef injected = PythonStubGenerator.injectedField(builder, beanProperty, propertyType(beanProperty));
+                addSetterScriptPooled(beanProperty, builder, pkg, script, hasAsyncBridgeMethod, injected);
             }
             if (beanProperty.hasStereotype(Bean.class)) {
                 addGetterScriptPooled(beanProperty, builder, pkg, script, allClasses);
@@ -508,12 +523,59 @@ final class PythonPooledStubGenerator {
         return builder;
     }
 
+    /**
+     * Stores the beans of the parameters injected with a bean ({@code ctx: ApplicationContext = Inject()}) in fields of
+     * the generated class, not in a Python instance: a pooled class has one instance per context, and the bridge passes
+     * the field to whichever instance a call runs on, as it passes the constructor arguments. The bean definition
+     * injects the attribute the processor declares for the parameter through the setter written here.
+     *
+     * @param element The pooled class
+     * @param builder The generated class
+     * @return The field of each injected attribute, by its name
+     */
+    private static Map<String, FieldDef> addInjectedParameterFields(AbstractPythonClassElement element,
+                                                                    ClassDef.ClassDefBuilder builder) {
+        Map<String, FieldDef> fields = new LinkedHashMap<>();
+        for (MethodElement method : element.getEnclosedElements(ElementQuery.ALL_METHODS.onlyDeclared())) {
+            if (!(method instanceof PythonMethodElement pythonMethod)) {
+                continue;
+            }
+            for (PythonMethodElement.InjectedArgument injected : pythonMethod.injectedArguments()) {
+                PropertyElement property = element.getBeanProperties().stream()
+                    .filter(candidate -> candidate.getName().equals(injected.attribute()))
+                    .findFirst()
+                    .orElse(null);
+                if (property == null || fields.containsKey(injected.attribute())) {
+                    continue;
+                }
+                TypeDef type = erasedType(property.getGenericType());
+                FieldDef field = FieldDef.builder(injected.attribute(), type).addModifiers(Modifier.PRIVATE, Modifier.VOLATILE).build();
+                builder.addField(field);
+                List<String> setterNames = new ArrayList<>();
+                setterNames.add(PythonStubGenerator.beanSetterName(injected.attribute()));
+                property.getWriteMethod().map(MethodElement::getName)
+                    .filter(name -> !setterNames.contains(name))
+                    .ifPresent(setterNames::add);
+                for (String setterName : setterNames) {
+                    builder.addMethod(MethodDef.builder(setterName)
+                        .addModifiers(Modifier.PUBLIC)
+                        .returns(TypeDef.VOID)
+                        .addParameter(ParameterDef.builder(injected.attribute(), type).build())
+                        .build((aThis, params) -> aThis.field(field).assign(params.getFirst())));
+                }
+                fields.put(injected.attribute(), field);
+            }
+        }
+        return fields;
+    }
+
     private static void addBridgeMethodPooledClass(MethodElement methodElement,
                                                    ClassDef.ClassDefBuilder builder,
                                                    AbstractPythonClassElement element,
                                                    Map<String, ClassElement> allClasses,
                                                    FieldDef pooledInstanceField,
-                                                   boolean ownsInstances) {
+                                                   boolean ownsInstances,
+                                                   Map<String, FieldDef> injectedParameterFields) {
         String pythonFunctionName = methodElement.getName();
         MethodDef.MethodDefBuilder methodBuilder = MethodDef.builder(pythonFunctionName)
             .addModifiers(Modifier.PUBLIC)
@@ -526,7 +588,9 @@ final class PythonPooledStubGenerator {
 
         boolean spreadsVarargs = spreadsVarargs(methodElement, element);
         builder.addMethod(methodBuilder.build(((aThis, methodParameters) -> {
-            List<ExpressionDef> parameterExpressions = pythonArguments(methodParameters, spreadsVarargs);
+            // a parameter injected with a bean (ctx: ApplicationContext = Inject()): the bean the setter stored
+            List<ExpressionDef> parameterExpressions = pythonArguments(methodElement, methodParameters, spreadsVarargs,
+                injected -> aThis.field(injectedParameterFields.get(injected.attribute())));
             // A bean that owns its per-context instances is invoked through the holder. One without
             // arguments passes the holder too, so that a proxy takes over when there is one, and
             // otherwise goes through the pool's class cache.
@@ -556,11 +620,13 @@ final class PythonPooledStubGenerator {
 
     }
 
-    private static void addBridgeMethodPooledScript(MethodElement methodElement,
+    private static void addBridgeMethodPooledScript(PythonScriptElement scriptElement,
+                                                    MethodElement methodElement,
                                                     ClassDef.ClassDefBuilder builder,
                                                     String pkg,
                                                     String script,
                                                     Map<String, ClassElement> allClasses,
+                                                    VisitorContext context,
                                                     FieldDef pooledInstanceField) {
         String pythonFunctionName = methodElement.getName();
         MethodDef.MethodDefBuilder methodBuilder = MethodDef.builder(pythonFunctionName)
@@ -572,9 +638,29 @@ final class PythonPooledStubGenerator {
             methodBuilder.addParameter(ParameterDef.builder(parameter.getName(), parameterType).build());
         }
 
+        StaticCompilationPlan plan = PythonStubGenerator.staticCompilationPlan(context);
+        Ir.CompiledBody compiledBody = plan == null || methodElement.isStatic() || isAsyncPythonMethod(methodElement)
+            ? null : plan.body(scriptElement.getName(), pythonFunctionName);
+        // a body reaching a Python object needs a leased context: the planner refuses one for a pooled
+        // module, and should the two ever disagree on the pooling, the bridge runs it
+        if (compiledBody != null && compiledBody.stats().bridgeCalls() == 0
+            && compiledBody.parameterNames().size() == methodElement.getParameters().length) {
+            // the body runs as Java, outside any Python context: no context is leased for the call
+            if (compiledBody.span() != null) {
+                methodBuilder.addJavadoc("Compiled from " + compiledBody.span().location());
+            }
+            builder.addMethod(methodBuilder.build((aThis, methodParameters) ->
+                StaticBodyGenerator.generate(compiledBody, methodParameters, PythonStubGenerator.pooledScriptAccess(context, aThis), plan.trace())));
+            return;
+        }
+
         boolean spreadsVarargs = spreadsVarargs(methodElement, methodElement.getOwningType());
         builder.addMethod(methodBuilder.build(((aThis, methodParameters) -> {
-            List<ExpressionDef> parameterExpressions = pythonArguments(methodParameters, spreadsVarargs);
+            // a parameter injected with a bean (ctx: ApplicationContext = Inject()): the bean injected into the
+            // module attribute the processor declares, read through the pool's module cache as a property is
+            List<ExpressionDef> parameterExpressions = pythonArguments(methodElement, methodParameters, spreadsVarargs,
+                injected -> PYTHON_CONTEXT_RUNTIME.invokeStatic("pooledScriptAttribute", POLYGLOT_VALUE,
+                    List.of(ExpressionDef.constant(pkg), ExpressionDef.constant(script), ExpressionDef.constant(injected.attribute()))));
             List<ExpressionDef> args = new ArrayList<>();
             // the holder first, so a proxy takes over when the module is advised
             args.add(aThis.field(pooledInstanceField));
@@ -602,18 +688,35 @@ final class PythonPooledStubGenerator {
      * runtime. Keyword-only parameters and {@code **kwargs} are not part of the Java signature of either
      * bridge, so the Python method falls back to their defaults through both alike.
      *
+     * A parameter injected with a bean is not a parameter of the bridge: the bean goes in at its
+     * position among the positional arguments, before any spread {@code *args}.
+     *
+     * @param methodElement The bridged method
      * @param methodParameters The parameters of the bridge
      * @param spreadsVarargs Whether the Python method declares {@code *args}
+     * @param injectedValue The expression of the bean injected into a parameter
      * @return The arguments
      */
-    private static List<ExpressionDef> pythonArguments(List<VariableDef.MethodParameter> methodParameters, boolean spreadsVarargs) {
+    private static List<ExpressionDef> pythonArguments(MethodElement methodElement,
+                                                       List<VariableDef.MethodParameter> methodParameters,
+                                                       boolean spreadsVarargs,
+                                                       Function<PythonMethodElement.InjectedArgument, ExpressionDef> injectedValue) {
+        List<ExpressionDef> positional = new ArrayList<>(spreadsVarargs
+            ? methodParameters.subList(0, methodParameters.size() - 1)
+            : methodParameters);
+        if (methodElement instanceof PythonMethodElement pythonMethod) {
+            for (PythonMethodElement.InjectedArgument injected : pythonMethod.injectedArguments()) {
+                int index = Math.min(injected.position(), positional.size());
+                positional.add(index, injectedValue.apply(injected));
+            }
+        }
         if (!spreadsVarargs) {
-            return new ArrayList<>(methodParameters);
+            return positional;
         }
         return List.of(PYTHON_INVOCATION.invokeStatic(
             WITH_VARARGS,
             TypeDef.OBJECT.array(),
-            TypeDef.OBJECT.array().instantiate(methodParameters.subList(0, methodParameters.size() - 1)),
+            TypeDef.OBJECT.array().instantiate(positional),
             methodParameters.getLast()
         ));
     }
@@ -674,7 +777,8 @@ final class PythonPooledStubGenerator {
                                               ClassDef.ClassDefBuilder builder,
                                               String pkg,
                                               String script,
-                                              boolean adaptAsyncMembers) {
+                                              boolean adaptAsyncMembers,
+                                              FieldDef injected) {
         TypeDef returnType = beanProperty.getWriteMethod().map(MethodElement::getReturnType).map(TypeDef::of).orElse(TypeDef.VOID);
         String setterName = beanProperty.getWriteMethod().map(MethodElement::getName).orElse(beanProperty.getName());
         MethodDef.MethodDefBuilder propertySetter = MethodDef
@@ -691,10 +795,11 @@ final class PythonPooledStubGenerator {
             parameters.add(ExpressionDef.constant(beanProperty.getName()));
             parameters.add(methodParameters.getFirst());
             var result = PYTHON_CONTEXT_RUNTIME.invokeStatic(adaptAsyncMembers ? "injectPooledScriptAsync" : "injectPooledScript", TypeDef.VOID, parameters);
+            StatementDef remember = aThis.field(injected).assign(methodParameters.getFirst());
             if (returnType.equals(TypeDef.VOID)) {
-                return result;
+                return StatementDef.multi(remember, result);
             } else {
-                return StatementDef.multi(result, ExpressionDef.nullValue().returning());
+                return StatementDef.multi(remember, result, ExpressionDef.nullValue().returning());
             }
         })));
     }

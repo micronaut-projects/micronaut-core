@@ -1,5 +1,6 @@
 package io.micronaut.http.server.netty.handler
 
+import io.micronaut.buffer.netty.NettyReadBufferFactory
 import io.micronaut.core.io.buffer.ByteBuffer
 import io.micronaut.http.HttpStatus
 import io.micronaut.http.body.AvailableByteBody
@@ -15,11 +16,13 @@ import io.micronaut.http.netty.body.StreamingNettyByteBody
 import io.micronaut.buffer.netty.NettyReadBufferFactory
 import io.netty.buffer.AbstractByteBufAllocator
 import io.netty.buffer.ByteBuf
+import io.netty.buffer.ByteBufAllocator
 import io.netty.buffer.CompositeByteBuf
 import io.netty.buffer.Unpooled
 import io.netty.buffer.UnpooledByteBufAllocator
 import io.netty.channel.ChannelHandler
 import io.netty.channel.ChannelHandlerContext
+import io.netty.channel.ChannelInboundHandlerAdapter
 import io.netty.channel.ChannelOutboundHandlerAdapter
 import io.netty.channel.ChannelPromise
 import io.netty.channel.embedded.EmbeddedChannel
@@ -105,7 +108,7 @@ class PipeliningServerHandlerSpec extends Specification {
         ch.checkException()
     }
 
-    def 'streaming responses flush after every item'() {
+    def 'streaming responses flush at the end of the event loop turn of every item'() {
         given:
         def mon = new MonitorHandler()
         def resp = new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK)
@@ -138,8 +141,14 @@ class PipeliningServerHandlerSpec extends Specification {
         when:
         def c1 = Unpooled.wrappedBuffer("foo".getBytes(StandardCharsets.UTF_8))
         sink.tryEmitNext(c1)
-        then:
+        then: 'the item is written outside a read, so the flush waits for the end of the turn'
         mon.read == 2
+        mon.flush == 0
+        ch.readOutbound() == null
+
+        when:
+        ch.runPendingTasks()
+        then:
         mon.flush == 1
         ch.readOutbound() instanceof HttpResponse
         ch.readOutbound() == new DefaultHttpContent(c1)
@@ -148,12 +157,474 @@ class PipeliningServerHandlerSpec extends Specification {
         when:
         def c2 = Unpooled.wrappedBuffer("foo".getBytes(StandardCharsets.UTF_8))
         sink.tryEmitNext(c2)
+        ch.runPendingTasks()
         then:
         mon.read == 2
         mon.flush == 2
         ch.readOutbound() == new DefaultHttpContent(c2)
         ch.readOutbound() == null
         ch.checkException()
+    }
+
+    def 'streaming response pieces written outside a read in one turn share one flush'() {
+        given:
+        def mon = new MonitorHandler()
+        def resp = new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK)
+        resp.headers().add(HttpHeaderNames.TRANSFER_ENCODING, HttpHeaderValues.CHUNKED)
+        def upstream = new RecordingUpstream()
+        def streamingBody = null
+        def ch = new EmbeddedChannel(mon, new TaskRunner(), new PipeliningServerHandler(new RequestHandler() {
+            @Override
+            void accept(ChannelHandlerContext ctx, HttpRequest request, CloseableByteBody body, OutboundAccess outboundAccess) {
+                body.close()
+                streamingBody = new NettyByteBodyFactory(ctx.channel()).createStreamingBody(BodySizeLimits.UNLIMITED, upstream)
+                outboundAccess.write(resp, streamingBody.rootBody())
+            }
+
+            @Override
+            void handleUnboundError(Throwable cause) {
+                cause.printStackTrace()
+            }
+        }))
+        def pieces = (0..<50).collect { "piece $it," }
+        def readBuffers = new NettyByteBodyFactory(ch).readBufferFactory()
+
+        when:
+        ch.writeInbound(new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/"))
+        def flushesBefore = mon.flush
+        then:
+        upstream.starts == 1
+
+        when: 'the body arrives as many small pieces in one event loop turn, outside a read'
+        int flushesInTurn = -1
+        long consumedInTurn = -1
+        // EmbeddedChannel runs pending tasks after every write made from outside one of its own
+        // operations, so the pieces are added from inside one, see TaskRunner
+        ch.writeOneInbound({
+            for (String piece : pieces) {
+                streamingBody.sharedBuffer().add(readBuffers.adapt(Unpooled.copiedBuffer(piece, StandardCharsets.UTF_8)))
+            }
+            flushesInTurn = mon.flush
+            consumedInTurn = upstream.consumed
+        } as Runnable)
+        ch.runPendingTasks()
+        def outbound = []
+        Object msg
+        while ((msg = ch.readOutbound()) != null) {
+            outbound << msg
+        }
+        then: 'the flush waits for the end of the turn, and one flush covers all of them'
+        ch.checkException()
+        flushesInTurn == flushesBefore
+        mon.flush == flushesBefore + 1
+
+        and: 'the writable channel accepts bytes into the bounded aggregate'
+        consumedInTurn == pieces.sum { it.length() }
+        upstream.consumed == pieces.sum { it.length() }
+
+        and: 'adjacent small pieces share one bounded content message'
+        outbound[0] == resp
+        outbound.size() == 2
+        outbound.drop(1).every { it instanceof HttpContent && !(it instanceof LastHttpContent) }
+        outbound.drop(1).collect { ((HttpContent) it).content().toString(StandardCharsets.UTF_8) } == [pieces.join('')]
+
+        when: 'the body completes in a later turn'
+        streamingBody.sharedBuffer().complete()
+        ch.runPendingTasks()
+        then:
+        mon.flush == flushesBefore + 2
+        ch.readOutbound() == LastHttpContent.EMPTY_LAST_CONTENT
+        ch.readOutbound() == null
+
+        cleanup:
+        outbound.each { if (it instanceof HttpContent) it.release() }
+        ch.finishAndReleaseAll()
+    }
+
+    def 'the final piece of a streaming response is the terminating message'() {
+        given:
+        def mon = new MonitorHandler()
+        def resp = new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK)
+        resp.headers().add(HttpHeaderNames.TRANSFER_ENCODING, HttpHeaderValues.CHUNKED)
+        def upstream = new RecordingUpstream()
+        def streamingBody = null
+        def cleaned = 0
+        def ch = new EmbeddedChannel(mon, new PipeliningServerHandler(new RequestHandler() {
+            @Override
+            void accept(ChannelHandlerContext ctx, HttpRequest request, CloseableByteBody body, OutboundAccess outboundAccess) {
+                body.close()
+                streamingBody = new NettyByteBodyFactory(ctx.channel()).createStreamingBody(BodySizeLimits.UNLIMITED, upstream)
+                outboundAccess.write(resp, streamingBody.rootBody())
+            }
+
+            @Override
+            void handleUnboundError(Throwable cause) {
+                cause.printStackTrace()
+            }
+
+            @Override
+            void responseWritten(Object attachment) {
+                cleaned++
+            }
+        }))
+        def readBuffers = new NettyByteBodyFactory(ch).readBufferFactory()
+
+        when:
+        ch.writeInbound(new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/"))
+        streamingBody.sharedBuffer().add(readBuffers.adapt(Unpooled.copiedBuffer("foo", StandardCharsets.UTF_8)))
+        streamingBody.sharedBuffer().addAndComplete(readBuffers.adapt(Unpooled.copiedBuffer("bar", StandardCharsets.UTF_8)))
+        ch.runPendingTasks()
+        then:
+        ch.checkException()
+        cleaned == 1
+        ch.readOutbound() == resp
+        LastHttpContent last = ch.readOutbound()
+        last.content().toString(StandardCharsets.UTF_8) == "foobar"
+        ch.readOutbound() == null
+
+        cleanup:
+        last?.release()
+        ch.finishAndReleaseAll()
+    }
+
+    def 'a failing one-shot compression of the only streamed piece fails the response and closes'() {
+        given:
+        def resp = new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK)
+        resp.headers().add(HttpHeaderNames.TRANSFER_ENCODING, HttpHeaderValues.CHUNKED)
+        resp.headers().add(HttpHeaderNames.CONTENT_TYPE, 'text/plain')
+        def upstream = new RecordingUpstream()
+        def streamingBody = null
+        def written = 0
+        def failed = []
+        def handler = new PipeliningServerHandler(new RequestHandler() {
+            @Override
+            void accept(ChannelHandlerContext ctx, HttpRequest request, CloseableByteBody body, OutboundAccess outboundAccess) {
+                body.close()
+                streamingBody = new NettyByteBodyFactory(ctx.channel()).createStreamingBody(BodySizeLimits.UNLIMITED, upstream)
+                outboundAccess.write(resp, streamingBody.rootBody())
+            }
+
+            @Override
+            void handleUnboundError(Throwable cause) {
+                cause.printStackTrace()
+            }
+
+            @Override
+            void responseWritten(Object attachment) {
+                written++
+            }
+
+            @Override
+            void responseFailed(Object attachment, Throwable cause) {
+                failed << cause
+            }
+        })
+        handler.setCompressor(Compressor.create(new io.micronaut.http.server.netty.DefaultHttpCompressionStrategy(0, 6, 1048576),
+            new io.micronaut.http.netty.compression.NettyZlibCodecFactory() {
+                @Override
+                io.netty.handler.codec.compression.ZlibEncoder newZlibEncoder(ZlibWrapper wrapper, int level, int windowBits, int memLevel) {
+                    ZlibCodecFactory.newZlibEncoder(wrapper, level, windowBits, memLevel)
+                }
+
+                @Override
+                io.netty.handler.codec.compression.ZlibDecoder newZlibDecoder(ZlibWrapper wrapper, int maxAllocation) {
+                    ZlibCodecFactory.newZlibDecoder(wrapper, maxAllocation)
+                }
+
+                @Override
+                ByteBuf compressZlib(ZlibWrapper wrapper, int level, int windowBits, int memLevel, ByteBuf body, ByteBufAllocator allocator) {
+                    throw new IllegalStateException('provider failure')
+                }
+            }))
+        def ch = new EmbeddedChannel(handler)
+        def readBuffers = new NettyByteBodyFactory(ch).readBufferFactory()
+        def gzipRequest = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/")
+        gzipRequest.headers().add(HttpHeaderNames.ACCEPT_ENCODING, 'gzip')
+
+        when:
+        ch.writeInbound(gzipRequest)
+        // the only piece arrives with the end of the body, so it is compressed in one provider call
+        streamingBody.sharedBuffer().addAndComplete(readBuffers.adapt(Unpooled.copiedBuffer("foo".repeat(100), StandardCharsets.UTF_8)))
+        ch.runPendingTasks()
+
+        then:
+        failed*.message == ['provider failure']
+        written == 1
+        !ch.isOpen()
+
+        cleanup:
+        ch.finishAndReleaseAll()
+    }
+
+    def 'a pipelined response written in the same read goes out before a failed compression closes the connection'() {
+        given:
+        def failed = []
+        def handler = new PipeliningServerHandler(new RequestHandler() {
+            @Override
+            void accept(ChannelHandlerContext ctx, HttpRequest request, CloseableByteBody body, OutboundAccess outboundAccess) {
+                body.close()
+                def content = Unpooled.copiedBuffer(request.uri().repeat(100), StandardCharsets.UTF_8)
+                def resp = new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK)
+                resp.headers().add(HttpHeaderNames.CONTENT_TYPE, 'text/plain')
+                resp.headers().add(HttpHeaderNames.CONTENT_LENGTH, content.readableBytes())
+                outboundAccess.write(resp, new NettyByteBodyFactory(ctx.channel()).adapt(content))
+            }
+
+            @Override
+            void handleUnboundError(Throwable cause) {
+                cause.printStackTrace()
+            }
+
+            @Override
+            void responseFailed(Object attachment, Throwable cause) {
+                failed << cause
+            }
+        })
+        handler.setCompressor(Compressor.create(new io.micronaut.http.server.netty.DefaultHttpCompressionStrategy(0, 6, 1048576),
+            new io.micronaut.http.netty.compression.NettyZlibCodecFactory() {
+                @Override
+                io.netty.handler.codec.compression.ZlibEncoder newZlibEncoder(ZlibWrapper wrapper, int level, int windowBits, int memLevel) {
+                    ZlibCodecFactory.newZlibEncoder(wrapper, level, windowBits, memLevel)
+                }
+
+                @Override
+                io.netty.handler.codec.compression.ZlibDecoder newZlibDecoder(ZlibWrapper wrapper, int maxAllocation) {
+                    ZlibCodecFactory.newZlibDecoder(wrapper, maxAllocation)
+                }
+
+                @Override
+                ByteBuf compressZlib(ZlibWrapper wrapper, int level, int windowBits, int memLevel, ByteBuf body, ByteBufAllocator allocator) {
+                    throw new IllegalStateException('provider failure')
+                }
+            }))
+        def ch = new EmbeddedChannel(handler)
+        def gzipRequest = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/second")
+        gzipRequest.headers().add(HttpHeaderNames.ACCEPT_ENCODING, 'gzip')
+
+        when:
+        // both requests arrive in one read: the first response is written, but not flushed yet,
+        // when the compression of the second fails
+        ch.writeInbound(
+            new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/first"),
+            gzipRequest,
+            new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/third"))
+        ch.runPendingTasks()
+
+        then:
+        failed*.message == ['provider failure']
+        def first = (FullHttpResponse) ch.readOutbound()
+        first.status() == HttpResponseStatus.OK
+        first.content().toString(StandardCharsets.UTF_8) == "/first".repeat(100)
+        first.release()
+        // the flush before the close, and no response after the failed one
+        !((ByteBuf) ch.readOutbound()).isReadable()
+        ch.readOutbound() == null
+        !ch.isOpen()
+
+        cleanup:
+        ch.finishAndReleaseAll()
+    }
+
+    def 'no queued response is written behind the flush when a failed compression closes the connection'() {
+        given:
+        def failed = []
+        OutboundAccess second = null
+        def handler = new PipeliningServerHandler(new RequestHandler() {
+            @Override
+            void accept(ChannelHandlerContext ctx, HttpRequest request, CloseableByteBody body, OutboundAccess outboundAccess) {
+                body.close()
+                if (request.uri() == '/second') {
+                    // answered later, once the response of /third is queued behind it
+                    second = outboundAccess
+                } else {
+                    respond(ctx, request, outboundAccess)
+                }
+            }
+
+            void respond(ChannelHandlerContext ctx, HttpRequest request, OutboundAccess outboundAccess) {
+                def content = Unpooled.copiedBuffer(request.uri().repeat(100), StandardCharsets.UTF_8)
+                def resp = new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK)
+                resp.headers().add(HttpHeaderNames.CONTENT_TYPE, 'text/plain')
+                resp.headers().add(HttpHeaderNames.CONTENT_LENGTH, content.readableBytes())
+                outboundAccess.write(resp, new NettyByteBodyFactory(ctx.channel()).adapt(content))
+            }
+
+            @Override
+            void handleUnboundError(Throwable cause) {
+                cause.printStackTrace()
+            }
+
+            @Override
+            void responseFailed(Object attachment, Throwable cause) {
+                failed << cause
+            }
+        })
+        handler.setCompressor(Compressor.create(new io.micronaut.http.server.netty.DefaultHttpCompressionStrategy(0, 6, 1048576),
+            new io.micronaut.http.netty.compression.NettyZlibCodecFactory() {
+                @Override
+                io.netty.handler.codec.compression.ZlibEncoder newZlibEncoder(ZlibWrapper wrapper, int level, int windowBits, int memLevel) {
+                    ZlibCodecFactory.newZlibEncoder(wrapper, level, windowBits, memLevel)
+                }
+
+                @Override
+                io.netty.handler.codec.compression.ZlibDecoder newZlibDecoder(ZlibWrapper wrapper, int maxAllocation) {
+                    ZlibCodecFactory.newZlibDecoder(wrapper, maxAllocation)
+                }
+
+                @Override
+                ByteBuf compressZlib(ZlibWrapper wrapper, int level, int windowBits, int memLevel, ByteBuf body, ByteBufAllocator allocator) {
+                    throw new IllegalStateException('provider failure')
+                }
+            }))
+        def pendingFlush = []
+        // the socket is backed up: the flush before the close does not complete at once
+        def stall = new ChannelOutboundHandlerAdapter() {
+            @Override
+            void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) {
+                if (msg instanceof ByteBuf && !msg.isReadable()) {
+                    pendingFlush << promise
+                } else {
+                    ctx.write(msg, promise)
+                }
+            }
+        }
+        def ch = new EmbeddedChannel(stall, handler)
+        def gzipRequest = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/second")
+        gzipRequest.headers().add(HttpHeaderNames.ACCEPT_ENCODING, 'gzip')
+        ch.writeInbound(
+            new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/first"),
+            gzipRequest,
+            new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/third"))
+        def first = (FullHttpResponse) ch.readOutbound()
+        assert first.content().toString(StandardCharsets.UTF_8) == "/first".repeat(100)
+        first.release()
+
+        when:
+        // the response of /third is queued when the compression of /second fails
+        def secondResponse = new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK)
+        def secondContent = Unpooled.copiedBuffer('/second'.repeat(100), StandardCharsets.UTF_8)
+        secondResponse.headers().add(HttpHeaderNames.CONTENT_TYPE, 'text/plain')
+        secondResponse.headers().add(HttpHeaderNames.CONTENT_LENGTH, secondContent.readableBytes())
+        second.write(secondResponse, new NettyByteBodyFactory(ch).adapt(secondContent))
+        ch.runPendingTasks()
+
+        then:
+        failed*.message == ['provider failure']
+        // the flush before the close is pending, and the response of /third is not written
+        pendingFlush.size() == 1
+        ch.readOutbound() == null
+
+        when:
+        pendingFlush*.setSuccess()
+
+        then:
+        ch.readOutbound() == null
+        !ch.isOpen()
+
+        cleanup:
+        ch.finishAndReleaseAll()
+    }
+
+    def 'no request is read or accepted while the connection waits to close'() {
+        given:
+        def accepted = []
+        int reads = 0
+        def pendingFlush = []
+        // a peer that does not read: the flush before the close does not complete
+        def stall = new ChannelOutboundHandlerAdapter() {
+            @Override
+            void read(ChannelHandlerContext ctx) {
+                reads++
+                ctx.read()
+            }
+
+            @Override
+            void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) {
+                if (msg instanceof ByteBuf && !msg.isReadable()) {
+                    pendingFlush << promise
+                } else {
+                    ctx.write(msg, promise)
+                }
+            }
+        }
+        def ch = new EmbeddedChannel(stall, new PipeliningServerHandler(new RequestHandler() {
+            @Override
+            void accept(ChannelHandlerContext ctx, HttpRequest request, CloseableByteBody body, OutboundAccess outboundAccess) {
+                accepted << request.uri()
+                body.close()
+                outboundAccess.write(new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.NO_CONTENT), NettyByteBodyFactory.empty())
+                throw new IllegalArgumentException("accept failed")
+            }
+
+            @Override
+            void handleUnboundError(Throwable cause) {
+            }
+        }))
+        ch.writeInbound(new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/first", Unpooled.EMPTY_BUFFER))
+
+        expect:
+        ((HttpResponse) ch.readOutbound()).status() == HttpResponseStatus.NO_CONTENT
+        pendingFlush.size() == 1
+        ch.open
+
+        when:
+        int readsBefore = reads
+        def content = Unpooled.copiedBuffer('body', StandardCharsets.UTF_8)
+        def late = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/late", content)
+        late.headers().add(HttpHeaderNames.CONTENT_LENGTH, 4)
+        ch.writeInbound(late)
+
+        then:
+        accepted == ['/first']
+        content.refCnt() == 0
+        reads == readsBefore
+        ch.readOutbound() == null
+
+        cleanup:
+        pendingFlush*.setSuccess()
+        ch.finishAndReleaseAll()
+    }
+
+    def 'an HTTP/3 stream is closed without a bare buffer write'() {
+        given:
+        def bareBuffers = 0
+        // the HTTP/3 codec rejects anything that is not an HTTP object
+        def codec = new ChannelOutboundHandlerAdapter() {
+            @Override
+            void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) {
+                if (msg instanceof ByteBuf) {
+                    bareBuffers++
+                    msg.release()
+                    promise.setFailure(new io.netty.handler.codec.UnsupportedMessageTypeException(msg))
+                } else {
+                    ctx.write(msg, promise)
+                }
+            }
+        }
+        def ch = new EmbeddedChannel(codec, new PipeliningServerHandler(new RequestHandler() {
+            @Override
+            void accept(ChannelHandlerContext ctx, HttpRequest request, CloseableByteBody body, OutboundAccess outboundAccess) {
+                body.close()
+                outboundAccess.write(new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.NO_CONTENT), NettyByteBodyFactory.empty())
+                throw new IllegalArgumentException("accept failed")
+            }
+
+            @Override
+            void handleUnboundError(Throwable cause) {
+            }
+        }, true))
+
+        when:
+        ch.writeInbound(new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/", Unpooled.EMPTY_BUFFER))
+        ch.runPendingTasks()
+
+        then:
+        ((HttpResponse) ch.readOutbound()).status() == HttpResponseStatus.NO_CONTENT
+        bareBuffers == 0
+        !ch.open
+
+        cleanup:
+        ch.finishAndReleaseAll()
     }
 
     def 'writability handling is protocol-specific'() {
@@ -173,7 +644,8 @@ class PipeliningServerHandlerSpec extends Specification {
             void accept(ChannelHandlerContext ctx, HttpRequest request, CloseableByteBody body, OutboundAccess outboundAccess) {
                 body.close()
                 def response = new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK)
-                def content = Flux.range(0, 4)
+                // Exceed the 8 KiB aggregation window so the producer must observe backpressure.
+                def content = Flux.range(0, 32)
                     .map { Unpooled.wrappedBuffer(new byte[1024]) }
                     .doOnNext { emitted++ }
                 outboundAccess.write(response, new NettyByteBodyFactory(ctx.channel()).adaptNetty(content))
@@ -192,7 +664,7 @@ class PipeliningServerHandlerSpec extends Specification {
 
         then:
         initiallyEmitted > 0
-        initiallyEmitted < 4
+        initiallyEmitted < 32
         !ch.isWritable()
 
         when:
@@ -203,20 +675,20 @@ class PipeliningServerHandlerSpec extends Specification {
         outboundBuffer.setUserDefinedWritability(1, false)
 
         then:
-        emitted == (quic ? initiallyEmitted : 4)
+        emitted == (quic ? initiallyEmitted : 32)
 
         when:
         ch.runPendingTasks()
 
         then:
-        emitted == (quic ? initiallyEmitted : 4)
+        emitted == (quic ? initiallyEmitted : 32)
 
         when:
         outboundBuffer.setUserDefinedWritability(1, true)
         ch.runPendingTasks()
 
         then:
-        emitted == 4
+        emitted == 32
 
         cleanup:
         ch.finishAndReleaseAll()
@@ -379,6 +851,7 @@ class PipeliningServerHandlerSpec extends Specification {
         ch.flushInbound()
         def c1 = Unpooled.copiedBuffer("foo", StandardCharsets.UTF_8)
         sink.emitNext(c1, Sinks.EmitFailureHandler.FAIL_FAST)
+        ch.runPendingTasks()
         then:
         ch.checkException()
         ch.readOutbound() == resp
@@ -1144,6 +1617,7 @@ class PipeliningServerHandlerSpec extends Specification {
 
         when:
         sink.tryEmitComplete()
+        ch.runPendingTasks()
         then:
         ch.readOutbound() == resp
         ch.readOutbound() == LastHttpContent.EMPTY_LAST_CONTENT
@@ -1254,6 +1728,7 @@ class PipeliningServerHandlerSpec extends Specification {
         ch.writeInbound(new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/", Unpooled.EMPTY_BUFFER))
         def c1 = Unpooled.copiedBuffer("foo", StandardCharsets.UTF_8)
         sink.emitNext(c1, Sinks.EmitFailureHandler.FAIL_FAST)
+        ch.runPendingTasks()
         then:
         ch.checkException()
         ch.readOutbound() == resp
@@ -1309,11 +1784,15 @@ class PipeliningServerHandlerSpec extends Specification {
 
         then:
         // the failure is reported, the request body is released, and the next request is not
-        // misinterpreted as content of the failed one
+        // misinterpreted as content of the failed one: the failed request is answered with a 500
+        // that closes the connection, so the request pipelined after it is dropped
         errors.size() == 1
         errors[0].message == "accept failed"
         content.refCnt() == 0
-        requests == ["/first", "/second"]
+        requests == ["/first"]
+        HttpResponse response = ch.readOutbound()
+        response.status() == HttpResponseStatus.INTERNAL_SERVER_ERROR
+        response.headers().get(HttpHeaderNames.CONNECTION) == 'close'
         !ch.open
 
         cleanup:
@@ -1568,9 +2047,12 @@ class PipeliningServerHandlerSpec extends Specification {
         then:
         ch.checkException()
         ch.readOutbound() == firstResp
-        ch.readOutbound() == new DefaultHttpContent(c1)
-        ch.readOutbound() == LastHttpContent.EMPTY_LAST_CONTENT
+        LastHttpContent completed = ch.readOutbound()
+        completed.content().toString(StandardCharsets.UTF_8) == "foo"
+        completed.release()
         // the failed response is discarded instead of being written, and the connection is closed
+        // once what was written before is flushed
+        !((ByteBuf) ch.readOutbound()).isReadable()
         ch.readOutbound() == null
         !ch.open
         cleaned == 2
@@ -1632,6 +2114,65 @@ class PipeliningServerHandlerSpec extends Specification {
         cleaned == 1
         upstream.discards == 1
         errors.size() == errorsOnClose
+    }
+
+    def 'responseWritten is called once when the final bytes arrive with the completion'() {
+        given:
+        def resp = new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK)
+        resp.headers().add(HttpHeaderNames.TRANSFER_ENCODING, HttpHeaderValues.CHUNKED)
+        def upstream = new RecordingUpstream()
+        def streamingBody = null
+        PipeliningServerHandler.OutboundAccessImpl access = null
+        def cleaned = 0
+        def errors = []
+        def ch = new EmbeddedChannel(new PipeliningServerHandler(new RequestHandler() {
+            @Override
+            void accept(ChannelHandlerContext ctx, HttpRequest request, CloseableByteBody body, OutboundAccess outboundAccess) {
+                body.close()
+                access = outboundAccess
+                streamingBody = new NettyByteBodyFactory(ctx.channel()).createStreamingBody(BodySizeLimits.UNLIMITED, upstream)
+                outboundAccess.write(resp, streamingBody.rootBody())
+            }
+
+            @Override
+            void handleUnboundError(Throwable cause) {
+                errors << cause
+            }
+
+            @Override
+            void responseWritten(Object attachment) {
+                cleaned++
+            }
+        }))
+
+        when:
+        ch.writeInbound(new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/", Unpooled.EMPTY_BUFFER))
+        then:
+        upstream.starts == 1
+        cleaned == 0
+
+        when:
+        // the last bytes of the body and its completion arrive as a single signal
+        streamingBody.sharedBuffer().addAndComplete(NettyReadBufferFactory.of(ByteBufAllocator.DEFAULT).adapt(Unpooled.copiedBuffer("foo", StandardCharsets.UTF_8)))
+        ch.runPendingTasks()
+        then:
+        ch.checkException()
+        ch.readOutbound() == resp
+        LastHttpContent last = ch.readOutbound()
+        last.content().toString(StandardCharsets.UTF_8) == "foo"
+        last.release()
+        ch.readOutbound() == null
+        cleaned == 1
+
+        when:
+        // the response is reported as done again, as a discard of the handler would do, and then
+        // the connection goes away
+        access.handler.markResponseWritten()
+        ch.finishAndReleaseAll()
+        then:
+        // the request is cleaned up only once
+        cleaned == 1
+        errors.empty
     }
 
     def 'graceful shutdown sets connection close on a queued streaming response'() {
@@ -1785,6 +2326,10 @@ class PipeliningServerHandlerSpec extends Specification {
         int starts = 0
         int discards = 0
         long consumed = 0
+        /**
+         * Number of {@link #onBytesConsumed} calls.
+         */
+        int consumptions = 0
 
         @Override
         void start() {
@@ -1794,6 +2339,7 @@ class PipeliningServerHandlerSpec extends Specification {
         @Override
         void onBytesConsumed(long bytesConsumed) {
             consumed += bytesConsumed
+            consumptions++
         }
 
         @Override
@@ -1938,6 +2484,22 @@ class PipeliningServerHandlerSpec extends Specification {
         ch.finishAndReleaseAll()
     }
 
+    /**
+     * Runs a {@link Runnable} written as an inbound message. {@link EmbeddedChannel#writeOneInbound}
+     * does not run pending tasks until it returns, so the task forms one event loop turn, and it
+     * does not fire read complete, so the handler behind this one is not inside a read.
+     */
+    static class TaskRunner extends ChannelInboundHandlerAdapter {
+        @Override
+        void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
+            if (msg instanceof Runnable) {
+                msg.run()
+            } else {
+                super.channelRead(ctx, msg)
+            }
+        }
+    }
+
     static class MonitorHandler extends ChannelOutboundHandlerAdapter {
         int flush = 0
         int read = 0
@@ -1990,5 +2552,66 @@ class PipeliningServerHandlerSpec extends Specification {
                 largeAllocations++
             }
         }
+    }
+
+    def 'a streamed response with invalid trailers fails and closes the connection: #name'(String name, String value) {
+        given:
+        def resp = new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK)
+        resp.headers().add(HttpHeaderNames.TRANSFER_ENCODING, HttpHeaderValues.CHUNKED)
+        def failed = []
+        def written = 0
+        def ch = new EmbeddedChannel(new PipeliningServerHandler(new RequestHandler() {
+            @Override
+            void accept(ChannelHandlerContext ctx, HttpRequest request, CloseableByteBody body, OutboundAccess outboundAccess) {
+                body.close()
+                def factory = new NettyByteBodyFactory(ctx.channel())
+                // netty headers filled without validation
+                def trailers = new DefaultHttpHeaders(false)
+                trailers.add(name, value)
+                outboundAccess.write(resp, factory.withTrailers(factory.adaptNetty(Flux.just(Unpooled.copiedBuffer("foo", StandardCharsets.UTF_8))), trailers))
+            }
+
+            @Override
+            void handleUnboundError(Throwable cause) {
+                cause.printStackTrace()
+            }
+
+            @Override
+            void responseWritten(Object attachment) {
+                written++
+            }
+
+            @Override
+            void responseFailed(Object attachment, Throwable cause) {
+                failed << cause
+            }
+        }))
+
+        when:
+        ch.writeInbound(new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/"))
+        ch.runPendingTasks()
+
+        then:
+        failed.size() == 1
+        failed[0] instanceof IllegalArgumentException
+        written == 1
+        !ch.isOpen()
+        // the response is cut instead of ending with the invalid trailers
+        def out = []
+        Object msg
+        while ((msg = ch.readOutbound()) != null) {
+            out << msg
+        }
+        !out.any { it instanceof LastHttpContent }
+
+        cleanup:
+        out.each { io.netty.util.ReferenceCountUtil.release(it) }
+        ch.finishAndReleaseAll()
+
+        where:
+        name                | value
+        "x-checksum"        | "abc\r\ninjected: yes"
+        "content-length"    | "3"
+        "transfer-encoding" | "chunked"
     }
 }
