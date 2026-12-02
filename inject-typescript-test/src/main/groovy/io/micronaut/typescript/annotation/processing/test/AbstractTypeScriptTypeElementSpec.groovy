@@ -478,18 +478,24 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
         List<JavaFileObject> before = []
         compiled = compiler().compile(library)
         AbstractAnnotationMetadataBuilder.clearMutated()
+        // what the compilation wrote, but the class that only triggers it
+        String trigger = "/" + TRIGGER.substring(TRIGGER.lastIndexOf('.') + 1) + CLASS_FILE_SUFFIX
         try (def parser = newJavaParser()) {
-            parser.generate(JavaFileObjects.forSourceString(TRIGGER, TRIGGER_SOURCE)).each { JavaFileObject file ->
-                String name = file.name
-                if (name.startsWith(CLASS_OUTPUT_PREFIX) && !name.endsWith("/" + TRIGGER.substring(TRIGGER.lastIndexOf('.') + 1) + CLASS_FILE_SUFFIX)) {
-                    Path target = classes.resolve(name.substring(CLASS_OUTPUT_PREFIX.length()))
-                    Files.createDirectories(target.parent)
-                    file.openInputStream().withCloseable { Files.copy(it, target) }
+            parser.generate(JavaFileObjects.forSourceString(TRIGGER, TRIGGER_SOURCE))
+                .findAll { JavaFileObject file -> file.name.startsWith(CLASS_OUTPUT_PREFIX) && !file.name.endsWith(trigger) }
+                .each { JavaFileObject file ->
+                    copyClassOutput(file, classes)
                     before << file
                 }
-            }
         }
         return before
+    }
+
+    // copies a class or a resource a compilation wrote to the directory of the classes
+    private static void copyClassOutput(JavaFileObject file, Path classes) {
+        Path target = classes.resolve(file.name.substring(CLASS_OUTPUT_PREFIX.length()))
+        Files.createDirectories(target.parent)
+        file.openInputStream().withCloseable { Files.copy(it, target) }
     }
 
     /**
