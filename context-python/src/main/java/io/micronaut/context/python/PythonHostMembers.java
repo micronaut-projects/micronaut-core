@@ -370,7 +370,7 @@ public final class PythonHostMembers {
         // replaces an element that cannot keep it. The wrapper is converted only then: converting it reads its own
         // Python object, which may belong to another context that a call of another lease holds. An argument that
         // cannot keep it is not handed over at all (handedOverArgument), so none is passed for the arguments
-        Object[] arguments = new Object[2 + items.length + wrapperCount * 3];
+        @Nullable Object[] arguments = new Object[2 + items.length + wrapperCount * 3];
         arguments[0] = items.length;
         arguments[1] = accessorAliases;
         System.arraycopy(items, 0, arguments, 2, items.length);

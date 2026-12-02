@@ -1129,7 +1129,7 @@ public final class PythonCoercion {
             return;
         }
         Context context = target.getContext();
-        Object[] members = coerceArgumentsToContext(context, values);
+        @Nullable Object[] members = coerceArgumentsToContext(context, values);
         for (int i = 0; i < members.length; i++) {
             if (members[i] == null) {
                 if (members == values || members.getClass() != Object[].class) {
