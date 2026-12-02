@@ -257,9 +257,19 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
             import java
             host_members = java.type('io.micronaut.context.python.PythonHostMembers')
             collection_type = java.type('java.util.Collection')
+            list_type = java.type('java.util.List')
 
             def handed_over(value):
                 return host_members.pythonObject(value) if isinstance(value, JavaWrapperView) else value
+
+            def handed_over_by_index(elements):
+                # a list is iterated as Python iterates its own: by index, up to the size it has at each step,
+                # so a loop sees the elements its body appends or stores ahead of it, and stops at a removal,
+                # where a batch read up front would not
+                index = 0
+                while index < elements.size():
+                    yield handed_over(elements.get(index))
+                    index += 1
 
             def lazily_handed_over(iterable):
                 iterator = iterable.iterator()
@@ -282,8 +292,11 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
                 __slots__ = ()
 
                 def __iter__(self):
-                    # a collection holds its elements already and is handed over in batches, where a lazy
-                    # iterable (a cursor, a generator) is handed over element by element
+                    # a list is read by index, as Python reads its own; any other collection holds its elements
+                    # already and is handed over in batches, where a lazy iterable (a cursor, a generator) is
+                    # handed over element by element
+                    if isinstance(self, list_type):
+                        return handed_over_by_index(self)
                     if isinstance(self, collection_type):
                         return handed_over_in_batches(self)
                     return lazily_handed_over(self)
