@@ -44,8 +44,10 @@ dependencies {
     testRuntimeOnly(libs.junit.platform.launcher)
 }
 
-// The module's sources are large enough that Checkstyle ran out of the default heap of its worker on CI
+// The module's sources are large enough that Checkstyle ran out of the default heap of its worker on CI. The heap
+// of the worker is an incubating property of Gradle, and the only way to give it one.
 tasks.withType<Checkstyle>().configureEach {
+    @Suppress("UnstableApiUsage")
     maxHeapSize.set("1g")
 }
 
