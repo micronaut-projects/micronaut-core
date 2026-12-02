@@ -644,7 +644,7 @@ public final class PythonCoercion {
         if (!(coercible instanceof PooledValueCoercible pooled) || current == null || isValueInContext(value, current)) {
             return new HandedOver(value, new PythonHostMembers.HandedOverOwner(coercible, null));
         }
-        Object[] state = wrapperState(coercible);
+        @Nullable Object @Nullable [] state = wrapperState(coercible);
         Map<Value, HandedOverCopy> copies = PythonContextRegistry.state(current).handedOverCopies;
         if (state != null) {
             HandedOverCopy cached = copies.get(value);
@@ -674,13 +674,13 @@ public final class PythonCoercion {
      * @param coercible The wrapper
      * @return The values, or {@code null}
      */
-    static Object @Nullable [] wrapperState(ValueCoercible coercible) {
+    static @Nullable Object @Nullable [] wrapperState(ValueCoercible coercible) {
         BeanIntrospection<Object> introspection = INTROSPECTIONS.get(coercible.getClass()).orElse(null);
         if (introspection == null) {
             return null;
         }
         Collection<BeanProperty<Object, Object>> properties = introspection.getBeanProperties();
-        Object[] state = new Object[properties.size()];
+        @Nullable Object[] state = new Object[properties.size()];
         int i = 0;
         for (BeanProperty<Object, Object> property : properties) {
             Object propertyValue = property.isWriteOnly() ? null : property.get(coercible);

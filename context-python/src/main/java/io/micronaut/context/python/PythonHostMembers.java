@@ -133,7 +133,7 @@ public final class PythonHostMembers {
      */
     @UsedByGeneratedCode
     public static Value pythonElements(Value iterator, int max) {
-        Iterator<?> elements = (Iterator<?>) iterator.asHostObject();
+        Iterator<?> elements = iterator.asHostObject();
         List<Object> batch = new ArrayList<>(Math.min(max, 64));
         while (batch.size() < max && elements.hasNext()) {
             batch.add(elements.next());
@@ -210,8 +210,8 @@ public final class PythonHostMembers {
      */
     @UsedByGeneratedCode
     public static Value optionalElementOrElse(Value optional, Value other) {
-        Optional<?> content = (Optional<?>) optional.asHostObject();
-        return content.isPresent() ? handOverOne(content.get()) : other;
+        Optional<?> content = optional.asHostObject();
+        return content.<Value>map(PythonHostMembers::handOverOne).orElse(other);
     }
 
     /**
@@ -420,14 +420,14 @@ public final class PythonHostMembers {
      */
     static final class HandedOverOwner {
         private final WeakReference<Object> wrapper;
-        private final AtomicReference<Object @Nullable []> state;
+        private final AtomicReference<@Nullable Object @Nullable []> state;
 
-        HandedOverOwner(Object wrapper, Object @Nullable [] state) {
+        HandedOverOwner(Object wrapper, @Nullable Object @Nullable [] state) {
             this.wrapper = new WeakReference<>(wrapper);
             this.state = new AtomicReference<>(state);
         }
 
-        Object @Nullable [] state() {
+        @Nullable Object @Nullable [] state() {
             return state.get();
         }
 
