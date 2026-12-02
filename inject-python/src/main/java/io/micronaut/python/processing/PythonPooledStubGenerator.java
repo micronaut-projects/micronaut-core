@@ -40,6 +40,7 @@ import io.micronaut.sourcegen.model.MethodDef;
 import io.micronaut.sourcegen.model.ParameterDef;
 import io.micronaut.sourcegen.model.StatementDef;
 import io.micronaut.sourcegen.model.TypeDef;
+import io.micronaut.sourcegen.model.VariableDef;
 import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.element.Modifier;
@@ -56,6 +57,8 @@ import static io.micronaut.python.processing.PythonStubGenerator.PYTHON_CONTEXT_
 import static io.micronaut.python.processing.PythonStubGenerator.FROM_POLYGLOT_VALUE;
 import static io.micronaut.python.processing.PythonStubGenerator.POLYGLOT_VALUE;
 import static io.micronaut.python.processing.PythonStubGenerator.PYTHON_ASYNCIO_RUNTIME;
+import static io.micronaut.python.processing.PythonStubGenerator.PYTHON_INVOCATION;
+import static io.micronaut.python.processing.PythonStubGenerator.WITH_VARARGS;
 import static io.micronaut.python.processing.PythonStubGenerator.addReferencedPythonClassReferenceFields;
 import static io.micronaut.python.processing.PythonStubGenerator.convertedElementPublisher;
 import static io.micronaut.python.processing.PythonStubGenerator.erasedType;
@@ -67,6 +70,7 @@ import static io.micronaut.python.processing.PythonStubGenerator.pythonClassRefe
 import static io.micronaut.python.processing.PythonStubGenerator.pythonClassAnnotation;
 import static io.micronaut.python.processing.PythonStubGenerator.pythonClassReferenceField;
 import static io.micronaut.python.processing.PythonStubGenerator.propertyType;
+import static io.micronaut.python.processing.PythonStubGenerator.spreadsVarargs;
 
 final class PythonPooledStubGenerator {
     /**
@@ -87,6 +91,7 @@ final class PythonPooledStubGenerator {
     private static final ClassTypeDef PYTHON_POOLED_RUNTIME = ClassTypeDef.of("io.micronaut.context.python.PythonPooledRuntime");
     private static final String POOLED_INSTANCE_FIELD = "graalpyPooledInstance";
     private static final String FROM_POOLED_VALUE_FACTORY = "fromPooledValueFactory";
+    private static final String NO_SUPER_VALUE_METHOD = "graalpyNoSuperValue";
     private static final TypeDef VALUE_FACTORY = TypeDef.parameterized(
         ClassTypeDef.of("java.util.function.Function"), POLYGLOT_CONTEXT, POLYGLOT_VALUE);
     private static final String REPORTED_POOLED_DEPENDENCIES = "micronaut.python.reported-pooled-dependencies";
@@ -268,6 +273,22 @@ final class PythonPooledStubGenerator {
         if (superType instanceof AbstractPythonClassElement) {
             builder.superclass(ClassTypeDef.of(PythonStubGenerator.javaTypeName(superType)));
         }
+        // The stub of a Python superclass is constructed from the Python object it wraps, or creates
+        // one itself; this class has no single object to give it (it serves one per context) and
+        // overrides asPolyglotValue(), which the inherited bridge methods call. So it is constructed
+        // with no value, rather than through a no-argument constructor it may not have (it does not
+        // when the inherited __init__ takes arguments) and that would create an object of the
+        // superclass nothing uses.
+        boolean constructsSuperWithoutValue = superType instanceof AbstractPythonClassElement
+            && PythonStubGenerator.hasValueConstructorChain(superType);
+        if (constructsSuperWithoutValue) {
+            // A null literal, even cast, is generated as a bare null, which the (Value) and the
+            // (PythonClassReference) constructors of the superclass stub would both accept.
+            builder.addMethod(MethodDef.builder(NO_SUPER_VALUE_METHOD)
+                .addModifiers(Modifier.PRIVATE, Modifier.STATIC)
+                .returns(POLYGLOT_VALUE)
+                .build((aThis, params) -> ExpressionDef.nullValue().returning()));
+        }
 
         List<PropertyElement> beanProperties = element.getBeanProperties();
         if (!beanProperties.isEmpty()) {
@@ -289,7 +310,7 @@ final class PythonPooledStubGenerator {
         // AOP-proxied, when it holds one Python proxy per context. Only what they do with it differs.
         FieldDef pooledInstanceField = pooledInstanceField();
         builder.addField(pooledInstanceField);
-        addPooledValueFactory(builder, thisType, pooledInstanceField, typeName);
+        addPooledValueFactory(builder, thisType, pooledInstanceField, typeName, constructsSuperWithoutValue);
         FieldDef pooledInstance = pooledInstanceField;
         if (hasConstructorArguments) {
             // The bean owns its per-context instances, because the pool's cache is keyed by class
@@ -299,7 +320,7 @@ final class PythonPooledStubGenerator {
             for (ParameterElement parameter : constructorParameters) {
                 ctor.addParameter(ParameterDef.builder(parameter.getName(), erasedType(parameter.getGenericType())).build());
             }
-            builder.addMethod(ctor.build(((aThis, params) -> aThis.field(pooledInstance).assign(
+            builder.addMethod(ctor.build(((aThis, params) -> constructorBody(constructsSuperWithoutValue, thisType, aThis, aThis.field(pooledInstance).assign(
                 POOLED_INSTANCE.instantiate(
                     List.of(
                         pythonClassReference(element, pythonClassReference),
@@ -307,7 +328,7 @@ final class PythonPooledStubGenerator {
                         TypeDef.OBJECT.array().instantiate(params)
                     )
                 )
-            ))));
+            )))));
 
             builder.addMethod(MethodDef.builder(AS_POLYGLOT_VALUE)
                 .addModifiers(Modifier.PUBLIC)
@@ -333,12 +354,12 @@ final class PythonPooledStubGenerator {
             MethodDef.MethodDefBuilder valueCtor = MethodDef.constructor()
                 .addModifiers(Modifier.PUBLIC)
                 .addParameter(ParameterDef.builder("value", POLYGLOT_VALUE).build());
-            builder.addMethod(valueCtor.build(((aThis, params) -> aThis.field(pooledInstance).assign(
+            builder.addMethod(valueCtor.build(((aThis, params) -> constructorBody(constructsSuperWithoutValue, thisType, aThis, aThis.field(pooledInstance).assign(
                 POOLED_INSTANCE.invokeStatic("seeded", POOLED_INSTANCE, List.of(
                     pythonClassReference(element, pythonClassReference),
                     params.getFirst()
                 ))
-            ))));
+            )))));
 
             builder.addMethod(MethodDef.builder(FROM_POLYGLOT_VALUE)
                 .addModifiers(Modifier.PUBLIC, Modifier.STATIC)
@@ -349,8 +370,8 @@ final class PythonPooledStubGenerator {
         } else {
             // The pool's per-class cache serves this bean, so the holder stays null.
             MethodDef.MethodDefBuilder ctor = MethodDef.constructor();
-            builder.addMethod(ctor.build(((aThis, params) ->
-                aThis.field(pooledInstance).assign(ExpressionDef.nullValue()))));
+            builder.addMethod(ctor.build(((aThis, params) -> constructorBody(constructsSuperWithoutValue, thisType, aThis,
+                aThis.field(pooledInstance).assign(ExpressionDef.nullValue())))));
 
             builder.addMethod(MethodDef.builder(AS_POLYGLOT_VALUE)
                 .addModifiers(Modifier.PUBLIC)
@@ -379,11 +400,15 @@ final class PythonPooledStubGenerator {
                 .build(((aThis, methodParameters) -> thisType.instantiate().returning())));
         }
 
+        // The methods inherited from a Python superclass are bridged here too: the bridge of the
+        // superclass stub reaches the object through asPolyglotValue(), which releases the context it
+        // leased before returning, so the arguments would be converted and the method run in a context
+        // no longer leased to the call. The pooled bridge converts and runs both under one lease.
         List<MethodElement> methodsToBridge = element.getEnclosedElements(
             ElementQuery.ALL_METHODS
                 .onlyAccessible()
                 .onlyInstance()
-                .onlyDeclared()
+                .filter(method -> method.getDeclaringType() instanceof AbstractPythonClassElement)
                 .annotated(ann -> ann.hasStereotype(Around.class)
                     || ann.hasStereotype(AnnotationUtil.SCOPE)
                     || isDeclaredBeanMethod(ann)
@@ -452,7 +477,7 @@ final class PythonPooledStubGenerator {
             .returns(thisType)
             .build(((aThis, methodParameters) -> thisType.instantiate().returning())));
 
-        addPooledValueFactory(builder, thisType, pooledInstanceField, typeName);
+        addPooledValueFactory(builder, thisType, pooledInstanceField, typeName, false);
 
         List<MethodElement> methodsToBridge = scriptElement.getEnclosedElements(
             ElementQuery.ALL_METHODS
@@ -499,11 +524,9 @@ final class PythonPooledStubGenerator {
             methodBuilder.addParameter(ParameterDef.builder(parameter.getName(), parameterType).build());
         }
 
+        boolean spreadsVarargs = spreadsVarargs(methodElement, element);
         builder.addMethod(methodBuilder.build(((aThis, methodParameters) -> {
-            List<ExpressionDef> parameterExpressions = new ArrayList<>();
-            for (int i = 0; i < methodElement.getParameters().length; i++) {
-                parameterExpressions.add(methodParameters.get(i));
-            }
+            List<ExpressionDef> parameterExpressions = pythonArguments(methodParameters, spreadsVarargs);
             // A bean that owns its per-context instances is invoked through the holder. One without
             // arguments passes the holder too, so that a proxy takes over when there is one, and
             // otherwise goes through the pool's class cache.
@@ -549,11 +572,9 @@ final class PythonPooledStubGenerator {
             methodBuilder.addParameter(ParameterDef.builder(parameter.getName(), parameterType).build());
         }
 
+        boolean spreadsVarargs = spreadsVarargs(methodElement, methodElement.getOwningType());
         builder.addMethod(methodBuilder.build(((aThis, methodParameters) -> {
-            List<ExpressionDef> parameterExpressions = new ArrayList<>();
-            for (int i = 0; i < methodElement.getParameters().length; i++) {
-                parameterExpressions.add(methodParameters.get(i));
-            }
+            List<ExpressionDef> parameterExpressions = pythonArguments(methodParameters, spreadsVarargs);
             List<ExpressionDef> args = new ArrayList<>();
             // the holder first, so a proxy takes over when the module is advised
             args.add(aThis.field(pooledInstanceField));
@@ -572,6 +593,29 @@ final class PythonPooledStubGenerator {
             return bridgeReturnValue(allClasses, methodElement, invoked);
         })));
 
+    }
+
+    /**
+     * The arguments a pooled bridge passes on to the Python method. A method declaring {@code *args}
+     * takes the trailing Java array spread into positional arguments, as the bridge of a plain stub
+     * passes it; the arguments are converted later, in the context leased to the call, by the pooled
+     * runtime. Keyword-only parameters and {@code **kwargs} are not part of the Java signature of either
+     * bridge, so the Python method falls back to their defaults through both alike.
+     *
+     * @param methodParameters The parameters of the bridge
+     * @param spreadsVarargs Whether the Python method declares {@code *args}
+     * @return The arguments
+     */
+    private static List<ExpressionDef> pythonArguments(List<VariableDef.MethodParameter> methodParameters, boolean spreadsVarargs) {
+        if (!spreadsVarargs) {
+            return new ArrayList<>(methodParameters);
+        }
+        return List.of(PYTHON_INVOCATION.invokeStatic(
+            WITH_VARARGS,
+            TypeDef.OBJECT.array(),
+            TypeDef.OBJECT.array().instantiate(methodParameters.subList(0, methodParameters.size() - 1)),
+            methodParameters.getLast()
+        ));
     }
 
     private static StatementDef completionStage(MethodElement methodElement, ExpressionDef stage) {
@@ -687,11 +731,12 @@ final class PythonPooledStubGenerator {
     private static void addPooledValueFactory(ClassDef.ClassDefBuilder builder,
                                               ClassTypeDef thisType,
                                               FieldDef holder,
-                                              String displayName) {
+                                              String displayName,
+                                              boolean constructsSuperWithoutValue) {
         builder.addMethod(MethodDef.constructor()
             .addModifiers(Modifier.PRIVATE)
             .addParameter(ParameterDef.builder("pooledInstance", POOLED_INSTANCE).build())
-            .build(((aThis, params) -> aThis.field(holder).assign(params.getFirst()))));
+            .build(((aThis, params) -> constructorBody(constructsSuperWithoutValue, thisType, aThis, aThis.field(holder).assign(params.getFirst())))));
 
         builder.addMethod(MethodDef.builder(FROM_POOLED_VALUE_FACTORY)
             .addModifiers(Modifier.PUBLIC, Modifier.STATIC)
@@ -705,6 +750,21 @@ final class PythonPooledStubGenerator {
                     methodParameters.getFirst()
                 ))
             ).returning())));
+    }
+
+    /**
+     * The body of a constructor of a pooled class, preceded by {@code super(graalpyNoSuperValue())},
+     * a {@code null} {@code Value}, when the class extends a Python class whose stub is constructed
+     * without a value, see {@link PythonStubGenerator#hasValueConstructorChain}.
+     */
+    private static StatementDef constructorBody(boolean constructsSuperWithoutValue, ClassTypeDef thisType, VariableDef.This aThis, StatementDef body) {
+        if (!constructsSuperWithoutValue) {
+            return body;
+        }
+        return StatementDef.multi(
+            aThis.superRef().invokeSuperConstructor(thisType.invokeStatic(NO_SUPER_VALUE_METHOD, POLYGLOT_VALUE, List.of())),
+            body
+        );
     }
 
     private static boolean isDeclaredBeanMethod(AnnotationMetadata annotationMetadata) {
