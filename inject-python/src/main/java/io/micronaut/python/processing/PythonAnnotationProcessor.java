@@ -168,6 +168,7 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
         del __micronaut_file, __micronaut_src, __micronaut_os, __micronaut_SourceFileLoader
         """;
     private static final String PYTHON_LANGUAGE = "python";
+    private static final String PACKAGE_INITIALISER = "__init__.py";
     /** The kinds of the members the Java imports manifest records. */
     private static final String KIND_CLASS = "class";
     private static final String KIND_INTERFACE = "interface";
@@ -328,6 +329,8 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
     private PythonProcessingSession processingSession;
     private @Nullable CompilationProfiler profiler;
     private final Set<String> writtenVfsPaths = new LinkedHashSet<>();
+    // the packages (relative directories ending in '/') whose source __init__.py only marks the package
+    private final Set<String> markedPackages = new TreeSet<>();
 
     /**
      * Set the callback to be invoked for each class element created during processing.
@@ -593,6 +596,7 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
     private void processAnnotationTimed(TypeElement element, PythonApplicationValues values) {
         writtenVfsPaths.clear();
         pendingBytecode.clear();
+        markedPackages.clear();
         try {
             ClassElement originatingElement = javaVisitorContext.getRequiredClassElement(
                 element.getQualifiedName().toString(),
@@ -607,6 +611,16 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
             CompilationProfiler.increment(profiler, "python.transformed-sources", transformedList.size());
             // Extract decorators from the code
             if (transformedList.isEmpty()) {
+                // a source set holding only package markers still contributes their packages
+                if (!markedPackages.isEmpty() && StringUtils.isEmpty(values.code()) && (incrementalSources == null || processAggregatingVisitors)) {
+                    StringBuilder filesList = new StringBuilder();
+                    try (var _ = CompilationProfiler.span(profiler, "python.vfs")) {
+                        writeMarkedPackageInitialisers(filesList, new HashSet<>(), originatingElement);
+                    }
+                    try (var _ = CompilationProfiler.span(profiler, "python.manifest")) {
+                        writeFilesList(filesList, originatingElement);
+                    }
+                }
                 return;
             }
             try (var _ = CompilationProfiler.span(profiler, "python.source-visitors")) {
@@ -717,6 +731,7 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
                                 membersContent.insert(0, memberModules.append("}\n").toString());
                                 writePackageMembers(filesList, APPLICATION_SRC_PATH + parent, root, new PackageContribution(membersContent, members), initialisedPackages, originatingElement);
                             }
+                            writeMarkedPackageInitialisers(filesList, initialisedPackages, originatingElement);
                         }
                     }
                 }
@@ -1158,12 +1173,19 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
                                             // temporary workaround
                                             return FileVisitResult.CONTINUE;
                                         }
-                                        if ("__init__.py".equals(file.getFileName().toString())) {
-                                            throw new ProcessingException(
-                                                originatingElement,
-                                                "Custom __init__.py files are not supported in Pyronaut applications. " +
-                                                    "Micronaut generates package __init__.py files for the GraalPy VFS; remove [" + relative + "] from the project source."
-                                            );
+                                        if (PACKAGE_INITIALISER.equals(file.getFileName().toString())) {
+                                            // the compiler generates the initialiser of every package, which merges the
+                                            // classes each compilation contributes to it; an initialiser holding nothing
+                                            // but a docstring only marks the package and is left to the generated one
+                                            String problem = parser.packageMarkerProblem(Files.readAllBytes(file), relative);
+                                            if (problem != null) {
+                                                throw new ProcessingException(originatingElement, customPackageInitialiserMessage(relative, problem));
+                                            }
+                                            int parentEnd = relative.lastIndexOf('/');
+                                            if (parentEnd > 0) {
+                                                markedPackages.add(relative.substring(0, parentEnd + 1));
+                                            }
+                                            return FileVisitResult.CONTINUE;
                                         }
                                         files.put(relative, file);
                                     }
@@ -1189,6 +1211,22 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
                 selectTransformSources(sources).toArray(new Source[0])
             );
         }
+    }
+
+    /**
+     * The failure for a package {@code __init__.py} with code of its own, which would replace the
+     * initialiser the compiler generates for the package.
+     *
+     * @param relative The path of the initialiser relative to its source directory
+     * @param problem Why the initialiser does not only mark its package ({@code "contains code"} or a syntax error)
+     * @return The message
+     */
+    static String customPackageInitialiserMessage(String relative, String problem) {
+        return "Custom __init__.py files are not supported in Pyronaut applications: [" + relative + "] " + problem + ". " +
+            "Micronaut generates the __init__.py of every package, which already exports each top-level class of the package's modules " +
+            "(from pkg import Class works without an initialiser). An __init__.py that is empty or holds only a docstring, pass or from __future__ imports is accepted. " +
+            "Move the code of [" + relative + "] into a module of the package, for example functions and constants into a module " +
+            "imported by name, and package start-up work into a bean.";
     }
 
     final List<Source> selectTransformSources(List<Source> sources) {
@@ -1485,9 +1523,28 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
         if (initialisedPackages.add(membersPath)) {
             writePythonToVfs(filesList, membersPath, content, originatingElement);
         }
-        String initialiserPath = directory + (root ? "__main__.py" : "__init__.py");
+        String initialiserPath = directory + (root ? "__main__.py" : PACKAGE_INITIALISER);
         if (initialisedPackages.add(initialiserPath)) {
             writePythonToVfs(filesList, initialiserPath, root ? LAUNCHER_SOURCE : PACKAGE_INIT_SOURCE, originatingElement);
+        }
+    }
+
+    /**
+     * Writes the initialiser of each package marked by its own {@code __init__.py}, which stays a package
+     * without a module exporting a class (only functions, only subpackages, or nothing else at all).
+     *
+     * @param filesList The virtual file system file list
+     * @param initialisedPackages The initialisers and members modules already written by this compilation
+     * @param originatingElement The originating element
+     */
+    private void writeMarkedPackageInitialisers(StringBuilder filesList,
+                                                Set<String> initialisedPackages,
+                                                ClassElement originatingElement) {
+        for (String markedPackage : markedPackages) {
+            String initialiserPath = APPLICATION_SRC_PATH + markedPackage + PACKAGE_INITIALISER;
+            if (initialisedPackages.add(initialiserPath)) {
+                writePythonToVfs(filesList, initialiserPath, PACKAGE_INIT_SOURCE, originatingElement);
+            }
         }
     }
 

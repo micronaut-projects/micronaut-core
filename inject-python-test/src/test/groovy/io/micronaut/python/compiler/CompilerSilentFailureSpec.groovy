@@ -347,6 +347,68 @@ class ServiceB:
         classLoader?.close()
     }
 
+    def "renaming, adding and removing a class in an incremental re-compile keeps the package loadable"() {
+        given: "a package with a plain class and an unrelated sibling module whose bean reads the package members"
+        def cacheDir = File.createTempDir("python-silent-failure-cache", "")
+        writeSource("bookshelf/widget.py", '''
+class Widget:
+    pass
+''')
+        writeSource("bookshelf/other.py", '''
+from jakarta.inject import Singleton
+from micronaut.context.annotation import Executable
+
+
+@Singleton
+class Shelf:
+    @Executable
+    def members(self) -> str:
+        import bookshelf
+        return ','.join(name for name in ['Widget', 'Gadget', 'Sprocket'] if hasattr(bookshelf, name))
+''')
+
+        expect:
+        compileIncrementally(cacheDir)
+        shelfMembers() == "Widget"
+
+        when: "the class is renamed"
+        writeSource("bookshelf/widget.py", '''
+class Gadget:
+    pass
+''')
+        compileIncrementally(cacheDir)
+
+        then:
+        shelfMembers() == "Gadget"
+
+        when: "a class is added"
+        writeSource("bookshelf/widget.py", '''
+class Gadget:
+    pass
+
+
+class Sprocket:
+    pass
+''')
+        compileIncrementally(cacheDir)
+
+        then:
+        shelfMembers() == "Gadget,Sprocket"
+
+        when: "a class is removed"
+        writeSource("bookshelf/widget.py", '''
+class Sprocket:
+    pass
+''')
+        compileIncrementally(cacheDir)
+
+        then:
+        shelfMembers() == "Sprocket"
+
+        cleanup:
+        cacheDir?.deleteDir()
+    }
+
     def "an annotated class of one name wins over a plain class of another module whatever the module order"() {
         given: "the plain class sorts after the bean"
         writeSource("app/${beanModule}.py", '''
@@ -1057,6 +1119,22 @@ def create(widget: Annotated[Widget, Body]) -> str:
             .targetDir(targetDir)
             .build()
             .compile()
+    }
+
+    /**
+     * Starts the compiled application in a fresh Python context and returns the members of the
+     * bookshelf package the Shelf bean sees.
+     */
+    private String shelfMembers() {
+        PythonContextRuntime.resetContext()
+        try (def classLoader = new URLClassLoader(targetDir.toURI().toURL())) {
+            // started inside the loader's scope, so a startup failure still closes the loader
+            try (def context = ApplicationContext.builder().classLoader(classLoader).build().start()) {
+                return context.getBean(classLoader.loadClass("bookshelf.Shelf")).members()
+            }
+        } finally {
+            PythonContextRuntime.resetContext()
+        }
     }
 
     private File vfsFile(String relativePath) {

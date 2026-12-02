@@ -54,6 +54,7 @@ import org.jetbrains.annotations.NotNull;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
@@ -97,6 +98,31 @@ public final class PythonAstParser {
                 header + _mn_runtime_marshal.dumps(code)
             )
         """, "micronaut-runtime-ast-compiler.py").cached(true).buildLiteral();
+    private static final Source PACKAGE_MARKER_SOURCE = Source.newBuilder(PYTHON, """
+        import ast as _mn_marker_ast
+
+        def _mn_package_marker_problem(source, filename):
+            # the bytes of the file (passed as a latin-1 string), decoded by Python itself so a coding
+            # declaration is honoured; compiling (without running) also rejects an unknown or misplaced
+            # __future__ feature, which parsing alone accepts
+            source = source.encode('latin-1')
+            try:
+                compile(source, filename, 'exec', dont_inherit=True)
+                body = _mn_marker_ast.parse(source, filename).body
+            except SyntaxError as error:
+                return 'is not valid Python: ' + str(error.msg) + ' (line ' + str(error.lineno) + ')'
+            first = body[0] if body else None
+            if (isinstance(first, _mn_marker_ast.Expr) and isinstance(first.value, _mn_marker_ast.Constant)
+                    and isinstance(first.value.value, str)):
+                body = body[1:]
+            # `pass` and `from __future__ import ...` change nothing a generated initialiser needs
+            if all(isinstance(statement, _mn_marker_ast.Pass)
+                   or (isinstance(statement, _mn_marker_ast.ImportFrom) and statement.module == '__future__'
+                       and statement.level == 0)
+                   for statement in body):
+                return None
+            return 'contains code'
+        """, "micronaut-package-marker.py").cached(true).buildLiteral();
     // The driver snippets read their inputs from the context bindings, so one cached Source serves
     // every file: GraalPy parses a cached Source once per context instead of once per evaluation.
     private static final Source PROCESSOR_SOURCE = Source.newBuilder(PYTHON, getSource(), "micronaut-processor-driver.py").cached(true).buildLiteral();
@@ -318,6 +344,30 @@ public final class PythonAstParser {
             }
             return newContextBuilder(classLoader, fileSystem).build();
         }
+    }
+
+    /**
+     * Checks whether the given package {@code __init__.py} only marks its directory as a package:
+     * it holds no statement other than an optional docstring, {@code pass} and {@code from __future__}
+     * imports (blank lines and comments aside). The compiler generates the initialiser of every package
+     * itself, so such a file has nothing to add (its docstring is discarded).
+     *
+     * <p>The file is decoded by Python, honouring a coding declaration, and compiled without being run,
+     * so an unknown or misplaced {@code __future__} feature is a syntax error.</p>
+     *
+     * @param source The bytes of the initialiser
+     * @param fileName The name of the initialiser reported by a syntax error
+     * @return {@code null} when the initialiser only marks its package, otherwise why it does not
+     * ({@code "contains code"} or {@code "is not valid Python: ..."})
+     */
+    @Nullable String packageMarkerProblem(byte[] source, String fileName) {
+        Value problem = context.getBindings(PYTHON).getMember("_mn_package_marker_problem");
+        if (problem == null) {
+            context.eval(PACKAGE_MARKER_SOURCE);
+            problem = context.getBindings(PYTHON).getMember("_mn_package_marker_problem");
+        }
+        Value result = problem.execute(new String(source, StandardCharsets.ISO_8859_1), fileName);
+        return result.isNull() ? null : result.asString();
     }
 
     PythonBytecodeCompiler bytecodeCompiler() {
