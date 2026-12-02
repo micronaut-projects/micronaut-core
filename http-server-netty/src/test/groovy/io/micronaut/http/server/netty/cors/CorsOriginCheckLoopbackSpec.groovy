@@ -271,6 +271,17 @@ class CorsOriginCheckLoopbackSpec extends Specification {
         status(origin: 'https://backend.internal', host: 'backend.internal') == 403
     }
 
+    void "a subclass of the resolver that answers the server's own host on purpose is followed"() {
+        given: 'a resolver that always answers the host of the server, and a request without the configured host header'
+        start(['micronaut.server.cors.origin-check': 'all',
+               'micronaut.server.host-resolution.host-header': 'X-Forwarded-Host',
+               'spec.embedded': true])
+
+        expect: 'the answer equals the fallback of the default resolver, and is followed'
+        status(origin: "http://127.0.0.1:${server.port}", host: "127.0.0.1:${server.port}") == 200
+        status(origin: 'http://127.0.0.1:3000', host: "127.0.0.1:${server.port}") == 403
+    }
+
     void "the WebSocket handshake to a server bound to loopback is checked"() {
         given:
         start([:])
@@ -394,6 +405,21 @@ class CorsOriginCheckLoopbackSpec extends Specification {
         @Override
         String resolve(io.micronaut.http.HttpRequest request) {
             return 'https://canonical.test'
+        }
+    }
+
+    @Requires(property = 'spec.embedded', value = 'true')
+    @io.micronaut.context.annotation.Replaces(io.micronaut.http.server.util.DefaultHttpHostResolver)
+    @jakarta.inject.Singleton
+    static class EmbeddedHostResolver extends io.micronaut.http.server.util.DefaultHttpHostResolver {
+        EmbeddedHostResolver(io.micronaut.http.server.HttpServerConfiguration serverConfiguration,
+                             io.micronaut.context.BeanProvider<EmbeddedServer> embeddedServer) {
+            super(serverConfiguration, embeddedServer)
+        }
+
+        @Override
+        String resolve(io.micronaut.http.HttpRequest request) {
+            return getEmbeddedHost()
         }
     }
 

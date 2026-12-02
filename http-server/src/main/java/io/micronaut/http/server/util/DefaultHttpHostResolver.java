@@ -81,10 +81,12 @@ public class DefaultHttpHostResolver implements HttpHostResolver {
     /**
      * {@inheritDoc}
      *
-     * <p>A subclass that does not change how this class resolves a request gets the same answer. One that does, and
-     * whose answer can equal what this class falls back to on purpose, such as the host of the embedded server for a
-     * request without the configured host header, overrides this method as well: where the answers are equal, the
-     * host is taken to be a fallback.</p>
+     * <p>For a subclass, the answer of {@link #resolve(HttpRequest)} is followed, unless it is the {@code http://localhost}
+     * that {@link #validateHost(String)} answers for a host {@code allowed-hosts} rejects. Where the request tells its
+     * host and the subclass answers as this class does, the answer of this class is used. A subclass that does not
+     * change how this class resolves a request falls back to the host of the embedded server for a request without
+     * the configured host header, like {@link #resolve(HttpRequest)} does; to refuse such a request in the origin check,
+     * it overrides this method.</p>
      */
     @Override
     public @Nullable String resolveRequested(HttpRequest<?> request) {
@@ -92,11 +94,11 @@ public class DefaultHttpHostResolver implements HttpHostResolver {
         if (getClass() == DefaultHttpHostResolver.class) {
             return requested;
         }
-        // a subclass may resolve the host otherwise. Where it answers as this class does, the host it falls back to
-        // is told apart as here; where it answers otherwise, only the fallback to DEFAULT_HOST is known to be no answer.
-        // A subclass whose answer can equal the fallback of this class on purpose overrides this method
+        // a subclass may resolve the host otherwise, and its answer is followed. Where it answers as this class does
+        // and the request tells its host, the host is that of this class, with the scheme of the connection. Only
+        // DEFAULT_HOST, which validateHost answers for a host allowed-hosts rejects, is known to be no answer
         String resolved = resolve(request);
-        if (resolved.equals(defaultResolve(request))) {
+        if (requested != null && resolved.equals(defaultResolve(request))) {
             return requested;
         }
         return resolved.equals(DEFAULT_HOST) ? null : resolved;

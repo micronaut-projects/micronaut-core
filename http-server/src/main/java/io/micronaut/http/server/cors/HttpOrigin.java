@@ -39,6 +39,7 @@ final class HttpOrigin {
 
     private static final int HTTP_PORT = 80;
     private static final int HTTPS_PORT = 443;
+    private static final String HTTP = "http";
     private static final String HTTPS = "https";
     private static final int MAX_PORT = 65535;
 
@@ -154,27 +155,30 @@ final class HttpOrigin {
     }
 
     /**
-     * Whether this origin names the host and the port of a request. The scheme is compared only where the request is
-     * over https: then an origin on http is not the request's own. A request the server sees over http may have been
-     * sent over https to a proxy that terminates TLS, unless the server reads a protocol header, so any scheme is
-     * accepted then. A host without a written port is taken to be on the port 80 or 443, since a resolved host leaves
-     * out either, whatever its scheme.
+     * Whether this origin, which must be on http or https, names the host and the port of a request. The scheme is
+     * compared only where the request is over https: then an origin on http is not the request's own, and a host
+     * without a written port is on 443. A request the server sees over http may have been sent over https to a proxy
+     * that terminates TLS, unless the server reads a protocol header, so an origin on either scheme is accepted then,
+     * and a host without a written port is taken to be on the port 80 or 443, since a resolved host leaves out either.
      *
      * @param target The host of the request, see {@link #ofHost(String)}
      * @return Whether this origin is the request's own
      */
     boolean isHostOf(HttpOrigin target) {
-        if (port == null || !host.equals(target.host)) {
+        if (port == null || !host.equals(target.host) || !(HTTP.equals(scheme) || HTTPS.equals(scheme))) {
+            // a page of another scheme, such as a browser extension, is no origin of an HTTP server
             return false;
         }
-        if (HTTPS.equals(target.scheme) && !HTTPS.equals(scheme)) {
+        boolean targetHttps = HTTPS.equals(target.scheme);
+        if (targetHttps && !HTTPS.equals(scheme)) {
             // the server knows it is reached over https, from its TLS or a protocol header: a page on http is not its own
             return false;
         }
         if (target.explicitPort) {
             return port.equals(target.port);
         }
-        return port == HTTP_PORT || port == HTTPS_PORT;
+        // a target over https without a written port is on 443. Over http it may be a proxy that terminates TLS
+        return targetHttps ? port == HTTPS_PORT : port == HTTP_PORT || port == HTTPS_PORT;
     }
 
     /**

@@ -628,7 +628,9 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
     @Override
     public boolean isSecure() {
         ChannelHandlerContext channelHandlerContext = getChannelHandlerContext();
-        return channelHandlerContext.pipeline().get(SslHandler.class) != null;
+        // QUIC, the transport of HTTP/3, always encrypts, with no SslHandler in the pipeline of a stream
+        return channelHandlerContext.pipeline().get(SslHandler.class) != null
+            || QuicConnectionAddresses.find(channelHandlerContext.channel()) != null;
     }
 
     @Override
