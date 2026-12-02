@@ -478,11 +478,12 @@ abstract class AbstractTypeScriptTypeElementSpec extends AbstractTypeElementSpec
         List<JavaFileObject> before = []
         compiled = compiler().compile(library)
         AbstractAnnotationMetadataBuilder.clearMutated()
-        // what the compilation wrote, but the class that only triggers it
-        String trigger = "/" + TRIGGER.substring(TRIGGER.lastIndexOf('.') + 1) + CLASS_FILE_SUFFIX
+        // what the compilation wrote, but the class that only triggers it: by its whole path, as a library may
+        // have a class of the same simple name in a package of its own
+        String trigger = CLASS_OUTPUT_PREFIX + TRIGGER.replace('.', '/') + CLASS_FILE_SUFFIX
         try (def parser = newJavaParser()) {
             parser.generate(JavaFileObjects.forSourceString(TRIGGER, TRIGGER_SOURCE))
-                .findAll { JavaFileObject file -> file.name.startsWith(CLASS_OUTPUT_PREFIX) && !file.name.endsWith(trigger) }
+                .findAll { JavaFileObject file -> file.name.startsWith(CLASS_OUTPUT_PREFIX) && file.name != trigger }
                 .each { JavaFileObject file ->
                     copyClassOutput(file, classes)
                     before << file
