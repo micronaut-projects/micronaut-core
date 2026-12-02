@@ -306,7 +306,7 @@ def __micronaut_hand_over(size, accessor_aliases, *arguments):
 
     The first size arguments are the elements, the rest triples of the index of an element that is the object
     of a generated wrapper, the back-reference to the wrapper and a function returning the wrapper (which is
-    converted only when it is needed). The object is associated with
+    converted only when it is needed), or None for the arguments of a call. The object is associated with
     its wrapper, and its class reports attribute writes to the wrapper, so that Java reads what Python wrote;
     an object that cannot be (a class with __slots__ and no __dict__ or weak references) is replaced by the
     wrapper. With accessor_aliases the class also gets the JavaBean accessors of the wrapper; the arguments of
@@ -327,7 +327,9 @@ def __micronaut_hand_over(size, accessor_aliases, *arguments):
             else:
                 preset = None
         if attributes is None or not _micronaut_associate(value, reference):
-            result[index] = arguments[i + 2]()
+            # an argument that cannot keep the back-reference is not handed over: the call converts it itself
+            fallback = arguments[i + 2]
+            result[index] = None if fallback is None else fallback()
         else:
             if preset is not None:
                 attributes.pop(_MICRONAUT_HOST_MEMBER, None)

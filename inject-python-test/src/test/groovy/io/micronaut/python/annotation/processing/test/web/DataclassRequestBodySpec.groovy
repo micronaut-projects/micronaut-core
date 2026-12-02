@@ -224,7 +224,8 @@ class OrderService:
         return "paired"
 
     def arm(self, fragile: Fragile, order: Order) -> str:
-        order.count += 1
+        # bypasses the hand-over hook: only the write-back after the failing one reaches the field
+        object.__setattr__(order, 'count', order.count + 1)
         fragile.armed = True
         return "armed"
 
