@@ -42,11 +42,15 @@ import io.micronaut.http.cookie.ClientCookieEncoder;
 import io.micronaut.http.cookie.Cookie;
 import io.micronaut.http.ssl.AbstractClientSslConfiguration;
 import io.micronaut.http.ssl.ClientAuthentication;
+import io.micronaut.http.ssl.KeyExchangeGroups;
+import io.micronaut.http.ssl.SslConfiguration;
+import io.micronaut.http.ssl.SslConfigurationException;
 import io.micronaut.http.util.HttpHeadersUtil;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLParameters;
 import java.io.IOException;
 import java.net.Authenticator;
@@ -62,6 +66,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpRequest;
 import java.net.http.HttpTimeoutException;
+import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
@@ -92,6 +97,7 @@ abstract class AbstractJdkHttpClient {
 
     public static final String H2C_ERROR_MESSAGE = "H2C is not supported by the JDK HTTP client";
     public static final String H3_ERROR_MESSAGE = "HTTP/3 is not supported by the JDK HTTP client";
+    public static final String PROXY_SSL_ERROR_MESSAGE = "TLS to the HTTP proxy (proxy-ssl) is not supported by the JDK HTTP client";
     public static final String WEIRD_ALPN_ERROR_MESSAGE = "The only supported ALPN modes are [" + HttpVersionSelection.ALPN_HTTP_1 + "] or [" + HttpVersionSelection.ALPN_HTTP_1 + "," + HttpVersionSelection.ALPN_HTTP_2 + "]";
     /**
      * Request attribute of a request of the raw client, see {@link JdkRawHttpClient}.
@@ -286,6 +292,10 @@ abstract class AbstractJdkHttpClient {
         if (httpVersionSelection.isHttp3()) {
             throw new ConfigurationException(H3_ERROR_MESSAGE);
         }
+        // the JDK client would send the CONNECT and the proxy credentials in plaintext
+        if (configuration.getProxySslConfiguration().filter(SslConfiguration::isEnabled).isPresent()) {
+            throw new ConfigurationException(PROXY_SSL_ERROR_MESSAGE);
+        }
 
         if (httpVersionSelection.isAlpn()) {
             List<String> supportedProtocols = Arrays.asList(httpVersionSelection.getAlpnSupportedProtocols());
@@ -367,7 +377,21 @@ abstract class AbstractJdkHttpClient {
     }
 
     private void configureSsl(HttpClient.Builder builder, AbstractClientSslConfiguration sslConfiguration) {
-        sslBuilder.build(sslConfiguration).ifPresent(builder::sslContext);
+        SSLContext sslContext = sslBuilder.build(sslConfiguration).orElse(null);
+        List<String> groups = sslConfiguration.isEnabled() && KeyExchangeGroups.isConfigured(sslConfiguration)
+            ? KeyExchangeGroups.resolve(sslConfiguration, KeyExchangeGroups.jdkSupport(sslContext), "JDK")
+            : null;
+        if (groups != null) {
+            // the client does not pass the named groups of its SSLParameters on to the engines
+            try {
+                sslContext = new KeyExchangeGroupsSslContext(sslContext == null ? SSLContext.getDefault() : sslContext, groups.toArray(String[]::new));
+            } catch (NoSuchAlgorithmException e) {
+                throw new SslConfigurationException(e);
+            }
+        }
+        if (sslContext != null) {
+            builder.sslContext(sslContext);
+        }
         SSLParameters sslParameters = new SSLParameters();
         sslConfiguration.getClientAuthentication().ifPresent(a -> {
             if (a == ClientAuthentication.WANT) {
@@ -378,6 +402,9 @@ abstract class AbstractJdkHttpClient {
         });
         sslConfiguration.getProtocols().ifPresent(sslParameters::setProtocols);
         sslConfiguration.getCiphers().ifPresent(sslParameters::setCipherSuites);
+        if (groups != null) {
+            sslParameters.setNamedGroups(groups.toArray(String[]::new));
+        }
         builder.sslParameters(sslParameters);
     }
 

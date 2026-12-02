@@ -39,8 +39,10 @@ import io.micronaut.http.multipart.RawFormField;
 import io.micronaut.http.netty.NettyHttpHeaders;
 import io.micronaut.http.netty.body.NettyByteBodyFactory;
 import io.netty.buffer.ByteBuf;
+import io.netty.buffer.ByteBufAllocator;
 import io.netty.buffer.CompositeByteBuf;
 import io.netty.buffer.Unpooled;
+import io.netty.buffer.WrappedByteBuf;
 import io.netty.channel.Channel;
 import io.netty.channel.EventLoop;
 import io.netty.contrib.multipart.ContentDisposition;
@@ -92,6 +94,7 @@ public final class FormDemuxer implements BufferConsumer {
     private final EventLoop eventLoop;
     private final SizeLimitTracker.TrackerPair totalTracker;
     private final BodySizeLimits fieldLimits;
+    private final boolean singleBuffer;
     @Nullable
     private final Upstream upstream;
 
@@ -163,6 +166,7 @@ public final class FormDemuxer implements BufferConsumer {
             // and requires immediate results, without waiting for the EventLoop. That means we
             // need to take some special measures.
 
+            this.singleBuffer = true;
             this.eventLoop = null;
             // we need to use a reactive byteBodyFactory here so we don't need to wait for the event loop
             this.byteBodyFactory = new ByteBodyFactory(NettyByteBufferFactory.DEFAULT, NettyReadBufferFactory.of(channel.alloc())) {
@@ -172,6 +176,7 @@ public final class FormDemuxer implements BufferConsumer {
             add(abb.toReadBuffer());
             complete();
         } else {
+            this.singleBuffer = false;
             this.eventLoop = channel.eventLoop();
             this.byteBodyFactory = new NettyByteBodyFactory(channel);
             this.totalTracker = SizeLimitTracker.notThreadSafe(totalLimits).makeBothAtomic();
@@ -194,7 +199,16 @@ public final class FormDemuxer implements BufferConsumer {
                 opt.devolveToStreaming(false);
             } catch (Exception e) {
                 handleDecoderException(e);
+                return;
             }
+        }
+        // the data the body had buffered was added before the upstream was set, so it has not
+        // been acknowledged. If no part is waiting for a consumer, nothing else would acknowledge
+        // it, and the upstream would stop reading once that much is outstanding. If that data
+        // already failed the form, the upstream is told here that the rest may be discarded. A
+        // form that the buffered data already completed needs neither
+        if (state != null || decodeFailure) {
+            updateUpstreamDemand();
         }
     }
 
@@ -436,7 +450,16 @@ public final class FormDemuxer implements BufferConsumer {
                 input.release();
             }
         }
-        return input.alloc().compositeBuffer().addComponent(true, input);
+        if (singleBuffer) {
+            // The entire body is in a single buffer and decoder.add is called once, so no
+            // cumulation occurs. Avoid CompositeByteBuf overhead during delimiter scanning and
+            // slice large parts directly without copying.
+            return new SlicingByteBuf(input);
+        }
+        // a composite of its own for every input: the decoder replaces its buffer by the next input
+        // once it has read all of it, which it can do without an event, e.g. in the epilogue, so
+        // an input given as it is could become the buffer that the decoder writes into
+        return new SlicingCompositeByteBuf(input.alloc(), input.isDirect(), 16).addComponent(true, input);
     }
 
     @Override
@@ -885,6 +908,61 @@ public final class FormDemuxer implements BufferConsumer {
 
         boolean hasDemand() {
             return unacknowledged <= 0;
+        }
+    }
+
+    /**
+     * Wraps a single flat {@link ByteBuf} for {@link io.netty.contrib.multipart.PostBodyDecoder}
+     * when the full body is already available: large {@link #readBytes(int)} calls return a
+     * zero-copy retained slice instead of allocating and copying into a new buffer, while small
+     * reads copy so a tiny field cannot pin a large request buffer.
+     */
+    private static final class SlicingByteBuf extends WrappedByteBuf {
+        private static final int SLICE_THRESHOLD = 1024;
+
+        SlicingByteBuf(ByteBuf buf) {
+            super(buf);
+        }
+
+        @Override
+        public ByteBuf readBytes(int length) {
+            if (length >= SLICE_THRESHOLD) {
+                return buf.readRetainedSlice(length);
+            }
+            return super.readBytes(length);
+        }
+    }
+
+    /**
+     * A {@link CompositeByteBuf} for streaming multipart decoding whose large
+     * {@link #readBytes(int)} calls slice directly from the underlying component when the requested
+     * range fits within a single component, avoiding buffer allocation and copying without pinning
+     * the composite or other components.
+     */
+    static final class SlicingCompositeByteBuf extends CompositeByteBuf {
+        private static final int SLICE_THRESHOLD = 1024;
+
+        SlicingCompositeByteBuf(ByteBufAllocator alloc, boolean direct, int maxNumComponents) {
+            super(alloc, direct, maxNumComponents);
+        }
+
+        @Override
+        public ByteBuf readBytes(int length) {
+            if (length >= SLICE_THRESHOLD) {
+                checkReadableBytes(length);
+                int rIdx = readerIndex();
+                int startComp = toComponentIndex(rIdx);
+                int endComp = toComponentIndex(rIdx + length - 1);
+                if (startComp == endComp) {
+                    int compOffset = toByteIndex(startComp);
+                    // a view of the bytes of the component, which may start anywhere in the
+                    // buffer that was added: component(int) is a duplicate of that whole buffer
+                    ByteBuf slice = componentSlice(startComp).retainedSlice(rIdx - compOffset, length);
+                    readerIndex(rIdx + length);
+                    return slice;
+                }
+            }
+            return super.readBytes(length);
         }
     }
 }

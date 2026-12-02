@@ -244,6 +244,7 @@ httpServer:
     nettyServerPipeline: Configuring the Netty Server Pipeline
     nettyExtensions: Netty Transport and Codec Extensions
     listener: Advanced Listener Configuration
+    proxyProtocol: PROXY Protocol Support
     corsCrossOriginEmbedderPolicy: Cross-Origin-Embedder-Policy
     corsCrossOriginResourcePolicy: Cross-Origin-Resource-Policy
     cors:
@@ -281,6 +282,7 @@ httpClient:
     clientUploads: Multipart Client Uploads
     clientStreaming: Streaming JSON over HTTP
     clientConfiguration: Configuring HTTP clients
+    clientForwardProxy: Connecting Through a Forward Proxy
     lowLevelClientError: Error Responses
     bindErrors: Bind Errors
   proxyClient: Proxying Requests with ProxyHttpClient

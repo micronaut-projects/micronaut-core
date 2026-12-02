@@ -85,6 +85,38 @@ class PythonCompilationOutputsTest {
     }
 
     @Test
+    void theTargetTypeMappingOfAStubIsAnOutputOfABuildByPyronaut() throws IOException {
+        Path classes = directory.resolve("classes");
+        // the compiler writes the mapping as a class file only, with no source beside it
+        write(classes, "app/Farewell.java", "x");
+        write(classes, "app/Farewell.class", "x");
+        write(classes, "app/FarewellTargetTypeMapping.class", "x");
+        write(classes, "META-INF/micronaut/io.micronaut.context.python.TargetTypeMapping/app.FarewellTargetTypeMapping", "");
+        // a class of the same shape without a stub belongs to another compiler
+        write(classes, "app/OtherTargetTypeMapping.class", "x");
+        write(classes, "META-INF/micronaut/io.micronaut.context.python.TargetTypeMapping/app.OtherTargetTypeMapping", "");
+
+        assertEquals(Set.of(
+            "app/Farewell.java",
+            "app/Farewell.class",
+            "app/FarewellTargetTypeMapping.class",
+            "META-INF/micronaut/io.micronaut.context.python.TargetTypeMapping/app.FarewellTargetTypeMapping"), PythonCompilation.builtOutputs(classes));
+    }
+
+    @Test
+    void aClassNamedLikeTheTargetTypeMappingOfAStubWithoutItsDescriptorIsNotAnOutputOfABuildByPyronaut() throws IOException {
+        Path classes = directory.resolve("classes");
+        // the stub of an annotation, for which the compiler generates no mapping
+        write(classes, "app/Tag.java", "x");
+        write(classes, "app/Tag.class", "x");
+        // a class of the mapping's name compiled separately, with no TargetTypeMapping descriptor
+        write(classes, "app/TagTargetTypeMapping.class", "x");
+        write(classes, "META-INF/micronaut/io.micronaut.inject.BeanDefinitionReference/app.$TagTargetTypeMapping$Definition$Reference", "");
+
+        assertEquals(Set.of("app/Tag.java", "app/Tag.class"), PythonCompilation.builtOutputs(classes));
+    }
+
+    @Test
     void theOutputsAreMirroredAndWhatAnotherToolWroteIsKept() throws IOException {
         Path work = directory.resolve("classes-python");
         Path classes = directory.resolve("classes");
