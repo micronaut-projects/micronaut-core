@@ -2655,10 +2655,6 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     }
 
     /**
-     * Whether the Python class can be instantiated without arguments: the {@code __init__} it declares or
-     * inherits from the nearest Python base class that declares one takes no required parameter.
-     */
-    /**
      * Whether the effective constructor of a class (for a dataclass, the {@code __init__} completed with the fields
      * of its dataclass bases) takes no required argument, so that the stub of the class has a no-argument
      * constructor.
@@ -2669,6 +2665,10 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             .orElse(true);
     }
 
+    /**
+     * Whether the Python class can be instantiated without arguments: the {@code __init__} it declares or
+     * inherits from the nearest Python base class that declares one takes no required parameter.
+     */
     private static boolean isPythonConstructibleWithoutArguments(ClassElement element) {
         ClassElement current = element;
         while (current instanceof AbstractPythonClassElement pythonClassElement) {

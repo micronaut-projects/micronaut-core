@@ -841,8 +841,11 @@ class MicronautAstVisitor(ast.NodeVisitor):
             decorators = []
             for d in node.decorator_list:
                 if self._is_dataclass_decorator(d):
-                    # Keep the marker spelling understood by the Java element model, including aliases.
-                    decorators.append(DecoratorDef("dataclass", "dataclasses.dataclass", None, {}, []))
+                    # Keep the marker spelling understood by the Java element model, including aliases;
+                    # @dataclass(init=False) keeps its init member, which tells the class element that the
+                    # class inherits its __init__
+                    members = {"init": False} if self._is_no_init_dataclass_decorator(d) else {}
+                    decorators.append(DecoratorDef("dataclass", "dataclasses.dataclass", None, members, []))
                     continue
                 # First try to get it as a Micronaut decorator
                 micronaut_decorator = decorator_to_function(self, d)
@@ -852,10 +855,8 @@ class MicronautAstVisitor(ast.NodeVisitor):
                     # For non-Micronaut decorators, extract the name and create a simple DecoratorDef
                     decorator_name = extract_decorator_name(d)
                     if decorator_name:
-                        # Create a DecoratorDef for non-Micronaut decorators; @dataclass(init=False) keeps its
-                        # init member, which tells the class element that the class inherits its __init__
-                        members = {"init": False} if self._is_no_init_dataclass_decorator(d) else {}
-                        simple_decorator = DecoratorDef(decorator_name, decorator_name, None, members, []).withSpan(self._span(d))
+                        # Create a DecoratorDef for non-Micronaut decorators
+                        simple_decorator = DecoratorDef(decorator_name, decorator_name, None, {}, []).withSpan(self._span(d))
                         decorators.append(simple_decorator)
 
             # Extract base classes
@@ -1131,6 +1132,9 @@ class MicronautAstVisitor(ast.NodeVisitor):
                         value = ExcludedFromInitDef(ast.unparse(node.value))
                     elif default is not None and not self._literal_constant_value(default)[0]:
                         self.current_class_unevaluated_defaults[attr_name] = ast.unparse(default)
+                    elif factory is not None and default_factory_name is None:
+                        # a factory the processor cannot name (a lambda): Python calls it
+                        self.current_class_unevaluated_defaults[attr_name] = ast.unparse(factory)
                     elif None in keywords:
                         # **options the processor cannot read: Python applies what they declare
                         self.current_class_unevaluated_defaults[attr_name] = ast.unparse(node.value)
