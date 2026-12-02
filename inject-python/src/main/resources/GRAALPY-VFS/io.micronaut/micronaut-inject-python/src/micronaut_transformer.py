@@ -5,7 +5,7 @@ import os
 import re
 import warnings
 import java
-from typing import Optional, Dict, List, Any, Set
+from micronaut_facades import FacadeRegistry, runtime_facade_annotation_names
 
 PYTHON_KEYWORD_METHOD_ALIASES = {
     f"{name}_": name
@@ -31,20 +31,75 @@ def normalize_python_keyword_alias(name: str) -> str:
     return name
 
 
-def ensure_non_empty_bodies(tree: ast.AST) -> None:
+def mark_generated(nodes) -> None:
+    """
+    Mark statements the transformer generated, and everything inside them, so the processor knows
+    they have no position in the original source: their line numbers are those of the generated
+    snippet they were parsed from.
+    """
+    for statement in nodes:
+        for node in ast.walk(statement):
+            node._mn_generated = True
+
+
+def ensure_non_empty_bodies(tree: ast.AST) -> bool:
     """
     Insert ``pass`` into every block a transformer emptied, such as an ``if TYPE_CHECKING:`` whose
     only statement was an import that became a generated decorator, or the ``finally:`` of a ``try``
     (which must keep a handler or a final body), so the tree still unparses and compiles.
+    Returns whether any statement was inserted.
     """
+    modified = False
     for node in ast.walk(tree):
         if isinstance(node, ast.Module):
             continue
         body = getattr(node, 'body', None)
         if isinstance(body, list) and not body:
             node.body = [ast.copy_location(ast.Pass(), node)]
+            modified = True
         if isinstance(node, (ast.Try, ast.TryStar)) and not node.handlers and not node.finalbody:
             node.finalbody = [ast.copy_location(ast.Pass(), node)]
+            modified = True
+    return modified
+
+
+_MICRONAUT_ANNOTATION_CODE = '''
+def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
+    """
+    Decorator to mark functions as Micronaut annotations.
+    """
+    def decorator(target):
+        target.java_class_name = name
+        try:
+            target.java_class = getattr(__import__('java').type(name), 'class')
+        except Exception:
+            target.java_class = None
+        return target
+    return decorator
+'''
+_MICRONAUT_ANNOTATION_NODES = None
+
+
+def _get_micronaut_annotation_nodes():
+    global _MICRONAUT_ANNOTATION_NODES
+    if _MICRONAUT_ANNOTATION_NODES is None:
+        nodes = ast.parse(_MICRONAUT_ANNOTATION_CODE).body
+        for index, generated_node in enumerate(nodes):
+            generated_node._mn_snippet = (_MICRONAUT_ANNOTATION_CODE, index)
+        mark_generated(nodes)
+        _MICRONAUT_ANNOTATION_NODES = nodes
+    return _MICRONAUT_ANNOTATION_NODES
+
+
+def _java_type_assign_node(variable_name: str, class_name: str) -> ast.Assign:
+    return ast.Assign(
+        targets=[ast.Name(id=variable_name, ctx=ast.Store())],
+        value=ast.Call(
+            func=ast.Attribute(value=ast.Name(id='java', ctx=ast.Load()), attr='type', ctx=ast.Load()),
+            args=[ast.Constant(value=class_name)],
+            keywords=[],
+        ),
+    )
 
 from ast import unparse
 
@@ -55,7 +110,7 @@ from ast import unparse
 JAVA_IO_PACKAGE_PREFIX = 'io.'
 
 
-def is_java_io_package(module_name: Optional[str]) -> bool:
+def is_java_io_package(module_name: str | None) -> bool:
     return bool(module_name) and module_name.startswith(JAVA_IO_PACKAGE_PREFIX)
 
 
@@ -72,9 +127,23 @@ def unresolved_java_io_import_error(name: str, kind: str = 'import') -> str:
 
 _AnnotationTypes = java.type("io.micronaut.python.processing.util.PythonAnnotationTypes")
 _JavaTypes = java.type("io.micronaut.python.processing.util.PythonJavaTypes")
+_Diagnostic = java.type("io.micronaut.python.processing.diagnostic.PythonDiagnostic")
+_SourceSpan = java.type("io.micronaut.python.processing.model.SourceSpan")
+
+# CPython reports the columns of AST nodes as UTF-8 byte offsets, GraalPy as character offsets; the
+# probe finds out which, so the spans always count characters. It runs on first use, not at import:
+# a module imported from its bytecode cache must not need the compiler.
+_ast_columns_are_bytes = None
 
 
-def decorator_name(decorator: ast.AST) -> Optional[str]:
+def ast_columns_are_bytes():
+    global _ast_columns_are_bytes
+    if _ast_columns_are_bytes is None:
+        _ast_columns_are_bytes = ast.parse('"\u00e9"; x\n').body[1].col_offset == 6
+    return _ast_columns_are_bytes
+
+
+def decorator_name(decorator: ast.AST) -> str | None:
     """
     The name a decorator expression is applied under: ``X`` for ``@X``, ``@X(...)``, ``@m.X`` and ``@m.X(...)``.
     """
@@ -87,7 +156,7 @@ def decorator_name(decorator: ast.AST) -> Optional[str]:
     return None
 
 
-def dotted_name(expression: ast.AST) -> Optional[str]:
+def dotted_name(expression: ast.AST) -> str | None:
     """
     The dotted name an expression spells, ``i`` for ``i`` and ``jakarta.inject`` for ``jakarta.inject``, or
     ``None`` when it is not a name.
@@ -131,25 +200,93 @@ def takes_target_directly(function: ast.FunctionDef) -> bool:
     return len(positional) - len(arguments.defaults) == 1
 
 
-def source_file_for_import(source_root: str, package_name: str, level: int, module_name: Optional[str]) -> Optional[str]:
+def project_source_roots(source_root: str, python_source_dirs) -> tuple:
     """
-    The source file of the module an import statement names, when it belongs to the source root.
+    The source roots an absolute import of a module may name: the Python source directories of the project, in
+    their order, and the module's own source root when it is not one of them.
     """
+    roots = []
+    for root in [*(python_source_dirs or []), source_root]:
+        root = str(root) if root else ''
+        if root and root not in roots:
+            roots.append(root)
+    return tuple(roots)
+
+
+def _find_module_in(locations, name: str) -> tuple | None:
+    """
+    The module or package ``name`` of the first of the locations, (source root, directory) pairs, that has
+    one, as Python's path based finder looks for it: in one location a regular package (a directory with an
+    ``__init__.py``) comes before a module ``name.py``, which comes before a directory without ``__init__.py``,
+    and such a directory is a portion of a namespace package only when no location has a regular package or a
+    module of the name. The result is (source root, source file, the locations of its submodules): no source
+    root or file and all the portions for a namespace package, no locations for a module.
+    """
+    portions = []
+    for root, directory in locations:
+        path = os.path.join(directory, name)
+        init_file = os.path.join(path, "__init__.py")
+        if os.path.isfile(init_file):
+            return root, init_file, ((root, path),)
+        module_file = f"{path}.py"
+        if os.path.isfile(module_file):
+            return root, module_file, ()
+        if os.path.isdir(path):
+            portions.append((root, path))
+    if portions:
+        return None, None, tuple(portions)
+    return None
+
+
+def resolve_absolute_import(source_roots, module_name: str) -> tuple | None:
+    """
+    The source root and the source file of the module an absolute import names, when the source roots have it,
+    found component by component as Python finds it: the top-level package or module in the source roots, then
+    each next component in the locations of the package found before it (the directory of a regular package,
+    the portions of a namespace package in all the roots). None for a namespace package, which has no file.
+    """
+    locations = tuple((root, root) for root in source_roots)
+    found = None
+    for part in module_name.split('.'):
+        found = _find_module_in(locations, part)
+        if found is None:
+            return None
+        locations = found[2]
+    if found is None or found[1] is None:
+        return None
+    return found[0], found[1]
+
+
+def is_local_python_file_module(resolved: tuple | None, module_name: str) -> bool:
+    """
+    Whether an absolute import, resolved by ``resolve_absolute_import``, names a plain module (a .py file, not
+    a package's ``__init__.py``) of the project's sources outside the namespaces reserved for Java: the module
+    Python imports at run time, so never a Java import, whatever classes the class path has. The resolver
+    already prefers a module to a directory of its name without ``__init__.py``, as Python does.
+    """
+    if resolved is None or module_name.split('.')[0] in JAVA_IMPORT_NAMESPACES:
+        return False
+    return os.path.basename(resolved[1]) != "__init__.py"
+
+
+def source_file_for_import(source_roots, source_root: str, package_name: str, level: int,
+                           module_name: str | None) -> tuple | None:
+    """
+    The source root and the source file of the module an import statement names: a relative import names a
+    module of the importing module's source root, an absolute import one of any of the source roots.
+    """
+    if level == 0:
+        return resolve_absolute_import(source_roots, module_name) if module_name else None
     if not source_root:
         return None
-    if level > 0:
-        parts = package_name.split('.') if package_name else []
-        module_parts = parts[:max(0, len(parts) - (level - 1))]
-        if module_name:
-            module_parts.extend(module_name.split('.'))
-    elif module_name:
-        module_parts = module_name.split('.')
-    else:
-        return None
+    parts = package_name.split('.') if package_name else []
+    module_parts = parts[:max(0, len(parts) - (level - 1))]
+    if module_name:
+        module_parts.extend(module_name.split('.'))
     module_path = os.path.join(source_root, *module_parts)
-    for candidate in (f"{module_path}.py", os.path.join(module_path, "__init__.py")):
+    for candidate in (os.path.join(module_path, "__init__.py"), f"{module_path}.py"):
         if os.path.isfile(candidate):
-            return candidate
+            return source_root, candidate
     return None
 
 
@@ -166,25 +303,38 @@ class AnnotationFunctionScanner:
     annotation function, as the processor recognises them. Each name maps to whether a bare application passes
     the function the decorated target (``takes_target_directly``): such a function, a wrapping decorator
     ``def Traced(func): ...`` or an annotation with a required member, is left bare, the others are rewritten
-    to a call. Imported modules of the same source root are scanned in turn, so a bare ``@Ann`` can be told
-    from a factory call ``@Ann(...)`` wherever ``Ann`` is used.
+    to a call. Imported modules of the project's source roots are scanned in turn (a relative import names one
+    of the importing module's root, an absolute import one of any root), so a bare ``@Ann`` can be told from a
+    factory call ``@Ann(...)`` wherever ``Ann`` is used.
 
-    The scan results of imported modules are cached for the duration of one scan (one module transform),
-    not across compilations: a module's answer depends on the modules it imports and on the class path.
+    The scan results of imported modules are shared by the modules of one compilation, not kept across
+    compilations: a module's answer depends on the modules it imports and on the class path. An answer
+    computed while a circular import was cut short at a module further up the stack depends on where the
+    scan entered the cycle, so it is not cached.
     """
 
     def __init__(self, callback_get_class_element, package_name: str = '', source_root: str = '',
-                 cache: Optional[Dict[str, Dict[str, bool]]] = None, loading: Optional[Set[str]] = None):
+                 cache: dict | None = None, loading: dict | None = None,
+                 import_files: dict | None = None, python_source_dirs=None):
         self.callback_get_class_element = callback_get_class_element
         self.package_name = package_name or ''
         self.source_root = source_root or ''
+        self.python_source_dirs = python_source_dirs
+        self.source_roots = project_source_roots(self.source_root, python_source_dirs)
         # name -> whether a bare application passes the target directly
-        self.annotation_functions: Dict[str, bool] = {}
-        self.annotation_type_targets: Set[str] = set()
-        self._cache: Dict[str, Dict[str, bool]] = {} if cache is None else cache
-        self._loading: Set[str] = set() if loading is None else loading
+        self.annotation_functions: dict = {}
+        self.annotation_type_targets: set = set()
+        self._cache: dict = {} if cache is None else cache
+        # the source file of each module being scanned -> its depth in the stack of scans
+        self._loading: dict = {} if loading is None else loading
+        # the smallest depth of a module whose circular import this scan cut short, or None
+        self.cut_short_at: int | None = None
+        # (source roots, module) of an absolute import or (source root, package, level, module) of a relative
+        # one -> the source root and file it names, or None: the file system is asked once per compilation,
+        # not once per importing module
+        self._import_files = {} if import_files is None else import_files
 
-    def scan(self, module: ast.Module) -> Dict[str, bool]:
+    def scan(self, module: ast.Module) -> dict:
         for statement in module.body:
             if isinstance(statement, ast.ImportFrom):
                 self._scan_import(statement)
@@ -211,45 +361,73 @@ class AnnotationFunctionScanner:
                 continue
             bound_name = alias.asname or alias.name
             if statement.level == 0:
+                # an absolute import names the same module from every module of the compilation
+                import_key = (self.source_roots, statement.module)
+            else:
+                import_key = (self.source_root, self.package_name, statement.level, statement.module)
+            if import_key in self._import_files:
+                resolved = self._import_files[import_key]
+            else:
+                resolved = source_file_for_import(self.source_roots, self.source_root, self.package_name,
+                                                  statement.level, statement.module)
+                self._import_files[import_key] = resolved
+            # a plain module of a source root, outside the Java namespaces, is the module Python imports
+            if statement.level == 0 and not is_local_python_file_module(resolved, statement.module):
                 class_element = self.callback_get_class_element(f'{statement.module}.{alias.name}')
                 if class_element is not None:
                     if (_AnnotationTypes.isAnnotationType(class_element)
                             and _AnnotationTypes.targetsAnnotationType(class_element)):
                         self.annotation_type_targets.add(bound_name)
                     continue
-            module_file = source_file_for_import(self.source_root, self.package_name, statement.level, statement.module)
-            if module_file is None:
+            if resolved is None:
                 continue
-            functions = self._module_annotation_functions(module_file)
+            functions = self._module_annotation_functions(*resolved)
             if alias.name in functions:
                 self.annotation_functions[bound_name] = functions[alias.name]
 
-    def _module_annotation_functions(self, module_file: str) -> Dict[str, bool]:
+    def _module_annotation_functions(self, module_root: str, module_file: str) -> dict:
         key = os.path.abspath(module_file)
         cached = self._cache.get(key)
         if cached is not None:
             return cached
-        if key in self._loading:
-            # a circular import: the module is being scanned higher up the stack
+        loading_depth = self._loading.get(key)
+        if loading_depth is not None:
+            # a circular import: the module is being scanned higher up the stack, so the answers that
+            # depend on it until that scan completes are incomplete
+            self._cut_short(loading_depth)
             return {}
-        self._loading.add(key)
+        depth = len(self._loading)
+        self._loading[key] = depth
+        scanner = None
         try:
             with open(module_file, 'r', encoding='utf-8') as source:
                 module = ast.parse(source.read(), filename=module_file)
             scanner = AnnotationFunctionScanner(
                 self.callback_get_class_element,
-                package_name_of_source_file(self.source_root, module_file),
-                self.source_root,
+                package_name_of_source_file(module_root, module_file),
+                module_root,
                 self._cache,
-                self._loading
+                self._loading,
+                self._import_files,
+                self.python_source_dirs
             )
             names = scanner.scan(module)
         except (OSError, SyntaxError, ValueError):
             names = {}
         finally:
-            self._loading.discard(key)
-        self._cache[key] = names
+            del self._loading[key]
+        cut_short_at = scanner.cut_short_at if scanner is not None else None
+        if cut_short_at is not None and cut_short_at < depth:
+            # the scan cut short a cycle through a module further up the stack: the answer depends on the
+            # module the scan entered the cycle at, so it is neither cached nor complete for the caller
+            self._cut_short(cut_short_at)
+        else:
+            self._cache[key] = names
         return names
+
+    def _cut_short(self, depth: int) -> None:
+        if self.cut_short_at is None or depth < self.cut_short_at:
+            self.cut_short_at = depth
 
 # A single leading underscore: a double-underscore name is mangled when it is referenced inside a class
 # body, and the decorator is applied to classes defined inside a class or a method as well
@@ -269,6 +447,28 @@ def {JAVA_INTERFACE_DEFAULTS_DECORATOR}(*interface_names):
 # names no class on the compile classpath cannot be satisfied by any Python module at run time.
 JAVA_IMPORT_NAMESPACES = frozenset({"micronaut", "io", "java", "javax", "jakarta"})
 
+# ``pyronaut.build`` holds the names the pyronaut build tools read (Dependency, MavenRepository, ...), which the
+# application never sees, and the compiler switches, which stay decorators: the processor resolves them by the
+# name they are imported from, and at run time, where the module does not exist, they return what they decorate
+# (the switches are source-only annotations). A single argument that is no switch value is the decorated target,
+# which may be a descriptor (a property) rather than a callable.
+PYRONAUT_BUILD_MODULE = 'pyronaut.build'
+PYRONAUT_BUILD_SWITCHES = frozenset({"CompileStatic", "TypeChecked"})
+PYRONAUT_BUILD_SWITCH_RUNTIME_CODE = '''
+def {name}(*arguments, **members):
+    if len(arguments) == 1 and not members and not isinstance(arguments[0], (bool, int, str)):
+        return arguments[0]
+    return lambda target: target
+'''
+
+
+def pyronaut_build_switches(node: ast.ImportFrom) -> list:
+    """The compiler switches a ``from pyronaut.build import ...`` binds, as the aliases of the import."""
+    if node.level != 0:
+        return []
+    return [alias for alias in node.names if alias.name in PYRONAUT_BUILD_SWITCHES]
+
+
 class MicronautTransformer(ast.NodeTransformer):
     """
     AST transformer that converts Java imports into appropriate Python constructs.
@@ -276,7 +476,8 @@ class MicronautTransformer(ast.NodeTransformer):
     """
 
     def __init__(self, callback_get_class_element, callback_get_class_elements, strip_java_interface_bases=False,
-                 package_name='', source_root='', python_source_dirs=None):
+                 package_name='', source_root='', python_source_dirs=None, facades: FacadeRegistry | None = None, source_path=None, source_text=None, caches=None,
+                 callback_is_dependency_python_module=None):
         """
         Initialize the transformer.
 
@@ -287,27 +488,39 @@ class MicronautTransformer(ast.NodeTransformer):
             package_name: The package of the module being transformed, when it belongs to a source root
             source_root: The source root the module belongs to, when there is one
             python_source_dirs: The Python source directories of the project, whose modules are never Java imports
+            facades: The curated modules (facades) the module may import, or None
+            source_path: The path of the module, for the location of its diagnostics
+            source_text: The text of the module, for the column conversion of its diagnostics
+            callback_is_dependency_python_module: Whether a dependency provides the module's Python VFS source
         """
         self.callback_get_class_element = callback_get_class_element
         self.callback_get_class_elements = callback_get_class_elements
+        # the lookups shared by the modules of one compilation: the annotation functions of the
+        # modules they import, the files their imports name, the nested types of the annotations
+        self._caches = caches if caches is not None else {}
+        self.callback_is_dependency_python_module = callback_is_dependency_python_module
         self.strip_java_interface_bases = strip_java_interface_bases
         self.package_name = package_name or ''
         self.source_root = source_root or ''
         self.python_source_dirs = [str(source_dir) for source_dir in python_source_dirs if source_dir] if python_source_dirs else []
+        # where an absolute import finds a module of the project, as the annotation function scan looks
+        self.source_roots = project_source_roots(self.source_root, self.python_source_dirs)
         self.transformed_code = []
         self.imports_to_transform = []
         self.generated_decorators = set()
         # Names bound to custom annotation functions, and whether a bare application passes them the target:
         # like the generated decorators, a bare @Ann is @Ann() unless Ann takes the target directly
-        self.annotation_functions: Dict[str, bool] = {}
+        self.annotation_functions: dict = {}
         self.generated_decorator_code = {}
         self.java_class_imports = {}
         self.java_interface_names = set()
         self.java_class_elements = {}
         self.java_keyword_method_aliases = {}
+        # The problems found in the module, as located PythonDiagnostic values
         self.validation_errors = []
-        # Diagnostics that do not fail the compilation (reported as compiler warnings)
-        self.validation_warnings = []
+        self.source_path = source_path or "Unknown"
+        self._source_lines = re.split(r"\r\n|\r|\n", source_text) if source_text is not None else None
+        self._current_statement = None
         self.has_java_import = False
         self.exported_types = []
         self.all_class_names = []
@@ -316,6 +529,42 @@ class MicronautTransformer(ast.NodeTransformer):
         self.uses_builtin_exception = False
         self.uses_java_interface_defaults = False
         self.uses_java_base = False
+        self.modified = False
+        self.facades = facades
+        # names bound to a facade at run time (``from pyronaut import http``) -> the facade
+        self.facade_bindings: dict = {}
+
+    def _span_of(self, node):
+        """
+        The location of a node in the source, or None for a node without a position. Lines are one-based;
+        columns are one-based character offsets, the end column exclusive.
+        """
+        line = getattr(node, "lineno", None) if node is not None else None
+        if line is None:
+            return None
+        end_line = getattr(node, "end_lineno", None) or line
+        column = self._char_column(line, getattr(node, "col_offset", 0))
+        end_offset = getattr(node, "end_col_offset", None)
+        end_column = self._char_column(end_line, end_offset) if end_offset is not None else column + 1
+        return _SourceSpan(self.source_path, line, column + 1, end_line, end_column + 1)
+
+    def _char_column(self, line, column):
+        if not column or not ast_columns_are_bytes() or self._source_lines is None or line < 1 or line > len(self._source_lines):
+            return column or 0
+        return len(self._source_lines[line - 1].encode("utf-8")[:column].decode("utf-8", "replace"))
+
+    def _error(self, rule, message, node=None):
+        """
+        Record a problem of the module, located at the given node or at the statement being visited.
+        """
+        self.validation_errors.append(_Diagnostic.error(rule, message, self._span_of(node if node is not None else self._current_statement)))
+
+    def _warning(self, rule, message, node=None):
+        """
+        Record a problem of the module that does not fail the compilation, located at the given node or at the
+        statement being visited.
+        """
+        self.validation_errors.append(_Diagnostic.warning(rule, message, self._span_of(node if node is not None else self._current_statement)))
 
     def visit_ImportFrom(self, node: ast.ImportFrom):
         """
@@ -326,9 +575,12 @@ class MicronautTransformer(ast.NodeTransformer):
         """
         if not node.module:
             return node
+        self._current_statement = node
 
-        if node.module == 'pyronaut.build':
-            return None
+        if node.module == PYRONAUT_BUILD_MODULE:
+            # the processor resolves the switches through the import; the build names are dropped
+            switches = pyronaut_build_switches(node)
+            return ast.copy_location(ast.ImportFrom(module=node.module, names=switches, level=0), node) if switches else None
 
         java_module = self._to_java_import_module(node.module)
 
@@ -352,7 +604,7 @@ class MicronautTransformer(ast.NodeTransformer):
                     transformed_any = True
                     bindings.extend(ast.copy_location(binding, node) for binding in star_bindings if isinstance(binding, ast.stmt))
                 elif java_io_package and not self.callback_get_class_elements(java_module):
-                    self.validation_errors.append(unresolved_java_io_import_error(java_module, 'package'))
+                    self._error('unresolved-import', unresolved_java_io_import_error(java_module, 'package'), node)
             else:
                 # Handle specific imports
                 binding = self._handle_specific_import(java_module, transformed_module, alias)
@@ -366,7 +618,7 @@ class MicronautTransformer(ast.NodeTransformer):
                     if self._handle_package_import(f'{java_module}.{alias.name}'):
                         imports_java_package = True
                     elif not self._imports_compiled_python_class(java_module, alias.name):
-                        self.validation_errors.append(self._java_io_import_error(node.module, java_module, alias))
+                        self._error('unresolved-import', self._java_io_import_error(node.module, java_module, alias), node)
                 elif node.level == 0:
                     self._check_unresolved_java_import(node.module, java_module, alias.name)
 
@@ -395,18 +647,21 @@ class MicronautTransformer(ast.NodeTransformer):
         or @a.Executable can be recognized at runtime without requiring the module to exist.
         If any decorators are generated, remove the import from the AST.
         """
+        self._current_statement = node
         for alias in node.names:
             java_module_name = self._to_java_import_module(alias.name)
             # Scan the entire package for annotation types
             resolved = self._handle_package_import(java_module_name)
             if is_java_io_package(java_module_name):
                 if not resolved:
-                    self.validation_errors.append(unresolved_java_io_import_error(java_module_name, 'package'))
+                    self._error('unresolved-import', unresolved_java_io_import_error(java_module_name, 'package'), node)
                 elif not alias.asname:
-                    self.validation_errors.append(
+                    self._error(
+                        'import-alias-required',
                         f"Java package import [import {alias.name}] requires an alias such as "
                         f"[import {alias.name} as {alias.name.split('.')[-1]}]: io is Python's built-in module, "
-                        f"so the name io cannot refer to the Java package at runtime."
+                        f"so the name io cannot refer to the Java package at runtime.",
+                        node
                     )
 
         return node
@@ -476,68 +731,53 @@ class MicronautTransformer(ast.NodeTransformer):
             and any(alias.name == 'builtins' and alias.asname is None for alias in statement.names)
             for statement in node.body
         ):
-            node.body.insert(
-                self._generated_code_insert_index(node),
-                ast.Import(names=[ast.alias(name='builtins', asname=None)])
-            )
+            builtins_import = ast.Import(names=[ast.alias(name='builtins', asname=None)])
+            mark_generated([builtins_import])
+            node.body.insert(self._generated_code_insert_index(node), builtins_import)
 
         # Add generated code at the beginning
         if (self.transformed_code or self.has_java_import
                 or self.uses_builtin_exception or self.uses_java_interface_defaults or self.uses_java_base):
             # Create AST nodes for the generated code
             generated_nodes = []
-            generated_nodes.extend(self._java_interface_defaults_nodes())
+            helper_nodes = []
+            helper_nodes.extend(self._java_interface_defaults_nodes())
             if self.uses_java_base:
-                generated_nodes.extend(self._java_base_helper_nodes())
+                helper_nodes.extend(self._java_base_helper_nodes())
 
             # Add import java statement if we have java.type() calls
             if self.has_java_import:
-                java_import_code = "import java"
-                try:
-                    java_import_ast = ast.parse(java_import_code)
-                    generated_nodes.extend(java_import_ast.body)
-                except SyntaxError as e:
-                    raise RuntimeError(f"Error parsing java import (generated code is not valid Python): {e}") from e
+                helper_nodes.append(ast.Import(names=[ast.alias(name='java', asname=None)]))
+
+            if helper_nodes:
+                mark_generated(helper_nodes)
+                generated_nodes.extend(helper_nodes)
 
             # Add the micronaut_annotation function first
             if self.transformed_code:
-                micronaut_annotation_code = '''
-def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
-    """
-    Decorator to mark functions as Micronaut annotations.
-    """
-    def decorator(target):
-        target.java_class_name = name
-        try:
-            target.java_class = getattr(__import__('java').type(name), 'class')
-        except Exception:
-            target.java_class = None
-        return target
-    return decorator
-'''
-                try:
-                    micronaut_annotation_ast = ast.parse(micronaut_annotation_code)
-                    generated_nodes.extend(micronaut_annotation_ast.body)
-                except SyntaxError as e:
-                    raise RuntimeError(f"Error parsing micronaut_annotation (generated code is not valid Python): {e}") from e
+                generated_nodes.extend(_get_micronaut_annotation_nodes())
 
             # Add generated decorators. Their standalone snippets each carry
             # the helper prelude, but a combined source needs only one copy.
-            micronaut_annotation_emitted = bool(self.transformed_code)
+            decorator_ast_cache = self._caches.setdefault("decorator_asts", {})
             for decorator_code in self.transformed_code:
-                try:
-                    # Parse the generated decorator code
-                    decorator_ast = ast.parse(decorator_code)
-                    for generated_node in decorator_ast.body:
+                cached_nodes = decorator_ast_cache.get(decorator_code)
+                if cached_nodes is None:
+                    try:
+                        decorator_ast = ast.parse(decorator_code)
+                    except SyntaxError as e:
+                        raise RuntimeError(f"Error parsing generated decorator (generated code is not valid Python): {e}") from e
+                    cached_nodes = []
+                    for index, generated_node in enumerate(decorator_ast.body):
                         if (isinstance(generated_node, ast.FunctionDef)
                                 and generated_node.name == 'micronaut_annotation'):
-                            if micronaut_annotation_emitted:
-                                continue
-                            micronaut_annotation_emitted = True
-                        generated_nodes.append(generated_node)
-                except SyntaxError as e:
-                    raise RuntimeError(f"Error parsing generated decorator (generated code is not valid Python): {e}") from e
-                    continue
+                            continue
+                        # the same statement of the same snippet in every module: what scans it once goes by this
+                        generated_node._mn_snippet = (decorator_code, index)
+                        cached_nodes.append(generated_node)
+                    mark_generated(cached_nodes)
+                    decorator_ast_cache[decorator_code] = cached_nodes
+                generated_nodes.extend(cached_nodes)
 
             insert_at = self._generated_code_insert_index(node)
             node.body = node.body[:insert_at] + generated_nodes + node.body[insert_at:]
@@ -548,7 +788,11 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
         """
         Record the names the module binds to custom annotation functions before its imports are rewritten.
         """
-        scanner = AnnotationFunctionScanner(self.callback_get_class_element, self.package_name, self.source_root)
+        scanner = AnnotationFunctionScanner(
+            self.callback_get_class_element, self.package_name, self.source_root,
+            self._caches.setdefault("scan", {}), self._caches.setdefault("loading", {}), self._caches.setdefault("imports", {}),
+            self.python_source_dirs
+        )
         self.annotation_functions.update(scanner.scan(node))
 
     def _java_interface_defaults_nodes(self):
@@ -569,12 +813,14 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
         if self._has_future_annotations(node):
             return
 
+        self.modified = True
         future_import = ast.ImportFrom(
             module='__future__',
             names=[ast.alias(name='annotations', asname=None)],
             level=0
         )
         ast.fix_missing_locations(future_import)
+        mark_generated([future_import])
 
         insert_at = 0
         if node.body and self._is_module_docstring(node.body[0]):
@@ -629,7 +875,11 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
                         # instances are Java objects of the interface (see _is_java_interface_adapter).
                         # A type argument (Subscriber[str]) has no run time meaning: the raw interface
                         # is the base, as the host adapter cannot be built from a parameterized one
-                        runtime_bases.append(base.value if isinstance(base, ast.Subscript) else base)
+                        if isinstance(base, ast.Subscript):
+                            runtime_bases.append(base.value)
+                            self.modified = True
+                        else:
+                            runtime_bases.append(base)
                     else:
                         java_interface_names.append(java_interface_name)
                     continue
@@ -645,6 +895,7 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
                         ))
                         replaced_throwable = True
                         self.uses_builtin_exception = True
+                    self.modified = True
                     continue
                 java_class_name = self._java_class_name(base) if self.function_depth == 0 else None
                 if java_class_name:
@@ -656,10 +907,12 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
                     runtime_bases.append(ast.copy_location(self._java_base_call(java_class_name), base))
                     self.uses_java_base = True
                     replaced_java_base = True
+                    self.modified = True
                     continue
                 runtime_bases.append(base)
             node.bases = runtime_bases
             if len(node.bases) != original_base_count or replaced_java_base:
+                self.modified = True
                 node.keywords = [
                     keyword
                     for keyword in node.keywords
@@ -669,6 +922,7 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
                 # The stripped interfaces leave the instances without the default methods of the Java
                 # interfaces; the outermost decorator adds them to the class after every other decorator ran
                 self.uses_java_interface_defaults = True
+                self.modified = True
                 node.decorator_list.insert(0, ast.copy_location(ast.Call(
                     func=ast.Name(id=JAVA_INTERFACE_DEFAULTS_DECORATOR, ctx=ast.Load()),
                     args=[ast.Constant(name) for name in java_interface_names],
@@ -706,9 +960,9 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> ast.AsyncFunctionDef:
         if self.class_depth > 0 and self.function_depth == 0:
             if node.name == "__init__":
-                self.validation_errors.append("Async constructors are not supported")
+                self._error('unsupported-async', "Async constructors are not supported", node)
             if self._is_python_property_decorator(node):
-                self.validation_errors.append(f"Async property [{node.name}] is not supported")
+                self._error('unsupported-async', f"Async property [{node.name}] is not supported", node)
         node.decorator_list = [
             self._normalize_decorator(decorator)
             for decorator in node.decorator_list
@@ -739,6 +993,7 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
         from runtime Python classes before GraalPy creates host adapters.
         """
         if self._track_java_type_assignment(node):
+            self.modified = True
             return None
         return self.generic_visit(node)
 
@@ -748,6 +1003,7 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
         if java_method_name is None:
             return node
 
+        self.modified = True
         return ast.copy_location(
             ast.Call(
                 func=ast.Name(id='getattr', ctx=ast.Load()),
@@ -757,7 +1013,7 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
             node
         )
 
-    def _get_decorator_name(self, decorator) -> Optional[str]:
+    def _get_decorator_name(self, decorator) -> str | None:
         """
         Extract the decorator name from an AST decorator node.
         """
@@ -798,6 +1054,7 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
         if isinstance(decorator, ast.Call):
             return decorator
         if self._is_annotation_decorator(decorator):
+            self.modified = True
             call = ast.Call(func=decorator, args=[], keywords=[])
             return ast.copy_location(call, decorator)
         return decorator
@@ -867,7 +1124,7 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
         self._collect_java_class_import(transformed_module_name, import_name, class_element)
         # Generate java.type() assignment for regular Java types
         self.has_java_import = True
-        return ast.parse(f"{variable_name} = java.type('{class_element.getName()}')").body[0]
+        return _java_type_assign_node(variable_name, class_element.getName())
 
     def _resolve_imported_java_type(self, module_name: str, import_name: str):
         """
@@ -876,6 +1133,8 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
         simple name, the type itself; naming anything else there is an error, because no Python module can
         provide it at run time.
         """
+        if self._is_project_python_file_module(module_name):
+            return None
         class_element = self._lookup_imported_class_element(module_name, import_name)
         if class_element is not None:
             return class_element
@@ -884,7 +1143,8 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
             return None
         if import_name == module_name.rsplit('.', 1)[-1]:
             return outer_element
-        self.validation_errors.append(
+        self._error(
+            'unresolved-import',
             f"Cannot import [{import_name}] from [{module_name}]: Java type [{outer_element.getName()}] "
             f"has no nested type named [{import_name}]"
         )
@@ -922,6 +1182,9 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
         module is a Java package with classes on the classpath, or lies in a namespace reserved for Java; a module
         of the project's Python sources or an importable Python module (the standard library) is never one.
         """
+        if self._is_project_python_file_module(python_module_name):
+            # a module of the project's sources: never a Java import, so no class or package lookups
+            return
         if self._resolves_to_java_class(java_module_name, import_name):
             # a known class: the import was handled before (a decorator generated by an earlier import, say)
             return
@@ -938,7 +1201,8 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
             return
         if java_module_name.split('.')[0] not in JAVA_IMPORT_NAMESPACES and not self._is_java_package(java_module_name):
             return
-        self.validation_errors.append(
+        self._error(
+            'unresolved-import',
             f"Cannot import [{import_name}] from [{python_module_name}]: the Java type "
             f"[{self._java_type_name_of_import(java_module_name, import_name)}] is not on the compile classpath. "
             "Check the imported name, or add the dependency that provides it."
@@ -968,24 +1232,43 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
             java_module_name = f"io.{java_module_name}"
         return f"{java_module_name}.{import_name}"
 
+    def _is_project_python_file_module(self, module_name: str) -> bool:
+        """
+        Whether the module is a plain Python source file (.py, not a package directory) of the project's
+        source roots outside reserved Java namespaces, decided as the annotation function scan decides it.
+        """
+        if not self.source_roots or module_name.split('.')[0] in JAVA_IMPORT_NAMESPACES:
+            return False
+        cache = self._caches.setdefault("project_py_modules", {})
+        key = (self.source_roots, module_name)
+        cached = cache.get(key)
+        if cached is not None:
+            return cached
+        result = is_local_python_file_module(resolve_absolute_import(self.source_roots, module_name), module_name)
+        cache[key] = result
+        return result
+
     def _is_project_python_module(self, module_name: str) -> bool:
         """
-        Whether the module is a Python module or package of the project's source directories.
+        Whether the module is a Python module or package of the project's source roots.
         """
         module_path = os.path.join(*module_name.split('.'))
-        for source_dir in self.python_source_dirs:
+        for source_dir in self.source_roots:
             if os.path.isdir(os.path.join(source_dir, module_path)) or os.path.isfile(os.path.join(source_dir, f"{module_path}.py")):
                 return True
         return False
 
     def _is_python_module(self, module_name: str) -> bool:
         """
-        Whether the module is importable in the compiler's Python environment, as the standard library is.
+        Whether the module is a dependency's Python VFS source or is importable in the compiler's
+        Python environment, as the standard library is.
         The ``java`` namespace is never a Python module: GraalPy's ``java`` import hook finds a spec for any
         ``java.*`` name, whether or not such a package exists.
         """
         if module_name.split('.')[0] == 'java':
             return False
+        if self.callback_is_dependency_python_module is not None and self.callback_is_dependency_python_module(module_name):
+            return True
         try:
             return importlib.util.find_spec(module_name) is not None
         except Exception:
@@ -1026,7 +1309,7 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
     def _track_java_keyword_method_aliases(self, variable_name: str):
         self.java_keyword_method_aliases[variable_name] = PYTHON_KEYWORD_METHOD_ALIASES
 
-    def _java_keyword_method_name(self, node: ast.Attribute) -> Optional[str]:
+    def _java_keyword_method_name(self, node: ast.Attribute) -> str | None:
         if not isinstance(node.ctx, ast.Load):
             return None
         if not node.attr.endswith('_'):
@@ -1049,7 +1332,7 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
     def _is_java_interface_base(self, base: ast.AST) -> bool:
         return self._java_interface_base_name(base) is not None
 
-    def _java_interface_base_name(self, base: ast.AST) -> Optional[str]:
+    def _java_interface_base_name(self, base: ast.AST) -> str | None:
         """The Java name of a base that is a Java interface, or None for any other base."""
         class_name = self._java_type_name(base)
         if class_name:
@@ -1112,17 +1395,17 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
             java_interface_name = self._java_interface_base_name(base)
             if java_interface_name is not None:
                 if keeps_java_interface_base:
-                    self.validation_warnings.append(self._function_local_java_base_warning(
+                    self._warning("function-local-java-base", self._function_local_java_base_warning(
                         node, f"implements the Java interface [{java_interface_name}]"
-                    ))
+                    ), node)
                 continue
             if self._is_java_throwable_base(base):
                 continue
             java_class_name = self._java_class_name(base)
             if java_class_name is not None:
-                self.validation_warnings.append(self._function_local_java_base_warning(
+                self._warning("function-local-java-base", self._function_local_java_base_warning(
                     node, f"extends the Java class [{java_class_name}]"
-                ))
+                ), node)
 
     @staticmethod
     def _function_local_java_base_warning(node: ast.ClassDef, relation: str) -> str:
@@ -1148,7 +1431,7 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
             class_element = self._tracked_java_class_element(base)
         return _JavaTypes.isThrowable(class_element)
 
-    def _java_class_name(self, base: ast.AST) -> Optional[str]:
+    def _java_class_name(self, base: ast.AST) -> str | None:
         """The binary name of a Java class base (not an interface, not a throwable), or None."""
         class_name = self._java_type_name(base)
         class_element = self.callback_get_class_element(class_name) if class_name else None
@@ -1162,6 +1445,9 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
         base_name = self._base_name(base)
         if not base_name:
             return None
+        facade_class_element = self._facade_class_element(base_name)
+        if facade_class_element is not None:
+            return facade_class_element
         class_element = self.java_class_elements.get(base_name)
         if class_element is not None or '.' not in base_name:
             return class_element
@@ -1176,6 +1462,28 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
             or self.callback_get_class_element(outer.getName() + '$' + nested.replace('.', '$'))
         )
 
+    def _facade_class_element(self, dotted: str):
+        """The class element of a Java type referenced through a facade bound at run time (``inject.Listener``)."""
+        root, _, rest = dotted.partition('.')
+        facade_name = self.facade_bindings.get(root)
+        if facade_name is None or not rest or self.facades is None:
+            return None
+        parts = rest.split('.')
+        facade = self.facades.facade(facade_name)
+        while facade is not None and parts:
+            member = facade.members.get(parts[0])
+            if member is None:
+                return None
+            parts = parts[1:]
+            if member.kind == 'MODULE':
+                facade = self.facades.facade(member.binary_name)
+                continue
+            if member.kind not in ('INTERFACE', 'CLASS', 'ENUM'):
+                return None
+            name = member.binary_name + ''.join('$' + part for part in parts)
+            return self.callback_get_class_element(name)
+        return None
+
     # a single leading underscore: a name starting with two underscores is mangled inside a class body,
     # which would turn the base call of a nested class into _Outer__micronaut_java_base
     JAVA_BASE_HELPER = '_micronaut_java_base'
@@ -1187,7 +1495,7 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
             keywords=[]
         )
 
-    def _java_base_helper_nodes(self) -> List[ast.AST]:
+    def _java_base_helper_nodes(self) -> list:
         """The module-level function resolving the Python base standing in for a Java class."""
         return ast.parse(f'''
 def {self.JAVA_BASE_HELPER}(name):
@@ -1195,7 +1503,7 @@ def {self.JAVA_BASE_HELPER}(name):
     return java.type('io.micronaut.context.python.PythonJavaBases').baseClass(java.type(name))
 ''').body
 
-    def _java_type_name(self, node: ast.AST) -> Optional[str]:
+    def _java_type_name(self, node: ast.AST) -> str | None:
         if not isinstance(node, ast.Call):
             return None
         func = node.func
@@ -1213,7 +1521,7 @@ def {self.JAVA_BASE_HELPER}(name):
             return arg.value
         return None
 
-    def _base_name(self, base: ast.AST) -> Optional[str]:
+    def _base_name(self, base: ast.AST) -> str | None:
         if isinstance(base, ast.Subscript):
             return self._base_name(base.value)
         if isinstance(base, ast.Name):
@@ -1260,12 +1568,12 @@ def {self.JAVA_BASE_HELPER}(name):
                     self._track_java_class(import_name, class_element)
                     self._collect_java_class_import(transformed_module_name, import_name, class_element)
                     self.has_java_import = True
-                    transformed_any.append(ast.parse(f"{import_name} = java.type('{class_element.getName()}')").body[0])
+                    transformed_any.append(_java_type_assign_node(import_name, class_element.getName()))
             return transformed_any
 
         return []
 
-    def _star_imported_class_names(self, java_module_name: str) -> List[str]:
+    def _star_imported_class_names(self, java_module_name: str) -> list:
         """
         The simple names of the top-level, non-annotation classes a star import of the package binds.
         """
@@ -1290,7 +1598,7 @@ def {self.JAVA_BASE_HELPER}(name):
         """
         return _AnnotationTypes.targetsAnnotationType(class_element)
 
-    def _generate_decorator_from_class_element(self, class_element, import_name: str) -> Optional[str]:
+    def _generate_decorator_from_class_element(self, class_element, import_name: str) -> str | None:
         """
         Generate the Python decorator standing for a Java annotation type, including decorators for its
         meta-annotations, and register it under the annotation's own name.
@@ -1298,17 +1606,37 @@ def {self.JAVA_BASE_HELPER}(name):
         annotation_name = class_element.getName()
         return self._generate_decorator(class_element, import_name, annotation_name, with_meta_annotations=True)
 
-    def _generate_decorator_from_class_element_with_name(self, class_element, import_name: str, custom_annotation_name: str) -> Optional[str]:
+    def _generate_decorator_from_class_element_with_name(self, class_element, import_name: str, custom_annotation_name: str) -> str | None:
         """
         Generate the decorator for an annotation type referenced from another annotation's members, registered
         under the name that member uses; meta-annotations are not mirrored on it.
         """
         return self._generate_decorator(class_element, import_name, custom_annotation_name, with_meta_annotations=False)
 
-    def _generate_decorator(self, class_element, decorator_name: str, annotation_name: str, with_meta_annotations: bool) -> Optional[str]:
+    def _generate_decorator(self, class_element, decorator_name: str, annotation_name: str, with_meta_annotations: bool) -> str | None:
         if decorator_name in self.generated_decorators:
             return None
         self.generated_decorators.add(decorator_name)
+
+        decorator_cache = self._caches.setdefault("decorators", {})
+        cache_key = (annotation_name, decorator_name, with_meta_annotations)
+        cached = decorator_cache.get(cache_key)
+        if cached is not None:
+            decorator_code, nested_decorator_names, meta_annotations, nested_return_annotations = cached
+            self.generated_decorators.update(nested_decorator_names)
+            for meta_class_element, meta_decorator_name in meta_annotations:
+                if meta_decorator_name not in self.generated_decorators:
+                    meta_decorator_code = self._generate_decorator_from_class_element(meta_class_element, meta_decorator_name)
+                    if meta_decorator_code:
+                        self.transformed_code.append(meta_decorator_code)
+            self.generated_decorator_code[annotation_name] = decorator_code
+            for nested_annotation_element, annotation_simple_name, nested_name in nested_return_annotations:
+                if annotation_simple_name not in self.generated_decorators:
+                    nested_code = self._generate_decorator_from_class_element_with_name(
+                        nested_annotation_element, annotation_simple_name, nested_name)
+                    if nested_code:
+                        self.transformed_code.append(nested_code)
+            return decorator_code
 
         annotation_metadata = class_element.getAnnotationMetadata()
         repeatable_name = self._get_repeatable_name(annotation_metadata, class_element)
@@ -1317,11 +1645,13 @@ def {self.JAVA_BASE_HELPER}(name):
         param_signature = self._get_annotation_parameters(class_element)['signature']
 
         decorator_lines = [f'@micronaut_annotation("{annotation_name}"{repeatable_info}{annotation_target_info})']
-        nested_members_prelude, nested_members_code, nested_member_names = self._generate_nested_members_sections(class_element, decorator_name)
+        nested_members_prelude, nested_members_code, nested_member_names, nested_decorator_names = self._generate_nested_members_sections(class_element, decorator_name)
         import_lines = []
+        cached_meta = []
         if with_meta_annotations:
             meta_annotations = self._meta_annotations(class_element, annotation_name, repeatable_name, decorator_name, nested_member_names)
             for meta_annotation_name, meta_class_element, meta_decorator_name in meta_annotations:
+                cached_meta.append((meta_class_element, meta_decorator_name))
                 if meta_decorator_name not in self.generated_decorators:
                     meta_decorator_code = self._generate_decorator_from_class_element(meta_class_element, meta_decorator_name)
                     if meta_decorator_code:
@@ -1340,7 +1670,13 @@ def {self.JAVA_BASE_HELPER}(name):
             self._bare_target_guard(class_element, decorator_name)
         )
         self.generated_decorator_code[annotation_name] = decorator_code
-        self._generate_nested_decorators(class_element, decorator_name)
+        nested_return_annotations = self._generate_nested_decorators(class_element, decorator_name)
+        decorator_cache[cache_key] = (
+            decorator_code,
+            tuple(nested_decorator_names),
+            tuple(cached_meta),
+            tuple(nested_return_annotations),
+        )
         return decorator_code
 
     def _meta_annotations(self, class_element, annotation_name: str, repeatable_name, decorator_name: str, nested_member_names):
@@ -1447,7 +1783,7 @@ def {decorator_name}({param_signature}):
     def _same_annotation_name(self, left: str, right: str) -> bool:
         return left == right or left.replace('$', '.') == right.replace('$', '.')
 
-    def _get_annotation_parameters(self, class_element) -> Dict[str, str]:
+    def _get_annotation_parameters(self, class_element) -> dict:
         """
         Analyze annotation class to determine parameters and generate function signature.
         """
@@ -1461,7 +1797,7 @@ def {decorator_name}({param_signature}):
 '''
         }
 
-    def _get_repeatable_name(self, annotation_metadata, class_element) -> Optional[str]:
+    def _get_repeatable_name(self, annotation_metadata, class_element) -> str | None:
         """
         The container annotation name of a repeatable annotation, or None; answered by the Java side.
         """
@@ -1472,6 +1808,7 @@ def {decorator_name}({param_signature}):
         Generate decorators for the annotation types returned by the annotation's members.
         """
         own_nested_prefix = str(class_element.getName()) + '$'
+        nested_return_annotations = []
         for return_type_name in _AnnotationTypes.memberReturnTypeNames(class_element):
             nested_annotation_element = self.callback_get_class_element(return_type_name)
             if not nested_annotation_element or not self._is_annotation_class(nested_annotation_element):
@@ -1484,12 +1821,14 @@ def {decorator_name}({param_signature}):
                 annotation_simple_name = nested_name.split('$')[-1]
             else:
                 annotation_simple_name = nested_annotation_element.getSimpleName()
+            nested_return_annotations.append((nested_annotation_element, annotation_simple_name, nested_name))
             if annotation_simple_name in self.generated_decorators:
                 continue
             decorator_code = self._generate_decorator_from_class_element_with_name(
                 nested_annotation_element, annotation_simple_name, nested_name)
             if decorator_code:
                 self.transformed_code.append(decorator_code)
+        return nested_return_annotations
 
     def _generate_nested_members_sections(self, class_element, parent_name: str):
         """
@@ -1499,6 +1838,7 @@ def {decorator_name}({param_signature}):
         prelude_lines = []
         lines = []
         nested_member_names = set()
+        nested_decorator_names = []
         needs_java = False
         for nested in self._get_nested_types(class_element):
             nested_name = nested.name()
@@ -1509,6 +1849,7 @@ def {decorator_name}({param_signature}):
                 repeatable_info = f', repeated="{repeatable_name}"' if repeatable_name else ''
                 nested_decorator_name = f"_{parent_name}_{simple_name}"
                 nested_member_names.add(nested_decorator_name)
+                nested_decorator_names.append(nested_decorator_name)
                 self.generated_decorators.add(nested_decorator_name)
                 prelude_lines.append(f'''
 
@@ -1540,7 +1881,7 @@ except Exception:
 
         if needs_java:
             lines.insert(0, "\nimport java\n")
-        return ''.join(prelude_lines), ''.join(lines), nested_member_names
+        return ''.join(prelude_lines), ''.join(lines), nested_member_names, nested_decorator_names
 
     def _meta_decorator_name(self, meta_annotation_name: str, annotation_name: str, decorator_name: str, meta_class_element) -> str:
         if meta_annotation_name.startswith(annotation_name + '$'):
@@ -1554,11 +1895,17 @@ except Exception:
         The types nested in an annotation, each with the facts the generated members need; one
         Java call instead of a walk over the annotation's members from Python.
         """
-        try:
-            return list(_AnnotationTypes.nestedTypes(class_element, self.callback_get_class_element))
-        except Exception as e:
-            warnings.warn(f"Error generating nested members for {class_element.getName()}: {e}")
-            return []
+        cache = self._caches.setdefault("nested", {})
+        name = class_element.getName()
+        nested = cache.get(name)
+        if nested is None:
+            try:
+                nested = list(_AnnotationTypes.nestedTypes(class_element, self.callback_get_class_element))
+            except Exception as e:
+                warnings.warn(f"Error generating nested members for {name}: {e}")
+                nested = []
+            cache[name] = nested
+        return nested
 
     def _to_binary_nested_name(self, parent_name: str, nested_name: str) -> str:
         if '$' in nested_name:
@@ -1665,13 +2012,13 @@ except Exception:
 
 
 
-    def get_generated_decorator_code(self) -> Dict[str, str]:
+    def get_generated_decorator_code(self) -> dict:
         """
         Get the generated decorator code as a dictionary mapping decorator name to code.
         """
         return self.generated_decorator_code
 
-    def get_exported_types(self) -> List[str]:
+    def get_exported_types(self) -> list:
         """
         Get the list of types (classes/functions) that have Micronaut decorators.
         """
@@ -1710,8 +2057,14 @@ class MicronautRuntimeTransformer(MicronautTransformer):
     """
 
     def __init__(self, callback_get_class_element, callback_get_class_elements, missing_decorator_code=None,
-                 package_name='', source_root=''):
-        super().__init__(callback_get_class_element, callback_get_class_elements, True, package_name, source_root)
+                 package_name='', source_root='', facades: FacadeRegistry | None = None, caches=None,
+                 annotation_functions: dict | None = None, python_source_dirs=None):
+        # the source roots decide, as they do at compile time, that a module of the project is never a Java import
+        super().__init__(callback_get_class_element, callback_get_class_elements, True, package_name, source_root,
+                         python_source_dirs=python_source_dirs, facades=facades, caches=caches)
+        self._precomputed_annotation_functions = annotation_functions
+        if annotation_functions is not None:
+            self.annotation_functions.update(annotation_functions)
         if missing_decorator_code:
             self.transformed_code.extend(missing_decorator_code)
             # The stubs define generated decorators the module applies without importing them
@@ -1727,16 +2080,17 @@ class MicronautRuntimeTransformer(MicronautTransformer):
         self.imported_java_interface_names = set()
         # The annotation names of the Java packages imported as modules, by the name the package is bound to
         # (``import jakarta.inject as i`` -> ``i``): applied qualified, as @i.Singleton, never bare
-        self.package_decorators: Dict[str, Set[str]] = {}
+        self.package_decorators: dict = {}
         # The names the module defines or assigns itself: they shadow the names a star import binds
-        self.locally_bound_names: Set[str] = set()
+        self.locally_bound_names: set = set()
         # The names bound by the statements following each star import (by the id of the import statement): as
         # in Python, a star import rebinds the names defined before it and is shadowed by those defined after it
-        self.names_bound_after_star_import: Dict[int, Set[str]] = {}
+        self.names_bound_after_star_import: dict = {}
 
     def visit_Module(self, node: ast.Module) -> ast.Module:
-        self.scan_annotation_functions(node)
-        bound_after: Set[str] = set()
+        if self._precomputed_annotation_functions is None:
+            self.scan_annotation_functions(node)
+        bound_after: set = set()
         for statement in reversed(node.body):
             if isinstance(statement, ast.ImportFrom) and any(alias.name == '*' for alias in statement.names):
                 self.names_bound_after_star_import[id(statement)] = set(bound_after)
@@ -1744,9 +2098,10 @@ class MicronautRuntimeTransformer(MicronautTransformer):
                 bound_after.update(self._statement_bound_names(statement))
         self.locally_bound_names.update(bound_after)
         self.generic_visit(node)
-        ensure_non_empty_bodies(node)
+        if ensure_non_empty_bodies(node):
+            self.modified = True
 
-        if self._has_java_annotations(node):
+        if (self.java_runtime_names or self.facade_bindings) and not self._has_future_annotations(node) and self._has_java_annotations(node):
             self._ensure_future_annotations(node)
 
         if self.uses_builtin_exception and not any(
@@ -1754,6 +2109,7 @@ class MicronautRuntimeTransformer(MicronautTransformer):
             and any(alias.name == 'builtins' and alias.asname is None for alias in statement.names)
             for statement in node.body
         ):
+            self.modified = True
             node.body.insert(
                 self._generated_code_insert_index(node),
                 ast.Import(names=[ast.alias(name='builtins', asname=None)])
@@ -1763,30 +2119,18 @@ class MicronautRuntimeTransformer(MicronautTransformer):
                 or self.uses_java_interface_defaults or self.uses_java_base):
             return node
 
+        self.modified = True
         generated_nodes = list(self._java_interface_defaults_nodes())
         if self.uses_java_base:
             generated_nodes.extend(self._java_base_helper_nodes())
         if self.transformed_code:
-            generated_nodes.extend(ast.parse('''
-def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
-    def decorator(target):
-        target.java_class_name = name
-        try:
-            target.java_class = getattr(__import__('java').type(name), 'class')
-        except Exception:
-            target.java_class = None
-        return target
-    return decorator
-''').body)
+            generated_nodes.extend(_get_micronaut_annotation_nodes())
 
-        micronaut_annotation_emitted = bool(self.transformed_code)
         for decorator_code in self.transformed_code:
             for generated_node in ast.parse(decorator_code).body:
                 if (isinstance(generated_node, ast.FunctionDef)
                         and generated_node.name == 'micronaut_annotation'):
-                    if micronaut_annotation_emitted:
-                        continue
-                    micronaut_annotation_emitted = True
+                    continue
                 generated_nodes.append(generated_node)
 
         insert_at = self._generated_code_insert_index(node)
@@ -1796,8 +2140,18 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
     def visit_ImportFrom(self, node: ast.ImportFrom):
         if not node.module:
             return node
-        if node.module == 'pyronaut.build':
-            return None
+        if node.module == PYRONAUT_BUILD_MODULE:
+            self.modified = True
+            # the switches are bound to decorators returning their target; the build names are dropped
+            definitions = [
+                ast.copy_location(statement, node)
+                for alias in pyronaut_build_switches(node)
+                for statement in ast.parse(PYRONAUT_BUILD_SWITCH_RUNTIME_CODE.format(name=alias.asname or alias.name)).body
+            ]
+            return definitions or None
+        if self._track_facade_import_from(node):
+            # served by the Java import finder at run time, as the facade it is
+            return node
 
         java_module = self._to_java_import_module(node.module)
         for alias in node.names:
@@ -1822,6 +2176,7 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
                     self.imported_java_interface_names.add(variable_name)
 
         if node.level == 0 and is_java_io_package(java_module):
+            self.modified = True
             # (a relative ``from .io.util import helper`` names an application sub-package, never Java)
             transformed_module = strip_java_io_prefix(self._to_python_import_module(java_module))
             return ast.copy_location(
@@ -1837,16 +2192,66 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
         runtime package, which lives without the ``io.`` prefix.
         """
         for alias in node.names:
+            if self.facades is not None and self.facades.facade(alias.name) is not None:
+                # import pyronaut.http as http -> @http.Get; import pyronaut.http -> @pyronaut.http.Get
+                bound_name = alias.asname or alias.name
+                self.facade_bindings[bound_name] = alias.name
+                runtime_facade_annotation_names(self.facades, alias.name, bound_name, self.package_decorators)
+                continue
             # import jakarta.inject as i -> @i.Singleton; import jakarta.inject -> @jakarta.inject.Singleton
             self._track_package_decorators(alias.asname or alias.name, self._to_java_import_module(alias.name))
         if not any(is_java_io_package(alias.name) for alias in node.names):
             return node
+        self.modified = True
         names = [
             ast.alias(name=strip_java_io_prefix(alias.name), asname=alias.asname)
             if is_java_io_package(alias.name) else alias
             for alias in node.names
         ]
         return ast.copy_location(ast.Import(names=names), node)
+
+    def _track_facade_import_from(self, node: ast.ImportFrom) -> bool:
+        """
+        Record what a from-import of a facade binds (``from pyronaut.http import Get``, ``from pyronaut import http``):
+        its annotations are applied as decorators, its Java types are classes whose interfaces a class strips.
+        Returns whether the statement imports from a facade, which keeps it as written.
+        """
+        if self.facades is None or node.level != 0:
+            return False
+        facade = self.facades.facade(node.module)
+        if facade is not None:
+            shadowed = self.names_bound_after_star_import.get(id(node), self.locally_bound_names)
+            for alias in node.names:
+                if alias.name == '*':
+                    for member in facade.members.values():
+                        if member.name not in shadowed:
+                            self._track_runtime_facade_member(member.name, member)
+                else:
+                    member = facade.members.get(alias.name)
+                    if member is not None:
+                        self._track_runtime_facade_member(alias.asname or alias.name, member)
+            return True
+        for alias in node.names:
+            full_name = f'{node.module}.{alias.name}'
+            if alias.name != '*' and self.facades.facade(full_name) is not None:
+                bound_name = alias.asname or alias.name
+                self.facade_bindings[bound_name] = full_name
+                runtime_facade_annotation_names(self.facades, full_name, bound_name, self.package_decorators)
+        return False
+
+    def _track_runtime_facade_member(self, variable_name: str, member):
+        if member.kind == 'ANNOTATION':
+            self.generated_decorators.add(variable_name)
+        elif member.kind == 'MODULE':
+            self.facade_bindings[variable_name] = member.binary_name
+            runtime_facade_annotation_names(self.facades, member.binary_name, variable_name, self.package_decorators)
+        elif member.kind in ('INTERFACE', 'CLASS', 'ENUM'):
+            class_element = self.callback_get_class_element(member.binary_name)
+            if class_element is not None and not _JavaTypes.isPythonClass(class_element):
+                self._track_java_class(variable_name, class_element)
+                self.java_runtime_names.add(variable_name)
+                if class_element.isInterface():
+                    self.imported_java_interface_names.add(variable_name)
 
     def _track_package_decorators(self, bound_name: str, java_module: str):
         """
@@ -1857,12 +2262,30 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
         if names:
             self.package_decorators.setdefault(bound_name, set()).update(names)
 
-    def _package_annotation_names(self, java_module: str) -> Set[str]:
+    def _package_annotation_names(self, java_module: str) -> set:
         return {
             str(class_element.getSimpleName())
             for class_element in self.callback_get_class_elements(java_module) or []
             if self._is_annotation_class(class_element)
         }
+
+    def visit_AnnAssign(self, node: ast.AnnAssign):
+        """
+        Drop the marker value of a module attribute (``embedded_server: EmbeddedServer = Inject()``): the injection
+        sets the attribute when the module's bean is created, and the module body would otherwise bind the marker
+        over it. The statement keeps its annotation and its source position.
+        """
+        if (self.class_depth == 0 and self.function_depth == 0 and node.value is not None
+                and isinstance(node.target, ast.Name) and self._is_annotation_marker(node.value)):
+            node.value = None
+            self.modified = True
+        return self.generic_visit(node)
+
+    def _is_annotation_marker(self, node) -> bool:
+        """Whether a value calls annotations: ``Inject()``, ``inject.Named("a") & inject.Inject()``."""
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitAnd):
+            return self._is_annotation_marker(node.left) and self._is_annotation_marker(node.right)
+        return isinstance(node, ast.Call) and self._is_annotation_decorator(node.func)
 
     def _is_annotation_decorator(self, decorator) -> bool:
         if isinstance(decorator, ast.Attribute):
@@ -1884,11 +2307,14 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
         )
         transformed = super().visit_ClassDef(node)
         if has_imported_interface_base:
-            transformed.keywords = [
+            filtered = [
                 class_keyword
                 for class_keyword in transformed.keywords
                 if class_keyword.arg != 'new_style'
             ]
+            if len(filtered) != len(transformed.keywords):
+                self.modified = True
+            transformed.keywords = filtered
         return transformed
 
     def visit_Assign(self, node: ast.Assign):
@@ -1908,10 +2334,11 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
             function = node.value.func
             name = function.id if isinstance(function, ast.Name) else function.attr if isinstance(function, ast.Attribute) else ''
             if name in {'Dependency', 'MavenRepository', 'AppConfig'}:
+                self.modified = True
                 return None
         return self.generic_visit(node)
 
-    def _java_type_assignment_name(self, node: ast.Assign) -> Optional[str]:
+    def _java_type_assignment_name(self, node: ast.Assign) -> str | None:
         if len(node.targets) != 1 or not isinstance(node.targets[0], ast.Name):
             return None
         if self._java_type_name(node.value):
@@ -1930,6 +2357,7 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
 
             for annotation in annotations:
                 for annotation_node in ast.walk(annotation):
-                    if isinstance(annotation_node, ast.Name) and annotation_node.id in self.java_runtime_names:
+                    if isinstance(annotation_node, ast.Name) and (
+                            annotation_node.id in self.java_runtime_names or annotation_node.id in self.facade_bindings):
                         return True
         return False

@@ -25,6 +25,7 @@ import io.micronaut.json.tree.JsonNode;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Processor;
 
+import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -152,6 +153,44 @@ public interface JsonMapper {
     }
 
     /**
+     * Whether this mapper supports {@link #createBatchReader(byte[], int, int, boolean, boolean, Argument)}.
+     *
+     * @return {@code true} if batch reading is supported
+     * @since 5.3.0
+     */
+    @Experimental
+    default boolean supportsBatchReading() {
+        return false;
+    }
+
+    /**
+     * Create a lazy batch reader over {@code length} UTF-8 JSON bytes containing multiple complete
+     * values. When {@code arrayElements} is {@code true}, the values are separated by commas (as
+     * inside a JSON array); otherwise they are separated by whitespace (as in a JSON stream).
+     * The reader reads no byte outside of the given range, except the brackets of an enclosed
+     * batch of array elements. Only called when the mapper
+     * {@link #supportsBatchReading() supports batch reading}.
+     *
+     * @param bytes         The UTF-8 bytes
+     * @param offset        The start offset of the first value
+     * @param length        The byte length through the end of the last value
+     * @param arrayElements Whether values are comma-separated array elements
+     * @param enclosed      Whether the array elements are enclosed by the brackets of their array
+     *                      at {@code bytes[offset - 1]} and {@code bytes[offset + length]}, bytes the
+     *                      caller holds like the range, so that the reader may read them
+     * @param type          The target element type
+     * @param <T>           The target type
+     * @return A batch reader
+     * @throws IOException If parser creation fails
+     * @throws UnsupportedOperationException If this mapper does not support batch reading
+     * @since 5.3.0
+     */
+    @Experimental
+    default <T> JsonValueBatchReader<T> createBatchReader(byte[] bytes, int offset, int length, boolean arrayElements, boolean enclosed, Argument<T> type) throws IOException {
+        throw new UnsupportedOperationException("This JSON mapper does not support batch reading");
+    }
+
+    /**
      * Parse and map json from the given string.
      *
      * @param string The input data.
@@ -245,6 +284,54 @@ public interface JsonMapper {
      * @throws IOException IOException
      */
     <T> void writeValue(OutputStream outputStream, Argument<T> type, @Nullable T object) throws IOException;
+
+    /**
+     * Open a writer for a sequence of values of the given type that are written one at a time to
+     * the same output stream, such as the elements of a streamed response. Where each call of
+     * {@link #writeValue(OutputStream, Argument, Object)} sets up the state of a serialization,
+     * such as the generator of the mapper, the returned writer keeps that state across the values,
+     * which is cheaper when many values go to one stream. The writer emits nothing between the
+     * values, so the caller frames the sequence.
+     *
+     * <p>The default implementation calls {@link #writeValue(OutputStream, Argument, Object)} for
+     * every value, with a view of the stream that the mapper cannot close: the stream is closed
+     * when the writer is.
+     *
+     * @param outputStream The stream to write to
+     * @param type         The type of the values
+     * @param <T>          The type of the values
+     * @return The writer
+     * @throws IOException If the writer cannot be created
+     * @since 5.3.0
+     */
+    @Experimental
+    default <T> JsonStreamWriter<T> createStreamWriter(OutputStream outputStream, Argument<T> type) throws IOException {
+        Objects.requireNonNull(outputStream, "Output stream cannot be null");
+        Objects.requireNonNull(type, "Type cannot be null");
+        // a mapper may close the stream it wrote a value to: only the writer closes the target
+        OutputStream nonClosing = new FilterOutputStream(outputStream) {
+            @Override
+            public void write(byte[] b, int off, int len) throws IOException {
+                out.write(b, off, len);
+            }
+
+            @Override
+            public void close() throws IOException {
+                out.flush();
+            }
+        };
+        return new JsonStreamWriter<>() {
+            @Override
+            public void write(@Nullable T value) throws IOException {
+                writeValue(nonClosing, type, value);
+            }
+
+            @Override
+            public void close() throws IOException {
+                outputStream.close();
+            }
+        };
+    }
 
     /**
      * Write an object as json.

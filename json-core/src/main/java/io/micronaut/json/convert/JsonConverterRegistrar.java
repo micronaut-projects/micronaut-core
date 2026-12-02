@@ -39,8 +39,10 @@ import org.jspecify.annotations.Nullable;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -193,21 +195,63 @@ public final class JsonConverterRegistrar implements TypeConverterRegistrar {
     }
 
     private Map<?, ?> correctKeys(Map<?, ?> map) {
-        var mapWithExtraProps = CollectionUtils.newLinkedHashMap(map.size());
+        Map<Object, Object> mapWithExtraProps = null;
+        int index = 0;
         for (Map.Entry<?, ?> entry : map.entrySet()) {
             Object key = entry.getKey();
-            Object value = correctKeys(entry.getValue());
-            mapWithExtraProps.put(NameUtils.decapitalize(NameUtils.dehyphenate(key.toString())), value);
+            String keyStr = key.toString();
+            String correctedKey = correctKey(keyStr);
+            Object origValue = entry.getValue();
+            Object correctedValue = correctKeys(origValue);
+            if (mapWithExtraProps == null && (!correctedKey.equals(key) || correctedValue != origValue)) {
+                mapWithExtraProps = CollectionUtils.newLinkedHashMap(map.size());
+                int i = 0;
+                for (Map.Entry<?, ?> prev : map.entrySet()) {
+                    if (i++ == index) {
+                        break;
+                    }
+                    mapWithExtraProps.put(prev.getKey(), prev.getValue());
+                }
+            }
+            if (mapWithExtraProps != null) {
+                mapWithExtraProps.put(correctedKey, correctedValue);
+            }
+            index++;
         }
-        return mapWithExtraProps;
+        return mapWithExtraProps != null ? mapWithExtraProps : map;
+    }
+
+    private static String correctKey(String key) {
+        // a key that the correction keeps: it capitalizes the first letter and decapitalizes it
+        // again unless the next characters are upper case, so e.g. "aB" becomes "AB"
+        int length = key.length();
+        if (length == 0 || (key.indexOf('-') == -1 && key.charAt(0) >= 'a' && key.charAt(0) <= 'z'
+            && (length == 1 || !Character.isUpperCase(key.charAt(1))))) {
+            return key;
+        }
+        // null only for a null name
+        return Objects.requireNonNull(NameUtils.decapitalize(NameUtils.dehyphenate(key)));
     }
 
     private List<?> correctKeys(List<?> list) {
-        var newList = new ArrayList<>(list.size());
-        for (Object o : list) {
-            newList.add(correctKeys(o));
+        // iterated, as any list may be given, e.g. a linked one
+        List<Object> newList = null;
+        int index = 0;
+        for (Object orig : list) {
+            Object corrected = correctKeys(orig);
+            if (newList == null && corrected != orig) {
+                newList = new ArrayList<>(list.size());
+                Iterator<?> prefix = list.iterator();
+                for (int j = 0; j < index; j++) {
+                    newList.add(prefix.next());
+                }
+            }
+            if (newList != null) {
+                newList.add(corrected);
+            }
+            index++;
         }
-        return newList;
+        return newList != null ? newList : list;
     }
 
     private Object correctKeys(Object o) {

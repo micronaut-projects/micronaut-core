@@ -16,7 +16,9 @@
 package io.micronaut.context;
 
 import io.micronaut.context.env.Environment;
+import io.micronaut.context.env.PropertySourcePropertyResolver;
 import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.core.annotation.UsedByGeneratedCode;
@@ -26,13 +28,17 @@ import io.micronaut.core.type.GenericPlaceholder;
 import io.micronaut.core.type.ReturnType;
 import io.micronaut.core.type.UnsafeExecutable;
 import io.micronaut.core.util.ArgumentUtils;
+import io.micronaut.core.util.ImmutableStringIntMap;
 import io.micronaut.core.util.ObjectUtils;
 import io.micronaut.inject.ExecutableMethod;
 import io.micronaut.inject.ExecutableMethodsDefinition;
 import io.micronaut.inject.annotation.AbstractEnvironmentAnnotationMetadata;
 import io.micronaut.inject.annotation.AnnotationMetadataHierarchy;
 import io.micronaut.inject.annotation.EvaluatedAnnotationMetadata;
+import io.micronaut.inject.annotation.RegisteredAnnotationBuilders;
 
+import java.lang.annotation.Annotation;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -41,6 +47,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Function;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
@@ -52,12 +59,14 @@ import java.util.stream.Stream;
  * @since 3.0
  */
 @Internal
-public abstract class AbstractExecutableMethodsDefinition<T> implements ExecutableMethodsDefinition<T>, EnvironmentConfigurable, BeanContextConfigurable, Cloneable {
+public abstract class AbstractExecutableMethodsDefinition<T> implements ExecutableMethodsDefinition<T>, EnvironmentConfigurable, BeanContextConfigurable {
 
     private final MethodReference[] methodsReferences;
-    private DispatchedExecutableMethod<T, ?>[] executableMethods;
-    @Nullable
-    private Boolean contextDependent;
+    /**
+     * The generated definition invoking the methods: this one, or the one a copy is made from.
+     */
+    private final AbstractExecutableMethodsDefinition<T> dispatcher;
+    private final DispatchedExecutableMethod<T, ?>[] executableMethods;
     @Nullable
     private Environment environment;
     @Nullable
@@ -71,65 +80,30 @@ public abstract class AbstractExecutableMethodsDefinition<T> implements Executab
 
     protected AbstractExecutableMethodsDefinition(MethodReference[] methodsReferences) {
         this.methodsReferences = methodsReferences;
+        this.dispatcher = this;
+        this.executableMethods = new DispatchedExecutableMethod[methodsReferences.length];
+    }
+
+    private AbstractExecutableMethodsDefinition(AbstractExecutableMethodsDefinition<T> dispatcher) {
+        this.methodsReferences = dispatcher.methodsReferences;
+        this.dispatcher = dispatcher;
         this.executableMethods = new DispatchedExecutableMethod[methodsReferences.length];
     }
 
     /**
-     * The generated definition holds its instance of this class in a static field, shared by every context in the
-     * JVM. Methods resolving placeholders or expressions depend on the context, so each bean definition gets its
-     * own copy of them. Methods that do not are safe to share and stay shared.
+     * A copy with its own methods, invoked by this definition. A generated bean definition keeps its methods
+     * definition in a static field, shared by every context that loads the bean definition, so each loaded bean
+     * definition takes a copy: the methods, their metadata and the values they keep then belong to one context, and
+     * are dropped with it.
      *
-     * @return The instance to use for a single bean definition
+     * @return The copy
      */
-    final AbstractExecutableMethodsDefinition<T> forBeanDefinition() {
-        if (!isContextDependent()) {
-            return this;
-        }
-        try {
-            AbstractExecutableMethodsDefinition<T> copy = (AbstractExecutableMethodsDefinition<T>) clone();
-            copy.executableMethods = new DispatchedExecutableMethod[methodsReferences.length];
-            copy.executableMethodsList = null;
-            copy.postConstructMethodsList = null;
-            copy.preDestroyMethodsList = null;
-            return copy;
-        } catch (CloneNotSupportedException e) {
-            throw new IllegalStateException(e);
-        }
-    }
-
-    private boolean isContextDependent() {
-        Boolean dependent = contextDependent;
-        if (dependent == null) {
-            dependent = false;
-            for (MethodReference reference : methodsReferences) {
-                if (isContextDependent(reference)) {
-                    dependent = true;
-                    break;
-                }
-            }
-            contextDependent = dependent;
-        }
-        return dependent;
-    }
-
-    private static boolean isContextDependent(MethodReference reference) {
-        AnnotationMetadata metadata = reference.annotationMetadata;
-        if (metadata.hasPropertyExpressions() || metadata.hasEvaluatedExpressions()) {
-            return true;
-        }
-        for (Argument<?> argument : reference.arguments) {
-            if (argument.getAnnotationMetadata().hasEvaluatedExpressions()) {
-                return true;
-            }
-        }
-        return false;
+    AbstractExecutableMethodsDefinition<T> copy() {
+        return new Copy<>(dispatcher);
     }
 
     @Override
     public void configure(Environment environment) {
-        if (!isContextDependent()) {
-            return;
-        }
         this.environment = environment;
         for (DispatchedExecutableMethod<T, ?> executableMethod : executableMethods) {
             if (executableMethod != null) {
@@ -140,9 +114,6 @@ public abstract class AbstractExecutableMethodsDefinition<T> implements Executab
 
     @Override
     public void configure(BeanContext beanContext) {
-        if (!isContextDependent()) {
-            return;
-        }
         this.beanContext = beanContext;
         for (DispatchedExecutableMethod<T, ?> executableMethod : executableMethods) {
             if (executableMethod != null) {
@@ -264,9 +235,18 @@ public abstract class AbstractExecutableMethodsDefinition<T> implements Executab
     @Override
     public <R> ExecutableMethod<T, R> getExecutableMethodByIndex(int index) {
         DispatchedExecutableMethod<T, R> executableMethod = (DispatchedExecutableMethod<T, R>) executableMethods[index];
+        return executableMethod != null ? executableMethod : createExecutableMethod(index);
+    }
+
+    /**
+     * Creates the method at the index once: the callers sharing this definition, such as the proxies of a
+     * non-singleton bean created concurrently, get the same method and the values it keeps.
+     */
+    private synchronized <R> ExecutableMethod<T, R> createExecutableMethod(int index) {
+        DispatchedExecutableMethod<T, R> executableMethod = (DispatchedExecutableMethod<T, R>) executableMethods[index];
         if (executableMethod == null) {
             MethodReference methodsReference = methodsReferences[index];
-            executableMethod = new DispatchedExecutableMethod<>(this, index, methodsReference, methodsReference.annotationMetadata);
+            executableMethod = new DispatchedExecutableMethod<>(dispatcher, index, methodsReference, methodsReference.annotationMetadata);
             if (environment != null) {
                 executableMethod.configure(environment);
             }
@@ -472,6 +452,54 @@ public abstract class AbstractExecutableMethodsDefinition<T> implements Executab
     }
 
     /**
+     * A copy of a generated definition with its own methods. The generated definition invokes them and answers the
+     * lifecycle method indexes.
+     *
+     * @param <T> The type
+     */
+    private static final class Copy<T> extends AbstractExecutableMethodsDefinition<T> {
+
+        private final AbstractExecutableMethodsDefinition<T> generated;
+
+        private Copy(AbstractExecutableMethodsDefinition<T> generated) {
+            super(generated);
+            this.generated = generated;
+        }
+
+        @Override
+        protected Object dispatch(int index, T target, @Nullable Object[] args) {
+            return generated.dispatch(index, target, args);
+        }
+
+        @Override
+        protected Method getTargetMethodByIndex(int index) {
+            return generated.getTargetMethodByIndex(index);
+        }
+
+        @Override
+        protected int @Nullable [] getPostConstructMethodIndexes() {
+            return generated.getPostConstructMethodIndexes();
+        }
+
+        @Override
+        protected int @Nullable [] getPreDestroyMethodIndexes() {
+            return generated.getPreDestroyMethodIndexes();
+        }
+
+        @Override
+        public boolean requiresMethodProcessing() {
+            return generated.requiresMethodProcessing();
+        }
+
+        @Override
+        protected <R> @Nullable ExecutableMethod<T, R> getMethod(String name, Class<?>... argumentTypes) {
+            // The generated definition looks the method up by name, then the copy returns its own method at that index
+            ExecutableMethod<T, R> method = generated.getMethod(name, argumentTypes);
+            return method instanceof DispatchedExecutableMethod<T, R> dispatched ? getExecutableMethodByIndex(dispatched.index) : null;
+        }
+    }
+
+    /**
      * An {@link ExecutableMethod} instance based on dispatching by index.
      *
      * @param <T> The type
@@ -483,17 +511,21 @@ public abstract class AbstractExecutableMethodsDefinition<T> implements Executab
         private final AbstractExecutableMethodsDefinition dispatcher;
         private final int index;
         private final MethodReference methodReference;
-        private AnnotationMetadata annotationMetadata;
         /**
-         * The bean context of the last {@link #configure(BeanContext)}, kept only when the metadata of the method has
-         * property placeholders. The expression aware metadata must wrap the environment aware one, whatever the
-         * order of the two configure calls: {@code DefaultInterceptorRegistry} configures the bean context first and
-         * the environment second, {@link AbstractExecutableMethodsDefinition#getExecutableMethodByIndex(int)} the
-         * environment first. {@link #configure(Environment)} rebuilds the environment aware metadata from the method
-         * reference and needs this context to wrap it again.
+         * The generated metadata of the method, wrapped by the configured metadata.
          */
-        @Nullable
-        private BeanContext beanContext;
+        private final AnnotationMetadata declaredAnnotationMetadata;
+        /**
+         * The class loader of the context that configured the method, which builds the annotations of the
+         * application.
+         */
+        @SuppressWarnings("java:S3077") // a class loader reference, published once configured
+        private volatile @Nullable ClassLoader classLoader;
+        /**
+         * The metadata resolving the property placeholders with the environment of the last configured context.
+         */
+        private AnnotationMetadata environmentAnnotationMetadata;
+        private AnnotationMetadata annotationMetadata;
         @Nullable
         private ReturnType<R> returnType;
         private final Argument<?>[] arguments;
@@ -502,6 +534,177 @@ public abstract class AbstractExecutableMethodsDefinition<T> implements Executab
         @SuppressWarnings("java:S3077") // a Method is immutable: publishing the reference publishes it
         private volatile Method targetMethod;
 
+        // Built on first use and published without synchronization: ImmutableStringIntMap is filled in
+        // its constructor and only has final fields, so it is safe to share via a data race.
+        // Concurrent first calls may each build an equal table; that is harmless.
+        @Nullable
+        private ImmutableStringIntMap argumentIndex;
+
+        /**
+         * The values kept by {@link #getCachedValue(Class, Function)} and the annotation lookups, for the metadata
+         * they were computed from, laid out as {@link KeptValues} describes. {@code null} until a value is kept.
+         */
+        @SuppressWarnings("java:S3077") // never modified once published: volatile publishes it
+        private volatile Object @Nullable [] cachedValues;
+        /**
+         * How values derived from the metadata can be kept, updated when the metadata is replaced. The method is
+         * configured before it is published to callers, so the configuration fields are not read concurrently with
+         * their writes.
+         */
+        private byte cacheMode;
+        /**
+         * How values derived only from the unevaluated metadata can be kept: as {@link #cacheMode}, ignoring the
+         * evaluated expressions.
+         */
+        private byte unevaluatedCacheMode;
+        /**
+         * The properties that the placeholders of the metadata resolve from, set by the environment.
+         */
+        @Nullable
+        private PropertySourcePropertyResolver properties;
+        /**
+         * The environment and the context the method was last configured with: configuring it again with the same
+         * ones, as each proxy sharing the method does, keeps its values.
+         */
+        @Nullable
+        private Environment configuredEnvironment;
+        /**
+         * The context the method was last configured with, kept only when the metadata of the method has property
+         * placeholders: {@link #configure(Environment)} evaluates the metadata of a new environment with it. The
+         * methods of a definition without placeholders or expressions are shared by every context in the JVM: they
+         * must not keep a context, which would stay reachable after it is closed.
+         */
+        @Nullable
+        private BeanContext configuredBeanContext;
+        /**
+         * The context the method was last configured with, to recognize it again without keeping it reachable.
+         */
+        @Nullable
+        private WeakReference<BeanContext> lastBeanContext;
+
+        @Override
+        @SuppressWarnings({"unchecked", "NullAway", "java:S2637"}) // V is nullable when the factory returns null
+        public <V extends @Nullable Object> V getCachedValue(Class<V> key, Function<? super ExecutableMethod<T, R>, ? extends V> factory) {
+            AnnotationMetadata metadata = annotationMetadata;
+            long revision = revision(KeptValues.VALUE);
+            if (revision == KeptValues.NOT_CACHEABLE) {
+                return factory.apply(this);
+            }
+            Object kept = KeptValues.find(cachedValues, metadata, revision, key, KeptValues.VALUE);
+            if (kept == null) {
+                kept = keep(metadata, revision, key, KeptValues.VALUE, KeptValues.mask(factory.apply(this)));
+            }
+            return (V) KeptValues.unmask(kept);
+        }
+
+        @Override
+        @SuppressWarnings({"unchecked", "NullAway", "java:S2637"}) // V is nullable when the factory returns null
+        public <V extends @Nullable Object> V getCachedUnevaluatedValue(Class<V> key, Function<? super ExecutableMethod<T, R>, ? extends V> factory) {
+            AnnotationMetadata metadata = annotationMetadata;
+            long revision = revision(KeptValues.UNEVALUATED_VALUE);
+            if (revision == KeptValues.NOT_CACHEABLE) {
+                return factory.apply(this);
+            }
+            Object kept = KeptValues.find(cachedValues, metadata, revision, key, KeptValues.UNEVALUATED_VALUE);
+            if (kept == null) {
+                kept = keep(metadata, revision, key, KeptValues.UNEVALUATED_VALUE, KeptValues.mask(factory.apply(this)));
+            }
+            return (V) KeptValues.unmask(kept);
+        }
+
+        @Override
+        @SuppressWarnings("unchecked")
+        public <A extends Annotation> @Nullable AnnotationValue<A> getCachedAnnotationValue(Class<A> annotationType) {
+            AnnotationMetadata metadata = annotationMetadata;
+            long revision = revision(KeptValues.ANNOTATION_VALUE);
+            if (revision == KeptValues.NOT_CACHEABLE) {
+                return metadata.getAnnotation(annotationType);
+            }
+            Object kept = KeptValues.find(cachedValues, metadata, revision, annotationType, KeptValues.ANNOTATION_VALUE);
+            if (kept == null) {
+                kept = keep(metadata, revision, annotationType, KeptValues.ANNOTATION_VALUE, KeptValues.mask(metadata.getAnnotation(annotationType)));
+            }
+            return (AnnotationValue<A>) KeptValues.unmask(kept);
+        }
+
+        /**
+         * Builds the annotation of this method with the builder registered for its type, among the builders of
+         * the class loader of the context too.
+         */
+        private <A extends Annotation> @Nullable A buildAnnotation(Class<A> annotationType) {
+            AnnotationValue<A> annotationValue = getCachedAnnotationValue(annotationType);
+            ClassLoader loader = classLoader;
+            return annotationValue != null
+                ? RegisteredAnnotationBuilders.build(annotationType, annotationValue,
+                    loader != null ? loader : Thread.currentThread().getContextClassLoader())
+                : null;
+        }
+
+        @Override
+        @SuppressWarnings("unchecked")
+        public <A extends Annotation> @Nullable A getCachedAnnotation(Class<A> annotationType) {
+            AnnotationMetadata metadata = annotationMetadata;
+            long revision = revision(KeptValues.ANNOTATION);
+            if (revision == KeptValues.NOT_CACHEABLE) {
+                return buildAnnotation(annotationType);
+            }
+            Object kept = KeptValues.find(cachedValues, metadata, revision, annotationType, KeptValues.ANNOTATION);
+            if (kept == null) {
+                // Kept apart from a value kept by getCachedValue under the same annotation type
+                kept = keep(metadata, revision, annotationType, KeptValues.ANNOTATION, KeptValues.mask(buildAnnotation(annotationType)));
+            }
+            return (A) KeptValues.unmask(kept);
+        }
+
+        /**
+         * The revision of what values of the given kind depend on, read before deriving them.
+         *
+         * @param kind The kind of value
+         * @return {@code 0} when the metadata is static, the revision of the properties when it resolves property
+         * placeholders, or {@link KeptValues#NOT_CACHEABLE} when values can't be kept: evaluated expressions depend on
+         * the invocation
+         */
+        private long revision(int kind) {
+            return KeptValues.revision(kind == KeptValues.UNEVALUATED_VALUE ? unevaluatedCacheMode : cacheMode, properties);
+        }
+
+        /**
+         * Computes how values derived from the metadata can be kept.
+         */
+        private void updateCacheMode() {
+            if (annotationMetadata.hasPropertyExpressions()) {
+                unevaluatedCacheMode = properties != null ? KeptValues.CACHE_PER_REVISION : KeptValues.CACHE_NEVER;
+            } else {
+                unevaluatedCacheMode = KeptValues.CACHE_STATIC;
+            }
+            cacheMode = annotationMetadata.hasEvaluatedExpressions() || argumentsAnnotationsWithExpressions
+                ? KeptValues.CACHE_NEVER : unevaluatedCacheMode;
+        }
+
+        /**
+         * Keeps the value under the key, unless another call kept one first, or the metadata or the properties it was
+         * computed from changed meanwhile. Synchronized with the configuration, which replaces them.
+         *
+         * @param metadata The metadata the value was computed from
+         * @param revision The revision the value was computed for
+         * @param key      The key
+         * @param kind     The kind of value
+         * @param value    The value, masked
+         * @return The kept value, masked
+         */
+        private synchronized Object keep(AnnotationMetadata metadata, long revision, Class<?> key, int kind, Object value) {
+            if (metadata != annotationMetadata || revision(kind) != revision) {
+                return value;
+            }
+            Object[] values = cachedValues;
+            Object kept = KeptValues.find(values, metadata, revision, key, kind);
+            if (kept != null) {
+                return kept;
+            }
+            cachedValues = KeptValues.with(values, metadata, revision, key, kind, value);
+            return value;
+        }
+
         private DispatchedExecutableMethod(AbstractExecutableMethodsDefinition dispatcher,
                                            int index,
                                            MethodReference methodReference,
@@ -509,31 +712,65 @@ public abstract class AbstractExecutableMethodsDefinition<T> implements Executab
             this.dispatcher = dispatcher;
             this.index = index;
             this.methodReference = methodReference;
+            this.declaredAnnotationMetadata = annotationMetadata;
+            this.environmentAnnotationMetadata = annotationMetadata;
             this.annotationMetadata = annotationMetadata;
             MethodArguments methodArguments = methodArguments(methodReference);
             this.arguments = methodArguments.arguments;
             this.argumentsAnnotationsWithExpressions = methodArguments.argumentsAnnotationsWithExpressions;
+            updateCacheMode();
         }
 
         @Override
-        public void configure(Environment environment) {
-            AnnotationMetadata metadata = methodReference.annotationMetadata;
-            if (metadata.hasPropertyExpressions()) {
-                AnnotationMetadata environmentAware = new MethodAnnotationMetadata(metadata, environment);
-                BeanContext context = beanContext;
-                // One assignment: the method never holds environment aware metadata without its expression wrapper
-                annotationMetadata = context == null ? environmentAware : evaluated(environmentAware, context);
+        public synchronized void configure(Environment environment) {
+            if (environment == configuredEnvironment) {
+                return;
+            }
+            configuredEnvironment = environment;
+            cachedValues = null;
+            if (declaredAnnotationMetadata.hasPropertyExpressions()) {
+                environmentAnnotationMetadata = new MethodAnnotationMetadata(declaredAnnotationMetadata, environment);
+                annotationMetadata = environmentAnnotationMetadata;
+            }
+            properties = KeptValues.propertiesOf(environment);
+            updateCacheMode();
+            if (configuredBeanContext != null) {
+                // the metadata of the new environment is evaluated with the context the method is configured with
+                applyBeanContext(configuredBeanContext);
             }
         }
 
         @Override
-        public void configure(BeanContext beanContext) {
-            if (methodReference.annotationMetadata.hasPropertyExpressions()) {
-                // Only configure(Environment) reads it, for placeholder metadata. The methods of a definition without
-                // placeholders or expressions are shared by every context in the JVM: they must not keep a context
-                this.beanContext = beanContext;
+        public synchronized void configure(BeanContext beanContext) {
+            WeakReference<BeanContext> last = lastBeanContext;
+            if (last != null && last.get() == beanContext) {
+                return;
             }
-            annotationMetadata = evaluated(annotationMetadata, beanContext);
+            lastBeanContext = new WeakReference<>(beanContext);
+            if (declaredAnnotationMetadata.hasPropertyExpressions()) {
+                configuredBeanContext = beanContext;
+            }
+            cachedValues = null;
+            applyBeanContext(beanContext);
+        }
+
+        private void applyBeanContext(BeanContext beanContext) {
+            classLoader = beanContext.getClassLoader();
+            if (annotationMetadata instanceof EvaluatedAnnotationMetadata current
+                && current.getAnnotationMetadata() == environmentAnnotationMetadata) {
+                // The same environment: configure the wrapper the return type may already hold, as before
+                current.configure(beanContext);
+            } else {
+                AnnotationMetadata wrapped = EvaluatedAnnotationMetadata.wrapIfNecessary(environmentAnnotationMetadata);
+                if (wrapped instanceof EvaluatedAnnotationMetadata eam) {
+                    // configured before it is published, so a concurrent reader never evaluates without a context
+                    eam.configure(beanContext);
+                }
+                annotationMetadata = wrapped;
+                // built from the previous metadata
+                returnType = null;
+            }
+            updateCacheMode();
             if (argumentsAnnotationsWithExpressions) {
                 for (Argument<?> argument : arguments) {
                     AnnotationMetadata argumentAnnotationMetadata = argument.getAnnotationMetadata();
@@ -542,22 +779,6 @@ public abstract class AbstractExecutableMethodsDefinition<T> implements Executab
                     }
                 }
             }
-        }
-
-        /**
-         * Makes the metadata expression aware, when it has expressions, and configures it with the bean context
-         * before it is returned.
-         *
-         * @param metadata The metadata
-         * @param context The bean context
-         * @return The expression aware metadata, or the given metadata when it has no expressions
-         */
-        private static AnnotationMetadata evaluated(AnnotationMetadata metadata, BeanContext context) {
-            AnnotationMetadata wrapped = EvaluatedAnnotationMetadata.wrapIfNecessary(metadata);
-            if (wrapped instanceof EvaluatedAnnotationMetadata eam) {
-                eam.configure(context);
-            }
-            return wrapped;
         }
 
         @Override
@@ -596,6 +817,17 @@ public abstract class AbstractExecutableMethodsDefinition<T> implements Executab
         }
 
         @Override
+        public int argumentIndexOf(String name) {
+            ArgumentUtils.requireNonNull("name", name);
+            ImmutableStringIntMap index = argumentIndex;
+            if (index == null) {
+                index = ImmutableStringIntMap.of(arguments, Argument::getName, true, null);
+                argumentIndex = index;
+            }
+            return index.get(name, -1);
+        }
+
+        @Override
         public Method getTargetMethod() {
             // The generated getTargetMethodByIndex looks the method up reflectively on every call; resolve once
             Method method = targetMethod;
@@ -620,6 +852,8 @@ public abstract class AbstractExecutableMethodsDefinition<T> implements Executab
                     returnTypeAnnotationMetadata = annotationMetadata;
                 }
                 if (returnTypeArgument.getAnnotationMetadata() != returnTypeAnnotationMetadata) {
+                    // An array keeps the component it was written with, and the annotations of it
+                    Argument<?> componentType = returnTypeArgument.componentType();
                     returnTypeArgument = returnTypeArgument.isRawType() ? Argument.ofRawType(
                             returnTypeArgument.getType(),
                             null,
@@ -630,6 +864,9 @@ public abstract class AbstractExecutableMethodsDefinition<T> implements Executab
                             returnTypeAnnotationMetadata,
                             returnTypeArgument.getTypeParameters()
                     );
+                    if (componentType != null) {
+                        returnTypeArgument = returnTypeArgument.withComponentType(componentType);
+                    }
                 }
                 returnType = new DefaultReturnType<>(
                         returnTypeArgument,
@@ -699,8 +936,10 @@ public abstract class AbstractExecutableMethodsDefinition<T> implements Executab
                     arguments[i] = argument;
                 } else {
                     foundExpressions = true;
-                    if (argument instanceof GenericPlaceholder<?> genericPlaceholder) {
-                        arguments[i] = Argument.ofTypeVariable(argument.getType(), argument.getName(), genericPlaceholder.getVariableName(), wrappedArgumentAnnotationMetadata, argument.getTypeParameters());
+                    if (argument instanceof GenericPlaceholder<?>) {
+                        // the placeholder keeps what it is: the bounds of its variable, and whether it stands for a
+                        // type resolved in place of the variable
+                        arguments[i] = argument.withAnnotationMetadata(wrappedArgumentAnnotationMetadata);
                     } else {
                         arguments[i] = Argument.of(argument.getType(), argument.getName(), wrappedArgumentAnnotationMetadata, argument.getTypeParameters());
                     }

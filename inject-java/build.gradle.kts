@@ -76,6 +76,49 @@ tasks.named<GroovyCompile>("compileTestGroovy") {
 //compileTestGroovy.groovyOptions.forkOptions.jvmArgs = ['-Xdebug', '-Xrunjdwp:transport=dt_socket,server=y,suspend=y,address=5005']
 //compileTestGroovy.groovyOptions.fork = true
 
+// The test JVM does not export the internals of javac, where VisitorContext.getClasspathResources reads no resources;
+// these tests run the compilations again in a JVM that exports them, where it reads them
+val testWithJavacExports = tasks.register<Test>("testWithJavacExports") {
+    description = "Runs the visitor context tests in a JVM whose compiler exports its internals."
+    group = LifecycleBasePlugin.VERIFICATION_GROUP
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = sourceSets.test.get().runtimeClasspath
+    jvmArgs(
+        "--add-exports=jdk.compiler/com.sun.tools.javac.processing=ALL-UNNAMED",
+        "--add-exports=jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED"
+    )
+    filter {
+        includeTestsMatching("io.micronaut.annotation.processing.visitor.JavaVisitorContextSpec")
+    }
+}
+
+tasks.named("check") {
+    dependsOn(testWithJavacExports)
+}
+
+// the coverage of these tests is reported with the coverage of the test suite
+configurations.named("coverageDataElementsForTest") {
+    outgoing.artifact(testWithJavacExports.map { it.extensions.getByType<JacocoTaskExtension>().destinationFile!! }) {
+        type = "binary"
+        builtBy(testWithJavacExports)
+    }
+}
+
 micronautBuild {
     binaryCompatibility.enabledAfter("5.0.0")
+}
+
+noReflection {
+    allowIn("io.micronaut.annotation.processing.AbstractInjectAnnotationProcessor", "CLASS_NAMES")
+    allowIn("io.micronaut.annotation.processing.AnnotationUtils", "SERVICE_LOADING")
+    allowIn("io.micronaut.annotation.processing.BeanDefinitionInjectProcessor", "CLASS_NAMES")
+    allowIn("io.micronaut.annotation.processing.JavaAnnotationMetadataBuilder", "CLASS_LOADING", "ENUM_CONSTANTS", "REFLECTIVE_ACCESS")
+    allowIn("io.micronaut.annotation.processing.LoadedVisitor", "GENERIC_SIGNATURES")
+    allowIn("io.micronaut.annotation.processing.PackageElementVisitorProcessor", "SERVICE_LOADING")
+    allowIn("io.micronaut.annotation.processing.PackageLoadedVisitor", "GENERIC_SIGNATURES")
+    allowIn("io.micronaut.annotation.processing.TypeElementVisitorProcessor", "ANNOTATIONS", "CLASS_NAMES", "SERVICE_LOADING")
+    allowIn("io.micronaut.annotation.processing.visitor.AbstractJavaElement", "ENUM_CONSTANTS")
+    allowIn("io.micronaut.annotation.processing.visitor.JavaAnnotationElement", "ENUM_CONSTANTS")
+    allowIn("io.micronaut.annotation.processing.visitor.JavaClassElement", "ENUM_CONSTANTS")
+    allowIn("io.micronaut.annotation.processing.visitor.JavaVisitorContext", "REFLECTION_UTILS")
 }

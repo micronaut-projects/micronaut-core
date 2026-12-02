@@ -21,6 +21,7 @@ import io.micronaut.core.execution.DelayedExecutionFlow;
 import io.micronaut.core.execution.ExecutionFlow;
 import io.micronaut.core.io.buffer.ReadBuffer;
 import io.micronaut.core.io.buffer.ReadBufferFactory;
+import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.body.stream.AvailableByteArrayBody;
 import io.micronaut.http.body.stream.BaseSharedBuffer;
 import io.micronaut.http.body.stream.BaseStreamingByteBody;
@@ -115,9 +116,11 @@ public final class ReactiveByteBufferByteBody extends BaseStreamingByteBody<Reac
      * a non-reentrant lock based on {@link AtomicReference}.
      */
     public static final class SharedBuffer extends BaseSharedBuffer implements BufferConsumer {
+        private static final Object COMPLETE = new Object();
+
         // fields for concurrency control, see #submit
         private final ReentrantLock lock = new ReentrantLock();
-        private final ConcurrentLinkedQueue<Runnable> workQueue = new ConcurrentLinkedQueue<>();
+        private final ConcurrentLinkedQueue<Object> workQueue = new ConcurrentLinkedQueue<>();
 
         SharedBuffer(ReadBufferFactory readBufferFactory, BodySizeLimits limits, Upstream rootUpstream) {
             super(readBufferFactory, limits, rootUpstream);
@@ -133,7 +136,8 @@ public final class ReactiveByteBufferByteBody extends BaseStreamingByteBody<Reac
          *     <li>Tasks submitted on one thread will not be reordered (local order). This is
          *     similar to {@code EventLoopFlow} semantics.</li>
          *     <li>Reentrant calls (calls to {@code submit} from inside a submitted task) will
-         *     run the task immediately (required by servlet).</li>
+         *     run the task immediately (required by servlet), except for the bytes, the
+         *     completion and the failure of the upstream, see {@link #submitUpstream}.</li>
          *     <li>There is no executor to run tasks. This ensures good locality when submissions
          *     have low contention (i.e. tasks are usually run immediately on the submitting
          *     thread).</li>
@@ -142,20 +146,73 @@ public final class ReactiveByteBufferByteBody extends BaseStreamingByteBody<Reac
          * @param task The task to run
          */
         private void submit(Runnable task) {
+            if (lock.isHeldByCurrentThread()) {
+                // reentrant: run it now, not the task at the head of the queue, which may be
+                // upstream data deferred by submitUpstream
+                task.run();
+                return;
+            }
+            if (workQueue.isEmpty() && lock.tryLock()) {
+                try {
+                    if (workQueue.isEmpty()) {
+                        task.run();
+                    } else {
+                        workQueue.add(task);
+                    }
+                    drainLocked();
+                } finally {
+                    lock.unlock();
+                }
+                if (!workQueue.isEmpty()) {
+                    drain();
+                }
+                return;
+            }
             workQueue.add(task);
+            drain();
+        }
 
+        private void drain() {
             while (!workQueue.isEmpty()) {
                 if (!lock.tryLock()) {
                     break;
                 }
                 try {
-                    Runnable todo = workQueue.poll();
-                    if (todo != null) {
-                        todo.run();
-                    }
+                    drainLocked();
                 } finally {
                     lock.unlock();
                 }
+            }
+        }
+
+        private void drainLocked() {
+            Object todo;
+            while ((todo = workQueue.poll()) != null) {
+                if (todo instanceof ReadBuffer rb) {
+                    super.add(rb);
+                } else if (todo == COMPLETE) {
+                    super.complete();
+                } else {
+                    ((Runnable) todo).run();
+                }
+            }
+        }
+
+        /**
+         * Run a task that passes on the bytes, the completion or the failure of the upstream. A
+         * reentrant call, e.g. from an upstream that emits the next bytes on the thread that
+         * asks for them while a subscriber is given the previous bytes, is run once the running
+         * task completed: run now, it would reach the subscribers that were not given the
+         * previous bytes yet before those, and complete them before they got them.
+         *
+         * @param task The task to run
+         */
+        private void submitUpstream(Runnable task) {
+            if (lock.isHeldByCurrentThread()) {
+                // the outermost submit on this thread runs it once the running task completed
+                workQueue.add(task);
+            } else {
+                submit(task);
             }
         }
 
@@ -176,22 +233,74 @@ public final class ReactiveByteBufferByteBody extends BaseStreamingByteBody<Reac
 
         @Override
         public void add(ReadBuffer rb) {
-            submit(() -> super.add(rb));
+            if (lock.isHeldByCurrentThread()) {
+                workQueue.add(rb);
+                return;
+            }
+            if (workQueue.isEmpty() && lock.tryLock()) {
+                try {
+                    if (workQueue.isEmpty()) {
+                        super.add(rb);
+                    } else {
+                        workQueue.add(rb);
+                    }
+                    drainLocked();
+                } finally {
+                    lock.unlock();
+                }
+                if (!workQueue.isEmpty()) {
+                    drain();
+                }
+                return;
+            }
+            workQueue.add(rb);
+            drain();
         }
 
         @Override
         public void addAndComplete(ReadBuffer rb) {
-            submit(() -> super.addAndComplete(rb));
+            submitUpstream(() -> super.addAndComplete(rb));
         }
 
         @Override
         public void error(Throwable e) {
-            submit(() -> super.error(e));
+            submitUpstream(() -> super.error(e));
         }
 
         @Override
         public void complete() {
-            submit(super::complete);
+            if (lock.isHeldByCurrentThread()) {
+                workQueue.add(COMPLETE);
+                return;
+            }
+            if (workQueue.isEmpty() && lock.tryLock()) {
+                try {
+                    if (workQueue.isEmpty()) {
+                        super.complete();
+                    } else {
+                        workQueue.add(COMPLETE);
+                    }
+                    drainLocked();
+                } finally {
+                    lock.unlock();
+                }
+                if (!workQueue.isEmpty()) {
+                    drain();
+                }
+                return;
+            }
+            workQueue.add(COMPLETE);
+            drain();
+        }
+
+        @Override
+        public void complete(HttpHeaders trailers) {
+            submitUpstream(() -> super.complete(trailers));
+        }
+
+        @Override
+        protected void submitDeferred(Runnable task) {
+            submitUpstream(task);
         }
     }
 }
