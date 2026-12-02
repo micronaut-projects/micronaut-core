@@ -2199,9 +2199,13 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                         POLYGLOT_VALUE,
                         List.of(pythonClassReference(element, pythonClassReference))
                     ));
-                } else if (isIntrospectedBean && !hasConfigurationBuilderProperty && !appliesPythonDefaults) {
+                } else if (isIntrospectedBean && !hasConfigurationBuilderProperty && !appliesPythonDefaults
+                    && (!extendsPythonClass || isPythonConstructibleWithoutArguments(superType))) {
                     // Keep ordinary introspected beans lazy; resolving their Python class here
-                    // would break beans whose Python constructor requires arguments.
+                    // would break beans whose Python constructor requires arguments. A lazy constructor calls the
+                    // no-argument constructor of the stub of a Python base, which a base whose __init__ requires
+                    // arguments does not have: a dataclass redeclaring every field of such a base init=False
+                    // creates its Python object up front instead.
                     return StatementDef.multi();
                 } else {
                     return pythonInstanceConstructorBody(model, isAbstractIntroNoArg, aThis, methodParameters);
