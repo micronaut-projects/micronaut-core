@@ -211,7 +211,7 @@ public final class PythonHostMembers {
     @UsedByGeneratedCode
     public static Value optionalElementOrElse(Value optional, Value other) {
         Optional<?> content = optional.asHostObject();
-        return content.<Value>map(PythonHostMembers::handOverOne).orElse(other);
+        return content.map(PythonHostMembers::handOverOne).orElse(other);
     }
 
     /**
