@@ -798,6 +798,7 @@ class OpenPair(Pair):
         given:
         def pythonCode = '''
 from dataclasses import dataclass, field
+from micronaut.context.python.annotation import CompileStatic
 from micronaut.core.annotation import Introspected
 
 
@@ -815,9 +816,12 @@ class Tagged:
 @Introspected
 @dataclass
 class Item(Named, Tagged):
+    # the methods read the object Python created: static compilation does not model an attribute of a second base
+    @CompileStatic(False)
     def add(self, tag: str) -> None:
         self.tags.append(tag)
 
+    @CompileStatic(False)
     def tag_count(self) -> int:
         return len(self.tags)
 '''
