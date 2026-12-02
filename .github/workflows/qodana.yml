@@ -48,14 +48,14 @@ jobs:
           fetch-depth: 0
 
       - name: "🔧 Setup GraalVM CE"
-        uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173 # v1
+        uses: graalvm/setup-graalvm@aa9f8f0403ea5923f3136e7d965d41f98c28ac37 # v1
         with:
           distribution: 'graalvm'
           java-version: '25'
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: "🔧 Setup Gradle"
-        uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
 
       - name: "🔍 Qodana"
         # The linter imports the project with Gradle in its container, on the checkout's .gradle directory: this
@@ -64,7 +64,7 @@ jobs:
 
       - name: "📤 Upload the report"
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: qodana-report
           path: |
