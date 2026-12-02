@@ -747,8 +747,10 @@ class MicronautAstVisitor(ast.NodeVisitor):
                     # For non-Micronaut decorators, extract the name and create a simple DecoratorDef
                     decorator_name = extract_decorator_name(d)
                     if decorator_name:
-                        # Create a DecoratorDef for non-Micronaut decorators
-                        simple_decorator = DecoratorDef(decorator_name, decorator_name, None, {}, [])
+                        # Create a DecoratorDef for non-Micronaut decorators; @dataclass(init=False) keeps its
+                        # init member, which tells the class element that the class inherits its __init__
+                        members = {"init": False} if self._is_no_init_dataclass_decorator(d) else {}
+                        simple_decorator = DecoratorDef(decorator_name, decorator_name, None, members, [])
                         decorators.append(simple_decorator)
 
             # Extract base classes
@@ -784,7 +786,9 @@ class MicronautAstVisitor(ast.NodeVisitor):
                 result = super().visit(node)
             finally:
                 # Check if this is a dataclass and generate constructor if needed
-                is_dataclass = any(self._is_dataclass_decorator(dec) for dec in node.decorator_list)
+                # @dataclass(init=False) generates no __init__: the class inherits one, as in Python
+                is_dataclass = any(self._is_dataclass_decorator(dec) and not self._is_no_init_dataclass_decorator(dec)
+                                   for dec in node.decorator_list)
 
                 if is_dataclass and self.current_class.constructor() is None:
                     # Generate constructor from dataclass attributes
@@ -870,6 +874,17 @@ class MicronautAstVisitor(ast.NodeVisitor):
             (isinstance(target, ast.Name) and target.id == "dataclass") or
             (isinstance(target, ast.Attribute) and target.attr == "dataclass")
         )
+
+    def _is_no_init_dataclass_decorator(self, decorator):
+        """
+        Whether a decorator is @dataclass(init=False), which generates no __init__.
+        """
+        if not isinstance(decorator, ast.Call) or not self._is_dataclass_decorator(decorator):
+            return False
+        for keyword in decorator.keywords:
+            if keyword.arg == "init" and isinstance(keyword.value, ast.Constant):
+                return keyword.value.value is False
+        return False
 
     def _is_frozen_dataclass_decorator(self, decorator):
         if not isinstance(decorator, ast.Call) or not self._is_dataclass_decorator(decorator):

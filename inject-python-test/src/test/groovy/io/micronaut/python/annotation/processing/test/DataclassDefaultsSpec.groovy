@@ -1051,6 +1051,90 @@ class Counted(Aliased):
         context?.close()
     }
 
+    void "test a dataclass declared init=False inherits the __init__ of its base"() {
+        given:
+        def pythonCode = '''
+from dataclasses import dataclass, field
+from micronaut.core.annotation import Introspected
+
+
+@dataclass
+class Labelled:
+    name: str
+
+
+@Introspected
+@dataclass(init=False)
+class Fixed(Labelled):
+    name: str = field(init=False, default="fixed")
+'''
+
+        when:
+        def context = buildContext(pythonCode)
+        def introspection = getBeanIntrospection(context, "python.Fixed")
+
+        then: "@dataclass(init=False) generates no __init__: Fixed takes the (name) of Labelled.__init__"
+        introspection.constructorArguments*.name == ["name"]
+
+        when:
+        def fixed = introspection.instantiate("given")
+
+        then:
+        fixed.name == "given"
+        fixed.asPolyglotValue().getMember("name").asString() == "given"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "test a dataclass redeclaring every inherited field init=False under a base that needs arguments is created through its own __init__"() {
+        given:
+        def pythonCode = '''
+from dataclasses import dataclass, field
+from micronaut.core.annotation import Introspected
+
+
+@dataclass
+class Base:
+    name: str
+
+
+@dataclass
+class Middle(Base):
+    count: int = 1
+
+
+@Introspected
+@dataclass
+class Hooked(Middle):
+    name: str = field(init=False)
+    count: int = field(init=False)
+
+    def __post_init__(self):
+        self.name = "hook"
+        self.count = 7
+'''
+
+        when:
+        def context = buildContext(pythonCode)
+        def introspection = getBeanIntrospection(context, "python.Hooked")
+
+        then: "Python generates Hooked() although Middle(name, count) requires name"
+        introspection.constructorArguments.length == 0
+
+        when:
+        def hooked = introspection.instantiate()
+
+        then: "__post_init__ sets both fields"
+        hooked.name == "hook"
+        hooked.count == 7
+        hooked.asPolyglotValue().getMember("name").asString() == "hook"
+        hooked.asPolyglotValue().getMember("count").asInt() == 7
+
+        cleanup:
+        context?.close()
+    }
+
     void "test a field excluded from __init__ is initialized by Python"() {
         given:
         def pythonCode = '''
