@@ -17,17 +17,20 @@ package io.micronaut.core.beans;
 
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.convert.ConversionService;
-import io.micronaut.core.util.CollectionUtils;
 import io.micronaut.core.util.ObjectUtils;
 import org.jspecify.annotations.Nullable;
 
+import java.util.AbstractSet;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
-import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.RandomAccess;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 /**
  * An implementation of {@link BeanMap} that uses a backing {@link BeanIntrospection}.
@@ -76,12 +79,12 @@ final class BeanIntrospectionMap<T> implements BeanMap<T> {
 
     @Override
     public int size() {
-        return beanIntrospection.getPropertyNames().length;
+        return beanIntrospection.getBeanProperties().size();
     }
 
     @Override
     public boolean isEmpty() {
-        return size() == 0;
+        return beanIntrospection.getBeanProperties().isEmpty();
     }
 
     @Override
@@ -89,12 +92,20 @@ final class BeanIntrospectionMap<T> implements BeanMap<T> {
         if (key == null) {
             return false;
         }
-        return beanIntrospection.getProperty(key.toString()).isPresent();
+        return beanIntrospection.propertyIndexOf(key.toString()) >= 0;
     }
 
     @Override
-    public boolean containsValue(Object value) {
-        return values().contains(value);
+    public boolean containsValue(@Nullable Object value) {
+        if (value == null) {
+            return false;
+        }
+        for (BeanProperty<T, Object> property : beanIntrospection.getBeanProperties()) {
+            if (value.equals(property.get(bean))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override
@@ -103,7 +114,8 @@ final class BeanIntrospectionMap<T> implements BeanMap<T> {
         if (key == null) {
             return null;
         }
-        return beanIntrospection.getProperty(key.toString()).map(bp -> bp.get(bean)).orElse(null);
+        BeanProperty<T, Object> property = findProperty(key.toString());
+        return property != null ? property.get(bean) : null;
     }
 
     @Override
@@ -112,16 +124,33 @@ final class BeanIntrospectionMap<T> implements BeanMap<T> {
         if (key == null) {
             return null;
         }
-        beanIntrospection.getProperty(key).ifPresent(bp -> {
-            final Class<Object> propertyType = bp.getType();
-            if (value != null && !propertyType.isInstance(value)) {
-                Optional<?> converted = ConversionService.SHARED.convert(value, propertyType);
-                converted.ifPresent(o -> bp.set(bean, o));
-            } else {
-                bp.set(bean, value);
-            }
-        });
+        BeanProperty<T, Object> property = findProperty(key);
+        if (property != null) {
+            setPropertyValue(property, value);
+        }
         return null;
+    }
+
+    @Nullable
+    private BeanProperty<T, Object> findProperty(String name) {
+        Collection<BeanProperty<T, Object>> properties = beanIntrospection.getBeanProperties();
+        if (properties instanceof List<BeanProperty<T, Object>> list && properties instanceof RandomAccess) {
+            int index = beanIntrospection.propertyIndexOf(name);
+            return index >= 0 ? list.get(index) : null;
+        }
+        return beanIntrospection.getProperty(name).orElse(null);
+    }
+
+    private void setPropertyValue(BeanProperty<T, Object> bp, @Nullable Object value) {
+        final Class<Object> propertyType = bp.getType();
+        if (value != null && !propertyType.isInstance(value)) {
+            Optional<?> converted = ConversionService.SHARED.convert(value, propertyType);
+            if (converted.isPresent()) {
+                bp.set(bean, converted.get());
+            }
+        } else {
+            bp.set(bean, value);
+        }
     }
 
     @Override
@@ -143,33 +172,138 @@ final class BeanIntrospectionMap<T> implements BeanMap<T> {
 
     @Override
     public Set<String> keySet() {
-        return CollectionUtils.setOf(beanIntrospection.getPropertyNames());
+        Collection<BeanProperty<T, Object>> properties = beanIntrospection.getBeanProperties();
+        if (properties.isEmpty()) {
+            return Collections.emptySet();
+        }
+        return new AbstractSet<>() {
+            @Override
+            public Iterator<String> iterator() {
+                Iterator<BeanProperty<T, Object>> it = properties.iterator();
+                return new Iterator<>() {
+                    @Override
+                    public boolean hasNext() {
+                        return it.hasNext();
+                    }
+
+                    @Override
+                    public String next() {
+                        return it.next().getName();
+                    }
+                };
+            }
+
+            @Override
+            public int size() {
+                return properties.size();
+            }
+
+            @Override
+            public boolean contains(Object o) {
+                return containsKey(o);
+            }
+        };
     }
 
     @Override
     public Collection<Object> values() {
-        return keySet().stream().map(this::get).filter(Objects::nonNull).collect(Collectors.toList());
+        Collection<BeanProperty<T, Object>> properties = beanIntrospection.getBeanProperties();
+        int size = properties.size();
+        if (size == 0) {
+            return Collections.emptyList();
+        }
+        List<Object> values = new ArrayList<>(size);
+        for (BeanProperty<T, Object> property : properties) {
+            Object value = property.get(bean);
+            if (value != null) {
+                values.add(value);
+            }
+        }
+        return values;
     }
 
     @Override
     public Set<Entry<String, Object>> entrySet() {
-        return keySet().stream().map(key -> new Entry<String, Object>() {
+        Collection<BeanProperty<T, Object>> properties = beanIntrospection.getBeanProperties();
+        if (properties.isEmpty()) {
+            return Collections.emptySet();
+        }
+        return new AbstractSet<>() {
             @Override
-            public String getKey() {
-                return key;
+            public Iterator<Entry<String, Object>> iterator() {
+                Iterator<BeanProperty<T, Object>> it = properties.iterator();
+                return new Iterator<>() {
+                    @Override
+                    public boolean hasNext() {
+                        return it.hasNext();
+                    }
+
+                    @Override
+                    public Entry<String, Object> next() {
+                        return new BeanPropertyEntry(it.next());
+                    }
+                };
             }
 
             @Override
-            @Nullable
-            public Object getValue() {
-                return get(key);
+            public int size() {
+                return properties.size();
             }
 
             @Override
-            @Nullable
-            public Object setValue(@Nullable Object value) {
-                return put(key, value);
+            public boolean contains(Object o) {
+                if (!(o instanceof Entry<?, ?> entry)) {
+                    return false;
+                }
+                Object key = entry.getKey();
+                if (!(key instanceof String name)) {
+                    return false;
+                }
+                BeanProperty<T, Object> property = findProperty(name);
+                return property != null && Objects.equals(property.get(bean), entry.getValue());
             }
-        }).collect(Collectors.toSet());
+        };
+    }
+
+    private final class BeanPropertyEntry implements Entry<String, Object> {
+        private final BeanProperty<T, Object> property;
+
+        private BeanPropertyEntry(BeanProperty<T, Object> property) {
+            this.property = property;
+        }
+
+        @Override
+        public String getKey() {
+            return property.getName();
+        }
+
+        @Override
+        @Nullable
+        public Object getValue() {
+            return property.get(bean);
+        }
+
+        @Override
+        @Nullable
+        public Object setValue(@Nullable Object value) {
+            setPropertyValue(property, value);
+            return null;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) {
+                return true;
+            }
+            if (!(o instanceof Entry<?, ?> other)) {
+                return false;
+            }
+            return Objects.equals(getKey(), other.getKey()) && Objects.equals(getValue(), other.getValue());
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hashCode(getKey()) ^ Objects.hashCode(getValue());
+        }
     }
 }

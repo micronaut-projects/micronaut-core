@@ -48,6 +48,7 @@ import io.micronaut.core.util.ArgumentUtils;
 import io.micronaut.core.util.ArrayUtils;
 import io.micronaut.core.util.CollectionUtils;
 import io.micronaut.core.util.ImmutableStringIntMap;
+import io.micronaut.core.util.StringUtils;
 import io.micronaut.inject.ExecutableMethod;
 import io.micronaut.inject.annotation.EvaluatedAnnotationMetadata;
 
@@ -83,6 +84,9 @@ import java.util.Set;
  */
 public abstract class AbstractInitializableBeanIntrospection<B> implements UnsafeBeanInstantiationIntrospection<B> {
 
+    @SuppressWarnings("rawtypes")
+    private static final BeanProperty[] EMPTY_PROPERTIES = new BeanProperty[0];
+
     private final Class<B> beanType;
     private final AnnotationMetadata annotationMetadata;
     private final AnnotationMetadata constructorAnnotationMetadata;
@@ -91,6 +95,8 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
     private final List<BeanProperty<B, Object>> beanPropertiesList;
     private final List<BeanReadProperty<B, Object>> beanReadPropertiesList;
     private final List<BeanWriteProperty<B, Object>> beanWritePropertiesList;
+    private final boolean sharedReadProperties;
+    private final boolean sharedWriteProperties;
     private final List<BeanMethod<B, Object>> beanMethodsList;
 
     // Built on first use and published without synchronization: ImmutableStringIntMap is filled in
@@ -98,6 +104,10 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
     // Concurrent first calls may each build an equal table; that is harmless.
     @Nullable
     private ImmutableStringIntMap beanPropertyIndex;
+    @Nullable
+    private ImmutableStringIntMap beanReadPropertyIndex;
+    @Nullable
+    private ImmutableStringIntMap beanWritePropertyIndex;
     @Nullable
     private ImmutableStringIntMap constructorArgumentIndex;
 
@@ -152,56 +162,109 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
         this.constructorAnnotationMetadata = constructorAnnotationMetadata == null ? AnnotationMetadata.EMPTY_METADATA : EvaluatedAnnotationMetadata.wrapIfNecessary(constructorAnnotationMetadata);
         this.constructorArguments = constructorArguments == null ? Argument.ZERO_ARGUMENTS : constructorArguments;
 
-        if (propertiesRefs != null) {
-            List<BeanProperty<B, Object>> beanProperties = new ArrayList<>(propertiesRefs.length);
-            List<BeanReadProperty<B, Object>> beanReadProperties = new ArrayList<>(propertiesRefs.length);
-            List<BeanWriteProperty<B, Object>> beanWriteProperties = new ArrayList<>(propertiesRefs.length);
-            for (BeanPropertyRef<Object> beanPropertyRef : propertiesRefs) {
+        if (propertiesRefs != null && propertiesRefs.length > 0) {
+            int len = propertiesRefs.length;
+            @SuppressWarnings("unchecked")
+            BeanProperty<B, Object>[] props = new BeanProperty[len];
+            boolean allSharedRead = true;
+            boolean allSharedWrite = true;
+            boolean hasAnyRead = false;
+            boolean hasAnyWrite = false;
+            for (int i = 0; i < len; i++) {
+                BeanPropertyRef<Object> beanPropertyRef = propertiesRefs[i];
+                props[i] = new BeanPropertyImpl<>(beanPropertyRef);
                 if (beanPropertyRef.readyOnly) {
-                    if (beanPropertyRef.readArgument != null) {
-                        beanReadProperties.add(new BeanReadPropertyImpl<>(beanPropertyRef));
-                    } else {
-                        beanReadProperties.add(new BeanPropertyImpl<>(beanPropertyRef));
+                    hasAnyRead = true;
+                    allSharedWrite = false;
+                    if (beanPropertyRef.readArgument != null && beanPropertyRef.readArgument != beanPropertyRef.argument) {
+                        allSharedRead = false;
                     }
                 } else if (beanPropertyRef.writeOnly) {
-                    if (beanPropertyRef.writeArgument != null) {
-                        beanWriteProperties.add(new BeanWritePropertyImpl<>(beanPropertyRef));
-                    } else {
-                        beanWriteProperties.add(new BeanPropertyImpl<>(beanPropertyRef));
-                    }
+                    hasAnyWrite = true;
+                    allSharedRead = false;
+                    allSharedWrite = false;
                 } else {
-                    if (beanPropertyRef.readArgument != null) {
-                        beanReadProperties.add(new BeanReadPropertyImpl<>(beanPropertyRef));
-                    } else {
-                        beanReadProperties.add(new BeanPropertyImpl<>(beanPropertyRef));
+                    hasAnyRead = true;
+                    hasAnyWrite = true;
+                    if (beanPropertyRef.readArgument != null && beanPropertyRef.readArgument != beanPropertyRef.argument) {
+                        allSharedRead = false;
                     }
-                    if (beanPropertyRef.writeArgument != null) {
-                        beanWriteProperties.add(new BeanWritePropertyImpl<>(beanPropertyRef));
-                    } else {
-                        beanWriteProperties.add(new BeanPropertyImpl<>(beanPropertyRef));
+                    if (beanPropertyRef.writeArgument != null && beanPropertyRef.writeArgument != beanPropertyRef.argument) {
+                        allSharedWrite = false;
                     }
                 }
-                beanProperties.add(new BeanPropertyImpl<>(beanPropertyRef));
             }
-            this.beanProperties = beanProperties.toArray(BeanProperty[]::new);
-            this.beanPropertiesList = Collections.unmodifiableList(beanProperties);
-            this.beanReadPropertiesList = Collections.unmodifiableList(beanReadProperties);
-            this.beanWritePropertiesList = Collections.unmodifiableList(beanWriteProperties);
+            this.beanProperties = props;
+            List<BeanProperty<B, Object>> propsList = Collections.unmodifiableList(Arrays.asList(props));
+            this.beanPropertiesList = propsList;
+            this.sharedReadProperties = allSharedRead;
+            this.sharedWriteProperties = allSharedWrite;
+            if (allSharedRead) {
+                @SuppressWarnings("unchecked")
+                List<BeanReadProperty<B, Object>> sharedRead = (List<BeanReadProperty<B, Object>>) (List<?>) propsList;
+                this.beanReadPropertiesList = sharedRead;
+            } else {
+                this.beanReadPropertiesList = hasAnyRead ? buildReadPropertiesList(propertiesRefs, props) : Collections.emptyList();
+            }
+            if (allSharedWrite) {
+                @SuppressWarnings("unchecked")
+                List<BeanWriteProperty<B, Object>> sharedWrite = (List<BeanWriteProperty<B, Object>>) (List<?>) propsList;
+                this.beanWritePropertiesList = sharedWrite;
+            } else {
+                this.beanWritePropertiesList = hasAnyWrite ? buildWritePropertiesList(propertiesRefs, props) : Collections.emptyList();
+            }
         } else {
-            this.beanProperties = new BeanProperty[0];
+            @SuppressWarnings("unchecked")
+            BeanProperty<B, Object>[] empty = EMPTY_PROPERTIES;
+            this.beanProperties = empty;
             this.beanPropertiesList = Collections.emptyList();
             this.beanReadPropertiesList = Collections.emptyList();
             this.beanWritePropertiesList = Collections.emptyList();
+            this.sharedReadProperties = true;
+            this.sharedWriteProperties = true;
         }
-        if (methodsRefs != null) {
-            List<BeanMethod<B, Object>> beanMethods = new ArrayList<>(methodsRefs.length);
-            for (BeanMethodRef<Object> beanMethodRef : methodsRefs) {
-                beanMethods.add(new BeanMethodImpl<>(beanMethodRef));
+        if (methodsRefs != null && methodsRefs.length > 0) {
+            @SuppressWarnings("unchecked")
+            BeanMethod<B, Object>[] methods = new BeanMethod[methodsRefs.length];
+            for (int i = 0; i < methodsRefs.length; i++) {
+                methods[i] = new BeanMethodImpl<>(methodsRefs[i]);
             }
-            this.beanMethodsList = Collections.unmodifiableList(beanMethods);
+            this.beanMethodsList = Collections.unmodifiableList(Arrays.asList(methods));
         } else {
             this.beanMethodsList = Collections.emptyList();
         }
+    }
+
+    private List<BeanReadProperty<B, Object>> buildReadPropertiesList(BeanPropertyRef<Object>[] propertiesRefs,
+                                                                      BeanProperty<B, Object>[] props) {
+        List<BeanReadProperty<B, Object>> readList = new ArrayList<>(propertiesRefs.length);
+        for (int i = 0; i < propertiesRefs.length; i++) {
+            BeanPropertyRef<Object> beanPropertyRef = propertiesRefs[i];
+            if (!beanPropertyRef.writeOnly) {
+                if (beanPropertyRef.readArgument != null && beanPropertyRef.readArgument != beanPropertyRef.argument) {
+                    readList.add(new BeanReadPropertyImpl<>(beanPropertyRef));
+                } else {
+                    readList.add(props[i]);
+                }
+            }
+        }
+        return Collections.unmodifiableList(readList);
+    }
+
+    private List<BeanWriteProperty<B, Object>> buildWritePropertiesList(BeanPropertyRef<Object>[] propertiesRefs,
+                                                                        BeanProperty<B, Object>[] props) {
+        List<BeanWriteProperty<B, Object>> writeList = new ArrayList<>(propertiesRefs.length);
+        for (int i = 0; i < propertiesRefs.length; i++) {
+            BeanPropertyRef<Object> beanPropertyRef = propertiesRefs[i];
+            if (!beanPropertyRef.readyOnly) {
+                if (beanPropertyRef.writeOnly || (beanPropertyRef.writeArgument != null && beanPropertyRef.writeArgument != beanPropertyRef.argument)) {
+                    writeList.add(new BeanWritePropertyImpl<>(beanPropertyRef));
+                } else {
+                    writeList.add(props[i]);
+                }
+            }
+        }
+        return Collections.unmodifiableList(writeList);
     }
 
     @Override
@@ -895,7 +958,9 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
                     throw new InstantiationException("Null argument specified for [" + constructorArgument.getName() + "]. If this argument is allowed to be null annotate it with @Nullable");
                 }
             }
-            if (!ReflectionUtils.getWrapperType(constructorArgument.getType()).isInstance(specified)) {
+            Class<?> argType = constructorArgument.getType();
+            Class<?> wrapperType = argType.isPrimitive() ? ReflectionUtils.getWrapperType(argType) : argType;
+            if (!wrapperType.isInstance(specified)) {
                 throw new InstantiationException("Invalid argument [" + specified + "] specified for argument: " + constructorArgument);
             }
         }
@@ -1007,6 +1072,83 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
         ArgumentUtils.requireNonNull("name", name);
         int index = propertyIndexOf(name);
         return index == -1 ? Optional.empty() : Optional.of(beanProperties[index]);
+    }
+
+    @Override
+    public Optional<BeanReadProperty<B, Object>> getReadProperty(@Nullable String name) {
+        if (name == null) {
+            return Optional.empty();
+        }
+        if (sharedReadProperties) {
+            int index = propertyIndexOf(name);
+            return index == -1 ? Optional.empty() : Optional.of(beanProperties[index]);
+        }
+        if (beanReadPropertiesList.isEmpty()) {
+            return Optional.empty();
+        }
+        ImmutableStringIntMap index = beanReadPropertyIndex;
+        if (index == null) {
+            @SuppressWarnings("unchecked")
+            BeanReadProperty<B, Object>[] readProperties = beanReadPropertiesList.toArray(BeanReadProperty[]::new);
+            index = ImmutableStringIntMap.of(readProperties, BeanReadProperty::getName, false,
+                () -> "the read properties of " + beanType.getName());
+            beanReadPropertyIndex = index;
+        }
+        int i = index.get(name, -1);
+        return i == -1 ? Optional.empty() : Optional.of(beanReadPropertiesList.get(i));
+    }
+
+    @Override
+    public Optional<BeanWriteProperty<B, Object>> getWriteProperty(@Nullable String name) {
+        if (name == null) {
+            return Optional.empty();
+        }
+        if (sharedWriteProperties) {
+            int index = propertyIndexOf(name);
+            return index == -1 ? Optional.empty() : Optional.of(beanProperties[index]);
+        }
+        if (beanWritePropertiesList.isEmpty()) {
+            return Optional.empty();
+        }
+        ImmutableStringIntMap index = beanWritePropertyIndex;
+        if (index == null) {
+            @SuppressWarnings("unchecked")
+            BeanWriteProperty<B, Object>[] writeProperties = beanWritePropertiesList.toArray(BeanWriteProperty[]::new);
+            index = ImmutableStringIntMap.of(writeProperties, BeanWriteProperty::getName, false,
+                () -> "the write properties of " + beanType.getName());
+            beanWritePropertyIndex = index;
+        }
+        int i = index.get(name, -1);
+        return i == -1 ? Optional.empty() : Optional.of(beanWritePropertiesList.get(i));
+    }
+
+    @Override
+    public String[] getPropertyNames() {
+        int len = beanProperties.length;
+        if (len == 0) {
+            return StringUtils.EMPTY_STRING_ARRAY;
+        }
+        String[] names = new String[len];
+        for (int i = 0; i < len; i++) {
+            names[i] = beanProperties[i].getName();
+        }
+        return names;
+    }
+
+    @Override
+    public String[] getReadPropertyNames() {
+        if (sharedReadProperties) {
+            return getPropertyNames();
+        }
+        int len = beanReadPropertiesList.size();
+        if (len == 0) {
+            return StringUtils.EMPTY_STRING_ARRAY;
+        }
+        String[] names = new String[len];
+        for (int i = 0; i < len; i++) {
+            names[i] = beanReadPropertiesList.get(i).getName();
+        }
+        return names;
     }
 
     @Override
@@ -1209,10 +1351,22 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
 
     @SuppressWarnings("unchecked")
     private <P> UnsafeBeanProperty<P, Object>[] resolveWriteableProperties(Collection<BeanProperty<P, Object>> beanProperties) {
-        return beanProperties.stream()
-            .filter(bp -> !bp.isReadOnly() && Arrays.stream(constructorArguments).noneMatch(a -> bp.getName().equals(a.getName())))
-            .map(bp -> ((UnsafeBeanProperty<P, Object>) bp))
-            .toArray(UnsafeBeanProperty[]::new);
+        List<UnsafeBeanProperty<P, Object>> result = new ArrayList<>(beanProperties.size());
+        for (BeanProperty<P, Object> bp : beanProperties) {
+            if (!bp.isReadOnly() && !isConstructorArgument(bp.getName())) {
+                result.add((UnsafeBeanProperty<P, Object>) bp);
+            }
+        }
+        return result.toArray(new UnsafeBeanProperty[0]);
+    }
+
+    private boolean isConstructorArgument(String name) {
+        for (Argument<?> arg : constructorArguments) {
+            if (name.equals(arg.getName())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @SuppressWarnings("java:S6218")
@@ -1308,12 +1462,14 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
         }
 
         private static Argument<?>[] toArguments(BeanProperty<?, ?>[] writeableProperties) {
-            return Arrays.stream(writeableProperties)
-                .map(bp -> {
-                    Argument<?> argument = bp.asArgument();
-                    return toWrapperIfNecessary(argument);
-                })
-                .toArray(Argument[]::new);
+            if (writeableProperties.length == 0) {
+                return Argument.ZERO_ARGUMENTS;
+            }
+            Argument<?>[] arguments = new Argument[writeableProperties.length];
+            for (int i = 0; i < writeableProperties.length; i++) {
+                arguments[i] = toWrapperIfNecessary(writeableProperties[i].asArgument());
+            }
+            return arguments;
         }
 
         private void init(Argument<?>[] arguments) {
@@ -1345,7 +1501,7 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
         @Override
         public Argument<?>[] getBuildMethodArguments() {
             if (builderData.creator == null) {
-                return new Argument[0];
+                return Argument.ZERO_ARGUMENTS;
             }
             return builderData.creator.getArguments();
         }
@@ -1463,9 +1619,14 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
                 if (constructorLength == params.length) {
                     return introspection.instantiateInternal(params);
                 } else {
-                    Object[] constructorParams = new Object[constructorLength];
-                    System.arraycopy(params, 0, constructorParams, 0, constructorLength);
-                    B bean = introspection.instantiateInternal(constructorParams);
+                    B bean;
+                    if (constructorLength == 0) {
+                        bean = introspection.instantiateInternal(ArrayUtils.EMPTY_OBJECT_ARRAY);
+                    } else {
+                        Object[] constructorParams = new Object[constructorLength];
+                        System.arraycopy(params, 0, constructorParams, 0, constructorLength);
+                        bean = introspection.instantiateInternal(constructorParams);
+                    }
                     UnsafeBeanProperty<Object, Object>[] writeableProperties = builderData.writeableProperties;
                     if (writeableProperties != null) {
                         for (int i = constructorLength; i < builderData.arguments.length; i++) {
@@ -1546,7 +1707,8 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
 
         private BeanPropertyImpl(BeanPropertyRef<P> ref) {
             this.ref = ref;
-            this.typeOrWrapperType = ReflectionUtils.getWrapperType(getType());
+            Class<P> type = ref.argument.getType();
+            this.typeOrWrapperType = type.isPrimitive() ? ReflectionUtils.getWrapperType(type) : type;
             this.annotationMetadata = EvaluatedAnnotationMetadata.wrapIfNecessary(ref.argument.getAnnotationMetadata());
         }
 
@@ -1626,7 +1788,7 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
 
         @Override
         public B withValueUnsafe(B bean, @Nullable P value) {
-            if (value == getUnsafe(bean)) {
+            if (!ref.writeOnly && value == getUnsafe(bean)) {
                 return bean;
             } else if (ref.withMethodIndex == -1) {
                 if (!ref.readyOnly && ref.setMethodIndex != -1) {
@@ -1905,7 +2067,8 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
 
         private BeanWritePropertyImpl(BeanPropertyRef<P> ref) {
             this.argument = Objects.requireNonNull(ref.writeArgument);
-            this.typeOrWrapperType = ReflectionUtils.getWrapperType(getType());
+            Class<P> type = argument.getType();
+            this.typeOrWrapperType = type.isPrimitive() ? ReflectionUtils.getWrapperType(type) : type;
             this.annotationMetadata = EvaluatedAnnotationMetadata.wrapIfNecessary(argument.getAnnotationMetadata());
             this.setMethodIndex = ref.setMethodIndex;
             this.withMethodIndex = ref.withMethodIndex;
@@ -2180,7 +2343,9 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
                         throw new InstantiationException("Null argument specified for [" + argument.getName() + "]. If this argument is allowed to be null annotate it with @Nullable");
                     }
                 }
-                if (!ReflectionUtils.getWrapperType(argument.getType()).isInstance(specified)) {
+                Class<?> argType = argument.getType();
+                Class<?> wrapperType = argType.isPrimitive() ? ReflectionUtils.getWrapperType(argType) : argType;
+                if (!wrapperType.isInstance(specified)) {
                     throw new InstantiationException("Invalid argument [" + specified + "] specified for argument: " + argument);
                 }
             }
@@ -2203,6 +2368,9 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
         @Nullable
         private ImmutableStringIntMap argumentIndex;
 
+        @Nullable
+        private ReturnType<P> returnType;
+
         private BeanMethodImpl(BeanMethodRef<P> ref) {
             this.ref = ref;
         }
@@ -2214,27 +2382,12 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
 
         @Override
         public ReturnType<P> getReturnType() {
-            return new ReturnType<>() {
-                @Override
-                public Class<P> getType() {
-                    return ref.returnType.getType();
-                }
-
-                @Override
-                public Argument<P> asArgument() {
-                    return ref.returnType;
-                }
-
-                @Override
-                public Map<String, Argument<?>> getTypeVariables() {
-                    return ref.returnType.getTypeVariables();
-                }
-
-                @Override
-                public AnnotationMetadata getAnnotationMetadata() {
-                    return EvaluatedAnnotationMetadata.wrapIfNecessary(ref.returnType.getAnnotationMetadata());
-                }
-            };
+            ReturnType<P> cached = returnType;
+            if (cached == null) {
+                cached = new BeanMethodReturnType<>(ref.returnType);
+                returnType = cached;
+            }
+            return cached;
         }
 
         @Override
@@ -2287,6 +2440,36 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
             return getName();
         }
 
+    }
+
+    private static final class BeanMethodReturnType<P> implements ReturnType<P> {
+        private final Argument<P> argument;
+        private final AnnotationMetadata annotationMetadata;
+
+        private BeanMethodReturnType(Argument<P> argument) {
+            this.argument = argument;
+            this.annotationMetadata = EvaluatedAnnotationMetadata.wrapIfNecessary(argument.getAnnotationMetadata());
+        }
+
+        @Override
+        public Class<P> getType() {
+            return argument.getType();
+        }
+
+        @Override
+        public Argument<P> asArgument() {
+            return argument;
+        }
+
+        @Override
+        public Map<String, Argument<?>> getTypeVariables() {
+            return argument.getTypeVariables();
+        }
+
+        @Override
+        public AnnotationMetadata getAnnotationMetadata() {
+            return annotationMetadata;
+        }
     }
 
     /**

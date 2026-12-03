@@ -24,11 +24,13 @@ import io.micronaut.core.reflect.ReflectionUtils;
 import io.micronaut.core.reflect.exception.InstantiationException;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.util.ArgumentUtils;
+import io.micronaut.core.util.StringUtils;
 import org.jspecify.annotations.Nullable;
 
 import java.lang.annotation.Annotation;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Optional;
 
@@ -180,7 +182,8 @@ public interface BeanIntrospection<T> extends AnnotationMetadataDelegate, BeanIn
      */
     default Optional<BeanProperty<T, Object>> getIndexedProperty(
         Class<? extends Annotation> annotationType) {
-        return getIndexedProperties(annotationType).stream().findFirst();
+        Iterator<BeanProperty<T, Object>> iterator = getIndexedProperties(annotationType).iterator();
+        return iterator.hasNext() ? Optional.of(iterator.next()) : Optional.empty();
     }
 
     /**
@@ -241,7 +244,12 @@ public interface BeanIntrospection<T> extends AnnotationMetadataDelegate, BeanIn
      * @return A bean property if found
      */
     default Optional<BeanProperty<T, Object>> getProperty(String name) {
-        return getBeanProperties().stream().filter(p -> p.getName().equals(name)).findFirst();
+        for (BeanProperty<T, Object> property : getBeanProperties()) {
+            if (property.getName().equals(name)) {
+                return Optional.of(property);
+            }
+        }
+        return Optional.empty();
     }
 
     /**
@@ -252,7 +260,12 @@ public interface BeanIntrospection<T> extends AnnotationMetadataDelegate, BeanIn
      * @since 4.4.0
      */
     default Optional<BeanReadProperty<T, Object>> getReadProperty(String name) {
-        return getBeanReadProperties().stream().filter(p -> p.getName().equals(name)).findFirst();
+        for (BeanReadProperty<T, Object> property : getBeanReadProperties()) {
+            if (property.getName().equals(name)) {
+                return Optional.of(property);
+            }
+        }
+        return Optional.empty();
     }
 
     /**
@@ -263,7 +276,12 @@ public interface BeanIntrospection<T> extends AnnotationMetadataDelegate, BeanIn
      * @since 4.4.0
      */
     default Optional<BeanWriteProperty<T, Object>> getWriteProperty(String name) {
-        return getBeanWriteProperties().stream().filter(p -> p.getName().equals(name)).findFirst();
+        for (BeanWriteProperty<T, Object> property : getBeanWriteProperties()) {
+            if (property.getName().equals(name)) {
+                return Optional.of(property);
+            }
+        }
+        return Optional.empty();
     }
 
     /**
@@ -377,7 +395,7 @@ public interface BeanIntrospection<T> extends AnnotationMetadataDelegate, BeanIn
         ArgumentUtils.requireNonNull("type", type);
 
         final BeanProperty<T, ?> prop = getProperty(name).orElse(null);
-        if (prop != null && ReflectionUtils.getWrapperType(type).isAssignableFrom(ReflectionUtils.getWrapperType(prop.getType()))) {
+        if (prop != null && isTypeAssignable(type, prop.getType())) {
             //noinspection unchecked
             return Optional.of((BeanProperty<T, P>) prop);
         }
@@ -397,7 +415,7 @@ public interface BeanIntrospection<T> extends AnnotationMetadataDelegate, BeanIn
         ArgumentUtils.requireNonNull("type", type);
 
         final BeanReadProperty<T, ?> prop = getReadProperty(name).orElse(null);
-        if (prop != null && ReflectionUtils.getWrapperType(type).isAssignableFrom(ReflectionUtils.getWrapperType(prop.getType()))) {
+        if (prop != null && isTypeAssignable(type, prop.getType())) {
             //noinspection unchecked
             return Optional.of((BeanReadProperty<T, P>) prop);
         }
@@ -418,11 +436,20 @@ public interface BeanIntrospection<T> extends AnnotationMetadataDelegate, BeanIn
         ArgumentUtils.requireNonNull("type", type);
 
         final BeanWriteProperty<T, ?> prop = getWriteProperty(name).orElse(null);
-        if (prop != null && ReflectionUtils.getWrapperType(type).isAssignableFrom(ReflectionUtils.getWrapperType(prop.getType()))) {
+        if (prop != null && isTypeAssignable(type, prop.getType())) {
             //noinspection unchecked
             return Optional.of((BeanWriteProperty<T, P>) prop);
         }
         return Optional.empty();
+    }
+
+    private static boolean isTypeAssignable(Class<?> target, Class<?> source) {
+        if (target == source) {
+            return true;
+        }
+        Class<?> targetType = target.isPrimitive() ? ReflectionUtils.getWrapperType(target) : target;
+        Class<?> sourceType = source.isPrimitive() ? ReflectionUtils.getWrapperType(source) : source;
+        return targetType.isAssignableFrom(sourceType);
     }
 
     /**
@@ -431,7 +458,17 @@ public interface BeanIntrospection<T> extends AnnotationMetadataDelegate, BeanIn
      * @return The property names
      */
     default String[] getPropertyNames() {
-        return getBeanProperties().stream().map(BeanProperty::getName).toArray(String[]::new);
+        Collection<BeanProperty<T, Object>> properties = getBeanProperties();
+        int size = properties.size();
+        if (size == 0) {
+            return StringUtils.EMPTY_STRING_ARRAY;
+        }
+        String[] names = new String[size];
+        int i = 0;
+        for (BeanProperty<T, Object> property : properties) {
+            names[i++] = property.getName();
+        }
+        return names;
     }
 
     /**
@@ -441,7 +478,16 @@ public interface BeanIntrospection<T> extends AnnotationMetadataDelegate, BeanIn
      * @since 4.4.0
      */
     default String[] getReadPropertyNames() {
-        return getBeanReadProperties().stream().map(BeanReadProperty::getName).toArray(String[]::new);
+        List<BeanReadProperty<T, Object>> properties = getBeanReadProperties();
+        int size = properties.size();
+        if (size == 0) {
+            return StringUtils.EMPTY_STRING_ARRAY;
+        }
+        String[] names = new String[size];
+        for (int i = 0; i < size; i++) {
+            names[i] = properties.get(i).getName();
+        }
+        return names;
     }
 
     /**
