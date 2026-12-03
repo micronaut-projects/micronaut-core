@@ -584,6 +584,59 @@ final class PythonAsyncioStreamsTest {
     }
 
     @Test
+    void aViolationFromAnotherThreadIsNotSignalledWhileAnElementIsBeingDelivered() throws Exception {
+        Publisher<?> publisher = publisher("""
+            from micronaut_asyncio import as_publisher
+            async def numbers():
+                value = 0
+                while True:
+                    yield value
+                    value += 1
+            as_publisher(numbers)
+            """);
+        CountDownLatch inOnNext = new CountDownLatch(1);
+        CountDownLatch releaseOnNext = new CountDownLatch(1);
+        AtomicInteger inSignal = new AtomicInteger();
+        AtomicInteger maxInSignal = new AtomicInteger();
+        ProbeSubscriber probe = new ProbeSubscriber() {
+            @Override
+            public void onNext(Object item) {
+                maxInSignal.accumulateAndGet(inSignal.incrementAndGet(), Math::max);
+                try {
+                    inOnNext.countDown();
+                    releaseOnNext.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    super.onNext(item);
+                    inSignal.decrementAndGet();
+                }
+            }
+
+            @Override
+            public void onError(Throwable throwable) {
+                maxInSignal.accumulateAndGet(inSignal.incrementAndGet(), Math::max);
+                super.onError(throwable);
+                inSignal.decrementAndGet();
+            }
+        };
+        publisher.subscribe(probe);
+        probe.subscription.request(1);
+        assertTrue(inOnNext.await(10, TimeUnit.SECONDS));
+
+        // Reactive Streams 1.3: the failure waits for the element being delivered on the loop
+        probe.subscription.request(0);
+        assertEquals(1, probe.terminated.getCount(), "onError was signalled while onNext runs");
+        releaseOnNext.countDown();
+
+        assertTrue(probe.terminated.await(10, TimeUnit.SECONDS));
+        assertInstanceOf(IllegalArgumentException.class, probe.error.get());
+        assertEquals(1, maxInSignal.get(), "signals overlapped");
+        assertEquals(List.of(0), probe.intItems());
+        awaitReleased();
+    }
+
+    @Test
     void theGeneratorAwaitsPublishersInTheReactorContextOfTheSubscriber() throws Exception {
         bindContextualClient();
         Publisher<?> publisher = publisher("""
