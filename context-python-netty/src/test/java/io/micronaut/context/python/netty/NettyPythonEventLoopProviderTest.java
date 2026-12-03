@@ -28,7 +28,10 @@ import org.junit.jupiter.api.Test;
 import java.net.InetSocketAddress;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -36,9 +39,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class NettyPythonEventLoopProviderTest {
@@ -237,6 +242,20 @@ final class NettyPythonEventLoopProviderTest {
         ), bound);
         assertFalse(provider.current().isPresent());
         channel.finishAndReleaseAll();
+    }
+
+    @Test
+    void aConnectOnALoopThatHasShutDownFailsAndDoesNotHoldUpShutdown() throws Exception {
+        DefaultEventLoop eventLoop = new DefaultEventLoop();
+        eventLoop.shutdownGracefully(0, 0, TimeUnit.SECONDS).syncUninterruptibly();
+        NettyPythonEventLoopSupport support = new NettyPythonEventLoopSupport();
+        NettyPythonEventLoop loop = new NettyPythonEventLoop(eventLoop, support);
+
+        CompletableFuture<Object[]> connect = loop.createConnection(null, "127.0.0.1", 1, null, -1, null, null, null, null).toCompletableFuture();
+
+        ExecutionException failure = assertThrows(ExecutionException.class, () -> connect.get(5, TimeUnit.SECONDS));
+        assertInstanceOf(RejectedExecutionException.class, failure.getCause());
+        support.closeAll().toCompletableFuture().get(5, TimeUnit.SECONDS);
     }
 
     private static boolean boundTo(NettyPythonEventLoopProvider provider, ChannelHandlerContext ctx) {

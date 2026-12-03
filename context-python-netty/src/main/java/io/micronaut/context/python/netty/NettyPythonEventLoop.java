@@ -64,6 +64,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -269,11 +270,7 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
                 future.completeExceptionally(e);
             }
         };
-        if (eventLoop.inEventLoop()) {
-            connect.run();
-        } else {
-            execute(connect);
-        }
+        runOperation(connect, future);
         return future;
     }
 
@@ -386,11 +383,7 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
                 future.completeExceptionally(e);
             }
         };
-        if (eventLoop.inEventLoop()) {
-            bind.run();
-        } else {
-            execute(bind);
-        }
+        runOperation(bind, future);
         return future;
     }
 
@@ -439,11 +432,7 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
                 future.completeExceptionally(e);
             }
         };
-        if (eventLoop.inEventLoop()) {
-            connect.run();
-        } else {
-            execute(connect);
-        }
+        runOperation(connect, future);
         return future;
     }
 
@@ -490,11 +479,7 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
                 future.completeExceptionally(e);
             }
         };
-        if (eventLoop.inEventLoop()) {
-            connect.run();
-        } else {
-            execute(connect);
-        }
+        runOperation(connect, future);
         return future;
     }
 
@@ -554,11 +539,7 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
                 future.completeExceptionally(e);
             }
         };
-        if (eventLoop.inEventLoop()) {
-            bind.run();
-        } else {
-            execute(bind);
-        }
+        runOperation(bind, future);
         return future;
     }
 
@@ -659,11 +640,7 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
                 future.completeExceptionally(e);
             }
         };
-        if (eventLoop.inEventLoop()) {
-            bind.run();
-        } else {
-            execute(bind);
-        }
+        runOperation(bind, future);
         return future;
     }
 
@@ -849,6 +826,26 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
             return;
         }
         resolveAddresses(address, family, future, consumer);
+    }
+
+    /**
+     * Run a factory operation on this loop: inline when called from it, otherwise scheduled. A loop
+     * that refuses the task (it has shut down) fails the future, so the operation registered by
+     * {@link #beginOperation(CompletableFuture)} ends and shutdown does not wait for it.
+     *
+     * @param operation The operation, which completes the future
+     * @param future The future of the operation
+     */
+    private void runOperation(Runnable operation, CompletableFuture<?> future) {
+        if (eventLoop.inEventLoop()) {
+            operation.run();
+            return;
+        }
+        try {
+            execute(operation);
+        } catch (RejectedExecutionException e) {
+            future.completeExceptionally(e);
+        }
     }
 
     /**
