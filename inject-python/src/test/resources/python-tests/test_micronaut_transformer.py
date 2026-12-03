@@ -154,6 +154,31 @@ class RuntimeTransformerTest(unittest.TestCase):
         self.assertNotIn("Dependency", code)
         self.assertIn("class Plain", code)
 
+    def _runtime_code(self, source):
+        transformed = MicronautRuntimeTransformer(no_class_element, no_class_elements).visit(ast.parse(source))
+        ast.fix_missing_locations(transformed)
+        code = unparse(transformed)
+        compile(transformed, "<test>", "exec")
+        return code
+
+    def test_build_calls_under_an_alias_or_through_the_module_are_removed(self):
+        code = self._runtime_code("from pyronaut.build import Dependency as Dep\nDep('org:artifact:1.0')\nx = 1\n")
+        self.assertNotIn("Dep(", code)
+        code = self._runtime_code("import pyronaut.build as pb\npb.MavenRepository('https://repo.example')\nx = 1\n")
+        self.assertNotIn("MavenRepository", code)
+
+    def test_calls_of_the_same_name_not_bound_to_pyronaut_build_are_kept(self):
+        # the application's own AppConfig and Dependency are not the build tools'
+        source = (
+            "class Service:\n"
+            "    def configure(self, registry):\n"
+            "        registry.AppConfig('name')\n"
+            "        Dependency('mine')\n"
+        )
+        code = self._runtime_code(source)
+        self.assertIn("registry.AppConfig('name')", code)
+        self.assertIn("Dependency('mine')", code)
+
 
 class DecoratorFormTest(unittest.TestCase):
     """

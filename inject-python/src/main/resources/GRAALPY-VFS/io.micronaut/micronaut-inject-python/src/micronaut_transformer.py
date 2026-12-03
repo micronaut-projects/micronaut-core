@@ -454,6 +454,8 @@ JAVA_IMPORT_NAMESPACES = frozenset({"micronaut", "io", "java", "javax", "jakarta
 # which may be a descriptor (a property) rather than a callable.
 PYRONAUT_BUILD_MODULE = 'pyronaut.build'
 PYRONAUT_BUILD_SWITCHES = frozenset({"CompileStatic", "TypeChecked"})
+# the calls the build tools read; the statements making them are removed, as their module is
+PYRONAUT_BUILD_CALLS = frozenset({"Dependency", "MavenRepository", "AppConfig"})
 PYRONAUT_BUILD_SWITCH_RUNTIME_CODE = '''
 def {name}(*arguments, **members):
     if len(arguments) == 1 and not members and not isinstance(arguments[0], (bool, int, str)):
@@ -467,6 +469,28 @@ def pyronaut_build_switches(node: ast.ImportFrom) -> list:
     if node.level != 0:
         return []
     return [alias for alias in node.names if alias.name in PYRONAUT_BUILD_SWITCHES]
+
+
+def pyronaut_build_call_names(node: ast.ImportFrom) -> set:
+    """The names a ``from pyronaut.build import ...`` binds to the calls the build tools read."""
+    if node.level != 0:
+        return set()
+    names = set()
+    for alias in node.names:
+        if alias.name == '*':
+            names.update(PYRONAUT_BUILD_CALLS)
+        elif alias.name in PYRONAUT_BUILD_CALLS:
+            names.add(alias.asname or alias.name)
+    return names
+
+
+def _dotted_name(node) -> str | None:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        owner = _dotted_name(node.value)
+        return None if owner is None else owner + '.' + node.attr
+    return None
 
 
 class MicronautTransformer(ast.NodeTransformer):
@@ -533,6 +557,9 @@ class MicronautTransformer(ast.NodeTransformer):
         self.facades = facades
         # names bound to a facade at run time (``from pyronaut import http``) -> the facade
         self.facade_bindings: dict = {}
+        # what the module binds to pyronaut.build: the names of its build calls, and the module itself
+        self.build_call_names: set = set()
+        self.build_modules: set = set()
 
     def _span_of(self, node):
         """
@@ -579,6 +606,7 @@ class MicronautTransformer(ast.NodeTransformer):
 
         if node.module == PYRONAUT_BUILD_MODULE:
             # the processor resolves the switches through the import; the build names are dropped
+            self.build_call_names.update(pyronaut_build_call_names(node))
             switches = pyronaut_build_switches(node)
             return ast.copy_location(ast.ImportFrom(module=node.module, names=switches, level=0), node) if switches else None
 
@@ -628,12 +656,25 @@ class MicronautTransformer(ast.NodeTransformer):
 
         return [node] + bindings if bindings else node
 
+    def _is_build_call(self, node: ast.Expr) -> bool:
+        """Whether a statement is a call the build tools read: one of a name imported from pyronaut.build."""
+        if not isinstance(node.value, ast.Call):
+            return False
+        function = node.value.func
+        if isinstance(function, ast.Name):
+            return function.id in self.build_call_names
+        return (isinstance(function, ast.Attribute) and function.attr in PYRONAUT_BUILD_CALLS
+                and _dotted_name(function.value) in self.build_modules)
+
+    def _record_build_module_import(self, node: ast.Import):
+        for alias in node.names:
+            if alias.name == PYRONAUT_BUILD_MODULE:
+                # import pyronaut.build -> pyronaut.build.Dependency(...); as pb -> pb.Dependency(...)
+                self.build_modules.add(alias.asname or alias.name)
+
     def visit_Expr(self, node: ast.Expr):
-        if isinstance(node.value, ast.Call):
-            function = node.value.func
-            name = function.id if isinstance(function, ast.Name) else function.attr if isinstance(function, ast.Attribute) else ''
-            if name in {'Dependency', 'MavenRepository', 'AppConfig'}:
-                return None
+        if self._is_build_call(node):
+            return None
         return self.generic_visit(node)
 
     def visit_Import(self, node: ast.Import):
@@ -647,6 +688,7 @@ class MicronautTransformer(ast.NodeTransformer):
         or @a.Executable can be recognized at runtime without requiring the module to exist.
         If any decorators are generated, remove the import from the AST.
         """
+        self._record_build_module_import(node)
         self._current_statement = node
         for alias in node.names:
             java_module_name = self._to_java_import_module(alias.name)
@@ -2142,6 +2184,7 @@ class MicronautRuntimeTransformer(MicronautTransformer):
             return node
         if node.module == PYRONAUT_BUILD_MODULE:
             self.modified = True
+            self.build_call_names.update(pyronaut_build_call_names(node))
             # the switches are bound to decorators returning their target; the build names are dropped
             definitions = [
                 ast.copy_location(statement, node)
@@ -2191,6 +2234,7 @@ class MicronautRuntimeTransformer(MicronautTransformer):
         ``import io.micronaut.context.annotation as a`` (any Java ``io.*`` package) to the generated
         runtime package, which lives without the ``io.`` prefix.
         """
+        self._record_build_module_import(node)
         for alias in node.names:
             if self.facades is not None and self.facades.facade(alias.name) is not None:
                 # import pyronaut.http as http -> @http.Get; import pyronaut.http -> @pyronaut.http.Get
@@ -2330,12 +2374,9 @@ class MicronautRuntimeTransformer(MicronautTransformer):
         return super().visit_Assign(node)
 
     def visit_Expr(self, node: ast.Expr):
-        if isinstance(node.value, ast.Call):
-            function = node.value.func
-            name = function.id if isinstance(function, ast.Name) else function.attr if isinstance(function, ast.Attribute) else ''
-            if name in {'Dependency', 'MavenRepository', 'AppConfig'}:
-                self.modified = True
-                return None
+        if self._is_build_call(node):
+            self.modified = True
+            return None
         return self.generic_visit(node)
 
     def _java_type_assignment_name(self, node: ast.Assign) -> str | None:
