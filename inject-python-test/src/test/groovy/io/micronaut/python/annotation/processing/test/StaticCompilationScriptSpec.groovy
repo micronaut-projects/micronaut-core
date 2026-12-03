@@ -207,6 +207,37 @@ def quiet(name: str) -> str:
         context?.close()
     }
 
+    void "a plain function of a scoped module reading an injected bean stays in python: the bean holds the injected field"() {
+        given: "the plain function is a static Java method of the generated class, which has no bean to read the field of"
+        PythonStatic.resetEntries()
+        ApplicationContext context = buildContext(CONTROLLER_MODULE.replace('{scope}', 'Singleton()') + '''
+def shout(name: str) -> str:
+    return greeter.greet(name).upper()
+
+@Get("/shout/{name}")
+def shouted(name: str) -> str:
+    return shout(name)
+''', true)
+        def server = context.getBean(EmbeddedServer)
+        server.start()
+        def client = context.createBean(HttpClient, server.URL)
+
+        expect:
+        decisions.find { it.qualifiedName() == 'shout' }.outcome() == StaticCompilationDecision.Outcome.SKIPPED
+        decisions.find { it.qualifiedName() == 'shout' }.reasons()*.rule() == ['unknown-type']
+        decisions.find { it.qualifiedName() == 'shout' }.reasons()[0].message().contains("the injected [greeter] is held by the module's bean")
+
+        when:
+        def shouted = client.toBlocking().retrieve("/ctl/shout/Ann")
+
+        then:
+        shouted == "HELLO ANN"
+
+        cleanup:
+        client?.close()
+        context?.close()
+    }
+
     void "an advised module route is not compiled: its validation and its interceptors run"() {
         given:
         PythonStatic.resetEntries()

@@ -2498,12 +2498,16 @@ class Lowering:
             return constant
         attribute = self._module_attribute(name)
         if attribute is not None:
-            # an injected bean of the module: a static field of the module's generated class
+            # an injected bean of the module: an instance field of the module's generated class, held by
+            # the bean Micronaut creates (two application contexts must not share it)
             if not any(decorator.annotationName().rsplit(".", 1)[-1] == "Inject" for decorator in attribute.decorators()):
                 self._refuse("unknown-type", f"the module attribute [{name}] is not an injected bean; only the injected beans of a module have a static lowering", node)
             if self.static and not self.module.decorators:
                 # a pooled module holds its injected beans in the instance Micronaut creates: a static method has none
                 self._refuse("pooled-module", f"the module is served by a context pool, whose instance holds the injected [{name}]; a plain function of the module is a static method without one", node)
+            if self.static:
+                # a plain function of the module is a static method of the generated class: it has no bean to read the field of
+                self._refuse("unknown-type", f"a plain function of the module is a static Java method; the injected [{name}] is held by the module's bean", node)
             hint = attribute.typeName()
             stub_type = self._stub_type(self.bindings.of_hint(hint) if hint is not None else None, hint, node)
             read = ModuleAttribute(self.module.script.qualifiedName(), name, stub_type)

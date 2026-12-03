@@ -5331,8 +5331,9 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     }
 
     /**
-     * How a static method of a module's generated class reaches what it needs: the injected
-     * attributes of the module are static fields of the class; there is no instance.
+     * How a static method of a module's generated class reaches what it needs. There is no
+     * instance, and the injected attributes of the module are instance fields of the bean, so the
+     * lowering refuses a static body reading one.
      */
     private StaticBodyGenerator.SelfAccess staticScriptSelfAccess(VisitorContext context, ClassTypeDef thisType) {
         return scriptSelfAccess(context, thisType::getStaticField);
