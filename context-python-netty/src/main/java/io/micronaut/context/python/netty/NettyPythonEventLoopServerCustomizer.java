@@ -25,6 +25,7 @@ import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
+import io.netty.channel.socket.DatagramChannel;
 import jakarta.inject.Singleton;
 import org.jspecify.annotations.Nullable;
 
@@ -62,11 +63,37 @@ final class NettyPythonEventLoopServerCustomizer implements BeanCreatedEventList
         @Override
         public NettyServerCustomizer specializeForChannel(Channel channel, ChannelRole role) {
             return switch (role) {
-                case CONNECTION, REQUEST_STREAM -> new BinderCustomizer(handler, channel);
+                case CONNECTION -> {
+                    if (!(channel instanceof DatagramChannel)) {
+                        // TLS with ALPN builds the HTTP pipeline only once the handshake is done, from inside the
+                        // read that completed it, and replays the application data of that read (often the first
+                        // HTTP/2 request) before the next one: bound from the start, those requests are bound too
+                        bindFirst(channel);
+                    }
+                    yield new BinderCustomizer(handler, channel);
+                }
+                case REQUEST_STREAM -> new BinderCustomizer(handler, channel);
                 case LISTENER, PUSH_PROMISE_STREAM -> this;
             };
         }
 
+        /**
+         * The connection pipeline: HTTP/1, HTTP/2 over ALPN and h2c dispatch requests from handlers of
+         * the connection itself (the HTTP/2 connection handler and the h2c upgrade or prior-knowledge
+         * handlers have no stable name to insert before), so the loop is bound at the head of the
+         * pipeline, around every inbound event of the connection.
+         */
+        @Override
+        public void onInitialPipelineBuilt() {
+            if (channel != null && !(channel instanceof DatagramChannel)) {
+                bindFirst(channel);
+            }
+        }
+
+        /**
+         * An HTTP/3 request stream: its events come from the QUIC codec of the datagram listener,
+         * which has no binding, so the stream is bound before the Micronaut inbound handler.
+         */
         @Override
         public void onStreamPipelineBuilt() {
             if (channel == null || channel.pipeline().get(HANDLER_NAME) != null) {
@@ -81,8 +108,20 @@ final class NettyPythonEventLoopServerCustomizer implements BeanCreatedEventList
                 handler
             );
         }
+
+        private void bindFirst(Channel connection) {
+            if (connection.pipeline().get(HANDLER_NAME) == null) {
+                connection.pipeline().addFirst(HANDLER_NAME, handler);
+            }
+        }
     }
 
+    /**
+     * Binds the channel's event loop around every inbound event, not only reads: a request whose body
+     * spans several reads is routed from {@code channelReadComplete}, and close, idle and error
+     * handling (WebSocket {@code @OnClose}, {@code @OnError}) runs from {@code channelInactive},
+     * {@code userEventTriggered} and {@code exceptionCaught}.
+     */
     @ChannelHandler.Sharable
     private static final class NettyPythonEventLoopBindingHandler extends ChannelInboundHandlerAdapter {
         private final NettyPythonEventLoopProvider provider;
@@ -92,9 +131,57 @@ final class NettyPythonEventLoopServerCustomizer implements BeanCreatedEventList
         }
 
         @Override
+        public void channelActive(ChannelHandlerContext ctx) throws Exception {
+            provider.call(ctx.channel().eventLoop(), () -> {
+                super.channelActive(ctx);
+                return null;
+            });
+        }
+
+        @Override
         public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
             provider.call(ctx.channel().eventLoop(), () -> {
                 super.channelRead(ctx, msg);
+                return null;
+            });
+        }
+
+        @Override
+        public void channelReadComplete(ChannelHandlerContext ctx) throws Exception {
+            provider.call(ctx.channel().eventLoop(), () -> {
+                super.channelReadComplete(ctx);
+                return null;
+            });
+        }
+
+        @Override
+        public void channelInactive(ChannelHandlerContext ctx) throws Exception {
+            provider.call(ctx.channel().eventLoop(), () -> {
+                super.channelInactive(ctx);
+                return null;
+            });
+        }
+
+        @Override
+        public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
+            provider.call(ctx.channel().eventLoop(), () -> {
+                super.userEventTriggered(ctx, evt);
+                return null;
+            });
+        }
+
+        @Override
+        public void channelWritabilityChanged(ChannelHandlerContext ctx) throws Exception {
+            provider.call(ctx.channel().eventLoop(), () -> {
+                super.channelWritabilityChanged(ctx);
+                return null;
+            });
+        }
+
+        @Override
+        public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) throws Exception {
+            provider.call(ctx.channel().eventLoop(), () -> {
+                super.exceptionCaught(ctx, cause);
                 return null;
             });
         }

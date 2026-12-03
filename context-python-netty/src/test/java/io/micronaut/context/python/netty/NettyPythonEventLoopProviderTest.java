@@ -26,12 +26,15 @@ import io.netty.resolver.AddressResolverGroup;
 import org.junit.jupiter.api.Test;
 
 import java.net.InetSocketAddress;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -120,20 +123,19 @@ final class NettyPythonEventLoopProviderTest {
     }
 
     @Test
-    void serverCustomizerBindsEventLoopAroundMicronautInboundHandler() {
+    void serverCustomizerBindsEventLoopAroundMicronautInboundHandlerOfAnHttp3Stream() {
         NettyPythonEventLoopProvider provider = new NettyPythonEventLoopProvider();
         AtomicBoolean sawBoundEventLoop = new AtomicBoolean();
         EmbeddedChannel channel = new EmbeddedChannel();
         channel.pipeline().addLast(ChannelPipelineCustomizer.HANDLER_MICRONAUT_INBOUND, new ChannelInboundHandlerAdapter() {
             @Override
             public void channelRead(ChannelHandlerContext ctx, Object msg) {
-                Optional<PythonEventLoop> current = provider.current();
-                sawBoundEventLoop.set(current.isPresent() && current.get() instanceof NettyPythonEventLoop nettyLoop && nettyLoop.eventLoop() == ctx.channel().eventLoop());
+                sawBoundEventLoop.set(boundTo(provider, ctx));
             }
         });
 
         NettyServerCustomizer customizer = NettyPythonEventLoopServerCustomizer.binderCustomizer(provider)
-            .specializeForChannel(channel, NettyServerCustomizer.ChannelRole.CONNECTION);
+            .specializeForChannel(channel, NettyServerCustomizer.ChannelRole.REQUEST_STREAM);
         customizer.onStreamPipelineBuilt();
 
         assertNotNull(channel.pipeline().get(NettyPythonEventLoopServerCustomizer.HANDLER_NAME));
@@ -143,5 +145,102 @@ final class NettyPythonEventLoopProviderTest {
         assertTrue(sawBoundEventLoop.get());
         assertFalse(provider.current().isPresent());
         channel.finishAndReleaseAll();
+    }
+
+    /**
+     * HTTP/2 over ALPN dispatches requests from the handler named {@code HANDLER_HTTP2_CONNECTION},
+     * h2c from handlers the upgrade or prior-knowledge path adds without a stable name; neither
+     * pipeline has a Micronaut inbound handler and neither calls {@code onStreamPipelineBuilt}.
+     */
+    @Test
+    void serverCustomizerBindsEventLoopAroundEveryHandlerOfAnHttp2Connection() {
+        for (String handlerName : new String[] {ChannelPipelineCustomizer.HANDLER_HTTP2_CONNECTION, null}) {
+            NettyPythonEventLoopProvider provider = new NettyPythonEventLoopProvider();
+            AtomicBoolean sawBoundEventLoop = new AtomicBoolean();
+            EmbeddedChannel channel = new EmbeddedChannel();
+            NettyServerCustomizer customizer = NettyPythonEventLoopServerCustomizer.binderCustomizer(provider)
+                .specializeForChannel(channel, NettyServerCustomizer.ChannelRole.CONNECTION);
+            ChannelInboundHandlerAdapter http2Handler = new ChannelInboundHandlerAdapter() {
+                @Override
+                public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                    sawBoundEventLoop.set(boundTo(provider, ctx));
+                }
+            };
+            if (handlerName == null) {
+                channel.pipeline().addLast(http2Handler);
+            } else {
+                channel.pipeline().addLast(handlerName, http2Handler);
+            }
+            customizer.onInitialPipelineBuilt();
+            // the HTTP/1 fallback of h2c calls both: the handler is added once
+            customizer.onStreamPipelineBuilt();
+
+            assertSame(channel.pipeline().first(), channel.pipeline().get(NettyPythonEventLoopServerCustomizer.HANDLER_NAME), String.valueOf(handlerName));
+            assertEquals(1, channel.pipeline().names().stream().filter(NettyPythonEventLoopServerCustomizer.HANDLER_NAME::equals).count());
+
+            channel.writeInbound("request");
+
+            assertTrue(sawBoundEventLoop.get(), String.valueOf(handlerName));
+            assertFalse(provider.current().isPresent());
+            channel.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    void serverCustomizerBindsEventLoopAroundEveryInboundEvent() {
+        NettyPythonEventLoopProvider provider = new NettyPythonEventLoopProvider();
+        Map<String, Boolean> bound = new ConcurrentHashMap<>();
+        EmbeddedChannel channel = new EmbeddedChannel();
+        channel.pipeline().addLast(new ChannelInboundHandlerAdapter() {
+            @Override
+            public void channelReadComplete(ChannelHandlerContext ctx) {
+                bound.put("channelReadComplete", boundTo(provider, ctx));
+            }
+
+            @Override
+            public void userEventTriggered(ChannelHandlerContext ctx, Object evt) {
+                bound.put("userEventTriggered", boundTo(provider, ctx));
+            }
+
+            @Override
+            public void channelWritabilityChanged(ChannelHandlerContext ctx) {
+                bound.put("channelWritabilityChanged", boundTo(provider, ctx));
+            }
+
+            @Override
+            public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
+                bound.put("exceptionCaught", boundTo(provider, ctx));
+            }
+
+            @Override
+            public void channelInactive(ChannelHandlerContext ctx) {
+                bound.put("channelInactive", boundTo(provider, ctx));
+            }
+        });
+        NettyPythonEventLoopServerCustomizer.binderCustomizer(provider)
+            .specializeForChannel(channel, NettyServerCustomizer.ChannelRole.CONNECTION)
+            .onInitialPipelineBuilt();
+
+        channel.pipeline().fireChannelReadComplete();
+        channel.pipeline().fireUserEventTriggered("idle");
+        channel.pipeline().fireChannelWritabilityChanged();
+        channel.pipeline().fireExceptionCaught(new IllegalStateException("test"));
+        channel.close();
+        channel.runPendingTasks();
+
+        assertEquals(Map.of(
+            "channelReadComplete", true,
+            "userEventTriggered", true,
+            "channelWritabilityChanged", true,
+            "exceptionCaught", true,
+            "channelInactive", true
+        ), bound);
+        assertFalse(provider.current().isPresent());
+        channel.finishAndReleaseAll();
+    }
+
+    private static boolean boundTo(NettyPythonEventLoopProvider provider, ChannelHandlerContext ctx) {
+        Optional<PythonEventLoop> current = provider.current();
+        return current.isPresent() && current.get() instanceof NettyPythonEventLoop nettyLoop && nettyLoop.eventLoop() == ctx.channel().eventLoop();
     }
 }
