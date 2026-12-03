@@ -273,7 +273,7 @@ final class NettyPythonEventLoopSupport {
         Throwable cause = e.getCause();
         if (cause instanceof ChannelException channelException && channelException.getCause() instanceof IOException ioException) {
             // thrown undeclared: every caller completes a future with what it catches
-            return ExceptionUtils.<RuntimeException, RuntimeException>sneakyThrow(ioException);
+            return ExceptionUtils.sneakyThrow(ioException);
         }
         if (cause instanceof RuntimeException runtimeException) {
             return runtimeException;

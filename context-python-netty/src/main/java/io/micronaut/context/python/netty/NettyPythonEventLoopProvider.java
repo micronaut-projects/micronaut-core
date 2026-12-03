@@ -72,7 +72,7 @@ public final class NettyPythonEventLoopProvider implements PythonEventLoopProvid
      * @return The operation result.
      * @throws X If the operation fails.
      */
-    public <T, X extends Throwable> T call(EventLoop eventLoop, CallableOp<T, X> operation) throws X {
+    public <T extends @Nullable Object, X extends Throwable> T call(EventLoop eventLoop, CallableOp<T, X> operation) throws X {
         return bindLoop(new NettyPythonEventLoop(eventLoop, support), operation);
     }
 
@@ -80,7 +80,7 @@ public final class NettyPythonEventLoopProvider implements PythonEventLoopProvid
         ScopedValue.where(CURRENT, loop).run(operation);
     }
 
-    static <T, X extends Throwable> T bindLoop(NettyPythonEventLoop loop, CallableOp<T, X> operation) throws X {
+    static <T extends @Nullable Object, X extends Throwable> T bindLoop(NettyPythonEventLoop loop, CallableOp<T, X> operation) throws X {
         return ScopedValue.where(CURRENT, loop).call(operation);
     }
 
