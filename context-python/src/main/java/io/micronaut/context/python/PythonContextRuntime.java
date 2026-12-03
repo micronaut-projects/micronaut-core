@@ -224,10 +224,10 @@ public final class PythonContextRuntime {
 
     /**
      * Uninstall every installed application runtime, so no application is running as far as
-     * generated code is concerned; with context reuse enabled it only reloads the Python modules
-     * of the primary context. An application shutting down uninstalls its own runtime through
-     * {@link GraalPyContextFactory}; this method serves tests and tooling that reset the JVM-wide
-     * state between applications.
+     * generated code is concerned; with context reuse enabled it reloads the Python modules
+     * of the primary context and drops cached no-arg {@code @ContextPooled} instances. An
+     * application shutting down uninstalls its own runtime through {@link GraalPyContextFactory};
+     * this method serves tests and tooling that reset the JVM-wide state between applications.
      */
     public static void resetContext() {
         PythonApplicationRuntime runtime = PythonApplicationRuntime.current();
@@ -235,6 +235,7 @@ public final class PythonContextRuntime {
             return;
         }
         if (isReuseContext()) {
+            PythonContextRegistry.forgetPooledInstances(runtime.context());
             runtime.context().eval(RELOAD_MODULES_SOURCE);
             return;
         }
@@ -555,17 +556,17 @@ public final class PythonContextRuntime {
      *
      * @param classReference The Python class reference
      * @param fn Function receiving the pooled Value
-     * @param <T> Result type returned by the function
+     * @param <T> Result type returned by the function; may be {@code null} when the function returns {@code null}
      * @return Result returned from the function
      * @since 5.2.0
      */
     @UsedByGeneratedCode
-    public static <T> T withPooled(PythonClassReference classReference, java.util.function.Function<Value, T> fn) {
+    public static <T extends @Nullable Object> T withPooled(PythonClassReference classReference, java.util.function.Function<Value, T> fn) {
         if (shouldOffloadPooledExecution()) {
             return offloadPooledExecution(() -> withPooled(classReference, fn));
         }
         if (usePrimaryContext()) {
-            return Objects.requireNonNull(withPrimaryContext(context -> fn.apply(pooledInstance(classReference, context))));
+            return withPrimaryContext(context -> fn.apply(pooledInstance(classReference, context)));
         }
         Context entered = enteredContext();
         if (entered != null) {
@@ -897,7 +898,7 @@ public final class PythonContextRuntime {
             return offloadPooledExecution(() -> withPooledStage(classReference, fn));
         }
         if (usePrimaryContext()) {
-            return Objects.requireNonNull(withPrimaryContext(context -> fn.apply(pooledInstance(classReference, context))));
+            return withPrimaryContext(context -> fn.apply(pooledInstance(classReference, context)));
         }
         Context entered = enteredContext();
         if (entered != null) {
@@ -1431,19 +1432,18 @@ public final class PythonContextRuntime {
     /**
      * The instance used for {@code @ContextPooled} calls when there is no Python pool: a no-arg
      * constructor is invoked once per context and cached, matching {@link PythonPool} behavior.
+     * Callers share the published instance. Concurrent first use can run the constructor more than
+     * once; {@code putIfAbsent} then keeps one instance and the others are discarded.
      */
     private static Value pooledInstance(PythonClassReference classReference, Context context) {
-        Value pythonClass = findClass(classReference, context);
-        if (!pythonClass.canInstantiate()) {
-            return pythonClass;
-        }
         Map<String, Value> instances = PythonContextRegistry.state(context).instances;
         String key = classReference.cacheKey();
         Value existing = instances.get(key);
         if (existing != null) {
             return existing;
         }
-        Value created = pythonClass.newInstance();
+        Value pythonClass = findClass(classReference, context);
+        Value created = pythonClass.canInstantiate() ? pythonClass.newInstance() : pythonClass;
         Value prior = instances.putIfAbsent(key, created);
         return prior != null ? prior : created;
     }

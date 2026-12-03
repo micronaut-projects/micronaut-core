@@ -227,7 +227,9 @@ final class PythonContextRegistry {
      * Drop the Python scoped proxies created in a context for the beans of an application that shuts
      * down while the context lives on (a reused context): the proxies, and the bean context they
      * resolve their targets through, are then no longer reachable from the context state. A proxy of
-     * an application still running gets a new Python scoped proxy on its next use.
+     * an application still running gets a new Python scoped proxy on its next use. Cached no-arg
+     * {@code @ContextPooled} instances of that application are dropped with them, so the next
+     * unpooled call constructs a fresh bean.
      *
      * @param context The context the application used
      */
@@ -237,7 +239,26 @@ final class PythonContextRegistry {
             synchronized (state.scopedProxies) {
                 state.scopedProxies.clear();
             }
+            forgetPooledInstances(state);
         }
+    }
+
+    /**
+     * Drop the cached no-arg {@code @ContextPooled} instances of a context that outlives the
+     * application that created them, or whose modules have just been reloaded. The next unpooled
+     * call constructs a fresh instance.
+     *
+     * @param context The context whose cached instances should be forgotten
+     */
+    static void forgetPooledInstances(Context context) {
+        ContextState state = CONTEXT_STATES.get(context);
+        if (state != null) {
+            forgetPooledInstances(state);
+        }
+    }
+
+    private static void forgetPooledInstances(ContextState state) {
+        state.instances.clear();
     }
 
     /**
@@ -1154,6 +1175,7 @@ final class PythonContextRegistry {
             asyncFunctionKinds.clear();
             helpers.clear();
             classes.clear();
+            instances.clear();
             scopedProxies.clear();
             viewedValues.clear();
             runtimeModule.set(null);
