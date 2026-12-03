@@ -5067,10 +5067,10 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                 .addAnnotation(Override.class)
                 .addModifiers(Modifier.PUBLIC)
                 .returns(TypeDef.STRING)
-                .build((aThis, parameters) -> aThis.invoke(AS_POLYGLOT_VALUE, POLYGLOT_VALUE)
-                    .invoke(GET_MEMBER, POLYGLOT_VALUE, ExpressionDef.constant(VALUE_PARAMETER))
-                    .invoke(AS_STRING_METHOD, TypeDef.STRING)
-                    .returning()));
+                // the value of a member need not be a string (class Priority(Enum): LOW = 1, an IntEnum):
+                // rendered as the type converter renders it, not read as a string
+                .build((aThis, parameters) -> PYTHON_CONVERSION.invokeStatic(
+                    "enumStringValue", TypeDef.STRING, aThis.invoke(AS_POLYGLOT_VALUE, POLYGLOT_VALUE)).returning()));
         }
         return enumBuilder.build();
     }

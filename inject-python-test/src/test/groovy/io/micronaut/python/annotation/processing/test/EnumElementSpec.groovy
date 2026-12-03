@@ -116,24 +116,19 @@ class Player(Enum):
     void "test Java toString of an enum whose values are not strings"() {
         given:
         def context = buildContext('''
-from enum import Enum, IntEnum
+from enum import Enum
 
 class Priority(Enum):
     LOW = 1
-    HIGH = 2
-
-class Level(IntEnum):
-    DEBUG = 10
-    INFO = 20
+    HIGH = 2.5
+    UNSET = None
 ''')
         Class<? extends Enum> priorityType = context.classLoader.loadClass("python.Priority")
-        Class<? extends Enum> levelType = context.classLoader.loadClass("python.Level")
 
         expect:
         Enum.valueOf(priorityType, "LOW").toString() == "1"
-        Enum.valueOf(priorityType, "HIGH").toString() == "2"
-        Enum.valueOf(levelType, "INFO").toString() == "20"
-        String.valueOf(Enum.valueOf(levelType, "DEBUG")) == "10"
+        String.valueOf(Enum.valueOf(priorityType, "HIGH")) == "2.5"
+        Enum.valueOf(priorityType, "UNSET").toString() == "null"
 
         cleanup:
         context?.close()
