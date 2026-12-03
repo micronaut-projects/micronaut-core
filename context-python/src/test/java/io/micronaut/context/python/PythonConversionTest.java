@@ -937,6 +937,21 @@ class PythonConversionTest {
     }
 
     @Test
+    void testConvertHttpResponseFailsWhenTheBodyDoesNotConvertToTheDeclaredType() {
+        Value responseValue = context.eval("python", """
+            import java
+            HttpResponse = java.type("io.micronaut.http.HttpResponse")
+            HttpResponse.ok({"unknown": 1})
+            """);
+        HttpResponse<?> rawResponse = responseValue.as(HttpResponse.class);
+
+        // the raw dict must not be served in place of the declared body type
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+            () -> PythonHttpConversion.convertHttpResponse(rawResponse, TestBody.class));
+        assertTrue(error.getMessage().contains(TestBody.class.getName()), error.getMessage());
+    }
+
+    @Test
     void testConvertPublisherCopiesServerSentEventData() {
         Value publisherValue = context.eval("python", """
             import java

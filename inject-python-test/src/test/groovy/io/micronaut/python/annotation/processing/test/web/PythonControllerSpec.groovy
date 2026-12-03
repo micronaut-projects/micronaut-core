@@ -10,6 +10,7 @@ import io.micronaut.http.MediaType
 import io.micronaut.http.annotation.Get
 import io.micronaut.http.client.DefaultHttpClientConfiguration
 import io.micronaut.http.client.HttpClient
+import io.micronaut.http.client.exceptions.HttpClientResponseException
 import io.micronaut.http.client.multipart.MultipartBody
 import io.micronaut.json.JsonMapper
 import io.micronaut.python.annotation.processing.test.AbstractPythonTypeElementSpec
@@ -585,6 +586,41 @@ def events() -> Publisher[Event]:
         body.contains('data: {"n":[1,2]}')
         body.contains('data: {"n":[3]}')
         body.contains('id: 2')
+
+        cleanup:
+        client?.close()
+        context?.close()
+    }
+
+    void "test typed http response whose body does not convert fails instead of serving the raw body"() {
+        given:
+        def context = buildContext('''
+from dataclasses import dataclass
+from micronaut.core.annotation import Introspected
+from micronaut.http.annotation import Get
+from micronaut.http import HttpResponse
+
+@Introspected
+@dataclass
+class Book:
+    title: str
+
+@Get("/classless/book")
+def book() -> HttpResponse[Book]:
+    return HttpResponse.ok({"unknown": 1})
+
+''', true)
+
+        def embeddedServer = context.getBean(EmbeddedServer)
+        embeddedServer.start()
+        def client = context.createBean(HttpClient, embeddedServer.URL)
+
+        when:
+        client.toBlocking().exchange("/classless/book", String)
+
+        then:
+        def e = thrown(HttpClientResponseException)
+        e.status.code == 500
 
         cleanup:
         client?.close()

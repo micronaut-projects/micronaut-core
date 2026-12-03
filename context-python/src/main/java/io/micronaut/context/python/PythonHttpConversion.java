@@ -240,6 +240,7 @@ public final class PythonHttpConversion {
      * @param bodyType The declared response body type
      * @param <T> The response body type
      * @return The converted response
+     * @throws IllegalArgumentException When the body does not convert to the declared body type
      */
     @SuppressWarnings("unchecked")
     public static <T> HttpResponse<T> convertHttpResponse(HttpResponse<?> response, Class<T> bodyType) {
@@ -322,13 +323,14 @@ public final class PythonHttpConversion {
                 return converted;
             }
         }
-        if (rawBody instanceof Value bodyValue) {
-            return PythonConversion.convertValue(bodyValue, bodyType);
-        }
+        Value bodyValue = rawBody instanceof Value value ? value : Value.asValue(rawBody);
         try {
-            return PythonConversion.convertValue(Value.asValue(rawBody), bodyType);
+            return PythonConversion.convertValue(bodyValue, bodyType);
         } catch (ClassCastException | IllegalArgumentException | IllegalStateException | UnsupportedOperationException e) {
-            return null;
+            // serving the unconverted body would answer a declared HttpResponse[Book] with whatever
+            // Python put in it, a dict of any shape, as if it were a Book
+            throw new IllegalArgumentException("Cannot convert the response body of type [" + rawBody.getClass().getName()
+                + "] to the declared body type [" + bodyType.getName() + "]: " + e.getMessage(), e);
         }
     }
 
