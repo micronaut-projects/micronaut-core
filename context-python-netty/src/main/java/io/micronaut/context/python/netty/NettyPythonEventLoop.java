@@ -1504,7 +1504,8 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
             if (high != null) {
                 highWaterMark = high;
             } else {
-                highWaterMark = low != null ? 4 * low : 64 * 1024;
+                // four times low, as asyncio has it, capped where Netty's int watermark ends
+                highWaterMark = low != null ? (int) Math.min(Integer.MAX_VALUE, 4L * low) : 64 * 1024;
             }
             int lowWaterMark = low != null ? low : highWaterMark / 4;
             if (highWaterMark < 0 || lowWaterMark < 0 || lowWaterMark > highWaterMark) {

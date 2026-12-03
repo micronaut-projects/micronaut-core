@@ -1039,6 +1039,29 @@ final class NettyPythonEventLoopSemanticsTest {
             """, null));
     }
 
+    @Test
+    void writeBufferLimitsOfALargeLowWaterMarkDoNotOverflow() throws Exception {
+        assertEquals("(600000000, 2147483647)", runPython("""
+            import asyncio
+            class Proto(asyncio.Protocol):
+                pass
+            async def run(_):
+                loop = asyncio.get_running_loop()
+                server = await loop.create_server(Proto, "127.0.0.1", 0)
+                try:
+                    transport, _ = await loop.create_connection(Proto, *server.sockets[0].getsockname())
+                    try:
+                        transport.set_write_buffer_limits(low=600_000_000)
+                        return str(transport.get_write_buffer_limits())
+                    finally:
+                        transport.close()
+                finally:
+                    server.close()
+                    await server.wait_closed()
+            run
+            """, null));
+    }
+
     private static String runPython(String python, Object argument) throws Exception {
         return runPython(python, argument, new NettyPythonEventLoopProvider());
     }
