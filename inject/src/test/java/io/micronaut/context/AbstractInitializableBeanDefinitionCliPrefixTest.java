@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 class AbstractInitializableBeanDefinitionCliPrefixTest {
 
@@ -76,5 +77,35 @@ class AbstractInitializableBeanDefinitionCliPrefixTest {
 
             assertEquals("second-value", definition.resolveCliOption("value"));
         }
+    }
+
+    @Test
+    void literalAndAbsentCliPrefixAreCachedSafely() {
+        String configPropsAnn = ConfigurationProperties.class.getName();
+        Map<CharSequence, Object> literalMembers = Map.of("value", "demo", "cliPrefix", "opt-");
+        DefaultAnnotationMetadata literalMetadata = new DefaultAnnotationMetadata(
+            Map.of(configPropsAnn, literalMembers),
+            null,
+            null,
+            Map.of(configPropsAnn, literalMembers),
+            null,
+            false
+        );
+        TestConfigBeanDefinition literalDef = new TestConfigBeanDefinition(literalMetadata);
+        assertEquals("opt-foo", literalDef.resolveCliOption("foo"));
+        assertEquals("opt-bar", literalDef.resolveCliOption("bar"));
+
+        Map<CharSequence, Object> noPrefixMembers = Map.of("value", "demo");
+        DefaultAnnotationMetadata noPrefixMetadata = new DefaultAnnotationMetadata(
+            Map.of(configPropsAnn, noPrefixMembers),
+            null,
+            null,
+            Map.of(configPropsAnn, noPrefixMembers),
+            null,
+            false
+        );
+        TestConfigBeanDefinition noPrefixDef = new TestConfigBeanDefinition(noPrefixMetadata);
+        assertNull(noPrefixDef.resolveCliOption("foo"));
+        assertNull(noPrefixDef.resolveCliOption("bar"));
     }
 }

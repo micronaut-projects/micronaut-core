@@ -114,6 +114,7 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
     implements InstantiatableBeanDefinition<T>, InjectableBeanDefinition<T>, EnvironmentConfigurable, BeanContextConfigurable {
     @SuppressWarnings("OptionalUsedAsFieldOrParameterType")
     private static final Optional<Class<? extends Annotation>> SINGLETON_SCOPE = Optional.of(Singleton.class);
+    private static final Object NO_CLI_PREFIX = new Object();
 
     private final Class<T> type;
     private final AnnotationMetadata annotationMetadata;
@@ -161,8 +162,8 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
     private volatile KeptValues.@Nullable Snapshot cachedValues;
     private byte scopedProxyFlag;
     private byte hasDependsOnFlag;
-    private @Nullable String cliPrefix;
-    private boolean cliPrefixResolved;
+    @Nullable
+    private volatile Object cliPrefix;
     /**
      * How the values of {@link #getCachedValue(Class, Function)} are kept, set when the definition is configured for a
      * context: a definition that no context configured, such as the reference a context loads definitions from,
@@ -2794,22 +2795,23 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
 
     @Nullable
     String resolveCliOption(String name) {
-        if (!cliPrefixResolved) {
-            AnnotationMetadata metadata = getAnnotationMetadata();
-            if (!metadata.isPresent(ConfigurationProperties.class, "cliPrefix")) {
-                cliPrefix = null;
-                cliPrefixResolved = true;
-            } else {
-                String resolved = metadata.stringValue(ConfigurationProperties.class, "cliPrefix").orElse(null);
-                if (!metadata.hasPropertyExpressions()) {
-                    cliPrefix = resolved;
-                    cliPrefixResolved = true;
-                } else {
-                    return resolved != null ? resolved + name : null;
-                }
-            }
+        Object cached = cliPrefix;
+        if (cached == NO_CLI_PREFIX) {
+            return null;
         }
-        return cliPrefix != null ? cliPrefix + name : null;
+        if (cached instanceof String prefix) {
+            return prefix + name;
+        }
+        AnnotationMetadata metadata = getAnnotationMetadata();
+        if (!metadata.isPresent(ConfigurationProperties.class, "cliPrefix")) {
+            cliPrefix = NO_CLI_PREFIX;
+            return null;
+        }
+        String resolved = metadata.stringValue(ConfigurationProperties.class, "cliPrefix").orElse(null);
+        if (!metadata.hasPropertyExpressions()) {
+            cliPrefix = resolved != null ? resolved : NO_CLI_PREFIX;
+        }
+        return resolved != null ? resolved + name : null;
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
