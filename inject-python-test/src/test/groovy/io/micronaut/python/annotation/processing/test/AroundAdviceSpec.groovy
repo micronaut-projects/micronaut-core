@@ -1009,4 +1009,97 @@ class Caller:
         context?.close()
     }
 
+    void "test an interceptor that changes a boxed argument or result in place is seen by the method and the caller"() {
+        given:
+        def pythonCode = '''
+from jakarta.inject import Singleton
+from micronaut.aop import InterceptorBean, MethodInvocationContext, Around
+from micronaut.context.annotation import Executable
+import java
+
+@Around
+def AddsArgument(func):
+    return func
+
+@Around
+def SetsElement(func):
+    return func
+
+@Around
+def AddsResult(func):
+    return func
+
+MethodInterceptor = java.type("io.micronaut.aop.MethodInterceptor")
+
+@InterceptorBean(AddsArgument)
+class AddsArgumentInterceptor(MethodInterceptor):
+    def intercept(self, context : MethodInvocationContext):
+        context.getParameterValues()[0].add("y")
+        return context.proceed()
+
+@InterceptorBean(SetsElement)
+class SetsElementInterceptor(MethodInterceptor):
+    def intercept(self, context : MethodInvocationContext):
+        context.getParameterValues()[0][0] = "q"
+        return context.proceed()
+
+@InterceptorBean(AddsResult)
+class AddsResultInterceptor(MethodInterceptor):
+    def intercept(self, context : MethodInvocationContext):
+        result = context.proceed()
+        result.add("z")
+        return result
+
+@Singleton
+class Advised:
+    @AddsArgument
+    @Executable
+    def joined(self, items: list[str]) -> str:
+        return ",".join(items)
+
+    @SetsElement
+    @Executable
+    def gather(self, *names: str) -> str:
+        return "+".join(names)
+
+    @AddsResult
+    @Executable
+    def names(self) -> list[str]:
+        return ["a"]
+
+    @AddsResult
+    @Executable
+    def kept(self, items: list[str]) -> list[str]:
+        return items
+
+@Singleton
+class Caller:
+    def __init__(self, advised: Advised):
+        self.advised = advised
+
+    @Executable
+    def run(self) -> str:
+        items = ["a"]
+        return "|".join([
+            self.advised.joined(items),
+            self.advised.gather("a", "b"),
+            ",".join(self.advised.names()),
+            ",".join(self.advised.kept(items)),
+        ])
+'''
+        def context = buildContext(pythonCode)
+        def advised = getBean(context, "python.Advised")
+        def caller = getBean(context, "python.Caller")
+
+        expect: "a Python caller sees what the interceptors changed"
+        caller.run() == "a,y|q+b|a,z|a,z"
+
+        and: "a Java caller too"
+        advised.joined(["a"]) == "a,y"
+        advised.names() == ["a", "z"]
+
+        cleanup:
+        context?.close()
+    }
+
 }
