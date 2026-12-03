@@ -598,10 +598,8 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
         pendingBytecode.clear();
         markedPackages.clear();
         try {
-            ClassElement originatingElement = javaVisitorContext.getRequiredClassElement(
-                element.getQualifiedName().toString(),
-                javaVisitorContext.getElementAnnotationMetadataFactory()
-            );
+            ClassElement originatingElement = javaVisitorContext.getRequiredClassElement(element.getQualifiedName().toString(),
+                javaVisitorContext.getElementAnnotationMetadataFactory());
             PythonEnvironment environment = null;
             // Transform the code for processing (to detect Micronaut annotations)
             List<PythonAstParser.TransformResult> transformedList;
@@ -927,10 +925,7 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
                 staticCompilationConfiguration()
             );
             PythonEnvironment environment = model.environment();
-            Map<String, ClassDef> retained = PythonClassExclusions.retain(
-                environment.classes(),
-                processingEnv.getOptions().get(PythonClassExclusions.OPTION)
-            );
+            Map<String, ClassDef> retained = PythonClassExclusions.retain(environment.classes(), processingEnv.getOptions().get(PythonClassExclusions.OPTION));
             Set<String> excludedTypes = new HashSet<>(environment.classes().keySet());
             excludedTypes.removeAll(retained.keySet());
             generatedTypeSources.putAll(generatedTypeSources(transformedList, model.typeSources(), excludedTypes));
@@ -1205,11 +1200,7 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
             } else {
                 throw new ProcessingException(originatingElement, "Source directories are not set.");
             }
-            return parser.transform(
-                javaVisitorContext,
-                Arrays.asList(srcDirs),
-                selectTransformSources(sources).toArray(new Source[0])
-            );
+            return parser.transform(javaVisitorContext, Arrays.asList(srcDirs), selectTransformSources(sources).toArray(new Source[0]));
         }
     }
 
@@ -1371,10 +1362,7 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
                 continue;
             }
             try (var _ = CompilationProfiler.span(profiler, "python.bytecode")) {
-                PythonBytecodeCompiler.Result result = parser.compileRuntimeBytecode(
-                    pending.transformResult(),
-                    runtimeFilename(pending.filePath())
-                );
+                PythonBytecodeCompiler.Result result = parser.compileRuntimeBytecode(pending.transformResult(), runtimeFilename(pending.filePath()));
                 writePythonBytecodeToVfs(pending.filesList(), pending.filePath(), result, originatingElement);
             } catch (ProcessingException e) {
                 throw e;
