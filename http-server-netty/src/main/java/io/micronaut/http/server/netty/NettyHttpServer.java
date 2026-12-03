@@ -310,12 +310,27 @@ public class NettyHttpServer implements NettyEmbeddedServer {
                     }
                 }
                 stopInternal(false);
+                if (shutdownParent) {
+                    // a closed NIO server channel keeps its socket listening until its event loop
+                    // selects again or terminates, which may happen after this method returns.
+                    // Wait for the parent group, so that the port is released once start() fails.
+                    awaitParentTermination();
+                }
                 throw e;
             }
             running.set(true);
         }
 
         return this;
+    }
+
+    private void awaitParentTermination() {
+        EventLoopGroupConfiguration parent = serverConfiguration.getParent();
+        // the defaults of EventExecutorGroup.shutdownGracefully(), plus some slack
+        long timeoutMillis = parent != null
+            ? parent.getShutdownQuietPeriod().toMillis() + parent.getShutdownTimeout().toMillis()
+            : TimeUnit.SECONDS.toMillis(17);
+        parentGroup.terminationFuture().awaitUninterruptibly(timeoutMillis + 1000);
     }
 
     private EventLoopGroupConfiguration resolveWorkerConfiguration() {
