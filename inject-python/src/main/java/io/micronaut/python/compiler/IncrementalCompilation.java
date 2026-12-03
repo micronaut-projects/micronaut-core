@@ -90,6 +90,11 @@ final class IncrementalCompilation {
     private static final Pattern IMPORT_ALIAS = Pattern.compile("\\s+as\\s+");
     private static final Pattern PYTHON_STAR_IMPORT = Pattern.compile("(?m)^\\s*(?:[^\\n]*:\\s*)?from\\b[^\\n]*\\bimport\\s*\\*");
     private static final Pattern PYTHON_DECLARATION = Pattern.compile(PYTHON_IDENTIFIER + "\\s*(?::|=(?!=))");
+    // what an initializer declares about its class: the attributes it assigns on self (modelled as
+    // properties) and the arguments it passes to the base initializer
+    private static final Pattern PYTHON_INITIALIZER_DECLARATION = Pattern.compile(
+        "self\\s*\\.\\s*" + PYTHON_IDENTIFIER + "\\s*(?::|=(?!=))|super\\s*\\(\\s*\\)\\s*\\.\\s*__init__\\s*\\(");
+    private static final Pattern PYTHON_INITIALIZER_HEADER = Pattern.compile("(?:async\\s+)?def\\s+__init__\\s*\\(");
     private static final Pattern DYNAMIC_PYTHON_REFERENCE = Pattern.compile(
         "\\b(?:__import__|import_module|globals|locals)\\s*\\(|@\\s*Mixin\\b"
     );
@@ -1025,7 +1030,7 @@ final class IncrementalCompilation {
         return relativePath.substring(0, relativePath.length() - ".py".length()).replace('/', '.');
     }
 
-    private static String pythonSharedFingerprint(String content) {
+    static String pythonSharedFingerprint(String content) {
         MessageDigest digest = digest();
         ArrayDeque<PythonScope> scopes = new ArrayDeque<>();
         boolean continuation = false;
@@ -1042,7 +1047,11 @@ final class IncrementalCompilation {
                 boolean functionHeader = stripped.startsWith("def ") || stripped.startsWith("async def ");
                 boolean classHeader = stripped.startsWith("class ");
                 boolean insideFunction = scopes.stream().anyMatch(PythonScope::function);
-                boolean sharedInput = continuation || (!insideFunction && (
+                // the initializer of a class is a body, but what it assigns on self and passes to
+                // super().__init__ is part of the class others see
+                boolean initializerDeclaration = !scopes.isEmpty() && scopes.peek().initializer()
+                    && PYTHON_INITIALIZER_DECLARATION.matcher(stripped).lookingAt();
+                boolean sharedInput = continuation || initializerDeclaration || (!insideFunction && (
                     stripped.startsWith("@")
                         || classHeader
                         || functionHeader
@@ -1059,7 +1068,9 @@ final class IncrementalCompilation {
                     }
                 }
                 if (classHeader || functionHeader) {
-                    scopes.addFirst(new PythonScope(indentation, functionHeader));
+                    boolean initializer = functionHeader && !scopes.isEmpty() && !scopes.peek().function()
+                        && PYTHON_INITIALIZER_HEADER.matcher(stripped).lookingAt();
+                    scopes.addFirst(new PythonScope(indentation, functionHeader, initializer));
                 }
             }
         }
@@ -1810,8 +1821,12 @@ final class IncrementalCompilation {
      *
      * @param indentation The indentation of its header
      * @param function Whether the block is a function
+     * @param initializer Whether the block is the {@code __init__} of a class
      */
-    record PythonScope(int indentation, boolean function) {
+    record PythonScope(int indentation, boolean function, boolean initializer) {
+        PythonScope(int indentation, boolean function) {
+            this(indentation, function, false);
+        }
     }
 
     /**
