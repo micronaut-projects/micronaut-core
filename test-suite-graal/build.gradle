@@ -59,7 +59,7 @@ graalvmNative {
     toolchainDetection = false
     metadataRepository {
         enabled = true
-        version = "0.3.15"
+        version = libs.versions.graalvm.reachability.metadata.get()
     }
     binaries {
         all {

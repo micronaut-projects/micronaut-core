@@ -1,5 +1,15 @@
 [
   {
+    "name":"io.netty.channel.epoll.EpollChannelOption",
+    "allDeclaredFields":true,
+    "allPublicFields":true
+  },
+  {
+    "name":"io.netty.channel.kqueue.KQueueChannelOption",
+    "allDeclaredFields":true,
+    "allPublicFields":true
+  },
+  {
     "name":"io.netty.util.internal.shaded.org.jctools.queues.unpadded.MpscUnpaddedArrayQueueConsumerIndexField",
     "fields":[{"name":"consumerIndex"}]
   },
