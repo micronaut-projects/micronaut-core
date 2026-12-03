@@ -1211,7 +1211,8 @@ def _micronaut_schedule_awaitable(awaitable, java_future, exception_completer, j
         loop = __micronaut_install_asyncio_event_loop(java_loop, time_unit, executor_adapter)
         with _CurrentLoopForCall(loop):
             task = loop.create_task(awaitable)
-        java_future.setCancelCallback(lambda: loop.call_soon_threadsafe(task.cancel))
+        # the cancelling thread runs no guest code: Java queues the cancel on the loop, in a frame
+        java_future.cancelOnLoop(java_loop, lambda: loop._run_handle(_MicronautAsyncioHandle(task.cancel, ())))
         def done(completed):
             try:
                 if completed.cancelled():
@@ -1255,7 +1256,7 @@ def _micronaut_schedule_awaitable(awaitable, java_future, exception_completer, j
             exception_completer.completeExceptionally(java_future, exc.__class__.__name__, "".join(traceback.format_exception(exc)))
         return java_future
     task = asyncio.ensure_future(awaitable, loop=loop)
-    java_future.setCancelCallback(lambda: loop.call_soon_threadsafe(task.cancel))
+    java_future.cancelInContext(lambda: loop.call_soon_threadsafe(task.cancel))
     def done(completed):
         try:
             if completed.cancelled():

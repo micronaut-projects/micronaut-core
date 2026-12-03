@@ -58,6 +58,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static io.micronaut.context.python.PythonContextRuntime.PYTHON;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -1919,6 +1920,49 @@ final class PythonAsyncioRuntimeTest {
         } finally {
             PythonAsyncioRuntime.setEventLoopProviders(List.of());
         }
+    }
+
+    @Test
+    void cancellingAfterTheContextClosedDoesNotThrowOrEnterIt() throws Exception {
+        RecordingEventLoop eventLoop = new RecordingEventLoop();
+        PythonAsyncioRuntime.setEventLoopProviders(List.of(() -> Optional.of(eventLoop)));
+        try {
+            CompletionStage<?> stage;
+            try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+                Value coroutine = context.eval(PYTHON, """
+                    import asyncio
+                    async def wait_forever():
+                        await asyncio.get_running_loop().create_future()
+                    wait_forever()
+                    """);
+                stage = PythonAsyncioRuntime.toCompletionStage(coroutine);
+                eventLoop.drainTasks(8);
+            }
+            int queued = eventLoop.taskCount();
+
+            // the cancelling thread (a timer, a client loop) runs no guest code: the cancel is queued on the loop
+            assertDoesNotThrow(() -> stage.toCompletableFuture().cancel(true));
+            assertTrue(stage.toCompletableFuture().isCancelled());
+            assertEquals(queued + 1, eventLoop.taskCount());
+        } finally {
+            PythonAsyncioRuntime.setEventLoopProviders(List.of());
+        }
+    }
+
+    @Test
+    void aCancelForAPythonLoopIsSkippedOnceTheContextIsClosed() {
+        PythonAsyncioRuntime.PythonCompletableFuture future = new PythonAsyncioRuntime.PythonCompletableFuture();
+        Value cancel;
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            cancel = context.eval(PYTHON, "lambda: None");
+            // the context is tracked, as the one of a scheduled coroutine is
+            PythonContextRegistry.enterExecution(cancel.getContext());
+            PythonContextRegistry.exitExecution(cancel.getContext());
+        }
+        future.cancelInContext(cancel);
+
+        assertDoesNotThrow(() -> future.cancel(true));
+        assertTrue(future.isCancelled());
     }
 
     @Test

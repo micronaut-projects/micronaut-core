@@ -811,6 +811,48 @@ public final class PythonAsyncioRuntime {
             }
         }
 
+        /**
+         * Cancel a Python task of a Micronaut event loop when this future is cancelled. The cancelling
+         * thread (a Reactor timer, a client event loop) runs no guest code: the callback is queued on
+         * the loop, which runs it inside an execution frame of its context.
+         *
+         * @param eventLoop The event loop of the task
+         * @param callback The Python callable cancelling the task
+         */
+        public void cancelOnLoop(PythonEventLoop eventLoop, Value callback) {
+            setCancelCallback(() -> {
+                try {
+                    eventLoop.executeCallback(callback);
+                } catch (RuntimeException e) {
+                    // the loop is shutting down: nothing can run the task any longer
+                    LOG.debug("The event loop refused the cancellation of a Python task", e);
+                }
+            });
+        }
+
+        /**
+         * Cancel a Python task of a Python loop running on another thread when this future is
+         * cancelled. The callable (a thread-safe hand-off to that loop) runs on the cancelling thread
+         * inside an execution frame of its context, so a close of the context sees it, and it is
+         * skipped once the context is closing; a failure is logged rather than thrown out of
+         * {@link #cancel(boolean)}, which has cancelled this future already.
+         *
+         * @param callback The Python callable cancelling the task
+         */
+        public void cancelInContext(Value callback) {
+            Context context = callback.getContext();
+            setCancelCallback(() -> {
+                try {
+                    if (!PythonContextRegistry.tryWithExecutionFrame(context, callback::executeVoid)) {
+                        LOG.debug("Skipping the cancellation of a Python task whose context is closing");
+                    }
+                } catch (RuntimeException e) {
+                    // the loop closed meanwhile, or the context did: the task is gone with it
+                    LOG.debug("The cancellation of a Python task failed", e);
+                }
+            });
+        }
+
         @Override
         public boolean cancel(boolean mayInterruptIfRunning) {
             boolean cancelled = super.cancel(mayInterruptIfRunning);
