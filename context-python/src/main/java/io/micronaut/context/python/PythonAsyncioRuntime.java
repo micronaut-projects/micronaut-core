@@ -162,7 +162,13 @@ public final class PythonAsyncioRuntime {
                 scheduler.run();
             } else {
                 try {
-                    eventLoop.execute(PropagatedContext.wrapCurrent(scheduler));
+                    // the loop runs the scheduling as guest work of its own: tracked by a frame, and
+                    // refused once the context is closing rather than starting a task in it
+                    eventLoop.execute(PropagatedContext.wrapCurrent(() -> {
+                        if (!PythonContextRegistry.tryWithExecutionFrame(context, scheduler)) {
+                            future.completeExceptionally(new IllegalStateException("The Python context is closing"));
+                        }
+                    }));
                 } catch (Throwable e) {
                     future.completeExceptionally(e);
                 }

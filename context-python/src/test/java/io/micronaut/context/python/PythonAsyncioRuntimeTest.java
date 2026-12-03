@@ -1966,6 +1966,37 @@ final class PythonAsyncioRuntimeTest {
     }
 
     @Test
+    void aSchedulingQueuedFromAnotherThreadIsRefusedOnceTheContextIsClosing() throws Exception {
+        RecordingEventLoop eventLoop = new RecordingEventLoop();
+        PythonAsyncioRuntime.setEventLoopProviders(List.of(() -> Optional.of(eventLoop)));
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            Value coroutine = context.eval(PYTHON, """
+                ran = False
+                async def message():
+                    global ran
+                    ran = True
+                    return "ok"
+                message()
+                """);
+            // not on the loop: the scheduling is queued on it
+            CompletionStage<?> stage = PythonAsyncioRuntime.toCompletionStage(coroutine);
+            AtomicBoolean closed = new AtomicBoolean();
+            PythonContextRegistry.closeWhenIdle(coroutine.getContext(), () -> closed.set(true));
+            assertFalse(closed.get(), "the coroutine is an execution of the context");
+
+            eventLoop.runNext();
+
+            ExecutionException failure = assertThrows(ExecutionException.class, () -> stage.toCompletableFuture().get(1, TimeUnit.SECONDS));
+            assertInstanceOf(IllegalStateException.class, failure.getCause());
+            assertTrue(closed.get(), "the refused coroutine ended its execution");
+            eventLoop.drainTasks(8);
+            assertFalse(context.getBindings(PYTHON).getMember("ran").asBoolean(), "no task was started in the closing context");
+        } finally {
+            PythonAsyncioRuntime.setEventLoopProviders(List.of());
+        }
+    }
+
+    @Test
     void coroutineBridgeReportsActiveExecutionUntilCompletion() throws Exception {
         RecordingEventLoop eventLoop = new RecordingEventLoop();
         PythonAsyncioRuntime.setEventLoopProviders(List.of(() -> Optional.of(eventLoop)));
