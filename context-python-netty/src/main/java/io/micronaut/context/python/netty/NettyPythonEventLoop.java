@@ -58,6 +58,7 @@ import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.net.UnixDomainSocketAddress;
 import java.nio.ByteBuffer;
+import java.nio.channels.ClosedChannelException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -1361,11 +1362,20 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
             }
             closing = true;
             // the channel handler reports connection_lost when the channel goes inactive
-            channel.close().addListener(ChannelFutureListener.FIRE_EXCEPTION_ON_FAILURE);
+            closeChannel();
         }
 
         public final void abort() {
-            close();
+            closing = true;
+            // asyncio's abort: the buffered data is dropped and the transport closes at once
+            channel.close().addListener(ChannelFutureListener.FIRE_EXCEPTION_ON_FAILURE);
+        }
+
+        /**
+         * Close the channel for {@link #close()}.
+         */
+        protected void closeChannel() {
+            channel.close().addListener(ChannelFutureListener.FIRE_EXCEPTION_ON_FAILURE);
         }
 
         @SuppressWarnings("DoNotCallSuggester")
@@ -1403,12 +1413,25 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
             super(channel, protocol, support);
         }
 
+        /**
+         * asyncio's {@code close()} sends the data still buffered before it closes: an empty write
+         * completes after every write queued before it, and the channel closes then.
+         */
+        @Override
+        protected void closeChannel() {
+            channel.writeAndFlush(Unpooled.EMPTY_BUFFER).addListener(ChannelFutureListener.CLOSE);
+        }
+
         public void write(byte[] bytes) {
             if (closing) {
                 return;
             }
             channel.writeAndFlush(Unpooled.wrappedBuffer(bytes)).addListener((ChannelFutureListener) future -> {
                 if (!future.isSuccess()) {
+                    if (closing && future.cause() instanceof ClosedChannelException) {
+                        // a write the transport's own abort dropped: connection_lost(None) reports the close
+                        return;
+                    }
                     // the socket handler reports connection_lost exactly once and closes the channel
                     channel.pipeline().fireExceptionCaught(future.cause());
                 }

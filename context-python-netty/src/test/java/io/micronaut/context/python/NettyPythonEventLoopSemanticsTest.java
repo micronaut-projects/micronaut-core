@@ -997,6 +997,48 @@ final class NettyPythonEventLoopSemanticsTest {
             """, null));
     }
 
+    @Test
+    void closeSendsTheBufferedDataAndReportsACleanClose() throws Exception {
+        assertEquals("received=4194304,lost=None", runPython("""
+            import asyncio
+            SIZE = 4 * 1024 * 1024
+            class Sink(asyncio.Protocol):
+                def __init__(self, loop, done):
+                    self.loop = loop
+                    self.done = done
+                    self.received = 0
+                def connection_made(self, transport):
+                    # the peer reads late: the client's data is still queued when it closes
+                    transport.pause_reading()
+                    self.loop.call_later(0.2, transport.resume_reading)
+                def data_received(self, data):
+                    self.received += len(data)
+                def connection_lost(self, exc):
+                    self.done.set_result(self.received)
+            class Client(asyncio.Protocol):
+                def __init__(self, lost):
+                    self.lost = lost
+                def connection_lost(self, exc):
+                    self.lost.set_result(exc)
+            async def run(_):
+                loop = asyncio.get_running_loop()
+                done = loop.create_future()
+                lost = loop.create_future()
+                server = await loop.create_server(lambda: Sink(loop, done), "127.0.0.1", 0)
+                try:
+                    transport, _ = await loop.create_connection(lambda: Client(lost), *server.sockets[0].getsockname())
+                    transport.write(b"x" * SIZE)
+                    transport.close()
+                    received = await asyncio.wait_for(done, 10)
+                    exc = await asyncio.wait_for(lost, 10)
+                    return f"received={received},lost={exc!r}"
+                finally:
+                    server.close()
+                    await server.wait_closed()
+            run
+            """, null));
+    }
+
     private static String runPython(String python, Object argument) throws Exception {
         return runPython(python, argument, new NettyPythonEventLoopProvider());
     }
