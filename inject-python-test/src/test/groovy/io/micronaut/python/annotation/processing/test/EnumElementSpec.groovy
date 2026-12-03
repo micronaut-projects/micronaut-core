@@ -113,6 +113,32 @@ class Player(Enum):
         context?.close()
     }
 
+    void "test Java toString of an enum whose values are not strings"() {
+        given:
+        def context = buildContext('''
+from enum import Enum, IntEnum
+
+class Priority(Enum):
+    LOW = 1
+    HIGH = 2
+
+class Level(IntEnum):
+    DEBUG = 10
+    INFO = 20
+''')
+        Class<? extends Enum> priorityType = context.classLoader.loadClass("python.Priority")
+        Class<? extends Enum> levelType = context.classLoader.loadClass("python.Level")
+
+        expect:
+        Enum.valueOf(priorityType, "LOW").toString() == "1"
+        Enum.valueOf(priorityType, "HIGH").toString() == "2"
+        Enum.valueOf(levelType, "INFO").toString() == "20"
+        String.valueOf(Enum.valueOf(levelType, "DEBUG")) == "10"
+
+        cleanup:
+        context?.close()
+    }
+
     void "test enum method return and parameter types"() {
         expect:
         buildClassElement('''

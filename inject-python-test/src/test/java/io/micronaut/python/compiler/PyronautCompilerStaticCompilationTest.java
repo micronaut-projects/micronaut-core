@@ -93,6 +93,11 @@ class PyronautCompilerStaticCompilationTest {
                 if doubled > 10:
                     raise IllegalArgumentException("too big: " + str(doubled))
                 return doubled
+
+            def first(self, names: list[str]) -> str:
+                if len(names) == 0:
+                    raise IllegalArgumentException("no names")
+                return names[0]
         """;
 
     @Test
@@ -537,6 +542,16 @@ class PyronautCompilerStaticCompilationTest {
             assertEquals("example.Checks", frame.getClassName(), frame.toString());
             assertEquals("checks.py", frame.getFileName(), frame.toString());
             assertEquals(10, frame.getLineNumber(), frame.toString());
+
+            // a body taking a list runs in its shared entry, which keeps the Python lines as well
+            Method first = checks.getMethod("first", List.class);
+            assertEquals("a", first.invoke(bean, List.of("a", "b")));
+            failure = assertThrows(InvocationTargetException.class, () -> first.invoke(bean, List.of()));
+            assertEquals(IllegalArgumentException.class, failure.getCause().getClass());
+            frame = failure.getCause().getStackTrace()[0];
+            assertEquals("example.Checks", frame.getClassName(), frame.toString());
+            assertEquals("checks.py", frame.getFileName(), frame.toString());
+            assertEquals(15, frame.getLineNumber(), frame.toString());
         }
 
         // the classes of an in-memory compilation are mapped as well
