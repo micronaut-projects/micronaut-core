@@ -183,6 +183,9 @@ class MicronautJavaAddressError(socket.gaierror):
         self.java_exception = java_exception
 
 
+# the longest timer delay a Java long of nanoseconds holds, with room for Netty's deadline arithmetic
+_MAX_DELAY_NANOS = 1 << 62
+
 _TIMEOUT_FAILURES = (
     "io.netty.channel.ConnectTimeoutException",
     "io.netty.handler.ssl.SslHandshakeTimeoutException",
@@ -615,7 +618,13 @@ class _MicronautAsyncioEventLoop(asyncio.AbstractEventLoop):
         self._check_closed()
         handle = _MicronautAsyncioTimerHandle(when, callback, args, context)
         delay = max(0.0, when - self.time())
-        handle._scheduled_future = self._java_loop.scheduleCallback(lambda: self._run_handle(handle), int(delay * 1000000000), self._time_unit)
+        if math.isinf(delay):
+            # CPython accepts an infinite delay: the timer is never due, and cancelling it does nothing
+            return handle
+        # a delay beyond a Java long of nanoseconds (about 292 years) is as good as never: Netty clamps
+        # its deadline, but the conversion here must not overflow first (1e300 s in nanoseconds is inf)
+        nanos = int(min(delay * 1000000000, _MAX_DELAY_NANOS))
+        handle._scheduled_future = self._java_loop.scheduleCallback(lambda: self._run_handle(handle), nanos, self._time_unit)
         return handle
 
     def create_future(self):

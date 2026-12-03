@@ -978,6 +978,26 @@ final class NettyPythonEventLoopSemanticsTest {
     }
 
     @Test
+    void timersAcceptInfiniteAndHugeDelays() throws Exception {
+        assertEquals("inf=scheduled,huge=scheduled,fired=False", runPython("""
+            import asyncio
+            async def run(_):
+                loop = asyncio.get_running_loop()
+                fired = []
+                # CPython accepts both: the timer is never due, and cancelling it is fine
+                never = loop.call_later(float("inf"), lambda: fired.append("inf"))
+                huge = loop.call_later(1e300, lambda: fired.append("huge"))
+                at = loop.call_at(float("inf"), lambda: fired.append("at"))
+                await asyncio.sleep(0.05)
+                never.cancel()
+                huge.cancel()
+                at.cancel()
+                return f"inf=scheduled,huge=scheduled,fired={bool(fired)}"
+            run
+            """, null));
+    }
+
+    @Test
     void unknownTlsOptionsAreRejected() throws Exception {
         assertEquals("check_hostname=rejected,ca_file=rejected", runPython("""
             import asyncio
