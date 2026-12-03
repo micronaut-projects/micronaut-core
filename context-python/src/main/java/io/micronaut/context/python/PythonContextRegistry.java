@@ -641,7 +641,7 @@ final class PythonContextRegistry {
             }
         }
         if (first != null) {
-            throw PythonContextRegistry.<RuntimeException>sneakyThrow(first);
+            throw sneakyThrow(first);
         }
     }
 
