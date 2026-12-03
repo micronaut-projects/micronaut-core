@@ -77,4 +77,48 @@ final class PythonPooledInstanceRoutingTest {
             assertFalse((Boolean) result.get(), "the coroutine must not run on the virtual thread");
         }
     }
+
+    @Test
+    void aVirtualThreadHoldingAPooledContextRunsANestedCallInIt() throws Exception {
+        try (ApplicationContext applicationContext = ApplicationContext.run(Map.of(
+            "micronaut.python.pool.enabled", true,
+            "micronaut.python.pool.size", 1
+        ))) {
+            PythonPool pool = applicationContext.getBean(PythonPool.class);
+            PythonPooledInstance holder = PythonPooledInstance.producedBy("Test", context -> context.eval(PYTHON, """
+                class Probe:
+                    async def answer(self):
+                        return 42
+                Probe()
+                """));
+            AtomicReference<Object> result = new AtomicReference<>();
+            AtomicReference<Throwable> failure = new AtomicReference<>();
+            AtomicReference<Context> held = new AtomicReference<>();
+
+            Thread caller = Thread.ofVirtual().start(() -> {
+                try {
+                    // the caller holds the only pooled context: a call offloaded to another thread would
+                    // wait for that context while the caller waits for the call
+                    result.set(pool.withContext(context -> {
+                        held.set(context);
+                        try {
+                            return PythonPooledRuntime.invokePooledInstanceAsync(holder, "answer")
+                                .toCompletableFuture()
+                                .get(20, TimeUnit.SECONDS);
+                        } catch (Exception e) {
+                            throw new IllegalStateException(e);
+                        }
+                    }));
+                } catch (Throwable e) {
+                    failure.set(e);
+                }
+            });
+            caller.join(TimeUnit.SECONDS.toMillis(60));
+
+            assertFalse(caller.isAlive(), "the nested call deadlocked");
+            assertNull(failure.get());
+            assertEquals(42, ((Number) result.get()).intValue());
+            assertFalse(held.get() == PythonContextRuntime.getContext(), "the caller held a pooled context");
+        }
+    }
 }

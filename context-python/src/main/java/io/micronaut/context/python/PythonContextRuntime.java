@@ -780,7 +780,9 @@ public final class PythonContextRuntime {
     }
 
     static boolean shouldOffloadPooledExecution() {
-        if (!Thread.currentThread().isVirtual()) {
+        if (!Thread.currentThread().isVirtual() || enteredContext() != null) {
+            // a caller already running in a context is re-entrant: the call runs in that context, as
+            // every entry point does next, and another thread would wait for the context it holds
             return false;
         }
         BeanProvider<ExecutorService> provider = pooledExecutorServiceProvider();
