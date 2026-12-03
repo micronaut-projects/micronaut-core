@@ -699,7 +699,7 @@ public final class PythonConversion {
             }
             return result;
         }
-        return List.of();
+        throw new IllegalArgumentException("Cannot convert Python value to a List: " + container);
     }
 
     /**
