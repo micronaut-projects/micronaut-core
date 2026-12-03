@@ -6414,7 +6414,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                     return (StatementDef) invokedValue;
                 } else {
                     boolean voidJavaMethod = effectiveReturnType.isVoid()
-                        || TypeDef.VOID.equals(methodSourceReturnType) || TypeDef.Primitive.VOID.equals(methodSourceReturnType);
+                        || TypeDef.VOID.equals(methodSourceReturnType);
                     if (voidJavaMethod && isAsyncMethod) {
                         // an async def implementing a void Java method (Runnable.run, an event listener): calling it
                         // only creates the coroutine, which is started here and runs to its end without the caller
