@@ -1,0 +1,80 @@
+package io.micronaut.context.python;
+
+import io.micronaut.context.ApplicationContext;
+import org.graalvm.polyglot.Context;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static io.micronaut.context.python.PythonContextRuntime.PYTHON;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+
+/**
+ * Which context the entry points of pooled beans with constructor arguments resolve an instance in.
+ */
+final class PythonPooledInstanceRoutingTest {
+
+    @Test
+    void anInstanceForACallerWithoutAContextComesFromThePrimaryContext() {
+        try (ApplicationContext applicationContext = ApplicationContext.run(Map.of(
+            "micronaut.python.pool.enabled", true,
+            "micronaut.python.pool.size", 1
+        ))) {
+            PythonPool pool = applicationContext.getBean(PythonPool.class);
+            List<Context> producedIn = new CopyOnWriteArrayList<>();
+            PythonPooledInstance holder = PythonPooledInstance.producedBy("Test", context -> {
+                producedIn.add(context);
+                return context.eval(PYTHON, "object()");
+            });
+
+            PythonPooledRuntime.findPooledInstance(holder);
+
+            // a pooled context would be released before the instance is used, and the next
+            // borrower would then share it with this caller
+            assertEquals(1, producedIn.size());
+            assertSame(PythonContextRuntime.getContext(), producedIn.get(0), "the instance must belong to the primary context");
+            assertEquals(pool.pooledContextCount(), pool.availableContextCount(), "no context may stay leased");
+        }
+    }
+
+    @Test
+    void anAsyncCallFromAVirtualThreadRunsPythonOnAPlatformThread() throws Exception {
+        try (ApplicationContext applicationContext = ApplicationContext.run(Map.of(
+            "micronaut.python.pool.enabled", true,
+            "micronaut.python.pool.size", 1
+        ))) {
+            applicationContext.getBean(PythonPool.class);
+            PythonPooledInstance holder = PythonPooledInstance.producedBy("Test", context -> context.eval(PYTHON, """
+                class Probe:
+                    async def on_virtual_thread(self):
+                        import java
+                        return java.type("java.lang.Thread").currentThread().isVirtual()
+                Probe()
+                """));
+            AtomicReference<Object> result = new AtomicReference<>();
+            AtomicReference<Throwable> failure = new AtomicReference<>();
+
+            Thread caller = Thread.ofVirtual().start(() -> {
+                try {
+                    result.set(PythonPooledRuntime.invokePooledInstanceAsync(holder, "on_virtual_thread")
+                        .toCompletableFuture()
+                        .get(30, TimeUnit.SECONDS));
+                } catch (Throwable e) {
+                    failure.set(e);
+                }
+            });
+            caller.join(TimeUnit.SECONDS.toMillis(60));
+
+            assertNull(failure.get());
+            // Python entered on a virtual thread pins its carrier; the other pooled entry points offload
+            assertFalse((Boolean) result.get(), "the coroutine must not run on the virtual thread");
+        }
+    }
+}
