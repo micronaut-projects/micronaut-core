@@ -17,6 +17,7 @@ package io.micronaut.context.python;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -625,6 +626,20 @@ class PythonConversionTest {
         Object result = PythonCoercion.coerceToContext(map, context);
 
         assertEquals(List.of("b", "a", "c"), new ArrayList<>(((Map<?, ?>) result).keySet()));
+    }
+
+    @Test
+    void aCollectionOrIterableParameterIsCoercedAsAListParameterIs() {
+        Value object = context.eval("python", "object()");
+        ValueCoercible wrapper = () -> object;
+        List<Object> list = new ArrayList<>(List.of(wrapper));
+
+        for (Class<?> declaredType : List.of(List.class, Collection.class, Iterable.class)) {
+            Object result = PythonCoercion.coerceToContext(list, context, declaredType);
+            assertTrue(result instanceof List<?> coerced && coerced.size() == 1 && coerced.get(0) == object,
+                declaredType.getSimpleName() + ": " + result);
+        }
+        assertSame(list, PythonCoercion.coerceToContext(list, context, Object.class));
     }
 
     @Test

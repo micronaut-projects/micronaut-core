@@ -561,6 +561,9 @@ public final class PythonCoercion {
                 coerceToContext(value, context);
             case Set<?> _ when Set.class.equals(declaredType) ->
                 coerceToContext(value, context);
+            // a parameter declared as a Collection or an Iterable receives Python objects, as a List one does
+            case Collection<?> _ when Collection.class.equals(declaredType) || Iterable.class.equals(declaredType) ->
+                coerceToContext(value, context);
             default -> value;
         };
     }
