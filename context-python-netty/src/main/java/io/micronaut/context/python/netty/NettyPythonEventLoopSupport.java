@@ -48,6 +48,12 @@ import org.jspecify.annotations.Nullable;
 import javax.net.ssl.SSLException;
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.lang.reflect.Constructor;
 import java.net.StandardProtocolFamily;
 import java.nio.channels.ServerSocketChannel;
@@ -56,6 +62,8 @@ import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.net.UnixDomainSocketAddress;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -85,6 +93,13 @@ final class NettyPythonEventLoopSupport {
     private int pendingOperations;
     private final Map<EventLoop, AddressResolverGroup<InetSocketAddress>> resolvers = new ConcurrentHashMap<>();
     private final Map<EventLoop, Transport> transports = new ConcurrentHashMap<>();
+    /**
+     * TLS contexts by their options: building one reads the PEM files (or the JDK trust store) and
+     * runs on the event loop of the connection, so it happens once per set of options and again only
+     * when one of the files changes.
+     */
+    private final Map<TlsKey, CachedSslContext> sslContexts = new ConcurrentHashMap<>();
+    private volatile @Nullable SslContext defaultClientSslContext;
 
     /**
      * The transport an event loop runs on. Netty 4.2 event loops are all
@@ -317,6 +332,9 @@ final class NettyPythonEventLoopSupport {
             resolverSnapshot = List.copyOf(resolvers.values());
             resolvers.clear();
         }
+        // no key material is kept once the application's networking is shut down
+        sslContexts.clear();
+        defaultClientSslContext = null;
         resolverSnapshot.forEach(AddressResolverGroup::close);
         for (Channel channel : snapshot) {
             if (channel.isOpen()) {
@@ -346,11 +364,10 @@ final class NettyPythonEventLoopSupport {
             if (server) {
                 throw new IllegalArgumentException("Server TLS requires an explicit ssl mapping with certfile and keyfile");
             }
-            return new TlsOptions(SslContextBuilder.forClient().build(), serverHostname, port, handshakeTimeout, shutdownTimeout);
+            return new TlsOptions(defaultClientSslContext(), serverHostname, port, handshakeTimeout, shutdownTimeout);
         }
         if (ssl instanceof Map<?, ?> map) {
-            SslContextBuilder builder = sslContextBuilder(map, server);
-            return new TlsOptions(builder.build(), serverHostname, port, handshakeTimeout, shutdownTimeout);
+            return new TlsOptions(sslContext(map, server), serverHostname, port, handshakeTimeout, shutdownTimeout);
         }
         if (ssl instanceof Value value) {
             if (value.isBoolean()) {
@@ -359,8 +376,7 @@ final class NettyPythonEventLoopSupport {
             if (!value.hasHashEntries() && !value.hasMember("get")) {
                 throw new NotImplementedException("Python ssl.SSLContext is not supported by the Micronaut Netty asyncio event loop. Use ssl=True or an ssl={...} mapping.");
             }
-            SslContextBuilder builder = sslContextBuilder(value, server);
-            return new TlsOptions(builder.build(), serverHostname, port, handshakeTimeout, shutdownTimeout);
+            return new TlsOptions(sslContext(value, server), serverHostname, port, handshakeTimeout, shutdownTimeout);
         }
         throw new NotImplementedException("Python ssl.SSLContext is not supported by the Micronaut Netty asyncio event loop. Use ssl=True or an ssl={...} mapping.");
     }
@@ -383,8 +399,24 @@ final class NettyPythonEventLoopSupport {
         return handler;
     }
 
-    private SslContextBuilder sslContextBuilder(Value options, boolean server) {
-        return sslContextBuilder(new TlsOptionAccessor() {
+    /**
+     * The client context of {@code ssl=True}: the JDK trust store, loaded once.
+     *
+     * @return The context
+     * @throws SSLException If the context cannot be built
+     */
+    private SslContext defaultClientSslContext() throws SSLException {
+        SslContext context = defaultClientSslContext;
+        if (context == null) {
+            // a race builds it twice at worst
+            context = SslContextBuilder.forClient().build();
+            defaultClientSslContext = context;
+        }
+        return context;
+    }
+
+    private SslContext sslContext(Value options, boolean server) throws SSLException {
+        return sslContext(new TlsOptionAccessor() {
             @Override
             public @Nullable String stringOption(String name) {
                 return NettyPythonEventLoopSupport.stringOption(options, name);
@@ -402,8 +434,8 @@ final class NettyPythonEventLoopSupport {
         }, server);
     }
 
-    private SslContextBuilder sslContextBuilder(Map<?, ?> options, boolean server) {
-        return sslContextBuilder(new TlsOptionAccessor() {
+    private SslContext sslContext(Map<?, ?> options, boolean server) throws SSLException {
+        return sslContext(new TlsOptionAccessor() {
             @Override
             public @Nullable String stringOption(String name) {
                 return NettyPythonEventLoopSupport.stringOption(options, name);
@@ -421,14 +453,44 @@ final class NettyPythonEventLoopSupport {
         }, server);
     }
 
-    private SslContextBuilder sslContextBuilder(TlsOptionAccessor options, boolean server) {
-        String certfile = options.stringOption("certfile");
-        String keyfile = options.stringOption("keyfile");
+    /**
+     * The context for a TLS mapping: cached by its options, and rebuilt when a file it reads changed.
+     *
+     * @param options The mapping
+     * @param server Whether the context is for a server
+     * @return The context
+     * @throws SSLException If the context cannot be built
+     */
+    private SslContext sslContext(TlsOptionAccessor options, boolean server) throws SSLException {
         String keyPassword = options.stringOption("key_password");
-        String cafile = options.stringOption("cafile");
-        boolean trustAll = options.booleanOption("trust_all", false);
+        TlsKey key = new TlsKey(
+            server,
+            options.stringOption("certfile"),
+            options.stringOption("keyfile"),
+            keyPassword == null ? null : sha256(keyPassword),
+            options.stringOption("cafile"),
+            options.booleanOption("trust_all", false),
+            options.stringOption("client_auth"),
+            options.stringListOption("protocols"),
+            options.stringListOption("ciphers")
+        );
+        List<Long> modified = key.lastModified();
+        CachedSslContext cached = sslContexts.get(key);
+        if (cached != null && cached.lastModified().equals(modified)) {
+            return cached.context();
+        }
+        SslContext context = sslContextBuilder(key, keyPassword).build();
+        sslContexts.put(key, new CachedSslContext(modified, context));
+        return context;
+    }
+
+    private static SslContextBuilder sslContextBuilder(TlsKey options, @Nullable String keyPassword) {
+        String certfile = options.certfile();
+        String keyfile = options.keyfile();
+        String cafile = options.cafile();
+        boolean trustAll = options.trustAll();
         SslContextBuilder builder;
-        if (server) {
+        if (options.server()) {
             if (StringUtils.isEmpty(certfile) || StringUtils.isEmpty(keyfile)) {
                 throw new IllegalArgumentException("Server TLS requires ssl['certfile'] and ssl['keyfile']");
             }
@@ -446,7 +508,7 @@ final class NettyPythonEventLoopSupport {
         } else if (trustAll) {
             builder.trustManager(InsecureTrustManagerFactory.INSTANCE);
         }
-        String clientAuth = options.stringOption("client_auth");
+        String clientAuth = options.clientAuth();
         if (clientAuth != null) {
             builder.clientAuth(switch (clientAuth.toLowerCase(Locale.ROOT)) {
                 case "need", "required", "require" -> ClientAuth.REQUIRE;
@@ -455,15 +517,21 @@ final class NettyPythonEventLoopSupport {
                 default -> throw new IllegalArgumentException("Unsupported TLS client_auth value: " + clientAuth);
             });
         }
-        List<String> protocols = options.stringListOption("protocols");
-        if (!protocols.isEmpty()) {
-            builder.protocols(protocols);
+        if (!options.protocols().isEmpty()) {
+            builder.protocols(options.protocols());
         }
-        List<String> ciphers = options.stringListOption("ciphers");
-        if (!ciphers.isEmpty()) {
-            builder.ciphers(ciphers);
+        if (!options.ciphers().isEmpty()) {
+            builder.ciphers(options.ciphers());
         }
         return builder;
+    }
+
+    private static String sha256(String value) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
     }
 
     /**
@@ -612,6 +680,57 @@ final class NettyPythonEventLoopSupport {
                 throw new UnsupportedOperationException("Netty domain socket support not on classpath", e);
             }
         }
+    }
+
+    /**
+     * The options a TLS context is built from; the key password only as its digest.
+     *
+     * @param server Whether the context is for a server
+     * @param certfile The certificate chain file, or null
+     * @param keyfile The private key file, or null
+     * @param keyPasswordDigest The SHA-256 digest of the key password, or null
+     * @param cafile The trusted certificates file, or null
+     * @param trustAll Whether every certificate is trusted
+     * @param clientAuth The client authentication mode, or null
+     * @param protocols The enabled protocols, or empty for the defaults
+     * @param ciphers The enabled cipher suites, or empty for the defaults
+     */
+    private record TlsKey(boolean server,
+                          @Nullable String certfile,
+                          @Nullable String keyfile,
+                          @Nullable String keyPasswordDigest,
+                          @Nullable String cafile,
+                          boolean trustAll,
+                          @Nullable String clientAuth,
+                          List<String> protocols,
+                          List<String> ciphers) {
+
+        /** The modification times of the files the context reads, so a replaced certificate is picked up. */
+        List<Long> lastModified() {
+            List<Long> modified = new ArrayList<>(3);
+            for (String file : Arrays.asList(certfile, keyfile, cafile)) {
+                long time = -1;
+                if (StringUtils.isNotEmpty(file)) {
+                    try {
+                        time = Files.getLastModifiedTime(Path.of(file)).toMillis();
+                    } catch (IOException | InvalidPathException e) {
+                        // a missing file is reported by the build of the context
+                        time = -2;
+                    }
+                }
+                modified.add(time);
+            }
+            return modified;
+        }
+    }
+
+    /**
+     * A built TLS context and the modification times of the files it was built from.
+     *
+     * @param lastModified The modification times, as {@link TlsKey#lastModified()} gives them
+     * @param context The context
+     */
+    private record CachedSslContext(List<Long> lastModified, SslContext context) {
     }
 
     record TlsOptions(SslContext sslContext,

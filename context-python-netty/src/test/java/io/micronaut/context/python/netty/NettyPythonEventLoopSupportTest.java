@@ -10,18 +10,27 @@ import io.netty.channel.kqueue.KQueue;
 import io.netty.channel.kqueue.KQueueIoHandler;
 import io.netty.channel.nio.NioIoHandler;
 import io.netty.channel.embedded.EmbeddedChannel;
+import io.netty.handler.ssl.SslContext;
 import io.netty.handler.ssl.SslHandler;
+import io.netty.handler.ssl.util.SelfSignedCertificate;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -122,6 +131,37 @@ final class NettyPythonEventLoopSupportTest {
         try (MultiThreadIoEventLoopGroup group = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory())) {
             EventLoop lateLoop = group.next();
             assertThrows(IllegalStateException.class, () -> support.resolver(lateLoop), "a resolver was created after shutdown");
+        }
+    }
+
+    @Test
+    void tlsContextsAreBuiltOncePerOptionsAndAgainWhenAFileChanges() throws Exception {
+        SelfSignedCertificate certificate = new SelfSignedCertificate("localhost");
+        try {
+            NettyPythonEventLoopSupport support = new NettyPythonEventLoopSupport();
+            Map<String, Object> server = Map.of(
+                "certfile", certificate.certificate().getAbsolutePath(),
+                "keyfile", certificate.privateKey().getAbsolutePath()
+            );
+            SslContext first = support.tlsOptions(server, true, null, 0, null, null).sslContext();
+            assertSame(first, support.tlsOptions(new HashMap<>(server), true, null, 0, null, null).sslContext());
+            // the same files for a client are another context
+            assertNotSame(first, support.tlsOptions(server, false, "localhost", 443, null, null).sslContext());
+            assertSame(support.tlsOptions(Boolean.TRUE, false, "localhost", 443, null, null).sslContext(),
+                support.tlsOptions(Boolean.TRUE, false, "example.com", 443, null, null).sslContext());
+
+            // a replaced certificate is picked up
+            Path certfile = certificate.certificate().toPath();
+            Files.setLastModifiedTime(certfile, FileTime.fromMillis(Files.getLastModifiedTime(certfile).toMillis() + 10_000));
+            SslContext rebuilt = support.tlsOptions(server, true, null, 0, null, null).sslContext();
+            assertNotSame(first, rebuilt);
+            assertSame(rebuilt, support.tlsOptions(server, true, null, 0, null, null).sslContext());
+
+            // shutdown forgets the key material
+            support.closeAll().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertNotSame(rebuilt, support.tlsOptions(server, true, null, 0, null, null).sslContext());
+        } finally {
+            certificate.delete();
         }
     }
 
