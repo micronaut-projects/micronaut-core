@@ -342,6 +342,68 @@ class SubPerson extends Person {}
         context.close()
     }
 
+    void "test that a method type variable bounded by a generic type is erased to its bound when implementing an interface that is pre-compiled"() {
+        when:
+        BeanDefinition beanDefinition = buildBeanDefinition('test.MyBus' + BeanDefinitionVisitor.PROXY_SUFFIX, '''
+package test;
+
+import io.micronaut.aop.introduction.*;
+import io.micronaut.context.annotation.*;
+import io.micronaut.aop.compile.*;
+
+@Stub
+@jakarta.inject.Singleton
+@Executable
+interface MyBus extends JavaCommandBus {
+}
+''')
+        then:
+        !beanDefinition.isAbstract()
+
+        when:
+        ApplicationContext context = ApplicationContext.run()
+        def instance = ((InstantiatableBeanDefinition) beanDefinition).instantiate(context)
+        JavaCommand<String> command = { -> 'test' } as JavaCommand<String>
+
+        then:"the method is invocable"
+        instance.send(command) == command
+        beanDefinition.getRequiredMethod("send", JavaCommand).invoke(instance, command) == command
+
+        cleanup:
+        context.close()
+    }
+
+    void "test that a class type variable bounded by a generic type is erased to its bound when implementing an interface that is pre-compiled"() {
+        when:
+        BeanDefinition beanDefinition = buildBeanDefinition('test.MyHandler' + BeanDefinitionVisitor.PROXY_SUFFIX, '''
+package test;
+
+import io.micronaut.aop.introduction.*;
+import io.micronaut.context.annotation.*;
+import io.micronaut.aop.compile.*;
+
+@Stub
+@jakarta.inject.Singleton
+@Executable
+interface MyHandler extends JavaCommandHandler<JavaCommand<String>> {
+}
+''')
+        then:
+        !beanDefinition.isAbstract()
+
+        when:
+        ApplicationContext context = ApplicationContext.run()
+        def instance = ((InstantiatableBeanDefinition) beanDefinition).instantiate(context)
+        JavaCommand<String> command = { -> 'test' } as JavaCommand<String>
+
+        then:"the method is invocable"
+        instance.handle(command) == null
+        beanDefinition.getRequiredMethod("handle", JavaCommand).invoke(instance, command) == null
+
+        cleanup:
+        context.close()
+    }
+
     ReturnType returnType(BeanDefinition bd, String name) {
         bd.findPossibleMethods(name).findFirst().get().returnType
     }
