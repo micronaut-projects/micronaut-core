@@ -178,6 +178,75 @@ class Greeting:
         context?.close()
     }
 
+    void "pooled class implementing Java interfaces is injected and looked up by them"() {
+        given:
+        def python = '''
+from java.util.function import Supplier
+from jakarta.inject import Singleton
+from micronaut.context.python.scope import ContextPooled
+from io.micronaut.python.annotation.processing.test import PooledGreeting
+
+@ContextPooled
+@Singleton
+class PooledGreeter(PooledGreeting, Supplier[str]):
+    def greet(self, name: str) -> str:
+        return "Hello " + name
+
+    def get(self) -> str:
+        return "supplied"
+
+@Singleton
+class GreetingUser:
+    def __init__(self, greeting: PooledGreeting):
+        self.greeting = greeting
+
+    def welcome(self, name: str) -> str:
+        return self.greeting.politely(name)
+'''
+        Map<String, Object> props = ["micronaut.python.pool.size": 2]
+        def context = buildContext(python, true, props)
+
+        when:
+        def greeterClass = context.classLoader.loadClass("python.PooledGreeter")
+        def userClass = context.classLoader.loadClass("python.GreetingUser")
+        PooledGreeting greeting = context.getBean(PooledGreeting)
+        def user = context.getBean(userClass)
+
+        then: "the interface's methods go through the pool, its default method keeps its Java body"
+        greeterClass.isInstance(greeting)
+        PooledGreeting.isAssignableFrom(greeterClass)
+        java.util.function.Supplier.isAssignableFrom(greeterClass)
+        (1..10).every { greeting.greet("Ann") == "Hello Ann" }
+        greeting.politely("Ann") == "Please, Hello Ann"
+        ((java.util.function.Supplier) greeting).get() == "supplied"
+        userClass.getMethod("welcome", String).invoke(user, "Bob") == "Please, Hello Bob"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "pooled class implementing a Java interface with unhinted methods takes the interface's signatures"() {
+        given:
+        def python = '''
+from jakarta.inject import Singleton
+from micronaut.context.python.scope import ContextPooled
+from io.micronaut.python.annotation.processing.test import PooledGreeting
+
+@ContextPooled
+@Singleton
+class LooseGreeter(PooledGreeting):
+    def greet(self, name):
+        return "Hi " + name
+'''
+        def context = buildContext(python, true, ["micronaut.python.pool.size": 2])
+
+        expect:
+        context.getBean(PooledGreeting).politely("Ann") == "Please, Hi Ann"
+
+        cleanup:
+        context?.close()
+    }
+
     void "pooled class extending a Python class inherits its methods"() {
         given: "the base is not pooled and its stub has no constructor without arguments to call implicitly"
         def python = '''
