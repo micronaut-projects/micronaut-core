@@ -14,6 +14,8 @@ import io.micronaut.http.client.multipart.MultipartBody
 import io.micronaut.json.JsonMapper
 import io.micronaut.python.annotation.processing.test.AbstractPythonTypeElementSpec
 import io.micronaut.runtime.server.EmbeddedServer
+import io.micronaut.scheduling.executor.ExecutorSelector
+import io.micronaut.scheduling.executor.ThreadSelection
 import io.micronaut.validation.Validated
 import jakarta.inject.Singleton
 
@@ -175,6 +177,48 @@ class ReactiveController:
         then:
         response.status().code == 303
         response.header("Location") == "/target/sherlock"
+
+        cleanup:
+        client.close()
+        context?.close()
+    }
+
+    void "test python controller returning a http response of a publisher runs where a publisher route runs"() {
+        given:
+        def context = buildContext('''
+import java
+from java.lang import Thread
+from micronaut.http import HttpResponse, MediaType
+from micronaut.http.annotation import Controller, Get
+
+Flux = java.type("reactor.core.publisher.Flux")
+Publisher = java.type("org.reactivestreams.Publisher")
+
+@Controller("/streamed")
+class StreamedController:
+    @Get(value="/response", produces=MediaType.TEXT_PLAIN)
+    def response(self) -> HttpResponse[Publisher[str]]:
+        return HttpResponse.ok(Flux.just(Thread.currentThread().getName()))
+
+    @Get(value="/publisher", produces=MediaType.TEXT_PLAIN)
+    def publisher(self) -> Publisher[str]:
+        return Flux.just(Thread.currentThread().getName())
+
+''', true)
+
+        def embeddedServer = context.getBean(EmbeddedServer)
+        embeddedServer.start()
+        def client = context.createBean(HttpClient, embeddedServer.URL)
+        def definition = context.getBeanDefinition(context.classLoader.loadClass('python.StreamedController'))
+        def selector = context.getBean(ExecutorSelector)
+
+        expect: "the response wrapper is looked through, as DefaultExecutorSelector does for a Java route"
+        selector.select(definition.getRequiredMethod("response"), ThreadSelection.MANUAL) == Optional.empty()
+        selector.select(definition.getRequiredMethod("publisher"), ThreadSelection.MANUAL) == Optional.empty()
+
+        and: "both routes run on the event loop, not on the io executor"
+        !client.toBlocking().retrieve("/streamed/response").startsWith("io-")
+        !client.toBlocking().retrieve("/streamed/publisher").startsWith("io-")
 
         cleanup:
         client.close()
