@@ -525,7 +525,7 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
      * @param <T> The callback result type
      * @return The callback result
      */
-    private <T extends @Nullable Object> T inContext(java.util.function.Function<Context, T> fn) {
+    private <T> T inContext(java.util.function.Function<Context, T> fn) {
         Context entered = PythonContextRegistry.currentContext();
         if (entered != null) {
             return fn.apply(entered);

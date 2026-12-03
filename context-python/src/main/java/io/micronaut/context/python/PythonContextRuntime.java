@@ -573,7 +573,7 @@ public final class PythonContextRuntime {
     public static Value findPooledClass(PythonClassReference classReference) {
         if (usePrimaryContext()) {
             // the primary context is shared: the load runs inside a frame of it
-            return withPrimaryContext(context -> pooledClassInstance(classReference, context));
+            return withPrimaryContextValue(context -> pooledClassInstance(classReference, context));
         }
         Context entered = enteredContext();
         if (entered != null) {
@@ -621,7 +621,7 @@ public final class PythonContextRuntime {
             return offloadPooledExecution(() -> withPooled(classReference, fn));
         }
         if (usePrimaryContext()) {
-            return withPrimaryContext(context -> fn.apply(pooledClassInstance(classReference, context)));
+            return withPrimaryContextValue(context -> fn.apply(pooledClassInstance(classReference, context)));
         }
         Context entered = enteredContext();
         if (entered != null) {
@@ -780,7 +780,7 @@ public final class PythonContextRuntime {
     }
 
     static boolean shouldOffloadPooledExecution() {
-        if (!Thread.currentThread().isVirtual() || enteredContext() != null) {
+        if (!Thread.currentThread().isVirtual() || PythonContextRegistry.inExecutionFrame()) {
             // a caller already running in a context is re-entrant: the call runs in that context, as
             // every entry point does next, and another thread would wait for the context it holds
             return false;
@@ -947,7 +947,7 @@ public final class PythonContextRuntime {
             return offloadPooledExecution(() -> withPooledStage(classReference, fn));
         }
         if (usePrimaryContext()) {
-            return withPrimaryContext(context -> fn.apply(pooledClassInstance(classReference, context)));
+            return withPrimaryContextValue(context -> fn.apply(pooledClassInstance(classReference, context)));
         }
         Context entered = enteredContext();
         if (entered != null) {
@@ -1909,6 +1909,18 @@ public final class PythonContextRuntime {
             }
         }
         helper(context, INSTALL_RUNTIME_MODULE_FINDER, INSTALL_RUNTIME_MODULE_FINDER_SOURCE).executeVoid(moduleName, source);
+    }
+
+    /**
+     * {@link #withPrimaryContext(Function)} for a callback whose result is never {@code null}.
+     *
+     * @param callback The callback that receives the primary context
+     * @param <T> The callback result type
+     * @return The callback result
+     */
+    private static <T> T withPrimaryContextValue(Function<Context, T> callback) {
+        Context primary = getContext();
+        return PythonContextRegistry.withExecutionFrame(primary, () -> callback.apply(primary));
     }
 
     static <T extends @Nullable Object> T withPrimaryContext(Function<Context, T> callback) {
