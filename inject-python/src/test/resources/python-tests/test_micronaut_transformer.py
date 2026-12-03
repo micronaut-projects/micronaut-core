@@ -167,6 +167,34 @@ class RuntimeTransformerTest(unittest.TestCase):
         code = self._runtime_code("import pyronaut.build as pb\npb.MavenRepository('https://repo.example')\nx = 1\n")
         self.assertNotIn("MavenRepository", code)
 
+    def test_a_build_name_imported_in_a_function_is_a_build_call_only_there(self):
+        source = (
+            "def setup():\n"
+            "    from pyronaut.build import Dependency as configure\n"
+            "    configure('org:artifact:1.0')\n"
+            "def other(registry):\n"
+            "    configure(registry)\n"
+        )
+        code = self._runtime_code(source)
+        self.assertNotIn("configure('org:artifact:1.0')", code)
+        self.assertIn("configure(registry)", code)
+
+    def test_a_build_name_rebound_by_the_module_is_no_longer_a_build_call(self):
+        source = (
+            "from pyronaut.build import Dependency as configure\n"
+            "configure('org:artifact:1.0')\n"
+            "configure = print\n"
+            "configure('assigned')\n"
+            "from pyronaut.build import AppConfig\n"
+            "def AppConfig(name):\n"
+            "    return name\n"
+            "AppConfig('defined')\n"
+        )
+        code = self._runtime_code(source)
+        self.assertNotIn("org:artifact", code)
+        self.assertIn("configure('assigned')", code)
+        self.assertIn("AppConfig('defined')", code)
+
     def test_calls_of_the_same_name_not_bound_to_pyronaut_build_are_kept(self):
         # the application's own AppConfig and Dependency are not the build tools'
         source = (

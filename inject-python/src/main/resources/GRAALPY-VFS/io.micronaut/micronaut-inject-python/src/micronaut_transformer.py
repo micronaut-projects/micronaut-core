@@ -656,6 +656,28 @@ class MicronautTransformer(ast.NodeTransformer):
 
         return [node] + bindings if bindings else node
 
+    def visit(self, node):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            # a build name imported in a function or class body is bound there only
+            saved = (set(self.build_call_names), set(self.build_modules))
+            try:
+                return super().visit(node)
+            finally:
+                self.build_call_names, self.build_modules = saved
+                if not isinstance(node, ast.Lambda):
+                    self._forget_build_names({node.name})
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            self._forget_build_names({n.id for t in targets for n in ast.walk(t) if isinstance(n, ast.Name)})
+        elif isinstance(node, ast.Import) or (isinstance(node, ast.ImportFrom) and node.module != PYRONAUT_BUILD_MODULE):
+            # another import of the same name rebinds it
+            self._forget_build_names({(alias.asname or alias.name).split('.')[0] for alias in node.names})
+        return super().visit(node)
+
+    def _forget_build_names(self, names: set):
+        self.build_call_names.difference_update(names)
+        self.build_modules = {module for module in self.build_modules if module.split('.')[0] not in names}
+
     def _is_build_call(self, node: ast.Expr) -> bool:
         """Whether a statement is a call the build tools read: one of a name imported from pyronaut.build."""
         if not isinstance(node.value, ast.Call):
