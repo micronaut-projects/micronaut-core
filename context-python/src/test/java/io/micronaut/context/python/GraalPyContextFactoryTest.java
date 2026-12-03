@@ -16,6 +16,7 @@
 package io.micronaut.context.python;
 
 import io.micronaut.context.ApplicationContext;
+import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.logging.LoggingSystem;
 import org.graalvm.polyglot.Context;
@@ -44,6 +45,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -166,6 +168,40 @@ final class GraalPyContextFactoryTest {
             PolyglotException blocked = assertThrows(PolyglotException.class,
                 () -> context.eval(PYTHON, "java.type('org.slf4j.LoggerFactory')"));
             assertTrue(blocked.getMessage().contains("org.slf4j.LoggerFactory"), blocked.getMessage());
+        }
+    }
+
+    @Test
+    void aBuilderSettingTheContextFactoryFixesIsRejectedRatherThanIgnored() {
+        for (String setting : List.of(
+            "allow-experimental-options",
+            "allow-create-process",
+            "allow-environment-access",
+            "allow-value-sharing",
+            "allow-polyglot-access",
+            "allow-host-class-lookup",
+            "engine",
+            "log-handler"
+        )) {
+            String property = "graalpy.context." + setting;
+            // the context is built at startup, which fails
+            RuntimeException failure = assertThrows(RuntimeException.class, () -> ApplicationContext.run(Map.of(property, "false")).close(), property);
+            Throwable cause = failure;
+            while (cause != null && !(cause instanceof ConfigurationException)) {
+                cause = cause.getCause();
+            }
+            assertNotNull(cause, () -> property + " failed with " + failure);
+            assertTrue(cause.getMessage().contains(property), cause.getMessage());
+        }
+    }
+
+    @Test
+    void aBuilderSettingTheContextFactoryLeavesAloneStillApplies() {
+        try (ApplicationContext applicationContext = ApplicationContext.run(Map.of("graalpy.context.allow-create-thread", false))) {
+            Context context = applicationContext.getBean(Context.class);
+            PolyglotException refused = assertThrows(PolyglotException.class,
+                () -> context.eval(PYTHON, "import threading\nt = threading.Thread(target=lambda: None)\nt.start()\nt.join()"));
+            assertTrue(refused.getMessage().toLowerCase(java.util.Locale.ROOT).contains("thread"), refused.getMessage());
         }
     }
 

@@ -34,6 +34,10 @@ graalpy:
       engine.CompilerThreads: 4
 ----
 
+== Context settings
+
+Settings of the GraalPy context builder are configured under `graalpy.context`, for example `graalpy.context.allow-create-thread` or `graalpy.context.allow-io`. The framework sets some of them on every context because the Python runtime depends on them, and refuses them at startup rather than ignoring them: `allow-experimental-options`, `allow-create-process`, `allow-environment-access`, `allow-value-sharing`, `allow-polyglot-access`, `allow-host-class-lookup`, `engine` and `log-handler`. Narrow the classes Python can look up with `graalpy.context.host-class-lookup`, described below. To change the builder in another way, implement `io.micronaut.context.python.GraalPyContextCustomizer` and register it in `META-INF/services/io.micronaut.context.python.GraalPyContextCustomizer`; customizers run after the framework's settings, each time a context is built.
+
 == Host class lookup
 
 Python code can look up any class the application class loader can load, through `java.type("...")` and `from ... import ...`. That is the default and needs no configuration: the application's own packages, the JDK, Micronaut and every library on the classpath are visible.

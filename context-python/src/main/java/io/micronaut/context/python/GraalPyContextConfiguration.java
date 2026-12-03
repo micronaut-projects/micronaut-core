@@ -18,6 +18,8 @@ package io.micronaut.context.python;
 import io.micronaut.context.annotation.ConfigurationBuilder;
 import io.micronaut.context.annotation.ConfigurationProperties;
 import io.micronaut.context.annotation.Property;
+import io.micronaut.context.exceptions.ConfigurationException;
+import io.micronaut.core.value.PropertyResolver;
 import io.micronaut.core.convert.format.MapFormat;
 import io.micronaut.core.naming.conventions.StringConvention;
 import io.micronaut.core.util.CollectionUtils;
@@ -49,6 +51,20 @@ public final class GraalPyContextConfiguration {
     /** The JVM descriptor codes of the primitive array element types, as in {@code [B}. */
     private static final String PRIMITIVE_DESCRIPTORS = "ZBCSIJFD";
     private static final Logger LOG = LoggerFactory.getLogger(GraalPyContextFactory.class);
+    /**
+     * The builder settings the context factory sets on every context, because the Python runtime
+     * depends on them: one configured under {@value #PREFIX} would be overwritten, so it is refused.
+     */
+    private static final List<String> FIXED_SETTINGS = List.of(
+        "allow-experimental-options",
+        "allow-create-process",
+        "allow-environment-access",
+        "allow-value-sharing",
+        "allow-polyglot-access",
+        "allow-host-class-lookup",
+        "engine",
+        "log-handler"
+    );
 
     @ConfigurationBuilder(prefixes = "", excludes = {
         "out",
@@ -68,7 +84,16 @@ public final class GraalPyContextConfiguration {
         "processHandler",
         "environmentAccess",
         "hostClassLoader",
-        "apply"
+        "apply",
+        // set by the context factory on every context, see FIXED_SETTINGS
+        "allowExperimentalOptions",
+        "allowCreateProcess",
+        "allowEnvironmentAccess",
+        "allowValueSharing",
+        "allowPolyglotAccess",
+        "allowHostClassLookup",
+        "engine",
+        "logHandler"
     })
     Context.Builder builder = Context.newBuilder(
         GraalPyContextCustomizers.languages(GraalPyContextCustomizers.currentClassLoader())
@@ -89,6 +114,18 @@ public final class GraalPyContextConfiguration {
      */
     public Context.Builder getBuilder() {
         return builder;
+    }
+
+    @Inject
+    void rejectFixedSettings(PropertyResolver properties) {
+        for (String setting : FIXED_SETTINGS) {
+            String property = PREFIX + '.' + setting;
+            if (properties.containsProperties(property)) {
+                throw new ConfigurationException("The property [" + property + "] is not supported: Micronaut sets it on "
+                    + "every GraalPy context, because the Python runtime depends on it. Narrow the classes Python can look "
+                    + "up with [" + PREFIX + ".host-class-lookup], or change the context builder with a GraalPyContextCustomizer");
+            }
+        }
     }
 
     @Inject
