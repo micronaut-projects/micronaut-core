@@ -1068,7 +1068,8 @@ final class IncrementalCompilation {
                     }
                 }
                 if (classHeader || functionHeader) {
-                    boolean initializer = functionHeader && !scopes.isEmpty() && !scopes.peek().function()
+                    // a class defined in a function is a body like any other, its initializer too
+                    boolean initializer = functionHeader && !insideFunction && !scopes.isEmpty() && !scopes.peek().function()
                         && PYTHON_INITIALIZER_HEADER.matcher(stripped).lookingAt();
                     scopes.addFirst(new PythonScope(indentation, functionHeader, initializer));
                 }

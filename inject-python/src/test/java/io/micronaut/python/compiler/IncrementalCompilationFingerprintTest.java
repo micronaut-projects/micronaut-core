@@ -54,6 +54,18 @@ class IncrementalCompilationFingerprintTest {
         assertEquals(fingerprint(source), fingerprint(source.replace("self.nested = 1", "self.other = 1")));
     }
 
+    @Test
+    void theInitializerOfAClassDefinedInAFunctionIsNot() {
+        String source = """
+            def build():
+                class Local:
+                    def __init__(self):
+                        self.value = 1
+                return Local()
+            """;
+        assertEquals(fingerprint(source), fingerprint(source.replace("self.value = 1", "self.other = 1")));
+    }
+
     private static String fingerprint(String source) {
         return IncrementalCompilation.pythonSharedFingerprint(source);
     }
