@@ -36,6 +36,7 @@ import java.util.stream.Stream;
  * @since 1.0
  */
 @Internal
+@SuppressWarnings("resource")
 final class DefaultConditionContext<B extends AnnotationMetadataProvider> implements ConditionContext<B> {
 
     private final BeanContext beanContext;

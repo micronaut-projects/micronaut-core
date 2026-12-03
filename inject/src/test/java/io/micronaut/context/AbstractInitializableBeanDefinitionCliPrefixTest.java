@@ -1,0 +1,80 @@
+package io.micronaut.context;
+
+import io.micronaut.context.annotation.ConfigurationProperties;
+import io.micronaut.context.env.PropertySource;
+import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.inject.annotation.DefaultAnnotationMetadata;
+import org.junit.jupiter.api.Test;
+
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+class AbstractInitializableBeanDefinitionCliPrefixTest {
+
+    static final class DummyConfig {
+    }
+
+    static final class TestConfigBeanDefinition extends AbstractInitializableBeanDefinition<DummyConfig> {
+        TestConfigBeanDefinition(AnnotationMetadata annotationMetadata) {
+            super(
+                DummyConfig.class,
+                null,
+                annotationMetadata,
+                null,
+                null,
+                null,
+                null,
+                null,
+                new PrecalculatedInfo(
+                    Optional.empty(),
+                    false,
+                    false,
+                    true,
+                    false,
+                    false,
+                    false,
+                    false
+                )
+            );
+        }
+
+        @Override
+        public DummyConfig instantiate(BeanResolutionContext resolutionContext, BeanContext context) {
+            return new DummyConfig();
+        }
+    }
+
+    @Test
+    void placeholderCliPrefixUpdatesAfterEnvironmentRefresh() {
+        String configPropsAnn = ConfigurationProperties.class.getName();
+        Map<CharSequence, Object> members = Map.of("value", "demo", "cliPrefix", "${my.cli.prefix}");
+        DefaultAnnotationMetadata rawMetadata = new DefaultAnnotationMetadata(
+            Map.of(configPropsAnn, members),
+            null,
+            null,
+            Map.of(configPropsAnn, members),
+            null,
+            true
+        );
+
+        Map<String, Object> props = new HashMap<>();
+        props.put("my.cli.prefix", "first-");
+
+        try (ApplicationContext context = ApplicationContext.builder()
+            .propertySources(PropertySource.of("dynamic", props))
+            .start()) {
+            TestConfigBeanDefinition definition = new TestConfigBeanDefinition(rawMetadata);
+            definition.configure(context.getEnvironment());
+
+            assertEquals("first-value", definition.resolveCliOption("value"));
+
+            props.put("my.cli.prefix", "second-");
+            context.getEnvironment().refresh();
+
+            assertEquals("second-value", definition.resolveCliOption("value"));
+        }
+    }
+}

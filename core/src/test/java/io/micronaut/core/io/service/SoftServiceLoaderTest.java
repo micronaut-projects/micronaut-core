@@ -3,6 +3,8 @@ package io.micronaut.core.io.service;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.IOException;
@@ -122,6 +124,41 @@ public class SoftServiceLoaderTest {
             } else {
                 System.setProperty("micronaut.graalvm.imagesingletons.enabled", previous);
             }
+        }
+    }
+
+    @Test
+    void failingTransformerIsWrappedConsistentlyForSingleAndMultipleProviders(@TempDir Path tempDir) throws IOException {
+        String serviceName = "example.FailingTransformerService";
+        Path singleRoot = tempDir.resolve("single");
+        Path singleDir = Files.createDirectories(singleRoot.resolve("META-INF/micronaut/" + serviceName));
+        Files.createFile(singleDir.resolve("example.One"));
+
+        Path multiRoot = tempDir.resolve("multi");
+        Path multiDir = Files.createDirectories(multiRoot.resolve("META-INF/micronaut/" + serviceName));
+        Files.createFile(multiDir.resolve("example.One"));
+        Files.createFile(multiDir.resolve("example.Two"));
+
+        IllegalStateException boom = new IllegalStateException("boom");
+        Function<String, String> failing = name -> {
+            throw boom;
+        };
+
+        try (URLClassLoader singleCl = new URLClassLoader(new URL[]{singleRoot.toUri().toURL()}, null);
+             URLClassLoader multiCl = new URLClassLoader(new URL[]{multiRoot.toUri().toURL()}, null)) {
+            ServiceCollector<String> singleCollector = SoftServiceLoader.newCollector(serviceName, null, singleCl, failing);
+            ServiceCollector<String> multiCollector = SoftServiceLoader.newCollector(serviceName, null, multiCl, failing);
+
+            SoftServiceLoader.ServiceLoadingException singleEx = assertThrows(
+                SoftServiceLoader.ServiceLoadingException.class,
+                () -> singleCollector.collect(new ArrayList<>())
+            );
+            SoftServiceLoader.ServiceLoadingException multiEx = assertThrows(
+                SoftServiceLoader.ServiceLoadingException.class,
+                () -> multiCollector.collect(new ArrayList<>())
+            );
+            assertSame(boom, singleEx.getCause());
+            assertSame(boom, multiEx.getCause());
         }
     }
 }

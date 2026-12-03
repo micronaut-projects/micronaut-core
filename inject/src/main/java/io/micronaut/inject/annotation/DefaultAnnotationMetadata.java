@@ -35,7 +35,6 @@ import io.micronaut.core.value.OptionalValues;
 
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Array;
-import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -53,7 +52,6 @@ import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
-import java.util.stream.Collectors;
 
 /**
  * Default implementation of {@link AnnotationMetadata}.
@@ -85,16 +83,14 @@ public class DefaultAnnotationMetadata extends AbstractAnnotationMetadata implem
     Map<String, List<String>> annotationsByStereotype;
 
     /**
-     * The shared cache of the metadata that has not cached values by type yet: never written to, and of the same type
-     * as the caches so that reading them stays monomorphic.
+     * The shared empty snapshot of metadata that has not cached values by type yet: never written to.
      */
-    private static final ConcurrentHashMap<String, List> NO_CACHED_VALUES = new ConcurrentHashMap<>(1);
+    private static final CachedAnnotationValues NO_CACHED_VALUES = new CachedAnnotationValues(-1, new ConcurrentHashMap<>(1));
 
-    // Created on the first cached lookup: most metadata never resolves values by type. The field is only replaced
-    // by a new ConcurrentHashMap, volatile publishes it
-    @SuppressWarnings("java:S3077")
-    private volatile ConcurrentHashMap<String, List> annotationValuesByType = NO_CACHED_VALUES;
-    private volatile int annotationValuesByTypeVersion;
+    // Created on the first cached lookup: most metadata never resolves values by type.
+    // The snapshot pairs the cache map with the repeatable-annotations version it was built for,
+    // so readers always validate the version against the same map they query.
+    private volatile CachedAnnotationValues annotationValuesByType = NO_CACHED_VALUES;
 
     private final boolean hasPropertyExpressions;
     private final boolean hasEvaluatedExpressions;
@@ -1001,8 +997,11 @@ public class DefaultAnnotationMetadata extends AbstractAnnotationMetadata implem
         ArgumentUtils.requireNonNull("requiredType", requiredType);
         Optional<T> resolved = Optional.empty();
         boolean found = false;
-        if (allAnnotations != null && StringUtils.isNotEmpty(annotation)) {
-            Map<CharSequence, Object> values = allAnnotations.get(annotation);
+        if (StringUtils.isNotEmpty(annotation)) {
+            Map<CharSequence, Object> values = allAnnotations != null ? allAnnotations.get(annotation) : null;
+            if (values == null && allStereotypes != null) {
+                values = allStereotypes.get(annotation);
+            }
             if (values != null) {
                 found = true;
                 Object rawValue = values.get(member);
@@ -1011,18 +1010,6 @@ public class DefaultAnnotationMetadata extends AbstractAnnotationMetadata implem
                         rawValue = valueMapper.apply(rawValue);
                     }
                     resolved = ConversionService.SHARED.convert(rawValue, requiredType);
-                }
-            } else if (allStereotypes != null) {
-                values = allStereotypes.get(annotation);
-                if (values != null) {
-                    found = true;
-                    Object rawValue = values.get(member);
-                    if (rawValue != null) {
-                        if (valueMapper != null) {
-                            rawValue = valueMapper.apply(rawValue);
-                        }
-                        resolved = ConversionService.SHARED.convert(rawValue, requiredType);
-                    }
                 }
             }
         }
@@ -1060,16 +1047,15 @@ public class DefaultAnnotationMetadata extends AbstractAnnotationMetadata implem
             return List.of();
         }
         final String annotationTypeName = annotationType.getName();
-        ConcurrentHashMap<String, List> cache = annotationValuesByType;
         int version = AnnotationMetadataSupport.getRepeatableAnnotationsVersion();
+        CachedAnnotationValues cache = annotationValuesByType;
         if (cache != NO_CACHED_VALUES) {
-            if (version != annotationValuesByTypeVersion) {
+            if (cache.version() != version) {
                 // a name registered as repeatable since, by a class initialized after the lookup, can now have occurrences
                 annotationValuesByType = NO_CACHED_VALUES;
-                annotationValuesByTypeVersion = version;
                 cache = NO_CACHED_VALUES;
             } else {
-                List<AnnotationValue<T>> cached = cache.get(annotationTypeName);
+                List<AnnotationValue<T>> cached = cache.values().get(annotationTypeName);
                 if (cached != null) {
                     return cached;
                 }
@@ -1081,14 +1067,20 @@ public class DefaultAnnotationMetadata extends AbstractAnnotationMetadata implem
             return results;
         }
         List<AnnotationValue<T>> toCache = results.isEmpty() ? List.of() : List.copyOf(results);
-        if (cache == NO_CACHED_VALUES) {
-            // Record the version before publishing the new map so concurrent registrations invalidate it
-            annotationValuesByTypeVersion = version;
-            cache = new ConcurrentHashMap<>(2);
-            annotationValuesByType = cache;
+        if (AnnotationMetadataSupport.getRepeatableAnnotationsVersion() == version) {
+            if (cache == NO_CACHED_VALUES) {
+                cache = new CachedAnnotationValues(version, new ConcurrentHashMap<>(2));
+                annotationValuesByType = cache;
+            }
+            cache.values().put(annotationTypeName, toCache);
         }
-        cache.put(annotationTypeName, toCache);
         return toCache;
+    }
+
+    record CachedAnnotationValues(int version, ConcurrentHashMap<String, List> values) {
+        boolean isEmpty() {
+            return values.isEmpty();
+        }
     }
 
     @Override

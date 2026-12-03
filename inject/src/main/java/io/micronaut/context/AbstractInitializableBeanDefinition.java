@@ -257,17 +257,6 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
         return (V) KeptValues.unmask(kept);
     }
 
-    /**
-     * Keeps the value under the key, unless another call kept one first, or the configuration or the revision it was
-     * computed for changed meanwhile. Synchronized with {@link #configureCachedValues(Environment)}.
-     *
-     * @param token    The properties the value was computed with
-     * @param revision The revision the value was computed for
-     * @param key      The key
-     * @param kind     The kind of value
-     * @param value    The value, masked
-     * @return The kept value, masked
-     */
     final boolean isScopedProxyDefinition(String scopedProxyAnnotation) {
         byte flag = scopedProxyFlag;
         if (flag == 0) {
@@ -288,6 +277,17 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
         return flag == 2;
     }
 
+    /**
+     * Keeps the value under the key, unless another call kept one first, or the configuration or the revision it was
+     * computed for changed meanwhile. Synchronized with {@link #configureCachedValues(Environment)}.
+     *
+     * @param token    The properties the value was computed with
+     * @param revision The revision the value was computed for
+     * @param key      The key
+     * @param kind     The kind of value
+     * @param value    The value, masked
+     * @return The kept value, masked
+     */
     private synchronized Object keep(@Nullable PropertySourcePropertyResolver token, long revision, Class<?> key, byte kind, Object value) {
         byte mode = kind == KeptValues.UNEVALUATED_VALUE ? unevaluatedCacheMode : cacheMode;
         if (token != properties || KeptValues.revision(mode, token) != revision) {
@@ -578,6 +578,7 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
             constructorInjectionPoint = point;
         } else if (constructor instanceof MethodReference methodConstructor) {
             if ("<init>".equals(methodConstructor.methodName)) {
+                //noinspection unchecked
                 DefaultConstructorInjectionPoint<T> point = new DefaultConstructorInjectionPoint<>(
                     this,
                     methodConstructor.declaringType,
@@ -710,6 +711,7 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
         }
         List<FieldInjectionPoint<T, ?>> fieldInjectionPoints = new ArrayList<>(fieldInjection.length);
         for (FieldReference fieldReference : fieldInjection) {
+            //noinspection unchecked
             FieldInjectionPoint<T, ?> fieldInjectionPoint = new DefaultFieldInjectionPoint<>(
                     this,
                     fieldReference.declaringType,
@@ -2791,13 +2793,21 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
     }
 
     @Nullable
-    private String resolveCliOption(String name) {
+    String resolveCliOption(String name) {
         if (!cliPrefixResolved) {
             AnnotationMetadata metadata = getAnnotationMetadata();
-            cliPrefix = metadata.isPresent(ConfigurationProperties.class, "cliPrefix")
-                ? metadata.stringValue(ConfigurationProperties.class, "cliPrefix").orElse(null)
-                : null;
-            cliPrefixResolved = true;
+            if (!metadata.isPresent(ConfigurationProperties.class, "cliPrefix")) {
+                cliPrefix = null;
+                cliPrefixResolved = true;
+            } else {
+                String resolved = metadata.stringValue(ConfigurationProperties.class, "cliPrefix").orElse(null);
+                if (!metadata.hasPropertyExpressions()) {
+                    cliPrefix = resolved;
+                    cliPrefixResolved = true;
+                } else {
+                    return resolved != null ? resolved + name : null;
+                }
+            }
         }
         return cliPrefix != null ? cliPrefix + name : null;
     }

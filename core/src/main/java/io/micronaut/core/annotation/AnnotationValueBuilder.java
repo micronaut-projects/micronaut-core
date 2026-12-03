@@ -768,28 +768,8 @@ public class AnnotationValueBuilder<T extends Annotation> {
         }
         for (Map.Entry<CharSequence, Object> entry : members.entrySet()) {
             Object value = entry.getValue();
-            if (value != null) {
-                Class<?> clazz = value.getClass();
-                boolean isArray = clazz.isArray();
-                if (isArray) {
-                    clazz = clazz.getComponentType();
-                }
-                boolean isValid = !clazz.isArray() &&
-                    (
-                        clazz.isPrimitive() ||
-                            (ReflectionUtils.getPrimitiveType(clazz).isPrimitive() && !isArray) ||
-                            clazz.isEnum() ||
-                            clazz == Class.class ||
-                            clazz == String.class ||
-                            clazz == Enum.class ||
-                            clazz == AnnotationClassValue.class ||
-                            clazz == AnnotationValue.class ||
-                            clazz == EvaluatedExpressionReference.class ||
-                            clazz == EvaluatedExpression.class
-                    );
-                if (!isValid) {
-                    throw new IllegalArgumentException("The member named [" + entry.getKey().toString() + "] with type [" + value.getClass().getName() + "] is not a valid member type");
-                }
+            if (value != null && !isValidMemberValue(value)) {
+                throw new IllegalArgumentException("The member named [" + entry.getKey().toString() + "] with type [" + value.getClass().getName() + "] is not a valid member type");
             }
         }
         for (Map.Entry<CharSequence, Object> entry : members.entrySet()) {
@@ -807,5 +787,26 @@ public class AnnotationValueBuilder<T extends Annotation> {
             }
         }
         return this;
+    }
+
+    private static boolean isValidMemberValue(Object value) {
+        Class<?> clazz = value.getClass();
+        boolean isArray = clazz.isArray();
+        if (isArray) {
+            clazz = clazz.getComponentType();
+        }
+        return !clazz.isArray() &&
+            (
+                clazz.isPrimitive() ||
+                    (ReflectionUtils.getPrimitiveType(clazz).isPrimitive() && !isArray) ||
+                    clazz.isEnum() ||
+                    clazz == Class.class ||
+                    clazz == String.class ||
+                    clazz == Enum.class ||
+                    clazz == AnnotationClassValue.class ||
+                    clazz == AnnotationValue.class ||
+                    clazz == EvaluatedExpressionReference.class ||
+                    clazz == EvaluatedExpression.class
+            );
     }
 }

@@ -124,9 +124,7 @@ public final class EvaluatedExpressionsUtils {
                 result = collectEvaluatedExpressionReferences(nested, result);
             } else if (value instanceof AnnotationValue<?>[] nestedArray) {
                 for (AnnotationValue<?> nested : nestedArray) {
-                    if (nested != null) {
-                        result = collectEvaluatedExpressionReferences(nested, result);
-                    }
+                    result = collectEvaluatedExpressionReferences(nested, result);
                 }
             } else if (value instanceof Iterable<?> iterable) {
                 for (Object nextValue : iterable) {

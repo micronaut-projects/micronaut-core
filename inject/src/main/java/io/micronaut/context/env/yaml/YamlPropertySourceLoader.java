@@ -18,7 +18,6 @@ package io.micronaut.context.env.yaml;
 import io.micronaut.context.env.AbstractPropertySourceLoader;
 import io.micronaut.context.env.CachedEnvironment;
 import io.micronaut.context.exceptions.ConfigurationException;
-import io.micronaut.core.util.CollectionUtils;
 import io.micronaut.core.util.StringUtils;
 import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;

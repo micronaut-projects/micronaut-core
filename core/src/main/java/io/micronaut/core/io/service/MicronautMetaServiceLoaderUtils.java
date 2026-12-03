@@ -36,7 +36,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Enumeration;
@@ -738,9 +737,8 @@ public final class MicronautMetaServiceLoaderUtils {
      *
      * @param <S> The service type
      */
-    // package-private, unlike its superclass, for the test that checks when the service index is asked for
-    @SuppressWarnings({"java:S1948", "ExposedPrivateType"})
-    static final class MicronautServiceCollector<S> extends RecursiveActionValuesCollector<S> {
+    // package-private for the test that checks when the service index is asked for
+    static final class MicronautServiceCollector<S> {
 
         private final ClassLoader classLoader;
         private final String serviceName;
@@ -748,28 +746,13 @@ public final class MicronautMetaServiceLoaderUtils {
         private final Predicate<S> predicate;
         @Nullable
         private final ServiceIndex index;
-        private final List<RecursiveActionValuesCollector<S>> tasks = new ArrayList<>();
 
         MicronautServiceCollector(ClassLoader classLoader, String serviceName, @Nullable Predicate<S> predicate) {
             this.classLoader = classLoader;
             this.serviceName = serviceName;
             this.predicate = predicate;
-            // asked for here, on the thread that starts the lookup, and not in compute(), which a pool thread can run
+            // asked for here, on the thread that starts the lookup, and not in a pool task
             this.index = ServiceScanner.findServiceIndex(classLoader);
-        }
-
-        @Override
-        protected void compute() {
-            try {
-                Set<String> serviceEntries = MicronautMetaServiceLoaderUtils.findMicronautMetaServiceEntries(classLoader, serviceName, index);
-                for (String serviceEntry : serviceEntries) {
-                    final ServiceInstanceLoader<S> task = new ServiceInstanceLoader<>(classLoader, serviceEntry, predicate);
-                    tasks.add(task);
-                    task.fork();
-                }
-            } catch (IOException e) {
-                throw new ServiceConfigurationError("Failed to load resources for service: " + serviceName, e);
-            }
         }
 
         public List<S> collect(boolean allowFork) {
@@ -810,6 +793,7 @@ public final class MicronautMetaServiceLoaderUtils {
                 int end = Math.min(start + chunkSize, entryCount);
                 chunkTasks.add(new ServiceChunkLoader<>(classLoader, entries, start, end, predicate));
             }
+            //noinspection resource
             ForkJoinPool.commonPool().invoke(new RecursiveAction() {
                 @Override
                 protected void compute() {
@@ -826,11 +810,6 @@ public final class MicronautMetaServiceLoaderUtils {
                 }
             }
             return collection;
-        }
-
-        @Override
-        public void collect(Collection<S> values) {
-            throw new IllegalStateException("Only constructor method is supported!");
         }
 
         private static final class ServiceChunkLoader<S> extends RecursiveAction {
@@ -869,67 +848,6 @@ public final class MicronautMetaServiceLoaderUtils {
                 }
             }
         }
-    }
-
-    /**
-     * Initializes and filters the entry.
-     *
-     * @param <S> The service type
-     */
-    private static final class ServiceInstanceLoader<S> extends RecursiveActionValuesCollector<S> {
-
-        private final ClassLoader classLoader;
-        private final String className;
-        @Nullable
-        private final Predicate<S> predicate;
-        @Nullable
-        private S result;
-        @Nullable
-        private Throwable throwable;
-
-        public ServiceInstanceLoader(ClassLoader classLoader, String className, @Nullable Predicate<S> predicate) {
-            this.classLoader = classLoader;
-            this.className = className;
-            this.predicate = predicate;
-        }
-
-        @Override
-        protected void compute() {
-            try {
-                result = instantiate(className, classLoader);
-                if (result != null && predicate != null && !predicate.test(result)) {
-                    result = null;
-                }
-            } catch (Throwable e) {
-                throwable = e;
-            }
-        }
-
-        @Override
-        public void collect(Collection<S> values) {
-            if (throwable != null) {
-                throw new SoftServiceLoader.ServiceLoadingException("Failed to load a service: " + throwable.getMessage(), throwable);
-            }
-            if (result != null) {
-                values.add(result);
-            }
-        }
-    }
-
-    /**
-     * Abstract recursive action class.
-     *
-     * @param <S> The type
-     */
-    private abstract static class RecursiveActionValuesCollector<S> extends RecursiveAction {
-
-        /**
-         * Collects loaded values.
-         *
-         * @param values The values
-         */
-        public abstract void collect(Collection<S> values);
-
     }
 
     // Only service names are retained with the weak loader identity; no classes or instances that could

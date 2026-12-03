@@ -369,6 +369,7 @@ public final class StringUtils {
     public static String[] tokenizeToStringArray(
             String str, String delimiters, boolean trimTokens, boolean ignoreEmptyTokens) {
 
+        //noinspection ConstantValue
         if (str == null) {
             return EMPTY_STRING_ARRAY;
         }

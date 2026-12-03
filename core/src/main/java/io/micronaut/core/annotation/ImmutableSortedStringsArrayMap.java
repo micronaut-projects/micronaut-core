@@ -240,7 +240,7 @@ final class ImmutableSortedStringsArrayMap<V> implements Map<String, V> {
 
             @Override
             public boolean contains(Object o) {
-                return o != null && findKeyIndex(o) >= 0;
+                return findKeyIndex(o) >= 0;
             }
         };
     }
@@ -370,6 +370,7 @@ final class ImmutableSortedStringsArrayMap<V> implements Map<String, V> {
         }
         for (int i = 0; i < keys.length; i++) {
             Object val = values[i];
+            //noinspection ConstantValue
             if (val == null) {
                 if (other.get(keys[i]) != null || !other.containsKey(keys[i])) {
                     return false;

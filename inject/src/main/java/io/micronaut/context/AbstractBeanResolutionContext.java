@@ -1288,7 +1288,7 @@ public abstract class AbstractBeanResolutionContext implements BeanResolutionCon
             if (this == o) {
                 return true;
             }
-            if (!(o instanceof Deque<?> other) || size() != other.size()) {
+            if (!(o instanceof Path other) || size() != other.size()) {
                 return false;
             }
             Iterator<Segment<?, ?>> it1 = iterator();
@@ -1305,7 +1305,7 @@ public abstract class AbstractBeanResolutionContext implements BeanResolutionCon
         public int hashCode() {
             int hash = 1;
             for (Segment<?, ?> segment : this) {
-                hash = 31 * hash + (segment == null ? 0 : segment.hashCode());
+                hash = 31 * hash + segment.hashCode();
             }
             return hash;
         }

@@ -657,24 +657,26 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
     @Internal
     <C extends AnnotationMetadataProvider> void trackDisabledComponent(ConditionContext<C> conditionContext) {
         C component = conditionContext.getComponent();
-        List<Failure> failures = conditionContext.getFailures();
-        List<String> reasons;
-        if (failures.isEmpty()) {
-            reasons = List.of();
-        } else if (failures.size() == 1) {
-            reasons = List.of(failures.get(0).getMessage());
-        } else {
-            List<String> list = new ArrayList<>(failures.size());
-            for (Failure failure : failures) {
-                list.add(failure.getMessage());
-            }
-            reasons = Collections.unmodifiableList(list);
-        }
+        List<String> reasons = extractFailureReasons(conditionContext.getFailures());
         if (component instanceof QualifiedBeanType<?> beanType) {
             beanDefinitionProvider.trackDisabled(beanType, reasons);
         } else if (component instanceof BeanConfiguration configuration) {
             this.disabledConfigurations.put(configuration.getName(), reasons);
         }
+    }
+
+    private static List<String> extractFailureReasons(List<Failure> failures) {
+        if (failures.isEmpty()) {
+            return List.of();
+        }
+        if (failures.size() == 1) {
+            return List.of(failures.get(0).getMessage());
+        }
+        List<String> list = new ArrayList<>(failures.size());
+        for (Failure failure : failures) {
+            list.add(failure.getMessage());
+        }
+        return Collections.unmodifiableList(list);
     }
 
     /**
@@ -1691,6 +1693,7 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
         if (beanDefinition != null) {
             return Optional.of(beanDefinition);
         }
+        //noinspection resource
         BeanRegistration<T> lookedUp = isTraced() ? null : singletonScope.findLookedUpSingleton(new BeanKey<>(beanType, qualifier), beanDefinitionsEpoch.get());
         if (lookedUp != null) {
             // the singleton a full lookup of the key selected, under the definition it is registered with
@@ -1738,7 +1741,7 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
 
     @Override
     public <T> boolean containsBean(Class<T> beanType, @Nullable Qualifier<T> qualifier) {
-        if (qualifier == null && beanType != null) {
+        if (qualifier == null) {
             Boolean cached = containsBeanByClassCache.get(beanType);
             if (cached != null) {
                 return cached;
@@ -1775,6 +1778,7 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
     public <T> T getBean(Class<T> beanType, @Nullable Qualifier<T> qualifier) {
         Objects.requireNonNull(beanType, "Bean type cannot be null");
         if (qualifier == null && !isTraced() && dependencyGraph == null) {
+            //noinspection resource
             BeanRegistration<T> lookedUp = singletonScope.findLookedUpSingleton(beanType, beanDefinitionsEpoch.get());
             if (lookedUp != null) {
                 return lookedUp.bean;
@@ -1787,6 +1791,7 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
     public <T> T getBean(Class<T> beanType) {
         Objects.requireNonNull(beanType, "Bean type cannot be null");
         if (!isTraced() && dependencyGraph == null) {
+            //noinspection resource
             BeanRegistration<T> lookedUp = singletonScope.findLookedUpSingleton(beanType, beanDefinitionsEpoch.get());
             if (lookedUp != null) {
                 return lookedUp.bean;
@@ -1815,11 +1820,12 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
 
     @Override
     public <T> Optional<T> findBean(Class<T> beanType, @Nullable Qualifier<T> qualifier) {
-        if (qualifier == null && beanType != null && !isTraced() && dependencyGraph == null) {
+        if (qualifier == null && !isTraced() && dependencyGraph == null) {
             long epoch = beanDefinitionsEpoch.get();
-            Optional<T> lookedUp = singletonScope.findLookedUpOptional(beanType, epoch);
+            Object lookedUp = singletonScope.findLookedUpBeanOrMissing(beanType, epoch);
             if (lookedUp != null) {
-                return lookedUp;
+                //noinspection unchecked
+                return lookedUp == SingletonScope.MISSING_SINGLETON ? Optional.empty() : Optional.of((T) lookedUp);
             }
             Optional<T> result = findBean(null, beanType, null);
             if (result.isEmpty() && isRunning() && beanDefinitionsEpoch.get() == epoch && !containsBean(Argument.of(beanType), null)) {
@@ -1838,7 +1844,7 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
     @Override
     @SuppressWarnings("unchecked")
     public <T> Collection<T> getBeansOfType(Class<T> beanType) {
-        if (beanType != null && dependencyGraph == null) {
+        if (dependencyGraph == null) {
             CollectionHolder<T> existing = singletonBeanRegistrationsByClass.get(beanType);
             if (existing != null && existing.epoch >= beanDefinitionsEpoch.get()) {
                 Collection<BeanRegistration<T>> cached = existing.registrations.get();
@@ -6933,6 +6939,7 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
      */
     @Internal
     public <T> @Nullable T findCreatedSingleton(Argument<T> beanType, @Nullable Qualifier<T> qualifier) {
+        //noinspection resource
         BeanRegistration<T> registration = findCreatedSingletonRegistration(beanType, qualifier);
         return registration != null ? registration.bean : null;
     }

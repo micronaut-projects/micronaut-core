@@ -240,6 +240,7 @@ final class ServiceScanner<S> {
                         loadEntriesInline(micronautNames, consumer);
                         return;
                     }
+                    //noinspection resource
                     ForkJoinPool.commonPool().invoke(this);
                     consume(consumer);
                     return;
@@ -269,6 +270,7 @@ final class ServiceScanner<S> {
                     return;
                 }
                 List<URL> finalUrls = urls;
+                //noinspection resource
                 ForkJoinPool.commonPool().invoke(new RecursiveAction() {
                     @Override
                     protected void compute() {
@@ -295,7 +297,12 @@ final class ServiceScanner<S> {
                 if (!lineCondition.test(serviceEntry)) {
                     continue;
                 }
-                S val = transformer.apply(serviceEntry);
+                @Nullable S val;
+                try {
+                    val = transformer.apply(serviceEntry);
+                } catch (Throwable e) {
+                    throw new SoftServiceLoader.ServiceLoadingException("Failed to load a service: " + e.getMessage(), e);
+                }
                 if (val != null) {
                     consumer.accept(val);
                 }

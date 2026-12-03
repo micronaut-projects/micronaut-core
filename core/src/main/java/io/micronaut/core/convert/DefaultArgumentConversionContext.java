@@ -41,9 +41,7 @@ import java.util.Optional;
 class DefaultArgumentConversionContext<T> implements ArgumentConversionContext<T> {
 
     private final Argument<T> argument;
-    @Nullable
     private final Locale finalLocale;
-    @Nullable
     private final Charset finalCharset;
     @Nullable
     private List<ConversionError> conversionErrors;
@@ -55,18 +53,18 @@ class DefaultArgumentConversionContext<T> implements ArgumentConversionContext<T
      */
     DefaultArgumentConversionContext(Argument<T> argument, @Nullable Locale finalLocale, @Nullable Charset finalCharset) {
         this.argument = argument;
-        this.finalLocale = finalLocale;
-        this.finalCharset = finalCharset;
+        this.finalLocale = finalLocale != null ? finalLocale : Locale.getDefault();
+        this.finalCharset = finalCharset != null ? finalCharset : StandardCharsets.UTF_8;
     }
 
     @Override
     public Locale getLocale() {
-        return finalLocale != null ? finalLocale : Locale.getDefault();
+        return finalLocale;
     }
 
     @Override
     public Charset getCharset() {
-        return finalCharset != null ? finalCharset : StandardCharsets.UTF_8;
+        return finalCharset;
     }
 
     @Override

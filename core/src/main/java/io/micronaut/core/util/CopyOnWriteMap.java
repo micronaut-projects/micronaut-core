@@ -151,6 +151,7 @@ public final class CopyOnWriteMap<K, V> extends AbstractMap<K, V> implements Con
 
     @Override
     @Nullable
+    @SuppressWarnings("SuspiciousMethodCalls")
     public V remove(Object key) {
         if (!actual().containsKey(key)) {
             return null;
@@ -159,6 +160,7 @@ public final class CopyOnWriteMap<K, V> extends AbstractMap<K, V> implements Con
     }
 
     @Nullable
+    @SuppressWarnings("SuspiciousMethodCalls")
     private synchronized V removeLocked(Object key) {
         Map<? extends K, ? extends V> current = actual();
         if (!current.containsKey(key)) {
@@ -263,6 +265,7 @@ public final class CopyOnWriteMap<K, V> extends AbstractMap<K, V> implements Con
     }
 
     @Override
+    @SuppressWarnings("SuspiciousMethodCalls")
     public boolean remove(Object key, Object value) {
         Map<? extends K, ? extends V> current = actual();
         if (!current.containsKey(key) || !Objects.equals(current.get(key), value)) {
@@ -271,6 +274,7 @@ public final class CopyOnWriteMap<K, V> extends AbstractMap<K, V> implements Con
         return removeLocked(key, value);
     }
 
+    @SuppressWarnings("SuspiciousMethodCalls")
     private synchronized boolean removeLocked(Object key, Object value) {
         Map<? extends K, ? extends V> current = actual();
         if (!current.containsKey(key) || !Objects.equals(current.get(key), value)) {
@@ -326,7 +330,7 @@ public final class CopyOnWriteMap<K, V> extends AbstractMap<K, V> implements Con
     }
 
     @Nullable
-    private synchronized V computeIfAbsentLocked(K key, Function<? super K, ? extends V> mappingFunction) {
+    private synchronized V computeIfAbsentLocked(K key, Function<? super K, ? extends @Nullable V> mappingFunction) {
         Map<? extends K, ? extends V> current = actual();
         V present = current.get(key);
         if (present != null) {

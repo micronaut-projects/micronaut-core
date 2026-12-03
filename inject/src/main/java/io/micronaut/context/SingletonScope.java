@@ -29,7 +29,6 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -40,6 +39,12 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 @Internal
 final class SingletonScope {
+
+    /**
+     * Sentinel returned by {@link #findLookedUpBeanOrMissing(Class, long)} when a lookup confirmed
+     * no bean exists for the requested type in the current epoch.
+     */
+    static final Object MISSING_SINGLETON = new Object();
 
     /**
      * The locks used to prevent re-creating of the same singleton. A lock stays until the singleton is registered,
@@ -135,6 +140,7 @@ final class SingletonScope {
             // In some cases you can register an instance of non-singleton bean and expect it act as a singleton
             // Current test `RegisterSingletonSpec "test register singleton method"` does it because of the present @Inject annotation
             // This might be something to remove in 4.0
+            //noinspection unchecked
             DefaultBeanContext.BeanKey<T> beanKey = new DefaultBeanContext.BeanKey<>(beanDefinition, qualifier);
             singletonByArgumentAndQualifier.put(beanKey, registration);
         }
@@ -239,17 +245,15 @@ final class SingletonScope {
     }
 
     /**
-     * The plain singleton or cached miss a full unqualified, non-generic lookup of the class resolved,
-     * while the bean definitions did not change since.
+     * The plain singleton or {@link #MISSING_SINGLETON} sentinel a full unqualified, non-generic lookup of the class
+     * resolved, while the bean definitions did not change since.
      *
      * @param beanType The lookup class
      * @param epoch    The current bean definitions epoch
-     * @param <T>      The type
-     * @return An optional result (present for a singleton hit, empty for a cached miss), or {@code null} on cache miss
+     * @return The singleton bean, {@link #MISSING_SINGLETON} for a cached miss, or {@code null} when not cached
      */
-    @SuppressWarnings("unchecked")
     @Nullable
-    <T> Optional<T> findLookedUpOptional(Class<T> beanType, long epoch) {
+    Object findLookedUpBeanOrMissing(Class<?> beanType, long epoch) {
         LookedUp lookedUp = singletonByClass.get(beanType);
         if (lookedUp == null) {
             return null;
@@ -258,15 +262,16 @@ final class SingletonScope {
             singletonByClass.remove(beanType, lookedUp);
             return null;
         }
-        BeanRegistration<T> registration = (BeanRegistration<T>) lookedUp.registration();
+        //noinspection resource
+        BeanRegistration<?> registration = lookedUp.registration();
         if (registration == null) {
-            return Optional.empty();
+            return MISSING_SINGLETON;
         }
         if (!registration.active) {
             singletonByClass.remove(beanType, lookedUp);
             return null;
         }
-        return Optional.of(registration.bean);
+        return registration.bean;
     }
 
     /**
@@ -539,7 +544,7 @@ final class SingletonScope {
      * @param bean           The bean
      * @param <T>            The bean type
      */
-    @SuppressWarnings("ReferenceEquality") // A detached instance must not evict a scoped instance of the same definition.
+    @SuppressWarnings({"ReferenceEquality", "resource"}) // A detached instance must not evict a scoped instance of the same definition.
     synchronized <T> void purgeCacheForBeanInstance(BeanDefinition<T> beanDefinition, T bean) {
         // only the registration of this instance: another instance registered under the same definition
         // (one adopted from a previous context displacing a retained one, or the reverse) stays

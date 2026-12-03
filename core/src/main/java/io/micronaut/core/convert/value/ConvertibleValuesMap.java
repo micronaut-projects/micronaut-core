@@ -116,7 +116,11 @@ public class ConvertibleValuesMap<V> implements ConvertibleValues<V>, Conversion
 
     @Override
     public boolean isEmpty() {
-        return map.isEmpty();
+        Class<?> type = getClass();
+        if (type == ConvertibleValuesMap.class || type == MutableConvertibleValuesMap.class) {
+            return map.isEmpty();
+        }
+        return ConvertibleValues.super.isEmpty();
     }
 
     @Override

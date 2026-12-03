@@ -537,17 +537,15 @@ public final class AnnotationMetadataHierarchy implements AnnotationMetadata, En
             if (values.length == 0) {
                 continue;
             }
-            if (single == null && list == null) {
+            if (list != null) {
+                Collections.addAll(list, values);
+            } else if (single == null) {
                 single = values;
             } else {
-                if (list == null && single != null) {
-                    list = new ArrayList<>(single.length + values.length);
-                    Collections.addAll(list, single);
-                    single = null;
-                }
-                if (list != null) {
-                    Collections.addAll(list, values);
-                }
+                list = new ArrayList<>(single.length + values.length);
+                Collections.addAll(list, single);
+                Collections.addAll(list, values);
+                single = null;
             }
         }
         if (list != null) {
@@ -573,7 +571,7 @@ public final class AnnotationMetadataHierarchy implements AnnotationMetadata, En
             return hierarchy[0].getDeclaredAnnotationNamesByStereotype(stereotype);
         }
         List<String> single = null;
-        AnnotationMetadata singleLayer = null;
+        boolean singleIsDefault = false;
         UniqueValues<String> merged = null;
         for (AnnotationMetadata am : hierarchy) {
             List<String> names = am.getDeclaredAnnotationNamesByStereotype(stereotype);
@@ -583,7 +581,7 @@ public final class AnnotationMetadataHierarchy implements AnnotationMetadata, En
             if (merged == null) {
                 if (single == null) {
                     single = names;
-                    singleLayer = am;
+                    singleIsDefault = am.getClass() == DefaultAnnotationMetadata.class;
                     continue;
                 }
                 merged = new UniqueValues<>();
@@ -597,7 +595,7 @@ public final class AnnotationMetadataHierarchy implements AnnotationMetadata, En
         if (single == null) {
             return List.of();
         }
-        if (single.size() == 1 || (singleLayer != null && singleLayer.getClass() == DefaultAnnotationMetadata.class)) {
+        if (single.size() == 1 || singleIsDefault) {
             return single;
         }
         UniqueValues<String> dedup = new UniqueValues<>();
@@ -608,7 +606,7 @@ public final class AnnotationMetadataHierarchy implements AnnotationMetadata, En
     @Override
     public List<String> getAnnotationNamesByStereotype(@Nullable String stereotype) {
         List<String> single = null;
-        AnnotationMetadata singleLayer = null;
+        boolean singleIsDefault = false;
         UniqueValues<String> merged = null;
         for (AnnotationMetadata am : hierarchy) {
             List<String> names = am.getAnnotationNamesByStereotype(stereotype);
@@ -618,7 +616,7 @@ public final class AnnotationMetadataHierarchy implements AnnotationMetadata, En
             if (merged == null) {
                 if (single == null) {
                     single = names;
-                    singleLayer = am;
+                    singleIsDefault = am.getClass() == DefaultAnnotationMetadata.class;
                     continue;
                 }
                 merged = new UniqueValues<>();
@@ -632,7 +630,7 @@ public final class AnnotationMetadataHierarchy implements AnnotationMetadata, En
         if (single == null) {
             return List.of();
         }
-        if (single.size() == 1 || (singleLayer != null && singleLayer.getClass() == DefaultAnnotationMetadata.class)) {
+        if (single.size() == 1 || singleIsDefault) {
             return single;
         }
         UniqueValues<String> dedup = new UniqueValues<>();

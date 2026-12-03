@@ -464,6 +464,7 @@ public class DefaultArgument<T> implements Argument<T>, ArgumentCoercible<T> {
         Map<String, Argument<?>> typeParameters = LinkedHashMap.newLinkedHashMap(genericTypes.length);
         for (Argument<?> genericType : genericTypes) {
             String genericTypeName = genericType.getName();
+            //noinspection ConstantValue
             if (genericTypeName != null) {
                 typeParameters.put(genericTypeName, genericType);
             }

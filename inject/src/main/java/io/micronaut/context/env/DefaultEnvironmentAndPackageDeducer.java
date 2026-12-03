@@ -42,7 +42,6 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.stream.Stream;
 
 import static io.micronaut.context.env.Environment.AMAZON_EC2;
 import static io.micronaut.context.env.Environment.ANDROID;
@@ -287,17 +286,19 @@ final class DefaultEnvironmentAndPackageDeducer implements EnvironmentNamesDeduc
             boolean foundTest = !deduceEnvironments || environments.contains(TEST);
             boolean foundAndroid = !deduceEnvironments || environments.contains(ANDROID);
             boolean prevIsMicronaut = false;
+            boolean prevIsSpock = false;
             var it = frames.iterator();
             while (it.hasNext()) {
                 StackWalker.StackFrame frame = it.next();
                 String className = frame.getClassName();
                 if (deducePackage) {
                     boolean isMicronaut = className.startsWith("io.micronaut");
-                    if (prevIsMicronaut && !isMicronaut) {
+                    if (prevIsMicronaut && !prevIsSpock && !isMicronaut) {
                         packageName = NameUtils.getPackageName(className);
                     }
                     prevIsMicronaut = isMicronaut;
-                    if (frame.getMethodName().contains("$spock_")) {
+                    prevIsSpock = frame.getMethodName().contains("$spock_");
+                    if (prevIsSpock) {
                         packageName = NameUtils.getPackageName(className);
                     }
                 }

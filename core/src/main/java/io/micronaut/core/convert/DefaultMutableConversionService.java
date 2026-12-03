@@ -121,9 +121,6 @@ public class DefaultMutableConversionService implements MutableConversionService
      * costs quadratic time in the number of digits.
      */
     private static final int MAX_BIG_NUMBER_LENGTH = 1000;
-    private static final Optional<Optional<?>> EMPTY_OPTIONAL = Optional.of(Optional.empty());
-    private static final Optional<OptionalInt> EMPTY_OPTIONAL_INT = Optional.of(OptionalInt.empty());
-    private static final Optional<OptionalLong> EMPTY_OPTIONAL_LONG = Optional.of(OptionalLong.empty());
     private static final Argument<String> DEFAULT_MAP_KEY_ARGUMENT = Argument.of(String.class, "K");
     private static final Argument<String> DEFAULT_PROPERTIES_VAL_ARGUMENT = Argument.of(String.class, "V");
     private static final Argument<Object> DEFAULT_MAP_VAL_ARGUMENT = Argument.of(Object.class, "V");
@@ -131,47 +128,52 @@ public class DefaultMutableConversionService implements MutableConversionService
     private static final Map<Class<?>, List<Class<?>>> COMMON_TYPE_HIERARCHY = HashMap.newHashMap(48);
 
     static {
-        // Optimize common hierarchy scenarios
-        COMMON_TYPE_HIERARCHY.put(Object.class, List.of(Object.class));
-        COMMON_TYPE_HIERARCHY.put(String.class, List.of(String.class, CharSequence.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(CharSequence.class, List.of(CharSequence.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(Boolean.class, List.of(Boolean.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(Character.class, List.of(Character.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(Number.class, List.of(Number.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(Integer.class, List.of(Integer.class, Number.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(Double.class, List.of(Double.class, Number.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(Float.class, List.of(Float.class, Number.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(Long.class, List.of(Long.class, Number.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(Short.class, List.of(Short.class, Number.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(Byte.class, List.of(Byte.class, Number.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(BigInteger.class, List.of(BigInteger.class, Number.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(BigDecimal.class, List.of(BigDecimal.class, Number.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(Optional.class, List.of(Optional.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(OptionalInt.class, List.of(OptionalInt.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(OptionalLong.class, List.of(OptionalLong.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(URI.class, List.of(URI.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(URL.class, List.of(URL.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(UUID.class, List.of(UUID.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(Duration.class, List.of(Duration.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(Instant.class, List.of(Instant.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(LocalDate.class, List.of(LocalDate.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(LocalDateTime.class, List.of(LocalDateTime.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(Date.class, List.of(Date.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(String[].class, List.of(String[].class, Object[].class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(Object[].class, List.of(Object[].class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(byte[].class, List.of(byte[].class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(int[].class, List.of(int[].class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(Iterable.class, List.of(Iterable.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(Collection.class, List.of(Collection.class, Iterable.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(List.class, List.of(List.class, Collection.class, Iterable.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(Set.class, List.of(Set.class, Collection.class, Iterable.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(ArrayList.class, List.of(ArrayList.class, List.class, Collection.class, Iterable.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(LinkedList.class, List.of(LinkedList.class, List.class, Collection.class, Iterable.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(HashSet.class, List.of(HashSet.class, Set.class, Collection.class, Iterable.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(LinkedHashSet.class, List.of(LinkedHashSet.class, Set.class, Collection.class, Iterable.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(Map.class, List.of(Map.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(HashMap.class, List.of(HashMap.class, Map.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(LinkedHashMap.class, List.of(LinkedHashMap.class, Map.class, Object.class));
+        // Precompute full type hierarchies for common types so lookups match ClassUtils.resolveHierarchy exactly
+        Class<?>[] commonTypes = {
+            Object.class,
+            String.class,
+            CharSequence.class,
+            Boolean.class,
+            Character.class,
+            Number.class,
+            Integer.class,
+            Double.class,
+            Float.class,
+            Long.class,
+            Short.class,
+            Byte.class,
+            BigInteger.class,
+            BigDecimal.class,
+            Optional.class,
+            OptionalInt.class,
+            OptionalLong.class,
+            URI.class,
+            URL.class,
+            UUID.class,
+            Duration.class,
+            Instant.class,
+            LocalDate.class,
+            LocalDateTime.class,
+            Date.class,
+            String[].class,
+            Object[].class,
+            byte[].class,
+            int[].class,
+            Iterable.class,
+            Collection.class,
+            List.class,
+            Set.class,
+            ArrayList.class,
+            LinkedList.class,
+            HashSet.class,
+            LinkedHashSet.class,
+            Map.class,
+            HashMap.class,
+            LinkedHashMap.class
+        };
+        for (Class<?> commonType : commonTypes) {
+            COMMON_TYPE_HIERARCHY.put(commonType, List.copyOf(ClassUtils.resolveHierarchy(commonType)));
+        }
     }
 
     /**
@@ -538,7 +540,7 @@ public class DefaultMutableConversionService implements MutableConversionService
     @Internal
     public <S, T> void addInternalConverter(Class<S> sourceType, Class<T> targetType, TypeConverter<S, T> typeConverter) {
         addConverterAnalyzeSource(internalConverters, sourceType, targetType, typeConverter, new Registration(typeConverter, sourceType, targetType));
-        if (!batchRegistering) {
+        if (!batchRegistering || !converterCache.isEmpty()) {
             invalidateConverterCache();
         }
     }
@@ -709,7 +711,9 @@ public class DefaultMutableConversionService implements MutableConversionService
             registerDefaultConvertersInternal();
         } finally {
             batchRegistering = false;
-            invalidateConverterCache();
+            if (!converterCache.isEmpty()) {
+                invalidateConverterCache();
+            }
         }
     }
 
@@ -1189,7 +1193,7 @@ public class DefaultMutableConversionService implements MutableConversionService
             }
             int count = countOf(str, ',', endLimit) + 1;
             Object[] newArray = (Object[]) Array.newInstance(componentType, count);
-            TypeConverter<Object, Object> elementConverter = exactClass ? resolveTypeConverter(String.class, (Class) componentType, null) : null;
+            TypeConverter<Object, Object> elementConverter = exactClass ? resolveTypeConverter(String.class, (Class) componentType, null) : UNCONVERTIBLE;
             int idx = 0;
             int start = 0;
             while (idx < count) {
@@ -1205,7 +1209,7 @@ public class DefaultMutableConversionService implements MutableConversionService
                         start = end + 1;
                         continue;
                     }
-                    converted = (elementConverter == null || elementConverter == UNCONVERTIBLE) ? Optional.empty() : elementConverter.convert(token, (Class) componentType, ConversionContext.DEFAULT);
+                    converted = elementConverter == UNCONVERTIBLE ? Optional.empty() : elementConverter.convert(token, (Class) componentType, ConversionContext.DEFAULT);
                 } else {
                     converted = convert(token, componentType);
                 }
@@ -1349,7 +1353,7 @@ public class DefaultMutableConversionService implements MutableConversionService
             String text = object.toString();
             int firstComma = text.indexOf(',');
             List<Object> list = new ArrayList<>(firstComma < 0 ? 1 : countOf(text, ',') + 1);
-            if (exactClass && (targetComponentType == String.class || targetComponentType == Object.class || targetComponentType == CharSequence.class)) {
+            if (exactClass && targetComponentType.isAssignableFrom(String.class)) {
                 if (firstComma < 0) {
                     list.add(text);
                 } else {
@@ -1429,7 +1433,7 @@ public class DefaultMutableConversionService implements MutableConversionService
             if (converted.isPresent()) {
                 return Optional.of(converted);
             }
-            return (Optional) EMPTY_OPTIONAL;
+            return Optional.of(Optional.empty());
         };
 
         // Optional handling
@@ -1437,12 +1441,12 @@ public class DefaultMutableConversionService implements MutableConversionService
 
         addInternalConverter(Object.class, OptionalInt.class, (object, targetType, context) -> {
             Optional<Integer> converted = convert(object, Integer.class, context);
-            return converted.isPresent() ? Optional.of(OptionalInt.of(converted.get())) : EMPTY_OPTIONAL_INT;
+            return converted.isPresent() ? Optional.of(OptionalInt.of(converted.get())) : Optional.of(OptionalInt.empty());
         });
 
         addInternalConverter(Object.class, OptionalLong.class, (object, targetType, context) -> {
             Optional<Long> converted = convert(object, Long.class, context);
-            return converted.isPresent() ? Optional.of(OptionalLong.of(converted.get())) : EMPTY_OPTIONAL_LONG;
+            return converted.isPresent() ? Optional.of(OptionalLong.of(converted.get())) : Optional.of(OptionalLong.empty());
         });
 
         // Iterable -> String
@@ -1482,11 +1486,10 @@ public class DefaultMutableConversionService implements MutableConversionService
                 return Optional.of(object);
             }
             int sizeHint = object instanceof Collection<?> collection ? collection.size() : 10;
-            Class<?> rawTargetType = targetType;
             Collection<Object> targetCollection;
-            if (rawTargetType == Set.class) {
+            if (Set.class.equals(targetType)) {
                 targetCollection = HashSet.newHashSet(sizeHint);
-            } else if (rawTargetType == LinkedHashSet.class || rawTargetType == SequencedSet.class) {
+            } else if (LinkedHashSet.class.equals(targetType) || SequencedSet.class.equals(targetType)) {
                 targetCollection = LinkedHashSet.newLinkedHashSet(sizeHint);
             } else {
                 targetCollection = new ArrayList<>(sizeHint);
@@ -1683,7 +1686,9 @@ public class DefaultMutableConversionService implements MutableConversionService
             }
         } finally {
             batchRegistering = false;
-            invalidateConverterCache();
+            if (!converterCache.isEmpty()) {
+                invalidateConverterCache();
+            }
         }
     }
 
@@ -1843,6 +1848,15 @@ public class DefaultMutableConversionService implements MutableConversionService
         private final Map<ConvertiblePair, TypeConverter> converters = new ConcurrentHashMap<>();
         private final ConcurrentHashMap<Class<?>, ConcurrentHashMap<Class<?>, TypeConverter>> unformatted = new ConcurrentHashMap<>();
         private final AtomicInteger unformattedCount = new AtomicInteger();
+        private volatile boolean empty = true;
+
+        boolean isEmpty() {
+            return empty;
+        }
+
+        int unformattedSourceCount() {
+            return unformatted.size();
+        }
 
         @SuppressWarnings("unchecked")
         @Nullable
@@ -1852,32 +1866,50 @@ public class DefaultMutableConversionService implements MutableConversionService
         }
 
         void putUnformatted(Class<?> sourceType, Class<?> targetType, TypeConverter<?, ?> typeConverter) {
-            ConcurrentHashMap<Class<?>, TypeConverter> targets = unformatted.computeIfAbsent(sourceType, k -> new ConcurrentHashMap<>());
-            if (targets.put(targetType, typeConverter) == null) {
-                if (unformattedCount.incrementAndGet() > CACHE_MAX) {
-                    evictUnformatted();
+            empty = false;
+            boolean[] inserted = new boolean[1];
+            unformatted.compute(sourceType, (k, targets) -> {
+                if (targets == null) {
+                    targets = new ConcurrentHashMap<>();
                 }
+                if (targets.put(targetType, typeConverter) == null) {
+                    inserted[0] = true;
+                }
+                return targets;
+            });
+            if (inserted[0] && unformattedCount.incrementAndGet() > CACHE_MAX) {
+                evictUnformatted();
             }
         }
 
         private void evictUnformatted() {
             int remaining = CACHE_EVICTION_BATCH;
-            for (ConcurrentHashMap<Class<?>, TypeConverter> targets : unformatted.values()) {
-                int size = targets.size();
-                if (size == 0) {
-                    continue;
-                }
-                int toEvict = Math.min(size, remaining);
-                CopyOnWriteMap.evict(targets, toEvict);
-                unformattedCount.addAndGet(-toEvict);
-                remaining -= toEvict;
+            for (Class<?> sourceType : unformatted.keySet()) {
                 if (remaining <= 0) {
                     break;
+                }
+                int budget = remaining;
+                int[] removed = new int[1];
+                unformatted.computeIfPresent(sourceType, (k, targets) -> {
+                    int evicted = 0;
+                    Iterator<?> iterator = targets.entrySet().iterator();
+                    while (evicted < budget && iterator.hasNext()) {
+                        iterator.next();
+                        iterator.remove();
+                        evicted++;
+                    }
+                    removed[0] = evicted;
+                    return targets.isEmpty() ? null : targets;
+                });
+                if (removed[0] > 0) {
+                    unformattedCount.addAndGet(-removed[0]);
+                    remaining -= removed[0];
                 }
             }
         }
 
         void put(ConvertiblePair pair, TypeConverter<?, ?> typeConverter) {
+            empty = false;
             converters.put(pair, typeConverter);
             if (converters.size() > CACHE_MAX) {
                 CopyOnWriteMap.evict(converters, CACHE_EVICTION_BATCH);

@@ -741,6 +741,10 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
         if (entries == null) {
             return Collections.emptySet();
         }
+        return collectPropertyEntries(entries, name);
+    }
+
+    private static Collection<String> collectPropertyEntries(Map<String, DefaultPropertyEntry> entries, String name) {
         int nameLen = name.length();
         int prefixLen = nameLen + 1;
         Set<String> result = null;
@@ -878,7 +882,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
             int bracketIdx = -2;
             if (value == null) {
                 String normalized = normalizeName(name);
-                if (normalized != name) {
+                if (!normalized.equals(name)) {
                     value = entries.getOrDefault(normalized, NULL_ENTRY).value();
                 }
                 if (value == null && !isRaw) {

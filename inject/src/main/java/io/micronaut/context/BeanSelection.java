@@ -123,16 +123,16 @@ final class BeanSelection {
         if (beanType != null) {
             Class<T> requestedType = beanType.getType();
             BeanDefinition<T> exactMatch = null;
-            int exactCount = 0;
             for (BeanDefinition<T> candidate : remaining) {
                 if (candidate.getBeanType() == requestedType) {
-                    exactMatch = candidate;
-                    if (++exactCount > 1) {
+                    if (exactMatch != null) {
+                        exactMatch = null;
                         break;
                     }
+                    exactMatch = candidate;
                 }
             }
-            if (exactCount == 1 && exactMatch != null) {
+            if (exactMatch != null) {
                 return List.of(exactMatch);
             }
         }

@@ -84,6 +84,7 @@ final class CreatedSingletonLookup {
     /**
      * @return The bean, as a lookup through the retained resolution context returns it
      */
+    @SuppressWarnings("resource")
     Object get() {
         if (!prototypeTarget && context instanceof DefaultBeanContext defaultBeanContext) {
             CachedSingleton cached = cachedSingleton;

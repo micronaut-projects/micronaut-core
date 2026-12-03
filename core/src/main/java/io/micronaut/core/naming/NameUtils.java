@@ -876,8 +876,15 @@ public class NameUtils {
             if ((c >= 'A' && c <= 'Z') || c == '_' || (c >= '0' && c <= '9') || c == '{' || c == '}') {
                 continue;
             }
-            if (c < 128 || Character.getType(c) != Character.UPPERCASE_LETTER) {
+            if (c < 128) {
                 return false;
+            }
+            int cp = str.codePointAt(i);
+            if (Character.getType(cp) != Character.UPPERCASE_LETTER) {
+                return false;
+            }
+            if (Character.isSupplementaryCodePoint(cp)) {
+                i++;
             }
         }
         return true;
