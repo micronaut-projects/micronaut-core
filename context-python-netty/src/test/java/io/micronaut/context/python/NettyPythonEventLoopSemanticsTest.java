@@ -998,6 +998,39 @@ final class NettyPythonEventLoopSemanticsTest {
     }
 
     @Test
+    void sockSendallCountsBytesOfWideItems() throws Exception {
+        assertEquals("400000:True", runPython("""
+            import array
+            import asyncio
+            import socket
+            async def run(_):
+                loop = asyncio.get_running_loop()
+                left, right = socket.socketpair()
+                left.setblocking(False)
+                right.setblocking(False)
+                data = array.array("i", range(100000))
+                try:
+                    received = bytearray()
+                    async def drain():
+                        while len(received) < 400000:
+                            chunk = await loop.sock_recv(right, 4096)
+                            if not chunk:
+                                break
+                            received.extend(chunk)
+                            # a slow reader: the sender's buffer fills, so sends are partial
+                            await asyncio.sleep(0)
+                    reader = asyncio.ensure_future(drain())
+                    await loop.sock_sendall(left, data)
+                    await asyncio.wait_for(reader, 10)
+                    return f"{len(received)}:{bytes(received) == data.tobytes()}"
+                finally:
+                    left.close()
+                    right.close()
+            run
+            """, null));
+    }
+
+    @Test
     void unknownTlsOptionsAreRejected() throws Exception {
         assertEquals("check_hostname=rejected,ca_file=rejected", runPython("""
             import asyncio

@@ -1001,7 +1001,10 @@ class _MicronautAsyncioEventLoop(asyncio.AbstractEventLoop):
         return await self._retry_socket_call(lambda: sock.recvfrom_into(buf))
 
     async def sock_sendall(self, sock, data):
+        # counted in bytes: send() reports bytes, so a view of wider items (array('i')) is sliced as bytes
         view = memoryview(data)
+        if view.itemsize != 1 or view.ndim != 1:
+            view = view.cast("B")
         total_sent = 0
         while total_sent < len(view):
             remaining = view[total_sent:]
