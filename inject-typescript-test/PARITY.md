@@ -17,7 +17,7 @@ spec that is in no entry, for an entry whose answer does not exist, and where th
 | Java | 451 | 2384 | 311 | 25 | 2 | 0 | 102 | 11 |
 | Groovy | 159 | 754 | 13 | 0 | 0 | 137 | 9 | 0 |
 | Kotlin | 87 | 436 | 8 | 0 | 0 | 61 | 18 | 0 |
-| Python | 199 | 1025 | 126 | 10 | 0 | 0 | 53 | 10 |
+| Python | 200 | 1039 | 126 | 11 | 0 | 0 | 53 | 10 |
 
 ## What is TypeScript's own
 
@@ -955,6 +955,7 @@ work, the spec says so: `pending` marks a feature that asserts what Java does.
 - `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/visitorintegration/JacksonAnnotationImportSpec.groovy` (1, P3) - covered: AnnotationMemberSpec, VisitorChangeSpec. A class-valued member and a mapper of an annotation; the project reads JSON with Micronaut Serialization.
 - `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/visitorintegration/ParameterizedTestSpec.groovy` (1, P3) - covered: ParametersTest. A parameterized JUnit test written in TypeScript runs.
 - `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/web/AnnotationMarkerSpec.groovy` (8, P3) - not-applicable. Marker defaults and Annotated aliases; TS counterpart is parameter decorators (HttpSpec).
+- `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/web/DataclassRequestBodySpec.groovy` (14, P3) - partial: DataSpec. A body of data in a controller and what a method of a data class assigns later reaching the copy; the rest is Python's: dataclass functions on the body, and writing attributes back across the contexts of a pool and an async def, where TypeScript copies data and runs a call on one event loop.
 - `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/web/FacadeRuntimeSpec.groovy` (3, P3) - not-applicable. Python facade modules at run time; TS counterpart is java: imports.
 - `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/web/PooledControllerSpec.groovy` (2, P3) - not-applicable. Context pool; TS counterpart: HttpSpec answers a request on the event loop it arrived on.
 - `inject-python-test/src/test/groovy/io/micronaut/python/annotation/processing/test/web/PythonControllerSpec.groovy` (23, P3) - covered: RequestAnswerSpec, HttpSpec, DataSpec, DataConstraintSpec. Multipart, responses, a replaced Java controller, enums, maps, data, inherited routes, validated bodies; routes without a class are Python's, and i18n and executors are in the guide's examples.
