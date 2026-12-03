@@ -924,6 +924,11 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
             }
             return values;
         }
+        if (type == byte[].class) {
+            // a Python bytes, bytearray or memoryview is a buffer, not an array of Python ints that fit a
+            // byte: the host access mapping reads it, and a Java byte[] comes back as the same array
+            return value.as(byte[].class);
+        }
         if (type.isArray()) {
             Class<?> componentType = type.getComponentType();
             long size = value.getArraySize();

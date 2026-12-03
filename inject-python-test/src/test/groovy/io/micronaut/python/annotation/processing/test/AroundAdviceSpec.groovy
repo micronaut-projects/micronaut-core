@@ -960,4 +960,53 @@ class Caller:
         context?.close()
     }
 
+    void "test an advised Python method receives bytes from Python and from Java"() {
+        given:
+        def pythonCode = '''
+from jakarta.inject import Singleton
+from micronaut.aop import InterceptorBean, MethodInvocationContext, Around
+from micronaut.context.annotation import Executable
+import java
+
+@Around
+def Sized(func):
+    return func
+
+MethodInterceptor = java.type("io.micronaut.aop.MethodInterceptor")
+
+@InterceptorBean(Sized)
+class SizedInterceptor(MethodInterceptor):
+    def intercept(self, context : MethodInvocationContext):
+        data = context.getParameterValues()[0]
+        return context.proceed() * 1000 + len(data)
+
+@Singleton
+class Digest:
+    @Sized
+    @Executable
+    def first(self, data: bytes) -> int:
+        # a Java byte[] reaches Python as the Java array, whose bytes are signed
+        return data[0] & 0xff
+
+@Singleton
+class Caller:
+    def __init__(self, digest: Digest):
+        self.digest = digest
+
+    @Executable
+    def run(self) -> int:
+        return self.digest.first(b"\\xff\\x00")
+'''
+        def context = buildContext(pythonCode)
+        def digest = getBean(context, "python.Digest")
+        def caller = getBean(context, "python.Caller")
+
+        expect:
+        caller.run() == 255002
+        digest.first([(byte) 0xff] as byte[]) == 255001
+
+        cleanup:
+        context?.close()
+    }
+
 }
