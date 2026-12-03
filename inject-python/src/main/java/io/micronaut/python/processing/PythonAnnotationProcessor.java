@@ -1106,7 +1106,7 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
             String packageName = "";
             List<String> sourceDirs = Arrays.asList(values.src());
             String srcDir = source.getPath() == null
-                ? (sourceDirs.isEmpty() ? null : sourceDirs.get(0))
+                ? sourceDirs.stream().findFirst().orElse(null)
                 : PythonAstParser.sourceDirOf(sourceDirs, source.getPath());
             if (srcDir != null) {
                 packageName = PythonAstParser.getPackageNameOfSource(srcDir, source);

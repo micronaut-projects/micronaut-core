@@ -92,8 +92,8 @@ final class IncrementalCompilation {
     private static final Pattern PYTHON_DECLARATION = Pattern.compile(PYTHON_IDENTIFIER + "\\s*(?::|=(?!=))");
     // what an initializer declares about its class: the attributes it assigns on self (modelled as
     // properties) and the arguments it passes to the base initializer
-    private static final Pattern PYTHON_INITIALIZER_DECLARATION = Pattern.compile(
-        "self\\s*\\.\\s*" + PYTHON_IDENTIFIER + "\\s*(?::|=(?!=))|super\\s*\\(\\s*\\)\\s*\\.\\s*__init__\\s*\\(");
+    private static final Pattern PYTHON_SELF_ASSIGNMENT = Pattern.compile("self\\s*\\.\\s*" + PYTHON_IDENTIFIER + "\\s*(?::|=(?!=))");
+    private static final Pattern PYTHON_BASE_INITIALIZER_CALL = Pattern.compile("super\\s*\\(\\s*\\)\\s*\\.\\s*__init__\\s*\\(");
     private static final Pattern PYTHON_INITIALIZER_HEADER = Pattern.compile("(?:async\\s+)?def\\s+__init__\\s*\\(");
     private static final Pattern DYNAMIC_PYTHON_REFERENCE = Pattern.compile(
         "\\b(?:__import__|import_module|globals|locals)\\s*\\(|@\\s*Mixin\\b"
@@ -1050,7 +1050,8 @@ final class IncrementalCompilation {
                 // the initializer of a class is a body, but what it assigns on self and passes to
                 // super().__init__ is part of the class others see
                 boolean initializerDeclaration = !scopes.isEmpty() && scopes.peek().initializer()
-                    && PYTHON_INITIALIZER_DECLARATION.matcher(stripped).lookingAt();
+                    && (PYTHON_SELF_ASSIGNMENT.matcher(stripped).lookingAt()
+                        || PYTHON_BASE_INITIALIZER_CALL.matcher(stripped).lookingAt());
                 boolean sharedInput = continuation || initializerDeclaration || (!insideFunction && (
                     stripped.startsWith("@")
                         || classHeader
