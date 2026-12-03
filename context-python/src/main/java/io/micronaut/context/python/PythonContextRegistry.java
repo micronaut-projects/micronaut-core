@@ -622,24 +622,32 @@ final class PythonContextRegistry {
     /**
      * Run every action even when one fails: the remaining actions run before the failure
      * propagates with its own type, whatever it is, so one failing close never keeps the next
-     * gate waiting. When several fail, the last failure is the one seen.
+     * gate waiting. When several fail, the first failure is the one seen and the later ones are
+     * suppressed by it.
      *
      * @param actions The actions
      */
     static void runEach(List<Runnable> actions) {
-        runFrom(actions, 0);
+        Throwable first = null;
+        for (Runnable action : actions) {
+            try {
+                action.run();
+            } catch (Throwable t) { // NOSONAR java:S1181 every failure, whatever its type, propagates once the rest have run
+                if (first == null) {
+                    first = t;
+                } else if (first != t) {
+                    first.addSuppressed(t);
+                }
+            }
+        }
+        if (first != null) {
+            throw PythonContextRegistry.<RuntimeException>sneakyThrow(first);
+        }
     }
 
-    private static void runFrom(List<Runnable> actions, int index) {
-        if (index >= actions.size()) {
-            return;
-        }
-        try {
-            actions.get(index).run();
-        } finally {
-            // the failure, whatever its type, propagates once the rest have run
-            runFrom(actions, index + 1);
-        }
+    @SuppressWarnings("unchecked")
+    private static <E extends Throwable> E sneakyThrow(Throwable throwable) throws E {
+        throw (E) throwable;
     }
 
     /**
