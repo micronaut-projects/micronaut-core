@@ -946,20 +946,12 @@ public final class PythonContextRuntime {
         if (shouldOffloadPooledExecution()) {
             return offloadPooledExecution(() -> withPooledStage(classReference, fn));
         }
-        if (usePrimaryContext()) {
-            return withPrimaryContextValue(context -> fn.apply(pooledClassInstance(classReference, context)));
-        }
-        Context entered = enteredContext();
-        if (entered != null) {
-            // no lease either: the context belongs to the caller's frame, as on the event-loop path
-            return fn.apply(getPythonPool().getClass(entered, classReference));
-        }
-        PythonEventLoop eventLoop = PythonAsyncioRuntime.currentEventLoopForContext();
-        if (eventLoop != null) {
-            // the loop's own context: the coroutine continues on the loop, no lease to keep
-            PythonPool pool = getPythonPool();
-            Context context = pool.getEventLoopContext(eventLoop);
-            return PythonContextRegistry.withTrackedExecutionFrame(context, () -> fn.apply(pool.getEventLoopClass(eventLoop, classReference)));
+        if (usePrimaryContext()
+            || PythonContextRegistry.inExecutionFrame()
+            || PythonAsyncioRuntime.currentEventLoopForContext() != null) {
+            // no lease to keep: the primary context, the context of the caller's frame or the loop's own
+            // context, where the coroutine continues; withPooled runs the call as for any other result
+            return withPooled(classReference, fn);
         }
         return getPythonPool().withClassUntilComplete(classReference, fn);
     }
