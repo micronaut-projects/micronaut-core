@@ -2771,7 +2771,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         return withTypeAnnotations(interfaceTypeDef, anInterface);
     }
 
-    private static MethodElement resolvedInterfaceMethod(MethodElement rawMethod, List<MethodElement> resolvedMethods, int index) {
+    static MethodElement resolvedInterfaceMethod(MethodElement rawMethod, List<MethodElement> resolvedMethods, int index) {
         if (index < resolvedMethods.size() && resolvedMethods.get(index).getName().equals(rawMethod.getName())) {
             return resolvedMethods.get(index);
         }

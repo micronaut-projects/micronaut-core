@@ -247,6 +247,125 @@ class LooseGreeter(PooledGreeting):
         context?.close()
     }
 
+    void "pooled class implementing a parameterized Java interface with a narrower hinted parameter"() {
+        given:
+        def context = buildContext('''
+from java.util.function import Consumer
+from java.lang import System
+from jakarta.inject import Singleton
+from micronaut.context.python.scope import ContextPooled
+
+@ContextPooled
+@Singleton
+class Sink(Consumer[str]):
+    def accept(self, value: str):
+        System.setProperty("python.pooled.sink", value.upper())
+''', true, ["micronaut.python.pool.size": 2])
+        System.clearProperty("python.pooled.sink")
+
+        when:
+        ((java.util.function.Consumer) context.getBean(context.classLoader.loadClass("python.Sink"))).accept("ann")
+
+        then:
+        System.getProperty("python.pooled.sink") == "ANN"
+
+        cleanup:
+        System.clearProperty("python.pooled.sink")
+        context?.close()
+    }
+
+    void "pooled class implementing a generic Java interface returns the interface's boxed type"() {
+        given:
+        def context = buildContext('''
+from java.util.function import Supplier
+from jakarta.inject import Singleton
+from micronaut.context.python.scope import ContextPooled
+
+@ContextPooled
+@Singleton
+class Counter(Supplier[int]):
+    def get(self) -> int:
+        return 42
+''', true, ["micronaut.python.pool.size": 2])
+
+        expect:
+        ((java.util.function.Supplier) context.getBean(context.classLoader.loadClass("python.Counter"))).get() == 42L
+
+        cleanup:
+        context?.close()
+    }
+
+    void "pooled class implementing a fixed-arity Java method with *args"() {
+        given:
+        def context = buildContext('''
+from java.util.function import BiConsumer
+from java.lang import System
+from jakarta.inject import Singleton
+from micronaut.context.python.scope import ContextPooled
+
+@ContextPooled
+@Singleton
+class Joiner(BiConsumer[str, str]):
+    def accept(self, *values):
+        System.setProperty("python.pooled.joined", "+".join(values))
+''', true, ["micronaut.python.pool.size": 2])
+        System.clearProperty("python.pooled.joined")
+
+        when:
+        ((java.util.function.BiConsumer) context.getBean(context.classLoader.loadClass("python.Joiner"))).accept("a", "b")
+
+        then:
+        System.getProperty("python.pooled.joined") == "a+b"
+
+        cleanup:
+        System.clearProperty("python.pooled.joined")
+        context?.close()
+    }
+
+    void "pooled class implementing overloads of one arity with one Python method"() {
+        given:
+        def context = buildContext('''
+from jakarta.inject import Singleton
+from micronaut.context.python.scope import ContextPooled
+from io.micronaut.python.annotation.processing.test import PooledParser
+
+@ContextPooled
+@Singleton
+class LengthParser(PooledParser):
+    def parse(self, value):
+        return len(value)
+''', true, ["micronaut.python.pool.size": 2])
+        PooledParser parser = context.getBean(PooledParser)
+
+        expect:
+        parser.parse("abc") == 3L
+        parser.parse("abcd".bytes) == 4L
+
+        cleanup:
+        context?.close()
+    }
+
+    void "pooled class implementing a Java method with a Python method taking defaulted extra parameters"() {
+        given:
+        def context = buildContext('''
+from jakarta.inject import Singleton
+from micronaut.context.python.scope import ContextPooled
+from io.micronaut.python.annotation.processing.test import PooledGreeting
+
+@ContextPooled
+@Singleton
+class Exclaiming(PooledGreeting):
+    def greet(self, name: str, punctuation: str = "!") -> str:
+        return "Hello " + name + punctuation
+''', true, ["micronaut.python.pool.size": 2])
+
+        expect:
+        context.getBean(PooledGreeting).greet("Ann") == "Hello Ann!"
+
+        cleanup:
+        context?.close()
+    }
+
     void "an async def implementing a void Java method runs its coroutine, pooled or not"() {
         given:
         def python = '''
