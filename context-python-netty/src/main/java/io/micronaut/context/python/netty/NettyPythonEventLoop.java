@@ -417,6 +417,11 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
                     // the pipeline and the protocol callbacks belong to the channel's own loop
                     throw new IllegalArgumentException("The accepted channel belongs to another event loop; adopt it from the loop that accepted it");
                 }
+                if (channel.pipeline().get(NettySocketHandler.class) != null) {
+                    // the handler of the existing transport would keep consuming every read, so the new
+                    // protocol would never receive data
+                    throw new IllegalArgumentException("The channel is already served by an asyncio transport");
+                }
                 support.track(channel);
                 closeOnFailure(future, channel);
                 NettyPythonEventLoopSupport.TlsOptions tlsOptions = support.tlsOptions(ssl, true, null, -1, sslHandshakeTimeout, sslShutdownTimeout);

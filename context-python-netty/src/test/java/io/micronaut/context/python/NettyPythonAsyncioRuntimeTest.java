@@ -676,6 +676,16 @@ final class NettyPythonAsyncioRuntimeTest {
                     loop = asyncio.get_running_loop()
                     done = loop.create_future()
                     transport, _ = await loop.connect_accepted_socket(lambda: Accepted(done), accepted)
+                    # the transport's handler would keep every read: adopting its channel again is refused
+                    try:
+                        await loop.connect_accepted_socket(lambda: Accepted(loop.create_future()), transport._java)
+                        refused = "adopted twice"
+                    except Exception as e:
+                        refused = "refused" if "already served by an asyncio transport" in str(e) else repr(e)
+                    if refused != "refused":
+                        ready.complete(True)
+                        transport.close()
+                        return refused
                     ready.complete(True)
                     try:
                         return await done
