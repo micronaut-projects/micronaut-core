@@ -273,6 +273,28 @@ class BetaService:
         thrown(IllegalArgumentException)
     }
 
+    def "test a package name other than the fixed one is refused"() {
+        when: "the runtime and dev mode look the main class up in pyronaut_application"
+        PyronautCompiler.builder()
+            .pythonCode("class Test: pass")
+            .packageName("com.example")
+            .build()
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.contains("com.example")
+        e.message.contains("pyronaut_application")
+
+        when:
+        def compiler = PyronautCompiler.builder()
+            .pythonCode("class Test: pass")
+            .packageName("pyronaut_application")
+            .build()
+
+        then:
+        compiler != null
+    }
+
     def "test compile to disk requires targetDir"() {
         given:
         def compiler = PyronautCompiler.builder()
