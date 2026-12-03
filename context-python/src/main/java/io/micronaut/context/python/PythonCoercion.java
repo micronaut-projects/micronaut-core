@@ -256,7 +256,7 @@ public final class PythonCoercion {
                 throw new IllegalArgumentException("Cannot pass a polyglot Value to a different context");
             }
             case InterceptedProxy<?> proxy when isPythonInterfaceProxy(proxy) -> {
-                return interceptedTargetValue(proxy);
+                return interceptedTargetValue(proxy, context);
             }
             case List<?> list -> {
                 return coerceCollectionToContext(list, context);
@@ -554,7 +554,7 @@ public final class PythonCoercion {
             case PooledValueCoercible pooledValueCoercible ->
                 coercePooledValue(pooledValueCoercible, context);
             case ValueCoercible _, Value _ -> coerceToContext0(value, context);
-            case InterceptedProxy<?> proxy when isPythonInterfaceProxy(proxy) -> interceptedTargetValue(proxy);
+            case InterceptedProxy<?> proxy when isPythonInterfaceProxy(proxy) -> interceptedTargetValue(proxy, context);
             case List<?> _ when List.class.equals(declaredType) ->
                 coerceToContext(value, context);
             case Map<?, ?> _ when Map.class.equals(declaredType) ->
@@ -1018,7 +1018,20 @@ public final class PythonCoercion {
      */
     @UsedByGeneratedCode
     public static Value interceptedTargetValue(InterceptedProxy<?> proxy) {
-        Context context = PythonContextRuntime.getContext();
+        return interceptedTargetValue(proxy, PythonContextRuntime.getContext());
+    }
+
+    /**
+     * The Python scoped proxy of an AOP proxy of a Python class in a given context; see
+     * {@link #interceptedTargetValue(InterceptedProxy)}. A proxy handed to a pooled or event-loop
+     * context gets a scoped proxy of that context, whose target is resolved for that context, since
+     * a value of the primary context cannot be used there.
+     *
+     * @param proxy The proxy, a generated stub instance or an implementation of a generated interface
+     * @param context The context the scoped proxy is for
+     * @return The Python scoped proxy of the intercepted target in that context
+     */
+    static Value interceptedTargetValue(InterceptedProxy<?> proxy, Context context) {
         return PythonContextRuntime.withExecutionFrame(context, () -> {
             PythonContextRegistry.ContextState state = PythonContextRegistry.state(context);
             synchronized (state.scopedProxies) {
@@ -1032,9 +1045,9 @@ public final class PythonCoercion {
             PythonContextRuntime.PythonClassReference classReference = pythonClassReference(proxy.getClass());
             Value pythonClass = classReference != null
                 ? PythonContextRuntime.findClass(classReference, context)
-                : interceptedTargetObject(proxy).getMetaObject();
+                : interceptedTargetObject(proxy, context).getMetaObject();
             Value scopedProxy = PythonContextRuntime.helper(context, SCOPED_PROXY_FACTORY)
-                .execute(pythonClass, (ProxyExecutable) arguments -> interceptedTargetObject(proxy), new ValueCoercible.HostObjectReference(proxy));
+                .execute(pythonClass, (ProxyExecutable) arguments -> interceptedTargetObject(proxy, context), new ValueCoercible.HostObjectReference(proxy));
             synchronized (state.scopedProxies) {
                 Value existing = state.scopedProxies.putIfAbsent(proxy, scopedProxy);
                 return existing == null ? scopedProxy : existing;
@@ -1058,14 +1071,22 @@ public final class PythonCoercion {
      * The object the Python scoped proxy forwards to, resolved through the scope on every use: the Python
      * object of a Python target, or the host object of a Java one (a Java implementation of a Python
      * abstract base class behind a scoped proxy), whose interface methods Python calls as on any Java
-     * object.
+     * object. In a context other than the one of the target, a pooled target is its object of that
+     * context, and the wrapper of a bean of one context is the host object it is, whose calls return to
+     * the context that owns it.
      */
-    private static Value interceptedTargetObject(InterceptedProxy<?> proxy) {
+    private static Value interceptedTargetObject(InterceptedProxy<?> proxy, Context context) {
         Object target = proxy.interceptedTarget();
-        if (target instanceof ValueCoercible valueCoercible) {
-            return valueCoercible.asPolyglotValue();
+        if (target instanceof PooledValueCoercible pooled) {
+            return coercePooledValue(pooled, context);
         }
-        return PythonContextRuntime.getContext().asValue(target);
+        if (target instanceof ValueCoercible valueCoercible) {
+            Value value = valueCoercible.asPolyglotValue();
+            if (isValueInContext(value, context)) {
+                return value;
+            }
+        }
+        return context.asValue(target);
     }
 
     /**
