@@ -6413,7 +6413,15 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                 if (isJunit5Test) {
                     return (StatementDef) invokedValue;
                 } else {
-                    if (effectiveReturnType.isVoid()) {
+                    boolean voidJavaMethod = effectiveReturnType.isVoid()
+                        || TypeDef.VOID.equals(methodSourceReturnType) || TypeDef.Primitive.VOID.equals(methodSourceReturnType);
+                    if (voidJavaMethod && isAsyncMethod) {
+                        // an async def implementing a void Java method (Runnable.run, an event listener): calling it
+                        // only creates the coroutine, which is started here and runs to its end without the caller
+                        return PYTHON_ASYNCIO_RUNTIME.invokeStatic("runDetached", TypeDef.VOID,
+                            PYTHON_ASYNCIO_RUNTIME.invokeStatic("toCompletionStage", TypeDef.of(CompletionStage.class), invokedValue),
+                            ExpressionDef.constant(bridgeOwner.getName() + "." + methodElement.getName()));
+                    } else if (effectiveReturnType.isVoid()) {
                         return (StatementDef) invokedValue;
                     } else if (isAsyncGeneratorPythonMethod(methodElement)) {
                         return invokedValue.newLocal("pythonAsyncGenerator", pythonAsyncGenerator ->

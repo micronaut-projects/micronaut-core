@@ -247,6 +247,50 @@ class LooseGreeter(PooledGreeting):
         context?.close()
     }
 
+    void "an async def implementing a void Java method runs its coroutine, pooled or not"() {
+        given:
+        def python = '''
+import asyncio
+from java.lang import Runnable, System
+from jakarta.inject import Singleton
+from micronaut.context.python.scope import ContextPooled
+
+@Singleton
+class PlainJob(Runnable):
+    async def run(self):
+        await asyncio.sleep(0)
+        System.setProperty("python.async.void.plain", "ran")
+
+@ContextPooled
+@Singleton
+class PooledJob(Runnable):
+    async def run(self):
+        await asyncio.sleep(0)
+        System.setProperty("python.async.void.pooled", "ran")
+'''
+        System.clearProperty("python.async.void.plain")
+        System.clearProperty("python.async.void.pooled")
+        def context = buildContext(python, true, ["micronaut.python.pool.size": 2])
+
+        when: "the Java caller of the void method does not wait for the coroutine, which runs to its end"
+        ((Runnable) context.getBean(context.classLoader.loadClass("python.PlainJob"))).run()
+        ((Runnable) context.getBean(context.classLoader.loadClass("python.PooledJob"))).run()
+        long deadline = System.currentTimeMillis() + 10_000
+        while ((System.getProperty("python.async.void.plain") == null || System.getProperty("python.async.void.pooled") == null)
+            && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20)
+        }
+
+        then:
+        System.getProperty("python.async.void.plain") == "ran"
+        System.getProperty("python.async.void.pooled") == "ran"
+
+        cleanup:
+        System.clearProperty("python.async.void.plain")
+        System.clearProperty("python.async.void.pooled")
+        context?.close()
+    }
+
     void "pooled class extending a Python class inherits its methods"() {
         given: "the base is not pooled and its stub has no constructor without arguments to call implicitly"
         def python = '''

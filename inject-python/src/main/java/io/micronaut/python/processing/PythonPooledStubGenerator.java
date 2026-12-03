@@ -652,9 +652,11 @@ final class PythonPooledStubGenerator {
             // an unhinted return: the Java method returns what the interface declares
             returnType = implemented.getGenericReturnType();
         }
+        // an async def implementing a void Java method (Runnable.run) returns nothing to Java either
+        boolean voidJavaMethod = implemented != null && implemented.getReturnType().isVoid();
         MethodDef.MethodDefBuilder methodBuilder = MethodDef.builder(pythonFunctionName)
             .addModifiers(Modifier.PUBLIC)
-            .returns(TypeDef.of(returnType));
+            .returns(voidJavaMethod ? TypeDef.VOID : TypeDef.of(returnType));
 
         ParameterElement[] parameters = methodElement.getParameters();
         for (int i = 0; i < parameters.length; i++) {
@@ -689,14 +691,20 @@ final class PythonPooledStubGenerator {
                         ownsInstances ? "invokePooledInstancePublisher" : "invokePooledPublisher",
                         ClassTypeDef.of(PUBLISHER), args)).returning();
             }
-            if (isAsyncPythonMethod(methodElement) && !methodElement.getReturnType().isVoid()) {
+            if (isAsyncPythonMethod(methodElement)) {
                 // the coroutine is driven while the pooled context is still leased to this call
-                return completionStage(methodElement, PYTHON_POOLED_RUNTIME.invokeStatic(
+                ExpressionDef stage = PYTHON_POOLED_RUNTIME.invokeStatic(
                     ownsInstances ? "invokePooledInstanceAsync" : "invokePooledAsync",
-                    TypeDef.of(CompletionStage.class), args));
+                    TypeDef.of(CompletionStage.class), args);
+                return voidJavaMethod || methodElement.getReturnType().isVoid()
+                    ? detached(element, methodElement, stage)
+                    : completionStage(methodElement, stage);
             }
             var invoked = PYTHON_POOLED_RUNTIME.invokeStatic(
                 ownsInstances ? "invokePooledInstance" : "invokePooled", POLYGLOT_VALUE, args);
+            if (voidJavaMethod) {
+                return invoked;
+            }
             if (bridgeReturnType != methodElement.getGenericReturnType()) {
                 // converted to the type of the interface the Java method declares
                 return returnConvertedValue(allClasses, bridgeReturnType, invoked);
@@ -758,8 +766,11 @@ final class PythonPooledStubGenerator {
                 return convertedElementPublisher(allClasses, methodElement.getGenericReturnType(),
                     PYTHON_POOLED_RUNTIME.invokeStatic("invokePooledScriptPublisher", ClassTypeDef.of(PUBLISHER), args)).returning();
             }
-            if (isAsyncPythonMethod(methodElement) && !methodElement.getReturnType().isVoid()) {
-                return completionStage(methodElement, PYTHON_POOLED_RUNTIME.invokeStatic("invokePooledScriptAsync", TypeDef.of(CompletionStage.class), args));
+            if (isAsyncPythonMethod(methodElement)) {
+                ExpressionDef stage = PYTHON_POOLED_RUNTIME.invokeStatic("invokePooledScriptAsync", TypeDef.of(CompletionStage.class), args);
+                return methodElement.getReturnType().isVoid()
+                    ? detached(scriptElement, methodElement, stage)
+                    : completionStage(methodElement, stage);
             }
             var invoked = PYTHON_POOLED_RUNTIME.invokeStatic("invokePooledScript", POLYGLOT_VALUE, args);
             return bridgeReturnValue(allClasses, methodElement, invoked);
@@ -809,6 +820,15 @@ final class PythonPooledStubGenerator {
 
     private static boolean isObject(ClassElement type) {
         return !type.isArray() && Object.class.getName().equals(type.getName());
+    }
+
+    /**
+     * The coroutine of an async def implementing a void Java method, which the caller does not wait
+     * for: calling the Python method only creates it, and dropping it would never run its body.
+     */
+    private static StatementDef detached(ClassElement owner, MethodElement methodElement, ExpressionDef stage) {
+        return PYTHON_ASYNCIO_RUNTIME.invokeStatic("runDetached", TypeDef.VOID, stage,
+            ExpressionDef.constant(owner.getName() + "." + methodElement.getName()));
     }
 
     private static StatementDef completionStage(MethodElement methodElement, ExpressionDef stage) {
