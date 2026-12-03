@@ -659,8 +659,9 @@ final class IncrementalCompilation {
     private static String logicalStatements(String content) {
         // one scan over the whole source, so a string literal spanning lines is one literal: its
         // contents are blanked (an import-looking line inside it is not an import), comments are
-        // dropped, and a top-level ';' ends a statement like a newline does
-        return new StatementScanner(content.replace("\\\r\n", " ").replace("\\\n", " ")).scan();
+        // dropped, a backslash ending a line of code joins the next one to it (one ending a comment
+        // does not: Python ignores it there), and a top-level ';' ends a statement like a newline does
+        return new StatementScanner(content).scan();
     }
 
     static Set<String> pythonImports(String content) {
@@ -1905,7 +1906,8 @@ final class IncrementalCompilation {
 
         private void insideString(char c) {
             if (c == '\\' && position < source.length()) {
-                position++;
+                // an escape, or a line continuation (CRLF counts as one line end)
+                position += source.startsWith("\r\n", position) ? 2 : 1;
             } else if (c == quote && (!triple || source.startsWith(String.valueOf(quote).repeat(3), position - 1))) {
                 if (triple) {
                     position += 2;
@@ -1944,7 +1946,23 @@ final class IncrementalCompilation {
                     statements.append(c);
                 }
                 case ';' -> statements.append(depth == 0 ? '\n' : c);
+                case '\\' -> continuation();
                 default -> statements.append(c);
+            }
+        }
+
+        /**
+         * A backslash in code: before a line end it joins the next line to this one.
+         */
+        private void continuation() {
+            if (source.startsWith("\n", position)) {
+                position++;
+                statements.append(' ');
+            } else if (source.startsWith("\r\n", position)) {
+                position += 2;
+                statements.append(' ');
+            } else {
+                statements.append('\\');
             }
         }
     }

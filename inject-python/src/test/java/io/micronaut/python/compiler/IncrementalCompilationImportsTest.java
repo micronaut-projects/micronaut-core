@@ -211,6 +211,21 @@ class IncrementalCompilationImportsTest {
         assertTrue(IncrementalCompilation.pythonImports("try: import pkg.models\nexcept ImportError: pass").contains("pkg.models"));
     }
 
+    @Test
+    void aBackslashEndingACommentDoesNotHideTheNextLine() {
+        // Python continues a line only in code: the import after the comment is a statement of its own
+        assertTrue(IncrementalCompilation.pythonImports("# see the notes in \\\nimport helpers\n").contains("helpers"));
+        assertTrue(IncrementalCompilation.pythonImports("# see \\\r\nimport helpers\r\n").contains("helpers"));
+    }
+
+    @Test
+    void aBackslashEndingALineOfCodeContinuesTheStatement() {
+        assertTrue(IncrementalCompilation.pythonImports("import first, \\\n    second\n").contains("second"));
+        assertTrue(IncrementalCompilation.pythonImports("from pkg.models \\\r\n    import Model\r\n").contains("pkg.models.Model"));
+        assertTrue(IncrementalCompilation.pythonImports("text = 'a \\\nimport hidden'\nimport shown\n").contains("shown"));
+        assertFalse(IncrementalCompilation.pythonImports("text = 'a \\\nimport hidden'\nimport shown\n").contains("hidden"));
+    }
+
     private static boolean unresolved(String path, String source) {
         return unresolved(path, source, Map.of());
     }
