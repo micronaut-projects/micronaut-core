@@ -42,6 +42,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Delayed;
 import java.util.concurrent.ExecutorService;
@@ -49,6 +50,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -1997,6 +1999,37 @@ final class PythonAsyncioRuntimeTest {
     }
 
     @Test
+    void aCompletionTheLoopRefusesRunsNoGuestCodeOnTheCompletingThread() throws Exception {
+        RecordingEventLoop eventLoop = new RecordingEventLoop();
+        PythonAsyncioRuntime.setEventLoopProviders(List.of(() -> Optional.of(eventLoop)));
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            CompletableFuture<String> response = new CompletableFuture<>();
+            Value awaitable = PythonAsyncioRuntime.toAwaitable(context, response);
+            Value coroutine = context.eval(PYTHON, """
+                async def wait(awaitable):
+                    return await awaitable
+                wait
+                """).execute(awaitable);
+            CompletionStage<?> stage = PythonAsyncioRuntime.toCompletionStage(coroutine);
+            eventLoop.drainTasks(8);
+            assertFalse(stage.toCompletableFuture().isDone());
+
+            // the loop shuts down: nothing can resume the awaiting task any longer
+            eventLoop.rejecting = true;
+            Thread completer = new Thread(() -> response.complete("late"), "stage-completer");
+            completer.start();
+            completer.join(TimeUnit.SECONDS.toMillis(10));
+
+            assertFalse(eventLoop.callbackThreads.contains("stage-completer"), "guest code ran on the completing thread: " + eventLoop.callbackThreads);
+            // the coroutine can never complete on the dead loop: its execution ends with the cancel
+            assertDoesNotThrow(() -> stage.toCompletableFuture().cancel(true));
+            assertEquals(0, PythonContextRegistry.activeExecutions(coroutine.getContext()));
+        } finally {
+            PythonAsyncioRuntime.setEventLoopProviders(List.of());
+        }
+    }
+
+    @Test
     void coroutineBridgeReportsActiveExecutionUntilCompletion() throws Exception {
         RecordingEventLoop eventLoop = new RecordingEventLoop();
         PythonAsyncioRuntime.setEventLoopProviders(List.of(() -> Optional.of(eventLoop)));
@@ -2466,6 +2499,9 @@ final class PythonAsyncioRuntimeTest {
 
     private static final class RecordingEventLoop implements PythonEventLoop {
         private final BlockingQueue<Runnable> tasks = new LinkedBlockingQueue<>();
+        /** The threads that queued a Python callback: guest code ran on them. */
+        private final List<String> callbackThreads = new CopyOnWriteArrayList<>();
+        private volatile boolean rejecting;
         private boolean inEventLoop;
 
         @Override
@@ -2475,7 +2511,16 @@ final class PythonAsyncioRuntimeTest {
 
         @Override
         public void execute(Runnable runnable) {
+            if (rejecting) {
+                throw new RejectedExecutionException("The event loop is shut down");
+            }
             tasks.add(runnable);
+        }
+
+        @Override
+        public void executeCallback(Value callback) {
+            callbackThreads.add(Thread.currentThread().getName());
+            execute(callback::executeVoid);
         }
 
         @Override

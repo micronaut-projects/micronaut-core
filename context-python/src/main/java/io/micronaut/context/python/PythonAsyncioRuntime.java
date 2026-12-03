@@ -367,8 +367,10 @@ public final class PythonAsyncioRuntime {
             if (eventLoop != null) {
                 try {
                     eventLoop.execute(completion);
-                } catch (Throwable e) {
-                    completeAwaitable(context, future, null, e);
+                } catch (RuntimeException e) {
+                    // the loop is shut down: nothing can resume the awaiting task, and completing its
+                    // future here would run guest code of the loop on the completing thread
+                    LOG.debug("The event loop refused an awaitable completion", e);
                 }
             } else {
                 completion.run();
@@ -741,8 +743,10 @@ public final class PythonAsyncioRuntime {
                     }
                     try {
                         eventLoop.execute(() -> completeAwaitable(context, future, completedResult, completedFailure));
-                    } catch (Throwable e) {
-                        completeAwaitable(context, future, null, e);
+                    } catch (RuntimeException e) {
+                        // the loop is shut down: nothing can resume the awaiting task, and completing its
+                        // future here would run guest code of the loop on this worker
+                        LOG.debug("The event loop refused the completion of an executor call", e);
                     }
                 });
             } catch (Throwable e) {
