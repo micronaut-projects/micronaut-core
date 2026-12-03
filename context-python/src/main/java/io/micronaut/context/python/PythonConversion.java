@@ -37,6 +37,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -752,7 +753,8 @@ public final class PythonConversion {
     }
 
     private static <K, V> Map<K, V> convertEntries(Value graalValue, Class<K> keyType, Class<V> valueType) {
-        Map<K, V> result = new HashMap<>();
+        // a dict keeps the order its keys were inserted in
+        Map<K, V> result = new LinkedHashMap<>();
         if (graalValue.hasHashEntries()) {
             Value entries = graalValue.getHashEntriesIterator();
             while (entries.hasIteratorNextElement()) {
@@ -925,7 +927,7 @@ public final class PythonConversion {
             return result;
         }
         if (targetType == Map.class && value.hasHashEntries()) {
-            Map<@Nullable Object, @Nullable Object> result = new HashMap<>();
+            Map<@Nullable Object, @Nullable Object> result = new LinkedHashMap<>();
             Value entries = value.getHashEntriesIterator();
             while (entries.hasIteratorNextElement()) {
                 Value entry = entries.getIteratorNextElement();

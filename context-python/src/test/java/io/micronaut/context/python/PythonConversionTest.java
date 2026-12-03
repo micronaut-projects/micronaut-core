@@ -608,6 +608,26 @@ class PythonConversionTest {
     }
 
     @Test
+    void aDictConvertsToAMapInTheOrderOfItsKeys() {
+        Value dict = context.eval("python", "{'b': 1, 'a': 2, 'c': 3}");
+
+        assertEquals(List.of("b", "a", "c"), new ArrayList<>(PythonConversion.convertMap(dict, String.class, Integer.class).keySet()));
+        assertEquals(List.of("b", "a", "c"), new ArrayList<>(((Map<?, ?>) PythonConversion.convertValue(dict, Map.class)).keySet()));
+    }
+
+    @Test
+    void aJavaMapCoercedToAContextKeepsTheOrderOfItsKeys() {
+        Map<String, Integer> map = new LinkedHashMap<>();
+        map.put("b", 1);
+        map.put("a", 2);
+        map.put("c", 3);
+
+        Object result = PythonCoercion.coerceToContext(map, context);
+
+        assertEquals(List.of("b", "a", "c"), new ArrayList<>(((Map<?, ?>) result).keySet()));
+    }
+
+    @Test
     void testDeclaredTypeCoercionCopiesDeclaredMap() {
         HostModel model = new HostModel();
         model.put("existing", "value");

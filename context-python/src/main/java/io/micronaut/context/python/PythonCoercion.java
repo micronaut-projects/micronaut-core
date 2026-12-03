@@ -311,7 +311,7 @@ public final class PythonCoercion {
                 yield result;
             }
             case Map<?, ?> map -> {
-                Map<Object, Object> result = new HashMap<>();
+                Map<Object, Object> result = new LinkedHashMap<>(map.size());
                 for (Map.Entry<?, ?> entry : map.entrySet()) {
                     result.put(
                         coerceToContext(entry.getKey(), context),

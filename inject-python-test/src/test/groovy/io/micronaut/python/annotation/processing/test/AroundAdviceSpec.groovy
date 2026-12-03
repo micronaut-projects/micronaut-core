@@ -953,6 +953,7 @@ class Caller:
         advised.describeDate(java.time.LocalDate.of(2024, 5, 6)) == "date:True:2024"
         advised.replacedDate(java.time.LocalDate.of(2024, 5, 6)) == "date:True:2020"
         advised.describeAmount(new BigDecimal("1.5")) == "True:2.5"
+        advised.ordered().keySet() as List == ["b", "a", "c"]
         advised.nothing() == null
 
         cleanup:
