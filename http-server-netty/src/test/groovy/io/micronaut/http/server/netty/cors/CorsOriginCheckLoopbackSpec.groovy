@@ -172,7 +172,8 @@ class CorsOriginCheckLoopbackSpec extends Specification {
     void "a request without the configured host header is refused, not compared with the server's own host"() {
         given:
         start(['micronaut.server.cors.origin-check': 'all',
-               'micronaut.server.host-resolution.host-header': 'X-Forwarded-Host'])
+               'micronaut.server.host-resolution.host-header': 'X-Forwarded-Host',
+               'micronaut.server.allowed-hosts-on-loopback': ['backend.internal']])
 
         expect:
         status(origin: 'http://127.0.0.1', host: "127.0.0.1:${server.port}") == 403

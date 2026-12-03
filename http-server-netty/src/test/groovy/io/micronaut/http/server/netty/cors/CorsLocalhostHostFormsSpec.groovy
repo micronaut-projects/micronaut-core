@@ -94,7 +94,11 @@ class CorsLocalhostHostFormsSpec extends Specification {
         "localhost:PORT"         | 'http://localhost:3000'
         "[::1]:PORT"             | 'http://[::1]:3000'
         "127.0.0.1:PORT"         | 'http://127.0.0.1:3000'
-        "rebound.example:PORT"   | 'http://rebound.example:3000'
+    }
+
+    void "a server bound to loopback answers a rebound host with 421 before the origin check"() {
+        expect: 'a DNS-rebound name is not a local host, so the request does not reach CORS'
+        post(loopbackServer, "rebound.example:PORT", 'http://rebound.example:3000', [:]).contains(' 421 ')
     }
 
     void "a server bound to loopback accepts its own origin"() {
