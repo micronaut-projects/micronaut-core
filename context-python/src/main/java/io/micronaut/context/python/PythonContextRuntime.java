@@ -79,6 +79,7 @@ public final class PythonContextRuntime {
     private static final String ENUM_MEMBER = "__micronaut_enum_member";
     private static final String NONE = "__micronaut_none";
     private static final String INSTANCE_MEMBER_PREFIX = "instance:";
+    private static final String POOLED_INSTANCE_KEY = "pooled-instance:";
     private static final ClassValue<Optional<PythonClassReference>> PYTHON_CLASS_REFERENCES = new ClassValue<>() {
         @Override
         protected Optional<PythonClassReference> computeValue(Class<?> type) {
@@ -572,7 +573,7 @@ public final class PythonContextRuntime {
     public static Value findPooledClass(PythonClassReference classReference) {
         if (usePrimaryContext()) {
             // the primary context is shared: the load runs inside a frame of it
-            return withPrimaryContext(context -> findClass(classReference, context));
+            return withPrimaryContext(context -> pooledClassInstance(classReference, context));
         }
         Context entered = enteredContext();
         if (entered != null) {
@@ -601,7 +602,7 @@ public final class PythonContextRuntime {
         // the caller owns the context (a borrowed pooled context, its loop's context); the load is
         // still counted as an execution so a close waits for it
         return PythonContextRegistry.withExecutionFrame(context, () -> useGivenContext()
-            ? findClass(classReference, context)
+            ? pooledClassInstance(classReference, context)
             : getPythonPool().getClass(context, classReference));
     }
 
@@ -620,7 +621,7 @@ public final class PythonContextRuntime {
             return offloadPooledExecution(() -> withPooled(classReference, fn));
         }
         if (usePrimaryContext()) {
-            return withPrimaryContext(context -> fn.apply(findClass(classReference, context)));
+            return withPrimaryContext(context -> fn.apply(pooledClassInstance(classReference, context)));
         }
         Context entered = enteredContext();
         if (entered != null) {
@@ -944,7 +945,7 @@ public final class PythonContextRuntime {
             return offloadPooledExecution(() -> withPooledStage(classReference, fn));
         }
         if (usePrimaryContext()) {
-            return withPrimaryContext(context -> fn.apply(findClass(classReference, context)));
+            return withPrimaryContext(context -> fn.apply(pooledClassInstance(classReference, context)));
         }
         Context entered = enteredContext();
         if (entered != null) {
@@ -1546,6 +1547,32 @@ public final class PythonContextRuntime {
     public static Value findClass(PythonClassReference classReference) {
         // the primary context is shared: the import runs inside a frame of it
         return withPrimaryContext(context -> findClass(classReference, context));
+    }
+
+    /**
+     * The object pooled calls use in a context the pool does not manage: the primary context when no
+     * pool is registered or the context is reused, or a context the caller hands in. The pool creates
+     * an instance of an instantiable class in each of its contexts and calls its methods on that
+     * instance ({@code PythonPool.getOrCreateClass}); handing the class itself to those calls would
+     * run every method without {@code self}. The instance is created once per context and cached
+     * with the context's other pooled values.
+     *
+     * @param classReference The class
+     * @param context The context that owns the instance
+     * @return An instance of the class, or the class itself when it cannot be instantiated
+     */
+    static Value pooledClassInstance(PythonClassReference classReference, Context context) {
+        Map<String, Value> helpers = PythonContextRegistry.state(context).helpers;
+        String key = POOLED_INSTANCE_KEY + classCacheKey(classReference);
+        Value existing = helpers.get(key);
+        if (existing != null) {
+            return existing;
+        }
+        // created outside the map, as in getOrCreateValue: guest code never runs under a bin lock
+        Value pythonClass = findClass(classReference, context);
+        Value created = pythonClass.canInstantiate() ? pythonClass.newInstance() : pythonClass;
+        Value prior = helpers.putIfAbsent(key, created);
+        return prior != null ? prior : created;
     }
 
     /**
