@@ -347,6 +347,65 @@ class PooledChild(Base):
         context?.close()
     }
 
+    void "pooled class bridges inherited methods so a slotted context-bound argument is converted without waiting for the context of another call"() {
+        given: "the argument is a slotted dataclass, which cannot keep the back-reference of a handed-over object"
+        def python = '''
+from dataclasses import dataclass
+from jakarta.inject import Singleton
+from micronaut.context.annotation import Executable
+from micronaut.context.python.scope import ContextPooled
+from micronaut.python.compiler import Serdeable
+
+@Serdeable
+@dataclass(slots=True)
+class Item:
+    name: str = ""
+
+@Singleton
+class Base:
+    @Executable
+    def make(self, name: str) -> Item:
+        return Item(name)
+
+    @Executable
+    def describe(self, item: Item) -> str:
+        import time
+        time.sleep(0.01)
+        return item.name + ":" + type(self).__name__
+
+@ContextPooled
+class PooledChild(Base):
+    pass
+'''
+        Map<String, Object> props = ["micronaut.python.pool.size": 2]
+        def context = buildContext(python, true, props)
+        def executor = Executors.newFixedThreadPool(4)
+        warmPool(context, executor, 2)
+
+        when:
+        def baseClass = context.classLoader.loadClass("python.Base")
+        def itemClass = context.classLoader.loadClass("python.Item")
+        def childClass = context.classLoader.loadClass("python.PooledChild")
+        def child = context.getBean(childClass)
+        def make = baseClass.getMethod("make", String)
+        def describe = baseClass.getMethod("describe", itemClass)
+        def results = (1..40).collect { i ->
+            executor.submit {
+                def item = make.invoke(child, "item" + i)
+                describe.invoke(child, item)
+            }
+        }.collect { it.get(30, TimeUnit.SECONDS) }
+
+        then: "the pooled class declares bridges for the inherited methods, which run on the pooled object"
+        childClass.getDeclaredMethod("make", String) != null
+        childClass.getDeclaredMethod("describe", itemClass) != null
+        results == (1..40).collect { "item" + it + ":PooledChild" }
+
+        cleanup:
+        executor?.shutdownNow()
+        context?.close()
+    }
+
     void "pooled class extending an introspected class with a computed property and a required dependency is constructed"() {
         given: "the stub of the base has no constructor without arguments, and the pooled class excludes the property"
         def python = '''

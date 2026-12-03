@@ -297,8 +297,51 @@ public final class PythonHostMembers {
         return handOver(new Object[] {element}).getArrayElement(0);
     }
 
+    /**
+     * The Python object a generated bridge passes to a Python method of the given context for an argument
+     * that is a generated wrapper ({@link PythonObjectArguments}), handed over as
+     * {@link #pythonElements(Value, int)} hands over the elements of a collection: the object is associated
+     * with the wrapper, so the attributes the method assigns reach the wrapper as they are written and Java
+     * finds the wrapper again when the object is passed back. Unlike an element, the object gets no JavaBean
+     * accessor aliases: a Python method reads and assigns the attributes of its argument. A wrapper of another
+     * context is handed over as a copy made in the context.
+     *
+     * @param context The context of the Python method
+     * @param wrapper The wrapper
+     * @return The object, or {@code null} when the wrapper is not handed over (an AOP proxy, an enum constant)
+     * or its object cannot keep the back-reference (a class with {@code __slots__} and no weak references)
+     */
+    static @Nullable Value handedOverArgument(Context context, ValueCoercible wrapper) {
+        if (!isHandedOver(wrapper)) {
+            return null;
+        }
+        Value object = handOver(context, new Object[] {wrapper}, false).getArrayElement(0);
+        return object.isNull() || object.isProxyObject() || object.isHostObject() ? null : object;
+    }
+
+    /**
+     * Whether an element is handed over as its Python object: a generated wrapper, except an AOP proxy,
+     * whose advice must still apply, and an enum constant.
+     */
+    private static boolean isHandedOver(@Nullable Object element) {
+        return element instanceof ValueCoercible && !(element instanceof InterceptedProxy<?>)
+            && !(element instanceof Enum<?>) && element instanceof ValueCoercible.GeneratedPropertyMembers;
+    }
+
     private static Value handOver(Object[] elements) {
-        Context context = Context.getCurrent();
+        return handOver(Context.getCurrent(), elements, true);
+    }
+
+    /**
+     * Hands elements over to Python as the list of their Python objects (see {@link #pythonElements(Value, int)}).
+     *
+     * @param context The context the elements are handed to
+     * @param elements The elements
+     * @param accessorAliases Whether the classes of the handed-over objects get the JavaBean accessor aliases
+     * of their wrappers ({@link #accessorAliases(Value, Value)}): elements of a collection do, arguments do not
+     * @return The list
+     */
+    private static Value handOver(Context context, Object[] elements, boolean accessorAliases) {
         Object[] items = new Object[elements.length];
         int[] wrapperIndexes = new int[elements.length];
         int wrapperCount = 0;
@@ -307,12 +350,11 @@ public final class PythonHostMembers {
         Map<ValueCoercible, PythonCoercion.HandedOver> handedObjects = null;
         for (int i = 0; i < elements.length; i++) {
             Object element = elements[i];
-            if (element instanceof ValueCoercible wrapper && !(element instanceof InterceptedProxy<?>)
-                && !(element instanceof Enum<?>) && element instanceof ValueCoercible.GeneratedPropertyMembers) {
+            if (isHandedOver(element)) {
                 if (handedObjects == null) {
                     handedObjects = new IdentityHashMap<>();
                 }
-                handed[i] = handedObjects.computeIfAbsent(wrapper, PythonCoercion::handedOverObject);
+                handed[i] = handedObjects.computeIfAbsent((ValueCoercible) element, wrapper -> PythonCoercion.handedOverObject(wrapper, context));
                 items[i] = handed[i].object();
                 wrapperIndexes[wrapperCount++] = i;
             } else {
@@ -322,18 +364,22 @@ public final class PythonHostMembers {
         if (wrapperCount == 0) {
             return PythonContextRuntime.helper(context, PYTHON_LIST_OF).execute(items);
         }
-        // the elements enter Python with the call, followed by a triple for each object of a wrapper: its
-        // index, the back-reference to the wrapper, which Python associates with an object that has none yet,
-        // and the wrapper, which replaces an object that cannot keep it
-        Object[] arguments = new Object[1 + items.length + wrapperCount * 3];
+        // the elements enter Python with the call, after their count and whether to install accessor aliases,
+        // followed by a triple for each object of a wrapper: its index, the back-reference to the wrapper,
+        // which Python associates with an object that has none yet, and a function returning the wrapper, which
+        // replaces an element that cannot keep it. The wrapper is converted only then: converting it reads its own
+        // Python object, which may belong to another context that a call of another lease holds. An argument that
+        // cannot keep it is not handed over at all (handedOverArgument), so none is passed for the arguments
+        @Nullable Object[] arguments = new Object[2 + items.length + wrapperCount * 3];
         arguments[0] = items.length;
-        System.arraycopy(items, 0, arguments, 1, items.length);
+        arguments[1] = accessorAliases;
+        System.arraycopy(items, 0, arguments, 2, items.length);
         for (int i = 0; i < wrapperCount; i++) {
             Object wrapper = elements[wrapperIndexes[i]];
-            int at = 1 + items.length + i * 3;
+            int at = 2 + items.length + i * 3;
             arguments[at] = wrapperIndexes[i];
             arguments[at + 1] = handed[wrapperIndexes[i]].owner();
-            arguments[at + 2] = wrapper;
+            arguments[at + 2] = accessorAliases ? (ProxyExecutable) ignored -> wrapper : null;
         }
         return PythonContextRuntime.helper(context, HAND_OVER).execute(arguments);
     }

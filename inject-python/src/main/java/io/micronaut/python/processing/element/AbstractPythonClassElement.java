@@ -16,6 +16,7 @@
 package io.micronaut.python.processing.element;
 
 import io.micronaut.core.annotation.Experimental;
+import java.lang.annotation.Annotation;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -48,6 +49,7 @@ import io.micronaut.python.processing.model.AttributeDef;
 import io.micronaut.python.processing.model.ClassDef;
 import io.micronaut.python.processing.model.DecoratorDef;
 import io.micronaut.python.processing.model.ElementDef;
+import io.micronaut.python.processing.model.ExcludedFromInitDef;
 import io.micronaut.python.processing.model.FunctionDef;
 import io.micronaut.python.processing.model.MemberDef;
 import io.micronaut.python.processing.model.PropertyDef;
@@ -90,6 +92,12 @@ import org.jspecify.annotations.NonNull;
 public abstract sealed class AbstractPythonClassElement extends AbstractPythonElement
     implements ArrayableClassElement, ElementProvider, GuestClassElement permits PythonClassElement, PythonEnumElement, PythonGenericPlaceholderElement {
     public static final String PYTHON_DEFAULT_PACKAGE = "python";
+    private static final String SERDE_CONFIG = "io.micronaut.serde.config.annotation.SerdeConfig";
+    private static final String SERDE_READ_ONLY = "readOnly";
+    private static final String SERDE_WRITE_ONLY = "writeOnly";
+    private static final String JSON_PROPERTY = "com.fasterxml.jackson.annotation.JsonProperty";
+    private static final String JSON_PROPERTY_ACCESS = "access";
+    private static final String JSON_PROPERTY_ACCESS_AUTO = "AUTO";
 
     protected final int arrayDimensions;
     protected final PythonProcessingEnvironment environment;
@@ -740,7 +748,8 @@ public abstract sealed class AbstractPythonClassElement extends AbstractPythonEl
             .map(superType -> attributeBackedProperties((AbstractPythonClassElement) superType, owningType, allProperties))
             .orElse(List.of());
         List<PropertyElement> properties = new ArrayList<>(inheritedProperties);
-        List<AttributeDef> fields = declaringType.getNativeType().attributes();
+        ClassDef declaringClassDef = declaringType.getNativeType();
+        List<AttributeDef> fields = declaringClassDef.attributes();
         for (AttributeDef field : fields) {
             // Check if this field is already represented as a property
             boolean alreadyExists = allProperties.stream()
@@ -758,6 +767,12 @@ public abstract sealed class AbstractPythonClassElement extends AbstractPythonEl
                     owningType,
                     environment.metadataFactory()
                 );
+                if (isDataclassFieldExcludedFromInit(declaringClassDef, field, owningType) && !declaresSerdeAccess(propertyElement)) {
+                    // field(init=False) is not an input of the dataclass: Python initializes it, so a
+                    // deserializer does not read it from a document, as it cannot pass it to __init__.
+                    // The other members of the annotation (a renamed property) are kept.
+                    propertyElement.annotate(SERDE_CONFIG, builder -> builder.member(SERDE_READ_ONLY, true));
+                }
                 int inheritedIndex = indexOfProperty(inheritedProperties, field.name());
                 if (inheritedIndex >= 0) {
                     properties.set(inheritedIndex, propertyElement);
@@ -767,6 +782,58 @@ public abstract sealed class AbstractPythonClassElement extends AbstractPythonEl
             }
         }
         return properties;
+    }
+
+    /**
+     * Whether an attribute is a field of a dataclass declared {@code field(init=False)}, as the parser records it
+     * (an {@link ExcludedFromInitDef} value),
+     * that the constructor instantiating the owning type does not take: Python code ({@code __init__}, generated or
+     * written by hand, or {@code __post_init__}) initializes it. That constructor is the {@code __init__} Python calls
+     * for the owning type, the nearest one in its method resolution order, which for an inherited field may be the
+     * {@code __init__} of a subclass rather than that of the class declaring the field. A handwritten
+     * {@code __init__} that does take an argument of that name lets a deserializer pass it.
+     */
+    private static boolean isDataclassFieldExcludedFromInit(ClassDef classDef, AttributeDef attribute, ClassElement owningType) {
+        if (!(attribute.value() instanceof ExcludedFromInitDef) || attribute.annotation() == null || attribute.isStatic()) {
+            return false;
+        }
+        boolean dataclass = classDef.decorators().stream()
+            .anyMatch(decorator -> "dataclass".equals(decorator.name()) || "dataclasses.dataclass".equals(decorator.name()));
+        if (!dataclass) {
+            return false;
+        }
+        FunctionDef constructor = instantiatingConstructor(classDef, owningType);
+        return constructor == null || constructor.arguments().arguments().stream()
+            .noneMatch(argument -> argument.name().equals(attribute.name()));
+    }
+
+    /**
+     * The function that instantiates the owning type: its primary constructor (a {@code @Creator} function, or
+     * the {@code __init__} it declares or inherits), otherwise the {@code __init__} of the declaring class.
+     */
+    private static @Nullable FunctionDef instantiatingConstructor(ClassDef declaringClassDef, ClassElement owningType) {
+        if (owningType instanceof PythonClassElement pythonOwningType) {
+            return pythonOwningType.getPrimaryConstructor()
+                .filter(PythonMethodElement.class::isInstance)
+                .map(constructor -> ((PythonMethodElement) constructor).getNativeType())
+                .orElse(null);
+        }
+        return declaringClassDef.constructor();
+    }
+
+    /**
+     * Whether the property declares how a deserializer accesses it: {@code @SerdeConfig(readOnly/writeOnly)} or a
+     * {@code @JsonProperty} access other than {@code AUTO}. A name-only {@code @JsonProperty} declares none.
+     */
+    private static boolean declaresSerdeAccess(PythonPropertyElement propertyElement) {
+        AnnotationValue<Annotation> serdeConfig = propertyElement.getAnnotation(SERDE_CONFIG);
+        if (serdeConfig != null && (serdeConfig.contains(SERDE_READ_ONLY) || serdeConfig.contains(SERDE_WRITE_ONLY))) {
+            return true;
+        }
+        AnnotationValue<Annotation> jsonProperty = propertyElement.getAnnotation(JSON_PROPERTY);
+        return jsonProperty != null && jsonProperty.stringValue(JSON_PROPERTY_ACCESS)
+            .filter(access -> !JSON_PROPERTY_ACCESS_AUTO.equals(access))
+            .isPresent();
     }
 
     private static int indexOfProperty(List<PropertyElement> properties, String name) {

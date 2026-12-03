@@ -131,14 +131,6 @@ public final class DevManifest {
     public static final String REQUESTS_RETAIN_SOCKETS = PREFIX + "requests.retain-sockets";
 
     /**
-     * The key of the host names, besides {@code localhost}, its subdomains and the loopback addresses, that the
-     * development pages and responses answer: a comma separated list, a name such as {@code dev.example.test} or an
-     * address. A request for any other host is refused, so that a page of another site whose name resolves to this
-     * machine cannot read them.
-     */
-    public static final String ALLOWED_HOSTS = PREFIX + "allowed-hosts";
-
-    /**
      * The key of whether the development pages need the access token generated for each launch, which the launcher
      * logs at startup as a link. On by default.
      */
@@ -230,7 +222,6 @@ public final class DevManifest {
     private final Duration requestHoldTimeout;
     private final Duration requestDrainTimeout;
     private final boolean retainServerSockets;
-    private final List<String> allowedHosts;
     private final boolean accessTokenEnabled;
     private final boolean bindLoopback;
 
@@ -269,7 +260,6 @@ public final class DevManifest {
         this.requestHoldTimeout = duration(REQUESTS_HOLD_TIMEOUT, properties.getProperty(REQUESTS_HOLD_TIMEOUT), DEFAULT_HOLD_TIMEOUT);
         this.requestDrainTimeout = duration(REQUESTS_DRAIN_TIMEOUT, properties.getProperty(REQUESTS_DRAIN_TIMEOUT), DEFAULT_DRAIN_TIMEOUT);
         this.retainServerSockets = Boolean.parseBoolean(properties.getProperty(REQUESTS_RETAIN_SOCKETS, "true").trim());
-        this.allowedHosts = Arrays.stream(properties.getProperty(ALLOWED_HOSTS, "").split(",")).map(String::trim).filter(host -> !host.isEmpty()).toList();
         this.accessTokenEnabled = protection(ACCESS_TOKEN_ENABLED, properties.getProperty(ACCESS_TOKEN_ENABLED));
         this.bindLoopback = protection(BIND_LOOPBACK, properties.getProperty(BIND_LOOPBACK));
         String generationsDir = properties.getProperty(PREFIX + "generations");
@@ -730,16 +720,6 @@ public final class DevManifest {
      */
     public boolean retainServerSockets() {
         return retainServerSockets;
-    }
-
-    /**
-     * The host names the development pages answer besides the loopback ones, {@value #ALLOWED_HOSTS}. The application's
-     * configuration may set them when the manifest does not (see {@link #sets(String)}).
-     *
-     * @return The names, empty by default
-     */
-    public List<String> allowedHosts() {
-        return allowedHosts;
     }
 
     /**

@@ -9,7 +9,7 @@ micronaut:
       enabled: true
 ----
 
-By only enabling CORS processing, a "wide open" strategy is adopted that allows requests from any origin.
+By only enabling CORS processing, a "wide open" strategy is adopted that allows requests from any origin. Such a configuration does not let other origins reach the routes the origin check protects, such as the management endpoints and, by default, every route of a server bound to a loopback address, as in development mode; see <<corsOriginCheck, Requests from Other Origins>>.
 
 To change the settings for all origins or a specific origin, change the configuration to provide one or more "configurations". By providing any configuration, the default "wide open" configuration is not configured.
 
