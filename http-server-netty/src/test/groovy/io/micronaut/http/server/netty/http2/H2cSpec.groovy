@@ -48,6 +48,7 @@ import spock.lang.Specification
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 @MicronautTest
 @Property(name = "micronaut.server.http-version", value = "2.0")
@@ -100,7 +101,10 @@ class H2cSpec extends Specification {
                                             if (msg.headers().getInt(HttpConversionUtil.ExtensionHeaderNames.STREAM_ID.text(), -1) != 1) {
                                                 responseFuture.completeExceptionally(new AssertionError("Response must be on stream 1"));
                                             }
-                                            responseFuture.complete(ReferenceCountUtil.retain(msg))
+                                            if (!responseFuture.complete(ReferenceCountUtil.retain(msg))) {
+                                                // the future already failed or timed out
+                                                ReferenceCountUtil.release(msg)
+                                            }
                                         }
                                         super.channelRead(ctx, msg)
                                     }
@@ -116,14 +120,26 @@ class H2cSpec extends Specification {
                     }
                 })
 
-        def channel = (SocketChannel) bootstrap.connect().await().channel()
+        // release the client on every outcome: a response, a failure, or no response in time
+        def timeout = group.schedule({
+            responseFuture.completeExceptionally(new TimeoutException("No response to the h2c upgrade request"))
+        }, 10, TimeUnit.SECONDS)
+        responseFuture.whenComplete { response, error ->
+            timeout.cancel(false)
+            group.shutdownGracefully()
+        }
+
+        def connectFuture = bootstrap.connect().await()
+        if (!connectFuture.isSuccess()) {
+            initialRequest.release()
+            responseFuture.completeExceptionally(connectFuture.cause())
+            return responseFuture
+        }
+        def channel = (SocketChannel) connectFuture.channel()
+        responseFuture.whenComplete { response, error -> channel.close() }
 
         channel.writeAndFlush(initialRequest)
         channel.read()
-        responseFuture.whenComplete { response, error ->
-            channel.close()
-            group.shutdownGracefully()
-        }
 
         return responseFuture
     }
