@@ -1238,6 +1238,10 @@ def _micronaut_schedule_awaitable(awaitable, java_future, exception_completer, j
             fallback_loop = _new_fallback_loop(executor_adapter)
             try:
                 completed = asyncio.ensure_future(awaitable, loop=fallback_loop)
+                # the loop runs on a worker when the caller is a non-blocking thread: a cancel of the
+                # Java future must reach the coroutine, which otherwise keeps its pooled context until
+                # it ends by itself
+                java_future.cancelInContext(lambda: fallback_loop.call_soon_threadsafe(completed.cancel))
                 try:
                     fallback_loop.run_until_complete(completed)
                 except BaseException:
