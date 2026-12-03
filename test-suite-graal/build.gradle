@@ -57,6 +57,10 @@ def openGraalModules = [
 
 graalvmNative {
     toolchainDetection = false
+    metadataRepository {
+        enabled = true
+        version = libs.versions.graalvm.reachability.metadata.get()
+    }
     binaries {
         all {
             openGraalModules.each { module ->

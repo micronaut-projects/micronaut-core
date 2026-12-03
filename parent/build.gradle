@@ -32,6 +32,9 @@ ext.startPomInfo = {
         delegate.version projectVersion
     }
 }
+
+def graalvmReachabilityMetadataVersion = libs.versions.graalvm.reachability.metadata.get()
+
 ext.extraPomInfo = {
     delegate.properties {
         'jdk.version'('1.8')
@@ -278,6 +281,10 @@ ext.extraPomInfo = {
                         mainClass '${exec.mainClass}'
                         buildArgs {
                             buildArg '--no-fallback'
+                        }
+                        metadataRepository {
+                            enabled true
+                            delegate.version graalvmReachabilityMetadataVersion
                         }
                         environment {
                             USE_NATIVE_IMAGE_JAVA_PLATFORM_MODULE_SYSTEM(false)
