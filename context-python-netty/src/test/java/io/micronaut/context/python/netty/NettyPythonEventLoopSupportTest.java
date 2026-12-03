@@ -166,6 +166,15 @@ final class NettyPythonEventLoopSupportTest {
     }
 
     @Test
+    void unknownTlsOptionsAreRejected() {
+        NettyPythonEventLoopSupport support = new NettyPythonEventLoopSupport();
+        IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+            () -> support.tlsOptions(Map.of("ca_file", "/tmp/ca.pem", "check_hostname", false), false, "localhost", 443, null, null));
+        assertEquals("Unsupported ssl option(s) [ca_file, check_hostname]; the supported options are "
+            + "[cafile, certfile, ciphers, client_auth, key_password, keyfile, protocols, trust_all]", failure.getMessage());
+    }
+
+    @Test
     void tlsClientsVerifyTheHostName() throws Exception {
         SelfSignedCertificate certificate = new SelfSignedCertificate("localhost");
         EmbeddedChannel channel = new EmbeddedChannel();

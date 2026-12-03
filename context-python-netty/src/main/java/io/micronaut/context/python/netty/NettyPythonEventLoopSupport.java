@@ -64,10 +64,12 @@ import java.net.UnixDomainSocketAddress;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
@@ -82,6 +84,8 @@ final class NettyPythonEventLoopSupport {
     static final double DEFAULT_SSL_HANDSHAKE_TIMEOUT = 60.0;
     /** asyncio's {@code SSL_SHUTDOWN_TIMEOUT}, in seconds. */
     static final double DEFAULT_SSL_SHUTDOWN_TIMEOUT = 30.0;
+    /** The options of an {@code ssl={...}} mapping. */
+    static final Set<String> TLS_OPTIONS = Set.of("certfile", "keyfile", "key_password", "cafile", "trust_all", "client_auth", "protocols", "ciphers");
     private static final String HTTPS_ENDPOINT_IDENTIFICATION = "HTTPS";
 
     private final Set<Channel> channels = ConcurrentHashMap.newKeySet();
@@ -421,6 +425,11 @@ final class NettyPythonEventLoopSupport {
     private SslContext sslContext(Value options, boolean server) throws SSLException {
         return sslContext(new TlsOptionAccessor() {
             @Override
+            public Set<String> names() {
+                return NettyPythonEventLoopSupport.optionNames(options);
+            }
+
+            @Override
             public @Nullable String stringOption(String name) {
                 return NettyPythonEventLoopSupport.stringOption(options, name);
             }
@@ -439,6 +448,13 @@ final class NettyPythonEventLoopSupport {
 
     private SslContext sslContext(Map<?, ?> options, boolean server) throws SSLException {
         return sslContext(new TlsOptionAccessor() {
+            @Override
+            public Set<String> names() {
+                Set<String> names = new LinkedHashSet<>();
+                options.keySet().forEach(name -> names.add(String.valueOf(name)));
+                return names;
+            }
+
             @Override
             public @Nullable String stringOption(String name) {
                 return NettyPythonEventLoopSupport.stringOption(options, name);
@@ -465,6 +481,13 @@ final class NettyPythonEventLoopSupport {
      * @throws SSLException If the context cannot be built
      */
     private SslContext sslContext(TlsOptionAccessor options, boolean server) throws SSLException {
+        Set<String> unsupported = new TreeSet<>(options.names());
+        unsupported.removeAll(TLS_OPTIONS);
+        if (!unsupported.isEmpty()) {
+            // a misspelt option (ca_file) or one of Python's SSLContext (check_hostname) would otherwise
+            // be ignored, and the connection would fail later or not be configured as asked
+            throw new IllegalArgumentException("Unsupported ssl option(s) " + unsupported + "; the supported options are " + new TreeSet<>(TLS_OPTIONS));
+        }
         String keyPassword = options.stringOption("key_password");
         TlsKey key = new TlsKey(
             server,
@@ -540,6 +563,25 @@ final class NettyPythonEventLoopSupport {
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 is not available", e);
         }
+    }
+
+    private static Set<String> optionNames(Value options) {
+        Set<String> names = new LinkedHashSet<>();
+        if (options.hasHashEntries()) {
+            Value iterator = options.getHashKeysIterator();
+            while (iterator.hasIteratorNextElement()) {
+                names.add(iterator.getIteratorNextElement().asString());
+            }
+        } else if (options.hasMember("keys")) {
+            Value keys = options.invokeMember("keys");
+            if (keys.hasIterator()) {
+                Value iterator = keys.getIterator();
+                while (iterator.hasIteratorNextElement()) {
+                    names.add(iterator.getIteratorNextElement().asString());
+                }
+            }
+        }
+        return names;
     }
 
     /**
@@ -672,6 +714,8 @@ final class NettyPythonEventLoopSupport {
     }
 
     private interface TlsOptionAccessor {
+        Set<String> names();
+
         @Nullable
         String stringOption(String name);
 

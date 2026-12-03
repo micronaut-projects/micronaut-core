@@ -977,6 +977,26 @@ final class NettyPythonEventLoopSemanticsTest {
             """, null));
     }
 
+    @Test
+    void unknownTlsOptionsAreRejected() throws Exception {
+        assertEquals("check_hostname=rejected,ca_file=rejected", runPython("""
+            import asyncio
+            class Proto(asyncio.Protocol):
+                pass
+            async def run(_):
+                loop = asyncio.get_running_loop()
+                results = []
+                for name in ("check_hostname", "ca_file"):
+                    try:
+                        await loop.create_connection(Proto, "127.0.0.1", 1, ssl={name: False})
+                        results.append(f"{name}=accepted")
+                    except Exception as e:
+                        results.append(f"{name}=rejected" if "Unsupported ssl option(s) [" + name + "]" in str(e) else f"{name}={e!r}")
+                return ",".join(results)
+            run
+            """, null));
+    }
+
     private static String runPython(String python, Object argument) throws Exception {
         return runPython(python, argument, new NettyPythonEventLoopProvider());
     }
