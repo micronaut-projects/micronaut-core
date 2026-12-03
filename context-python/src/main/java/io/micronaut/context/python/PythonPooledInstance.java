@@ -251,9 +251,11 @@ public final class PythonPooledInstance {
     /**
      * Stores this context's instance and tells the context to call {@link #forget} when it closes.
      *
-     * <p>Registering with the context takes the registry's lock, which is safe only because this class
-     * holds no lock of its own: {@code ContextState.clear} calls {@link #forget} while holding that
-     * lock, so a bean-level monitor here would be the other half of a deadlock.
+     * <p>Registering with the context takes no lock but the monitor of the context's set of holders
+     * (and the registry's lock when the context has no state yet), which is safe only because this
+     * class holds no lock of its own: {@code ContextState.clear} calls {@link #forget} while holding the
+     * registry's lock, so a bean-level monitor here would be the other half of a deadlock. A state that
+     * was dropped while this registered is never cleared again, so the instance is forgotten here.
      *
      * @param context The context
      * @param instance The instance created for it
@@ -264,7 +266,14 @@ public final class PythonPooledInstance {
         if (prior != null) {
             return prior;
         }
-        PythonContextRegistry.state(context).pooledHolders.add(this);
+        PythonContextRegistry.ContextState state = PythonContextRegistry.state(context);
+        state.pooledHolders.add(this);
+        if (state.isDropped()) {
+            // the context was unregistered or reset after the state was looked up: its clear() ran or
+            // took its snapshot before this add, so nothing would tell this bean to forget the context
+            state.pooledHolders.remove(this);
+            forget(context);
+        }
         return instance;
     }
 

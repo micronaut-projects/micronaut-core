@@ -1015,9 +1015,11 @@ final class PythonContextRegistry {
          * bean reaches the contexts it has served.
          *
          * <p>Weakly held, so a prototype bean collected while this context lives on is not kept
-         * reachable by having been served here.
+         * reachable by having been served here. Synchronized, because beans publish into it from any
+         * thread without the registry lock: a {@code WeakHashMap} written concurrently loses entries,
+         * and a lost holder keeps an instance of the closed context, and with it its heap.
          */
-        final Set<PythonPooledInstance> pooledHolders = Collections.newSetFromMap(new WeakHashMap<>());
+        final Set<PythonPooledInstance> pooledHolders = Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
         /** Helper functions and cached pooled values, keyed by name or expression. */
         final Map<String, Value> helpers = new ConcurrentHashMap<>();
         /** The micronaut_runtime module imported into this context, once resolved. */
@@ -1133,6 +1135,13 @@ final class PythonContextRegistry {
             return executions.getAndSet(DROPPED_STATE) & COUNT;
         }
 
+        /**
+         * @return Whether the state was dropped from the registry: what is added to it now is never cleared
+         */
+        boolean isDropped() {
+            return (executions.get() & DROPPED_STATE) != 0;
+        }
+
         boolean isIdle() {
             long word = executions.get();
             return (word & COUNT) == 0 && (word & DROPPED_STATE) == 0;
@@ -1149,13 +1158,19 @@ final class PythonContextRegistry {
 
         private void clear(Context owner) {
             // tell each pooled bean to forget this context before the state goes. A holder's map is a
-            // ConcurrentHashMap, so this takes no monitor: clear() runs under the registry lock, and
+            // ConcurrentHashMap, so forgetting takes no monitor: clear() runs under the registry lock, and
             // taking a bean's lock here while a thread holding that bean's lock waits for the registry
-            // lock is the deadlock this ordering avoids.
-            for (PythonPooledInstance holder : List.copyOf(pooledHolders)) {
+            // lock is the deadlock this ordering avoids. The set's own monitor is safe to take: no thread
+            // holds it while taking the registry lock, and a holder that publishes after the snapshot
+            // sees the state dropped and forgets the context itself
+            List<PythonPooledInstance> holders;
+            synchronized (pooledHolders) {
+                holders = List.copyOf(pooledHolders);
+                pooledHolders.clear();
+            }
+            for (PythonPooledInstance holder : holders) {
                 holder.forget(owner);
             }
-            pooledHolders.clear();
             coroutineClasses.clear();
             uninitializedInstanceFactories.clear();
             preparedIntroductionClasses.clear();
