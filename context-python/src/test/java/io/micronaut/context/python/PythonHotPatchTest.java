@@ -682,6 +682,38 @@ final class PythonHotPatchTest {
     }
 
     @Test
+    void aSetattrAddedByAPatchToAClassWithAFixedAttributeDoesNotHideALaterWrite() {
+        run("""
+            m = define('hot.fixed', '''
+            class Service:
+                def __init__(self, rate):
+                    self.rate = rate
+            ''')
+            service = m.Service(1)
+            """);
+        Value service = context.getBindings(PYTHON).getMember("service");
+        PythonFixedAttributes attributes = new PythonFixedAttributes();
+        PythonFixedAttributes.Slot slot = new PythonFixedAttributes.Slot();
+        PolyglotValueConverter<Object> converter = value -> value == null ? null : value.asLong();
+        assertEquals(1L, slot.read(service, "rate", attributes, converter, false));
+        run("""
+            edit('hot.fixed', '''
+            class Service:
+                def __init__(self, rate):
+                    self.rate = rate
+
+                def __setattr__(self, name, value):
+                    object.__setattr__(self, name, value)
+            ''')
+            """);
+        hotPatch("hot/fixed.py");
+
+        // the class now writes its attributes itself, past the hook that reported the writes to the slots
+        run("service.rate = 2");
+        assertEquals(2L, slot.read(service, "rate", attributes, converter, false), "the write after the patch is read");
+    }
+
+    @Test
     void aModuleTheContextNeverImportedIsLeftToItsFirstImport() {
         Value patched = hotPatch("hot/never.py");
         assertEquals(0, patched.getArraySize());

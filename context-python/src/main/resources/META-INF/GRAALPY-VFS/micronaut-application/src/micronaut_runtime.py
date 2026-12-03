@@ -193,6 +193,18 @@ def _micronaut_fixed_changed(cls, name):
                 epoch.changed()
 
 
+def _micronaut_fixed_patched():
+    """Moves every epoch on after a hot patch: the patch may have given a class its own __setattr__ or
+    __delattr__ (or a base class one), which writes past the hooks that report changes, or a class
+    attribute of a name a slot holds, so every slot asks __micronaut_fixed_member again."""
+    epochs = {}
+    for watched in list(_MICRONAUT_FIXED_EPOCHS.values()):
+        for by_id in list(watched.values()):
+            epochs.update(by_id)
+    for epoch in epochs.values():
+        epoch.changed()
+
+
 def _micronaut_fixed_watched(cls, name):
     watched = _MICRONAUT_FIXED_EPOCHS.get(cls)
     return watched is not None and name in watched
@@ -1801,6 +1813,8 @@ def _micronaut_hot_patch(relative_paths):
         raise
     for patch in patches:
         patch.apply()
+    if patches:
+        _micronaut_fixed_patched()
     for patch in patches:
         _micronaut_imports_took_effect(patch.module)
     # parameter layouts are cached by function, and a patched function may lay out its defaults differently
