@@ -168,8 +168,9 @@ public final class GraalPyContextConfiguration {
      * The package prefixes Python code may look up through {@code java.type} and {@code import}.
      * <p>
      * Empty, the default, means no restriction: every class the application class loader can load is
-     * visible, whatever its package. The list is an opt-in hardening knob for applications that run
-     * Python code they trust less than their Java code; an application that sets it must list its own
+     * visible, whatever its package. The list is an opt-in way to narrow the libraries Python code can
+     * look up; it is not a sandbox, since the JDK packages stay visible and the context lets Python
+     * start processes and read the environment. An application that sets it must list its own
      * packages (the generated Python code looks up the application's Java classes by name) and every
      * library package its Python code touches.
      *
