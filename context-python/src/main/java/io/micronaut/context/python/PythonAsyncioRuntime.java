@@ -32,6 +32,7 @@ import org.slf4j.LoggerFactory;
 import reactor.core.scheduler.NonBlocking;
 import reactor.core.scheduler.Schedulers;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -64,7 +65,13 @@ public final class PythonAsyncioRuntime {
     private static final String PUBLISHER_AWAITABLE_NAME = "__micronaut_publisher_awaitable";
     private static final String REACTIVE_CONTEXT_NAME = "__micronaut_current_reactive_context";
     private static final String JAVA_STAGE_MEMBER = "_micronaut_java_stage";
-    private static final AtomicReference<RuntimeState> STATE = new AtomicReference<>(new RuntimeState(true, List.of(), null, null, 0, ConcurrentHashMap.newKeySet(), ConcurrentHashMap.newKeySet()));
+    private static final AtomicReference<RuntimeState> STATE = new AtomicReference<>(RuntimeState.defaults());
+    /**
+     * The settings of the running applications, the one in effect last; guarded by the class monitor.
+     * Applications nest (see {@link PythonApplicationRuntime}): one that closes removes its own settings
+     * only, and the enclosing application's are in effect again.
+     */
+    private static final List<InstalledState> INSTALLED = new ArrayList<>();
     private static final ExecutorAdapter EXECUTOR_ADAPTER = new ExecutorAdapter();
     private static final String ASYNCIO_MODULE_NAME = "micronaut_asyncio";
     private static final String ASYNCIO_MODULE_BINDING = "__micronaut_asyncio_module";
@@ -439,13 +446,54 @@ public final class PythonAsyncioRuntime {
             maxEventLoops, ConcurrentHashMap.newKeySet(), ConcurrentHashMap.newKeySet()));
     }
 
+    /**
+     * Put the asyncio settings of an application in effect, in front of those of an enclosing
+     * application, until {@link #uninstall(Object)} removes them.
+     *
+     * @param owner The owner of the settings, one per application context
+     * @param enabled Whether async bridge execution is enabled
+     * @param maxEventLoops The cap of event loops with a dedicated context, or {@code 0} for no cap
+     * @param providers The event loop providers of the application
+     * @param executorServiceProvider The blocking executor provider, or {@code null} when unavailable
+     */
+    @SuppressWarnings("ReferenceEquality") // one entry per owner instance
+    static synchronized void install(Object owner,
+                                     boolean enabled,
+                                     int maxEventLoops,
+                                     Collection<PythonEventLoopProvider> providers,
+                                     @Nullable BeanProvider<ExecutorService> executorServiceProvider) {
+        RuntimeState installed = new RuntimeState(enabled, List.copyOf(providers), null, executorServiceProvider, maxEventLoops,
+            ConcurrentHashMap.newKeySet(), ConcurrentHashMap.newKeySet());
+        INSTALLED.removeIf(entry -> entry.owner == owner);
+        INSTALLED.add(new InstalledState(owner, installed));
+        STATE.set(installed);
+    }
+
+    /**
+     * Remove the settings {@link #install} put in effect for an owner, wherever they are: the settings
+     * of the enclosing application are in effect again, or the defaults when none is left, and the
+     * settings of an application installed later are not touched.
+     *
+     * @param owner The owner of the settings
+     */
+    @SuppressWarnings("ReferenceEquality") // one entry per owner instance
+    static synchronized void uninstall(Object owner) {
+        INSTALLED.removeIf(entry -> entry.owner == owner);
+        STATE.set(INSTALLED.isEmpty() ? RuntimeState.defaults() : INSTALLED.getLast().state);
+    }
+
     private static RuntimeState state() {
         return Objects.requireNonNull(STATE.get(), "state");
     }
 
     private static synchronized void updateState(UnaryOperator<RuntimeState> updater) {
         // read-modify-write under the class monitor so concurrent configuration calls keep each other's fields
-        STATE.set(updater.apply(state()));
+        RuntimeState updated = updater.apply(state());
+        STATE.set(updated);
+        if (!INSTALLED.isEmpty()) {
+            // the settings in effect are the last application's: they stay changed when another one closes
+            INSTALLED.getLast().state = updated;
+        }
     }
 
     private static @Nullable PythonEventLoop currentEventLoop(RuntimeState runtimeState) {
@@ -912,5 +960,22 @@ public final class PythonAsyncioRuntime {
                                 int maxEventLoops,
                                 Set<PythonEventLoop> admittedLoops,
                                 Set<PythonEventLoop> refusedLoops) {
+        static RuntimeState defaults() {
+            return new RuntimeState(true, List.of(), null, null, 0, ConcurrentHashMap.newKeySet(), ConcurrentHashMap.newKeySet());
+        }
+    }
+
+    /**
+     * The settings of one application, by the owner that installed them.
+     */
+    private static final class InstalledState {
+        private final Object owner;
+        /** Guarded by the class monitor of {@link PythonAsyncioRuntime}. */
+        private RuntimeState state;
+
+        InstalledState(Object owner, RuntimeState state) {
+            this.owner = owner;
+            this.state = state;
+        }
     }
 }
