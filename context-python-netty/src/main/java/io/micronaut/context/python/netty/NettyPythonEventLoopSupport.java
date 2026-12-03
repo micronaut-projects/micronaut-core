@@ -82,6 +82,7 @@ final class NettyPythonEventLoopSupport {
     static final double DEFAULT_SSL_HANDSHAKE_TIMEOUT = 60.0;
     /** asyncio's {@code SSL_SHUTDOWN_TIMEOUT}, in seconds. */
     static final double DEFAULT_SSL_SHUTDOWN_TIMEOUT = 30.0;
+    private static final String HTTPS_ENDPOINT_IDENTIFICATION = "HTTPS";
 
     private final Set<Channel> channels = ConcurrentHashMap.newKeySet();
     /** Guards the closed flag, channel tracking and resolver creation against shutdown. */
@@ -409,7 +410,9 @@ final class NettyPythonEventLoopSupport {
         SslContext context = defaultClientSslContext;
         if (context == null) {
             // a race builds it twice at worst
-            context = SslContextBuilder.forClient().build();
+            context = SslContextBuilder.forClient()
+                .endpointIdentificationAlgorithm(HTTPS_ENDPOINT_IDENTIFICATION)
+                .build();
             defaultClientSslContext = context;
         }
         return context;
@@ -501,6 +504,11 @@ final class NettyPythonEventLoopSupport {
             builder = SslContextBuilder.forClient();
             if (StringUtils.isNotEmpty(certfile) && StringUtils.isNotEmpty(keyfile)) {
                 builder.keyManager(new File(certfile), new File(keyfile), keyPassword);
+            }
+            if (!trustAll || StringUtils.isNotEmpty(cafile)) {
+                // Netty 4.2 verifies the host name of a client by default, unless a JVM-wide property
+                // (set for another library) turns that off: Python's TLS clients keep verifying it
+                builder.endpointIdentificationAlgorithm(HTTPS_ENDPOINT_IDENTIFICATION);
             }
         }
         if (StringUtils.isNotEmpty(cafile)) {

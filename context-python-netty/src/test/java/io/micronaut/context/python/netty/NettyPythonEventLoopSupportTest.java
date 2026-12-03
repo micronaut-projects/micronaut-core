@@ -165,4 +165,25 @@ final class NettyPythonEventLoopSupportTest {
         }
     }
 
+    @Test
+    void tlsClientsVerifyTheHostName() throws Exception {
+        SelfSignedCertificate certificate = new SelfSignedCertificate("localhost");
+        EmbeddedChannel channel = new EmbeddedChannel();
+        try {
+            NettyPythonEventLoopSupport support = new NettyPythonEventLoopSupport();
+            String cafile = certificate.certificate().getAbsolutePath();
+            assertEquals("HTTPS", endpointIdentification(support, channel, Boolean.TRUE));
+            assertEquals("HTTPS", endpointIdentification(support, channel, Map.of("cafile", cafile)));
+            assertEquals("HTTPS", endpointIdentification(support, channel, Map.of()));
+        } finally {
+            channel.finishAndReleaseAll();
+            certificate.delete();
+        }
+    }
+
+    private static String endpointIdentification(NettyPythonEventLoopSupport support, EmbeddedChannel channel, Object ssl) throws Exception {
+        NettyPythonEventLoopSupport.TlsOptions options = support.tlsOptions(ssl, false, "localhost", 443, null, null);
+        return support.sslHandler(channel, options).engine().getSSLParameters().getEndpointIdentificationAlgorithm();
+    }
+
 }

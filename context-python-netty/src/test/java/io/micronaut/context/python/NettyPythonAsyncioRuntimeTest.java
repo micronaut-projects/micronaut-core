@@ -812,6 +812,61 @@ final class NettyPythonAsyncioRuntimeTest {
     }
 
     @Test
+    void tlsClientRejectsACertificateOfAnotherHost() throws Exception {
+        MultiThreadIoEventLoopGroup eventLoopGroup = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
+        EventLoop eventLoop = eventLoopGroup.next();
+        ExecutorService executorService = Executors.newSingleThreadExecutor();
+        Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build();
+        SelfSignedCertificate certificate = new SelfSignedCertificate("localhost");
+        PythonAsyncioRuntime.setEventLoopProviders(List.of(new NettyPythonEventLoopProvider()));
+        PythonAsyncioRuntime.setExecutorService(executorService);
+        try {
+            NettyPythonEventLoopProvider.bind(eventLoop, () -> {
+                Value coroutine = context.eval(PYTHON, """
+                    import asyncio
+                    async def handle(reader, writer):
+                        writer.write(b"ok")
+                        await writer.drain()
+                        writer.close()
+                    async def connect(port, cafile, hostname):
+                        try:
+                            reader, writer = await asyncio.open_connection("127.0.0.1", port, ssl={"cafile": cafile}, server_hostname=hostname)
+                        except OSError:
+                            return "rejected"
+                        try:
+                            return (await reader.read(2)).decode()
+                        finally:
+                            writer.close()
+                    async def run(certfile, keyfile):
+                        server = await asyncio.start_server(handle, "127.0.0.1", 0, ssl={"certfile": certfile, "keyfile": keyfile})
+                        port = server.sockets[0].getsockname()[1]
+                        try:
+                            # the certificate is trusted, but it names another host
+                            other = await connect(port, certfile, "example.com")
+                            same = await connect(port, certfile, "localhost")
+                            return other + "|" + same
+                        finally:
+                            server.close()
+                            await server.wait_closed()
+                    run
+                    """).execute(certificate.certificate().getAbsolutePath(), certificate.privateKey().getAbsolutePath());
+
+                CompletionStage stage = PythonAsyncioRuntime.toCompletionStage(coroutine);
+
+                assertEquals("rejected|ok", stage.toCompletableFuture().get(10, TimeUnit.SECONDS));
+                return null;
+            });
+        } finally {
+            PythonAsyncioRuntime.setExecutorService(null);
+            PythonAsyncioRuntime.setEventLoopProviders(List.of());
+            executorService.shutdownNow();
+            certificate.delete();
+            eventLoopGroup.shutdownGracefully(0, 15, TimeUnit.SECONDS).syncUninterruptibly();
+            context.close(true);
+        }
+    }
+
+    @Test
     void nettyBackedRuntimeRunsUnixServerAndClient() throws Exception {
         MultiThreadIoEventLoopGroup eventLoopGroup = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
         EventLoop eventLoop = eventLoopGroup.next();
