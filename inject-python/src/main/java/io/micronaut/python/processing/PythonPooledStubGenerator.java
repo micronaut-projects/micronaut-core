@@ -296,42 +296,6 @@ final class PythonPooledStubGenerator {
         return null;
     }
 
-    /**
-     * The Java signature of a method of a pooled stub: its name and erased parameter types.
-     *
-     * @param name       The name
-     * @param parameters The names of the erased parameter types
-     */
-    private record JavaSignature(String name, List<String> parameters) {
-
-        static JavaSignature of(MethodElement method) {
-            List<String> parameters = new ArrayList<>();
-            for (ParameterElement parameter : method.getParameters()) {
-                parameters.add(typeName(erasedType(parameter.getGenericType())));
-            }
-            return new JavaSignature(method.getName(), parameters);
-        }
-
-        // the types are compared by name: a type of an element and one named are different TypeDefs
-        private static String typeName(TypeDef type) {
-            return switch (type) {
-                case TypeDef.Array array -> typeName(array.componentType()) + "[]".repeat(array.dimensions());
-                case TypeDef.Primitive primitive -> primitive.name();
-                case ClassTypeDef classType -> classType.getName();
-                default -> type.toString();
-            };
-        }
-    }
-
-    /**
-     * A method of a Java interface the pooled class implements and the Python method a call of it runs.
-     *
-     * @param python    The Python method
-     * @param signature The method of the interface, as the interface's type arguments resolve it
-     */
-    private record InterfaceBridge(MethodElement python, MethodElement signature) {
-    }
-
     static ClassDef.ClassDefBuilder generatePooledClass(AbstractPythonClassElement element,
                                                         VisitorContext context,
                                                         Map<String, ClassElement> allClasses) {
@@ -1029,5 +993,41 @@ final class PythonPooledStubGenerator {
         // methods still need Java bridge methods so generated bean definitions can call them.
         return annotationMetadata.hasDeclaredAnnotation(Bean.class)
             || annotationMetadata.hasDeclaredStereotype(Bean.class);
+    }
+
+    /**
+     * The Java signature of a method of a pooled stub: its name and erased parameter types.
+     *
+     * @param name       The name
+     * @param parameters The names of the erased parameter types
+     */
+    private record JavaSignature(String name, List<String> parameters) {
+
+        static JavaSignature of(MethodElement method) {
+            List<String> parameters = new ArrayList<>();
+            for (ParameterElement parameter : method.getParameters()) {
+                parameters.add(typeName(erasedType(parameter.getGenericType())));
+            }
+            return new JavaSignature(method.getName(), parameters);
+        }
+
+        // the types are compared by name: a type of an element and one named are different TypeDefs
+        private static String typeName(TypeDef type) {
+            return switch (type) {
+                case TypeDef.Array array -> typeName(array.componentType()) + "[]".repeat(array.dimensions());
+                case TypeDef.Primitive primitive -> primitive.name();
+                case ClassTypeDef classType -> classType.getName();
+                default -> type.toString();
+            };
+        }
+    }
+
+    /**
+     * A method of a Java interface the pooled class implements and the Python method a call of it runs.
+     *
+     * @param python    The Python method
+     * @param signature The method of the interface, as the interface's type arguments resolve it
+     */
+    private record InterfaceBridge(MethodElement python, MethodElement signature) {
     }
 }
