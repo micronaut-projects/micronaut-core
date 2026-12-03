@@ -1512,11 +1512,15 @@ class _MicronautGeneratorDriver:
     been released.
     """
 
-    def __init__(self, loop, source, java_subscription):
+    def __init__(self, loop, source, java_subscription, reactive_context=None):
         self._loop = loop
         self._micronaut_loop = getattr(loop, "_java_loop", None)
         self._source = source
         self._java = java_subscription
+        # the reactive context of the Java subscriber: every task of the generator runs in it, so the
+        # publishers its body awaits subscribe within the subscriber's Reactor context and its steps run
+        # in the subscriber's propagated context, as those of a coroutine scheduled by Java do
+        self._context = _micronaut_generator_context(reactive_context)
         self._iterator = None
         self._demand = 0
         self._advancing = None
@@ -1551,7 +1555,7 @@ class _MicronautGeneratorDriver:
                 self._release()
                 return
         with _CurrentLoopForCall(self._loop):
-            self._advancing = self._loop.create_task(self._advance())
+            self._advancing = self._loop.create_task(self._advance(), context=self._context)
 
     async def _advance(self):
         try:
@@ -1602,7 +1606,7 @@ class _MicronautGeneratorDriver:
             self._advancing.cancel()
         elif self._iterator is not None:
             with _CurrentLoopForCall(self._loop):
-                self._loop.create_task(self._close_iterator())
+                self._loop.create_task(self._close_iterator(), context=self._context)
         else:
             self._release()
 
@@ -1631,6 +1635,22 @@ class _MicronautGeneratorDriver:
             return
         self._released = True
         self._java.released()
+
+
+def _micronaut_generator_context(reactive_context):
+    """The contextvars of the tasks of a generator stream, or ``None`` for the current ones.
+
+    Started from within a task, a subscriber without a Reactor context of its own inherits the one of
+    that task, as a coroutine started by Java does (``__micronaut_asyncio_to_completion_stage``).
+    """
+    if reactive_context is None:
+        return None
+    enclosing = _micronaut_reactive_context.get()
+    if enclosing is not None:
+        reactive_context = reactive_context.inheriting(enclosing)
+    context = contextvars.copy_context()
+    context.run(_micronaut_reactive_context.set, reactive_context)
+    return context
 
 
 def _open_async_iterator(source):
@@ -1715,8 +1735,8 @@ def as_publisher(source):
     elif not callable(source) and not hasattr(source, "__aiter__"):
         raise TypeError(f"as_publisher expects an async generator function or an async iterable, got {type(source).__name__}")
 
-    def start(java_subscription):
-        return _MicronautGeneratorDriver(loop, source, java_subscription)
+    def start(java_subscription, reactive_context=None):
+        return _MicronautGeneratorDriver(loop, source, java_subscription, reactive_context)
 
     return _AsyncioStreams.publisher(start, getattr(loop, "_java_loop", None))
 

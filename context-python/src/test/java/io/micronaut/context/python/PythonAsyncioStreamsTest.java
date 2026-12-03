@@ -15,6 +15,9 @@
  */
 package io.micronaut.context.python;
 
+import io.micronaut.core.async.propagation.ReactorPropagation;
+import io.micronaut.core.propagation.PropagatedContext;
+import io.micronaut.core.propagation.PropagatedContextElement;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.Value;
@@ -25,6 +28,7 @@ import org.reactivestreams.Publisher;
 import org.reactivestreams.Subscriber;
 import org.reactivestreams.Subscription;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -580,6 +584,46 @@ final class PythonAsyncioStreamsTest {
     }
 
     @Test
+    void theGeneratorAwaitsPublishersInTheReactorContextOfTheSubscriber() throws Exception {
+        bindContextualClient();
+        Publisher<?> publisher = publisher("""
+            from micronaut_asyncio import as_publisher
+            async def values():
+                yield await target.client.transaction()
+                yield target.client.propagatedElement()
+            as_publisher(values)
+            """);
+        PropagatedContext propagatedContext = PropagatedContext.empty().plus(new TestElement("E1"));
+        List<?> items = Flux.from(publisher)
+            .contextWrite(ctx -> ReactorPropagation.addPropagatedContext(ctx.put("tx", "T1"), propagatedContext))
+            .collectList()
+            .block(java.time.Duration.ofSeconds(10));
+        assertEquals(List.of("T1", "E1"), items);
+        awaitReleased();
+    }
+
+    @Test
+    void theGeneratorRunsInThePropagatedContextOfAPlainSubscriber() throws Exception {
+        bindContextualClient();
+        Publisher<?> publisher = publisher("""
+            from micronaut_asyncio import as_publisher
+            async def values():
+                yield target.client.propagatedElement()
+                yield await target.client.transaction()
+            as_publisher(values)
+            """);
+        ProbeSubscriber probe = new ProbeSubscriber();
+        try (PropagatedContext.Scope ignored = PropagatedContext.getOrEmpty().plus(new TestElement("E2")).propagate()) {
+            publisher.subscribe(probe);
+        }
+        probe.subscription.request(10);
+        assertTrue(probe.terminated.await(10, TimeUnit.SECONDS));
+        assertNull(probe.error.get());
+        assertEquals(List.of("E2", "none"), probe.items);
+        awaitReleased();
+    }
+
+    @Test
     void demandSaturatesInsteadOfOverflowing() throws Exception {
         Publisher<?> publisher = publisher("""
             from micronaut_asyncio import as_publisher
@@ -815,6 +859,16 @@ final class PythonAsyncioStreamsTest {
         return context.eval(PYTHON, source).asHostObject();
     }
 
+    private void bindContextualClient() {
+        Value target = context.eval(PYTHON, """
+            class Target:
+                pass
+            Target()
+            """);
+        PythonCoercion.putMember(target, "client", PythonCoercion.asyncMemberValue(target, new ContextualClient()));
+        context.getBindings(PYTHON).putMember("target", target);
+    }
+
     private int advances() {
         return (int) context.getBindings(PYTHON).getMember("advances").getArraySize();
     }
@@ -843,6 +897,23 @@ final class PythonAsyncioStreamsTest {
             Thread.sleep(10);
         }
         assertEquals(0, activeExecutions(), "the stream did not release its execution");
+    }
+
+    public record TestElement(String name) implements PropagatedContextElement {
+    }
+
+    /**
+     * Members whose results read the Reactor context of their subscriber or the propagated context of the caller.
+     */
+    public static final class ContextualClient {
+
+        public Mono<String> transaction() {
+            return Mono.deferContextual(ctx -> Mono.just(ctx.getOrDefault("tx", "none")));
+        }
+
+        public String propagatedElement() {
+            return PropagatedContext.getOrEmpty().find(TestElement.class).map(TestElement::name).orElse("none");
+        }
     }
 
     /**

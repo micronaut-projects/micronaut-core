@@ -296,7 +296,8 @@ public final class PythonAsyncioStreams {
         @Override
         public void subscribe(Subscriber<? super Object> subscriber) {
             Objects.requireNonNull(subscriber, "subscriber");
-            GeneratorSubscription subscription = new GeneratorSubscription(subscriber, start, eventLoop, context);
+            // the generator's tasks run in the reactive context of the subscriber, as a coroutine's do
+            GeneratorSubscription subscription = new GeneratorSubscription(subscriber, start, eventLoop, context, PythonPublishers.subscriberContext(subscriber));
             subscriber.onSubscribe(subscription);
             subscription.start();
         }
@@ -323,16 +324,19 @@ public final class PythonAsyncioStreams {
         private final AtomicBoolean terminated = new AtomicBoolean();
         private final AtomicBoolean released = new AtomicBoolean();
         private final AtomicBoolean executing = new AtomicBoolean();
+        private final @Nullable PythonReactiveContext reactiveContext;
         // driver and pendingDemand are only touched on the loop (or, without a loop, under the GIL)
         private @Nullable Value driver;
         private long pendingDemand;
         private boolean startFailed;
 
-        private GeneratorSubscription(Subscriber<? super Object> subscriber, Value start, @Nullable PythonEventLoop eventLoop, Context context) {
+        private GeneratorSubscription(Subscriber<? super Object> subscriber, Value start, @Nullable PythonEventLoop eventLoop, Context context,
+                                      @Nullable PythonReactiveContext reactiveContext) {
             this.subscriber = subscriber;
             this.start = start;
             this.eventLoop = eventLoop;
             this.context = context;
+            this.reactiveContext = reactiveContext;
         }
 
         private void start() {
@@ -349,7 +353,7 @@ public final class PythonAsyncioStreams {
         private void createDriver() {
             Value created;
             try {
-                created = start.execute(this);
+                created = start.execute(this, reactiveContext);
             } catch (RuntimeException e) {
                 // no driver: no Python code of this stream will run, so the lease ends here
                 startFailed = true;
