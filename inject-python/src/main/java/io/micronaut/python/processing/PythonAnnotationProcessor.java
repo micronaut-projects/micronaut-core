@@ -664,43 +664,35 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
                             // a source outside every source directory was already rejected by the parser; one
                             // inside two (a root nested in another) is copied once, for the innermost
                             String owningSrcDir = PythonAstParser.sourceDirOf(Arrays.asList(srcDirs), source.getPath());
-                            for (String configuredSrcDir : owningSrcDir == null ? List.<String>of() : List.of(owningSrcDir)) {
-                                String srcDir = normalizeResourcePath(configuredSrcDir);
-                                String path = normalizeResourcePath(source.getPath());
-                                int i = path.indexOf(srcDir);
-                                if (i == -1) {
-                                    continue;
-                                }
-                                if (i > 0) {
-                                    path = path.substring(i + srcDir.length() + 1);
-                                }
-
-                                if (!srcDir.isEmpty() && path.startsWith(srcDir)) {
-                                    path = path.substring(srcDir.length() + 1);
-                                }
-                                String targetSource = APPLICATION_SRC_PATH + path;
-                                List<String> classNames = importedClassNames(transformResult, environment);
-                                if (processSharedOutputs && !classNames.isEmpty()) {
-                                    // has classes
-                                    int parentIndex = path.lastIndexOf('/');
-                                    if (parentIndex > -1) {
-                                        String parentPath = path.substring(0, parentIndex + 1);
-                                        allModules.computeIfAbsent(new PathEntry(parentPath, path.substring(parentIndex)), k -> new ArrayList<>())
-                                            .addAll(classNames);
-                                    } else {
-                                        allModules.computeIfAbsent(new PathEntry("", path), k -> new ArrayList<>())
-                                            .addAll(classNames);
-                                    }
-                                }
-                                if (isAffectedSource(source)) {
-                                    writeApplicationPythonToVfs(
-                                        filesList,
-                                        targetSource,
-                                        source.getCharacters().toString(),
-                                        transformResult,
-                                        originatingElement
-                                    );
-                                }
+                            String srcDir = owningSrcDir == null ? null : normalizeResourcePath(owningSrcDir);
+                            String path = normalizeResourcePath(source.getPath());
+                            int i = srcDir == null ? -1 : path.indexOf(srcDir);
+                            if (i == -1) {
+                                continue;
+                            }
+                            if (i > 0) {
+                                path = path.substring(i + srcDir.length() + 1);
+                            }
+                            if (!srcDir.isEmpty() && path.startsWith(srcDir)) {
+                                path = path.substring(srcDir.length() + 1);
+                            }
+                            String targetSource = APPLICATION_SRC_PATH + path;
+                            List<String> classNames = importedClassNames(transformResult, environment);
+                            if (processSharedOutputs && !classNames.isEmpty()) {
+                                int parentIndex = path.lastIndexOf('/');
+                                PathEntry module = parentIndex > -1
+                                    ? new PathEntry(path.substring(0, parentIndex + 1), path.substring(parentIndex))
+                                    : new PathEntry("", path);
+                                allModules.computeIfAbsent(module, k -> new ArrayList<>()).addAll(classNames);
+                            }
+                            if (isAffectedSource(source)) {
+                                writeApplicationPythonToVfs(
+                                    filesList,
+                                    targetSource,
+                                    source.getCharacters().toString(),
+                                    transformResult,
+                                    originatingElement
+                                );
                             }
                         }
 
