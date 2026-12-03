@@ -179,6 +179,64 @@ class BetaService:
         tempTargetDir.deleteDir()
     }
 
+    def "test Python source roots whose names share a prefix are kept apart"() {
+        given: "py is a prefix of py2, but not one of its directories"
+        def parent = File.createTempDir("pyronaut-test-prefix-roots", "")
+        def firstRoot = new File(parent, "py")
+        def secondRoot = new File(parent, "py2")
+        def tempTargetDir = File.createTempDir("pyronaut-test-prefix-roots-target", "")
+        new File(firstRoot, "alpha").mkdirs()
+        new File(secondRoot, "beta").mkdirs()
+        new File(firstRoot, "alpha/AlphaService.py").text = '''from jakarta.inject import Singleton
+
+@Singleton
+class AlphaService:
+    def value(self) -> str:
+        return "alpha"
+'''
+        def betaCode = '''from jakarta.inject import Singleton
+
+@Singleton
+class BetaService:
+    def value(self) -> str:
+        return "beta"
+'''
+        new File(secondRoot, "beta/BetaService.py").text = betaCode
+        def compiler = PyronautCompiler.builder()
+            .pythonSrc("${firstRoot.absolutePath},${secondRoot.absolutePath}")
+            .targetDir(tempTargetDir)
+            .build()
+
+        when:
+        compiler.compile()
+        def classLoader = new URLClassLoader(tempTargetDir.toURI().toURL())
+        def context = ApplicationContext.builder()
+            .classLoader(classLoader)
+            .build()
+            .start()
+        def vfsSources = []
+        new File(tempTargetDir, "META-INF/${PythonAnnotationProcessor.APPLICATION_SRC_PATH}").eachFileRecurse { file ->
+            if (file.name.endsWith(".py") && !file.name.startsWith("__")) {
+                vfsSources << tempTargetDir.toPath().relativize(file.toPath()).toString().replace('\\', '/')
+            }
+        }
+
+        then: "each module is copied once, under the root it belongs to, and keeps its package"
+        vfsSources.sort() == [
+            "META-INF/${PythonAnnotationProcessor.APPLICATION_SRC_PATH}alpha/AlphaService.py".toString(),
+            "META-INF/${PythonAnnotationProcessor.APPLICATION_SRC_PATH}beta/BetaService.py".toString()
+        ]
+        new File(tempTargetDir, "META-INF/${PythonAnnotationProcessor.APPLICATION_SRC_PATH}beta/BetaService.py").text == betaCode
+        context.getBean(classLoader.loadClass('alpha.AlphaService')) != null
+        context.getBean(classLoader.loadClass('beta.BetaService')) != null
+
+        cleanup:
+        context?.close()
+        classLoader?.close()
+        parent.deleteDir()
+        tempTargetDir.deleteDir()
+    }
+
     def "test buildClassLoader uses explicit parent classloader"() {
         given:
         def parent = new ClassLoader(getClass().classLoader) {

@@ -661,8 +661,10 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
                         Map<PathEntry, List<String>> allModules = new LinkedHashMap<>();
                         for (PythonAstParser.TransformResult transformResult : transformedList) {
                             Source source = transformResult.originalSource();
-                            // a source outside every source directory was already rejected by the parser
-                            for (String configuredSrcDir : srcDirs) {
+                            // a source outside every source directory was already rejected by the parser; one
+                            // inside two (a root nested in another) is copied once, for the innermost
+                            String owningSrcDir = PythonAstParser.sourceDirOf(Arrays.asList(srcDirs), source.getPath());
+                            for (String configuredSrcDir : owningSrcDir == null ? List.<String>of() : List.of(owningSrcDir)) {
                                 String srcDir = normalizeResourcePath(configuredSrcDir);
                                 String path = normalizeResourcePath(source.getPath());
                                 int i = path.indexOf(srcDir);
@@ -891,11 +893,9 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
                 continue;
             }
             String packageName = PYTHON_LANGUAGE;
-            for (String srcDir : srcDirs) {
-                if (source.getPath() != null && PythonAstParser.isWithinSourceDir(srcDir, source.getPath())) {
-                    packageName = PythonAstParser.getPackageNameOfSource(srcDir, source);
-                    break;
-                }
+            String srcDir = source.getPath() == null ? null : PythonAstParser.sourceDirOf(Arrays.asList(srcDirs), source.getPath());
+            if (srcDir != null) {
+                packageName = PythonAstParser.getPackageNameOfSource(srcDir, source);
             }
             for (String className : transformed.allClassNames()) {
                 names.add(packageName + '.' + className);
@@ -1112,11 +1112,12 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
         for (PythonAstParser.TransformResult transformed : transformedList) {
             Source source = transformed.originalSource();
             String packageName = "";
-            for (String srcDir : values.src()) {
-                if (source.getPath() == null || PythonAstParser.isWithinSourceDir(srcDir, source.getPath())) {
-                    packageName = PythonAstParser.getPackageNameOfSource(srcDir, source);
-                    break;
-                }
+            List<String> sourceDirs = Arrays.asList(values.src());
+            String srcDir = source.getPath() == null
+                ? (sourceDirs.isEmpty() ? null : sourceDirs.get(0))
+                : PythonAstParser.sourceDirOf(sourceDirs, source.getPath());
+            if (srcDir != null) {
+                packageName = PythonAstParser.getPackageNameOfSource(srcDir, source);
             }
             PythonSource pythonSource = new PythonSource(source.getName(), packageName, parser.extractCalls(source));
             for (PythonSourceVisitor visitor : pythonSourceVisitors) {
