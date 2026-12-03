@@ -561,7 +561,7 @@ public final class PythonContextRuntime {
      * @since 5.2.0
      */
     @UsedByGeneratedCode
-    public static <T extends @Nullable Object> T withPooled(PythonClassReference classReference, java.util.function.Function<Value, T> fn) {
+    public static <T extends @Nullable Object> @Nullable T withPooled(PythonClassReference classReference, java.util.function.Function<Value, T> fn) {
         if (shouldOffloadPooledExecution()) {
             return offloadPooledExecution(() -> withPooled(classReference, fn));
         }
@@ -734,7 +734,7 @@ public final class PythonContextRuntime {
             && PythonAsyncioRuntime.currentEventLoopForContext() == null;
     }
 
-    static <T> T offloadPooledExecution(Supplier<T> action) {
+    static <T extends @Nullable Object> T offloadPooledExecution(Supplier<T> action) {
         BeanProvider<ExecutorService> provider = pooledExecutorServiceProvider();
         if (provider == null || !provider.isResolvable()) {
             return action.get();
@@ -810,11 +810,11 @@ public final class PythonContextRuntime {
      */
     @UsedByGeneratedCode
     public static Value invokePooled(PythonClassReference classReference, String methodName, Object... args) {
-        return withPooled(classReference, v -> PythonInvocation.invokePythonMethod(
+        return Objects.requireNonNull(withPooled(classReference, v -> PythonInvocation.invokePythonMethod(
             v,
             methodName,
             PythonCoercion.coerceArgumentsToContext(v.getContext(), args)
-        ));
+        )));
     }
 
     /**
@@ -829,11 +829,11 @@ public final class PythonContextRuntime {
      */
     @UsedByGeneratedCode
     public static CompletionStage<?> invokePooledAsync(PythonClassReference classReference, String methodName, Object... args) {
-        return withPooledStage(classReference, v -> PythonAsyncioRuntime.toCompletionStage(PythonInvocation.invokePythonMethod(
+        return Objects.requireNonNull(withPooledStage(classReference, v -> PythonAsyncioRuntime.toCompletionStage(PythonInvocation.invokePythonMethod(
             v,
             methodName,
             PythonCoercion.coerceArgumentsToContext(v.getContext(), args)
-        )));
+        ))));
     }
 
     /**
@@ -868,11 +868,11 @@ public final class PythonContextRuntime {
      */
     @UsedByGeneratedCode
     public static Publisher<?> invokePooledPublisher(PythonClassReference classReference, String methodName, Object... args) {
-        return withPooled(classReference, v -> PythonAsyncioRuntime.generatorToPublisher(PythonInvocation.invokePythonMethod(
+        return Objects.requireNonNull(withPooled(classReference, v -> PythonAsyncioRuntime.generatorToPublisher(PythonInvocation.invokePythonMethod(
             v,
             methodName,
             PythonCoercion.coerceArgumentsToContext(v.getContext(), args)
-        )));
+        ))));
     }
 
     /**
@@ -893,7 +893,7 @@ public final class PythonContextRuntime {
         )));
     }
 
-    private static CompletionStage<?> withPooledStage(PythonClassReference classReference, Function<Value, CompletionStage<?>> fn) {
+    private static @Nullable CompletionStage<?> withPooledStage(PythonClassReference classReference, Function<Value, CompletionStage<?>> fn) {
         if (shouldOffloadPooledExecution()) {
             return offloadPooledExecution(() -> withPooledStage(classReference, fn));
         }
