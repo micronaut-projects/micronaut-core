@@ -938,7 +938,7 @@ class Caller:
             self.advised.describeBook(Book("Dune")),
             ",".join(items),
             ",".join(self.advised.ordered().keys()),
-            str(type(nothing) is type(None)),
+            str(nothing is None),
             self.advised.gather("a", "b"),
         ])
 '''
@@ -1084,7 +1084,7 @@ class Caller:
             self.advised.joined(items),
             self.advised.gather("a", "b"),
             ",".join(self.advised.names()),
-            ",".join(self.advised.kept(items)),
+            ",".join(self.advised.kept(["a"])),
         ])
 '''
         def context = buildContext(pythonCode)

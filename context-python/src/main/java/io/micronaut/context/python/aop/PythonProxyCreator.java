@@ -717,7 +717,7 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
             Value original = python;
             BoxedValue boxedResult = boxed;
             if (original != null && boxedResult != null && boxedResult.isUnchanged(result)
-                && PythonCoercion.isValueInContext(original, context)) {
+                && context.equals(original.getContext())) {
                 return original;
             }
             if (result instanceof ValueCoercible) {
@@ -964,7 +964,7 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
      */
     private static Object[] toPolyglotArray(Value[] pythonArgs,
                                             BoxedValue[] boxedArgs,
-                                            Object[] parameterValues,
+                                            @Nullable Object[] parameterValues,
                                             Argument<?>[] arguments,
                                             Context context) {
         boolean packed = packsVarargs(pythonArgs, arguments);
@@ -974,7 +974,7 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
             out.add(pythonArgument(pythonArgs[i], boxedArgs[i], parameterValues[i], arguments[i].getType(), context));
         }
         if (packed) {
-            Object varargs = parameterValues[fixed];
+            @Nullable Object varargs = parameterValues[fixed];
             if (boxedArgs[fixed].isUnchanged(varargs) && allInContext(pythonArgs, fixed, context)) {
                 out.addAll(Arrays.asList(pythonArgs).subList(fixed, pythonArgs.length));
             } else if (varargs != null) {
@@ -1034,13 +1034,18 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
             if (type == ArrayList.class || type == LinkedHashSet.class) {
                 return ((Collection<?>) value).toArray();
             }
-            if (type.isArray()) {
-                int length = Array.getLength(value);
-                Object copy = Array.newInstance(type.getComponentType(), length);
-                System.arraycopy(value, 0, copy, 0, length);
-                return copy;
-            }
-            return null;
+            return switch (value) {
+                case Object[] array -> array.clone();
+                case int[] array -> array.clone();
+                case long[] array -> array.clone();
+                case double[] array -> array.clone();
+                case float[] array -> array.clone();
+                case boolean[] array -> array.clone();
+                case byte[] array -> array.clone();
+                case short[] array -> array.clone();
+                case char[] array -> array.clone();
+                default -> null;
+            };
         }
 
         /**
