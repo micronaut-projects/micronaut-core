@@ -566,6 +566,35 @@ public final class PythonCoercion {
     }
 
     /**
+     * Coerce a value an interceptor chain of an advised Python method hands to Python: an argument an
+     * interceptor replaced, or the result of the chain.
+     * <p>
+     * The value is converted as a bridge argument is, so the Python code receives Python values (a
+     * {@code date}, a {@code Decimal}, the object of a generated wrapper) rather than Java objects, and a
+     * {@code null} is the {@code None} of the context rather than a foreign null. A generated wrapper of
+     * a bean of another context (an object of one context that a Java introduction returns to a pooled
+     * caller, say) cannot be reconstructed there and stays the host wrapper, whose calls return to the
+     * context that owns it.
+     *
+     * @param value The value
+     * @param context The context of the Python code receiving it
+     * @param declaredType The declared Java type, or {@code null} to convert by the value alone
+     * @return The value to hand to Python
+     */
+    public static Object coerceAdvisedValue(@Nullable Object value, Context context, @Nullable Class<?> declaredType) {
+        if (value == null) {
+            return PythonContextRuntime.none(context);
+        }
+        if (value instanceof ValueCoercible coercible
+            && !(value instanceof PooledValueCoercible)
+            && !isValueInContext(coercible.asPolyglotValue(), context)) {
+            return value;
+        }
+        Object coerced = declaredType == null ? coerceToContext(value, context) : coerceToContext(value, context, declaredType);
+        return coerced == null ? PythonContextRuntime.none(context) : coerced;
+    }
+
+    /**
      * Determines whether a polyglot value belongs to the supplied context.
      *
      * @param value The value to inspect

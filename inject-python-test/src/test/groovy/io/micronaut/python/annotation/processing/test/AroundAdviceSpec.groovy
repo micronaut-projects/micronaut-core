@@ -835,4 +835,128 @@ class Test:
         context?.close()
     }
 
+    void "test an advised Python method receives and returns the Python values of its caller"() {
+        given:
+        def pythonCode = '''
+import dataclasses
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
+
+from jakarta.inject import Singleton
+from micronaut.aop import InterceptorBean, MethodInvocationContext, Around
+from micronaut.context.annotation import Executable
+from micronaut.core.annotation import Introspected
+import java
+
+@Around
+def Passing(func):
+    return func
+
+@Around
+def Replacing(func):
+    return func
+
+MethodInterceptor = java.type("io.micronaut.aop.MethodInterceptor")
+LocalDate = java.type("java.time.LocalDate")
+
+@InterceptorBean(Passing)
+class PassingInterceptor(MethodInterceptor):
+    def intercept(self, context : MethodInvocationContext):
+        return context.proceed()
+
+@InterceptorBean(Replacing)
+class ReplacingInterceptor(MethodInterceptor):
+    def intercept(self, context : MethodInvocationContext):
+        context.getParameters().get("when").setValue(LocalDate.of(2020, 1, 2))
+        return context.proceed()
+
+@Introspected
+@dataclass
+class Book:
+    title: str
+
+def describe(when):
+    return f"{type(when).__name__}:{isinstance(when, date)}:{when.year}"
+
+@Singleton
+class Advised:
+    @Passing
+    @Executable
+    def describeDate(self, when: date) -> str:
+        return describe(when)
+
+    @Replacing
+    @Executable
+    def replacedDate(self, when: date) -> str:
+        return describe(when)
+
+    @Passing
+    @Executable
+    def describeAmount(self, amount: Decimal) -> str:
+        return f"{isinstance(amount, Decimal)}:{amount + Decimal(1)}"
+
+    @Passing
+    @Executable
+    def describeBook(self, book: Book) -> str:
+        return f"{isinstance(book, Book)}:{dataclasses.asdict(book)['title']}"
+
+    @Passing
+    @Executable
+    def append(self, items: list[str]) -> None:
+        items.append("x")
+
+    @Passing
+    @Executable
+    def ordered(self) -> dict[str, int]:
+        return {"b": 1, "a": 2, "c": 3}
+
+    @Passing
+    @Executable
+    def nothing(self) -> str | None:
+        return None
+
+    @Passing
+    @Executable
+    def gather(self, *names: str) -> str:
+        return "+".join(names)
+
+@Singleton
+class Caller:
+    def __init__(self, advised: Advised):
+        self.advised = advised
+
+    @Executable
+    def run(self) -> str:
+        items = ["a"]
+        self.advised.append(items)
+        nothing = self.advised.nothing()
+        return "|".join([
+            self.advised.describeDate(date(2024, 5, 6)),
+            self.advised.replacedDate(date(2024, 5, 6)),
+            self.advised.describeAmount(Decimal("1.5")),
+            self.advised.describeBook(Book("Dune")),
+            ",".join(items),
+            ",".join(self.advised.ordered().keys()),
+            str(type(nothing) is type(None)),
+            self.advised.gather("a", "b"),
+        ])
+'''
+        def context = buildContext(pythonCode)
+        def advised = getBean(context, "python.Advised")
+        def caller = getBean(context, "python.Caller")
+
+        expect: "a Python caller passes and receives Python values"
+        caller.run() == "date:True:2024|date:True:2020|True:2.5|True:Dune|a,x|b,a,c|True|a+b"
+
+        and: "a Java caller too"
+        advised.describeDate(java.time.LocalDate.of(2024, 5, 6)) == "date:True:2024"
+        advised.replacedDate(java.time.LocalDate.of(2024, 5, 6)) == "date:True:2020"
+        advised.describeAmount(new BigDecimal("1.5")) == "True:2.5"
+        advised.nothing() == null
+
+        cleanup:
+        context?.close()
+    }
+
 }

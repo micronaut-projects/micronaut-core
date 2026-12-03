@@ -29,7 +29,6 @@ import io.micronaut.context.python.PythonCoercion;
 import io.micronaut.context.python.PythonConversion;
 import io.micronaut.context.python.PooledValueCoercible;
 import io.micronaut.context.python.PythonInvocation;
-import io.micronaut.context.python.PythonPublishers;
 import io.micronaut.context.python.PythonAsyncioRuntime;
 import io.micronaut.context.BeanContext;
 import io.micronaut.context.python.GraalPyHostAccessFactory;
@@ -71,7 +70,6 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
-import java.util.stream.Stream;
 
 import static io.micronaut.aop.Adapter.InternalAttributes.ADAPTED_BEAN;
 
@@ -603,6 +601,9 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
                 interceptors = Arrays.copyOfRange(interceptors, interceptors.length - 1, interceptors.length);
             }
             Object[] javaArgs = fromPolyglotArray(args, executableMethod.getArguments());
+            // the chain writes replaced arguments into javaArgs: keep what was boxed to tell them apart
+            Object[] boxedArgs = javaArgs.clone();
+            OriginalResult originalResult = new OriginalResult();
             @SuppressWarnings("unchecked")
             T tb;
             if (targetBeanSupplier != null) {
@@ -629,9 +630,13 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
                     Value executable = bindOriginalFunction
                         ? PythonInvocation.bindPythonDescriptor(originalFunction, tb, owner)
                         : originalFunction;
-                    Value result = executable.execute(
-                        toPolyglotArray(invocationContext.getParameterValues(), executable.getContext())
-                    );
+                    Value result = executable.execute(toPolyglotArray(
+                        args,
+                        boxedArgs,
+                        invocationContext.getParameterValues(),
+                        executableMethod.getArguments(),
+                        executable.getContext()
+                    ));
                     if (executableMethod.getReturnType().getType() == void.class) {
                         return null;
                     }
@@ -643,7 +648,9 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
                         && Publisher.class.isAssignableFrom(executableMethod.getReturnType().getType())) {
                         return PythonAsyncioRuntime.generatorToPublisher(result);
                     }
-                    return box(executableMethod.getReturnType().asArgument(), result);
+                    Object boxed = box(executableMethod.getReturnType().asArgument(), result);
+                    originalResult.set(boxed, result);
+                    return boxed;
                 };
             }
             Object result = new MethodInterceptorChain(finalInterceptors, tb, executableMethod, javaArgs).proceed();
@@ -655,8 +662,43 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
             if (asyncGeneratorFunction && result instanceof Publisher<?> publisher) {
                 return PythonAsyncioRuntime.asyncioHelper(Context.getCurrent(), "as_async_iterable").execute(publisher);
             }
-            return unbox(owner.getContext(), result);
+            // the caller may run in another context than the one the proxy was created in, as above
+            return originalResult.toPython(result, Context.getCurrent());
         };
+    }
+
+    /**
+     * The result of the original Python function of an advised method, as the terminal interceptor of
+     * one call boxed it, to hand the Python value back when the chain returns it unchanged.
+     */
+    private static final class OriginalResult {
+        @Nullable
+        private Object boxed;
+        @Nullable
+        private Value python;
+
+        void set(@Nullable Object boxed, Value python) {
+            this.boxed = boxed;
+            this.python = python;
+        }
+
+        /**
+         * The value the Python caller receives for the result of the chain: the value the original
+         * function returned when no interceptor replaced it, so the caller gets what it would without
+         * advice (the same object, a {@code dict} in its order, {@code None}); a generated wrapper as the
+         * host object it is, as Java hands one to Python, so writes reach the state Java holds; anything
+         * else converted to the context of the caller.
+         */
+        Object toPython(@Nullable Object result, Context context) {
+            Value original = python;
+            if (original != null && result == boxed && PythonCoercion.isValueInContext(original, context)) {
+                return original;
+            }
+            if (result instanceof ValueCoercible) {
+                return result;
+            }
+            return PythonCoercion.coerceAdvisedValue(result, context, null);
+        }
     }
 
     /**
@@ -681,6 +723,7 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
             RuntimeProxyDefinition.InterceptedMethod<T> interceptedMethod = methodSelector.find(args);
             ExecutableMethod<T, ?> executableMethod = interceptedMethod.executableMethod();
             Object[] javaArgs = fromPolyglotArray(args, executableMethod.getArguments());
+            Object[] boxedArgs = javaArgs.clone();
             T targetBean = targetBeanSupplier.get();
             if (targetBean == null) {
                 throw new IllegalStateException("Target bean has not been initialized yet");
@@ -689,12 +732,18 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
             Interceptor<T, ?>[] finalInterceptors = Arrays.copyOf(interceptors, interceptors.length + 1, Interceptor[].class);
             finalInterceptors[finalInterceptors.length - 1] = invocationContext -> {
                 Value targetValue = asValue(targetBean);
-                Object value = invocationContext.getParameterValues()[0];
-                targetValue.putMember(propertyName, PythonCoercion.coerceToContext(value, targetValue.getContext()));
+                Object[] values = toPolyglotArray(
+                    args,
+                    boxedArgs,
+                    invocationContext.getParameterValues(),
+                    executableMethod.getArguments(),
+                    targetValue.getContext()
+                );
+                targetValue.putMember(propertyName, values[0]);
                 return null;
             };
             Object result = new MethodInterceptorChain(finalInterceptors, targetBean, executableMethod, javaArgs).proceed();
-            return unbox(asValue(targetBean).getContext(), result);
+            return result instanceof ValueCoercible ? result : PythonCoercion.coerceAdvisedValue(result, Context.getCurrent(), null);
         };
     }
 
@@ -769,55 +818,6 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
         }
         overloadedMethodsByArity.replaceAll((ignored, arityMethods) -> List.copyOf(arityMethods));
         return new OverloadedMethodSelector<>(methodName, methods, overloadedMethodsByArity);
-    }
-
-    @Nullable
-    private Object unbox(Context context, @Nullable Object result) {
-        return switch (result) {
-            case null -> null;
-            case Value value -> value;
-            case ValueCoercible valueCoercible -> valueCoercible;
-            case List<?> list -> {
-                List<@Nullable Object> newList = new ArrayList<>(list.size());
-                for (Object o : list) {
-                    newList.add(unbox(context, o));
-                }
-                yield newList;
-            }
-            case Set<?> set -> {
-                Set<@Nullable Object> newSet = new LinkedHashSet<>(set.size());
-                for (Object o : set) {
-                    newSet.add(unbox(context, o));
-                }
-                yield newSet;
-            }
-            case Map<?, ?> map -> {
-                Map<Object, Object> newMap = new java.util.HashMap<>(map.size());
-                for (Map.Entry<?, ?> entry : map.entrySet()) {
-                    newMap.put(unbox(context, entry.getKey()), unbox(context, entry.getValue()));
-                }
-                yield newMap;
-            }
-            case Object[] array -> {
-                Object[] newArray = new Object[array.length];
-                for (int i = 0; i < array.length; i++) {
-                    newArray[i] = unbox(context, array[i]);
-                }
-                yield newArray;
-            }
-            case Collection<?> collection -> {
-                List<Object> newList = new ArrayList<>(collection.size());
-                for (Object o : collection) {
-                    newList.add(unbox(context, o));
-                }
-                yield newList;
-            }
-            case Stream<?> stream -> stream.map(value -> unbox(context, value));
-            case Optional<?> optional -> optional.map(value -> unbox(context, value));
-            case CompletionStage<?> completionStage -> completionStage;
-            case Publisher<?> publisher -> PythonPublishers.map(publisher, value -> unbox(context, value));
-            default -> result;
-        };
     }
 
     private <T> @Nullable T box(Class<T> type, Value value) {
@@ -914,13 +914,62 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
         return box(type, value);
     }
 
-    private Object[] toPolyglotArray(Object[] in, Context context) {
-        Object[] out = new Object[in.length];
-        for (int i = 0; i < in.length; i++) {
-            Object parameterValue = in[i];
-            out[i] = context.asValue(parameterValue);
+    /**
+     * The arguments the original Python function of an advised method is called with.
+     * <p>
+     * An argument no interceptor replaced is the Python value the caller passed, so the function sees
+     * what it would see without advice: the same object (an instance of its own class, not the Java
+     * wrapper of one), the same list (an item it appends reaches the caller) and values of the standard
+     * library types rather than the Java types they were boxed to. An argument an interceptor replaced
+     * is converted to the context as a bridge argument is. The trailing values that were packed into a
+     * Java varargs array are passed as separate positional arguments again.
+     *
+     * @param pythonArgs The arguments the proxy was called with
+     * @param boxedArgs The Java arguments boxed from them
+     * @param parameterValues The arguments at the end of the interceptor chain
+     * @param arguments The arguments of the method
+     * @param context The context of the original function
+     * @return The arguments of the Python call
+     */
+    private static Object[] toPolyglotArray(Value[] pythonArgs,
+                                            Object[] boxedArgs,
+                                            Object[] parameterValues,
+                                            Argument<?>[] arguments,
+                                            Context context) {
+        boolean packed = packsVarargs(pythonArgs, arguments);
+        int fixed = packed ? arguments.length - 1 : parameterValues.length;
+        List<Object> out = new ArrayList<>(pythonArgs.length);
+        for (int i = 0; i < fixed; i++) {
+            out.add(pythonArgument(pythonArgs[i], boxedArgs[i], parameterValues[i], arguments[i].getType(), context));
         }
-        return out;
+        if (packed) {
+            Object varargs = parameterValues[fixed];
+            if (varargs == boxedArgs[fixed] && allInContext(pythonArgs, fixed, context)) {
+                out.addAll(Arrays.asList(pythonArgs).subList(fixed, pythonArgs.length));
+            } else if (varargs != null) {
+                Class<?> componentType = arguments[fixed].getType().getComponentType();
+                for (Object element : PythonInvocation.withVarargs(new Object[0], varargs)) {
+                    out.add(PythonCoercion.coerceAdvisedValue(element, context, componentType));
+                }
+            }
+        }
+        return out.toArray();
+    }
+
+    private static Object pythonArgument(Value pythonArg, @Nullable Object boxed, @Nullable Object value, Class<?> declaredType, Context context) {
+        if (value == boxed && PythonCoercion.isValueInContext(pythonArg, context)) {
+            return pythonArg;
+        }
+        return PythonCoercion.coerceAdvisedValue(value, context, declaredType);
+    }
+
+    private static boolean allInContext(Value[] values, int from, Context context) {
+        for (int i = from; i < values.length; i++) {
+            if (!PythonCoercion.isValueInContext(values[i], context)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private Object[] fromPolyglotArray(Value[] in, Argument<?>[] arguments) {
