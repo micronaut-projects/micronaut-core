@@ -193,6 +193,26 @@ def _erased(type_name):
     return type_name if index < 0 else type_name[:index]
 
 
+def python_implementer(checker, java_type):
+    """
+    The name of a Python class of the compilation whose generated class is a Java type (a Java interface or
+    class it implements or extends, directly or through a Python base) assignable to the Java type, or None.
+    A call through the Java type may dispatch to the object of that class, whose method runs Python. Object
+    is left out: every class is one, and what is rendered, compared or hashed is checked where it happens
+    (EventLoopSafety). A Python bean of another compilation or jar behind the type is not seen here.
+    """
+    classes = getattr(checker, "python_classes", None)
+    facts = getattr(checker, "facts", None)
+    erased = _erased(java_type)
+    if classes is None or facts is None or erased == "java.lang.Object":
+        return None
+    for model in classes.all():
+        for base in model.java_bases():
+            if facts.isAssignable(_erased(base.name()), erased):
+                return model.name
+    return None
+
+
 def _descriptor_parameter_types(signature):
     """
     The parameter types a call of the Java method names in its descriptor: a parameter declared with a type
@@ -2726,6 +2746,12 @@ class Lowering:
             self.calls_java = True
             if self.java_code:
                 self.java_code[-1].append(owner if kind == "constructor" else f"{owner}.{name}")
+            if self.python_entry is None and kind != "constructor" and not static:
+                # a Java interface or class a Python class of the compilation implements: the object behind
+                # the value may be that class's, whose method runs Python
+                implementer = python_implementer(self.checker, owner)
+                if implementer is not None:
+                    self.python_entry = f"calls [{owner}.{name}], which the Python class [{implementer}] implements"
         elif self.python_entry is None:
             # a member of a generated class the lowering does not resolve to a function of the compilation
             self.python_entry = f"calls [{owner}.{name}], which may run Python"

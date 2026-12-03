@@ -238,6 +238,80 @@ def shouted(name: str) -> str:
         context?.close()
     }
 
+    void "a compiled route reaching a Python bean through Java stays off the event loop"() {
+        given:
+        ApplicationContext context = buildContext('''
+from jakarta.inject import Singleton
+from micronaut.http.annotation import Controller, Get
+from java.util import Objects
+from io.micronaut.python.annotation.processing.test import PooledGreeting
+from micronaut.aop import Around, InterceptorBean, MethodInvocationContext
+import java
+
+MethodInterceptor = java.type("io.micronaut.aop.MethodInterceptor")
+
+@Around
+def Logged(target):
+    return target
+
+@Singleton
+@InterceptorBean(Logged)
+class LoggingInterceptor(MethodInterceptor):
+    def intercept(self, context: MethodInvocationContext):
+        return context.proceed()
+
+@Singleton
+class PyGreeting(PooledGreeting):
+    def greet(self, name: str) -> str:
+        return "hi " + name
+
+@Singleton
+class Note:
+    def text(self) -> str:
+        return "note"
+
+@Controller("/safety")
+class SafetyController:
+    def __init__(self, greeting: PooledGreeting, note: Note):
+        self.greeting = greeting
+        self.note = note
+
+    @Get("/plain/{name}")
+    def plain(self, name: str) -> str:
+        return name + "!"
+
+    @Get("/via/{name}")
+    def via(self, name: str) -> str:
+        return self.greeting.greet(name)
+
+    @Get("/logged/{name}")
+    @Logged
+    def logged(self, name: str) -> str:
+        return name + "?"
+
+    @Get("/hashed/{name}")
+    def hashed(self, name: str) -> int:
+        return Objects.hashCode(self.note) + len(name)
+''', true)
+        def controller = context.classLoader.loadClass("python.SafetyController")
+        def definition = context.getBeanDefinition(controller)
+        def safe = { String method -> definition.findMethod(method, String).get().hasAnnotation("io.micronaut.context.python.annotation.EventLoopSafe") }
+
+        expect: "the Java interface is implemented by a Python bean of the compilation, the Java method may hash the Python object, the interceptor chain may run a Python interceptor"
+        ['plain', 'via', 'hashed', 'logged'].every { name ->
+            def decision = decisions.find { it.qualifiedName() == "SafetyController.$name" }
+            assert decision.outcome() == StaticCompilationDecision.Outcome.COMPILED : "$name: ${decision.reasons()*.message()}"
+            true
+        }
+        safe('plain')
+        !safe('via')
+        !safe('hashed')
+        !safe('logged')
+
+        cleanup:
+        context?.close()
+    }
+
     void "an advised module route is not compiled: its validation and its interceptors run"() {
         given:
         PythonStatic.resetEntries()

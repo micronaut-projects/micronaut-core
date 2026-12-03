@@ -43,7 +43,9 @@ import java.util.function.Predicate;
  *     <li>a read of a constant of a generated class;</li>
  *     <li>rendering, comparing or hashing a value whose type names a generated class
  *     or {@code Object}: its
- *     {@code toString}, {@code equals} or {@code hashCode} may be the Python object's.</li>
+ *     {@code toString}, {@code equals} or {@code hashCode} may be the Python object's;</li>
+ *     <li>handing such a value to a Java method, which may render, compare or hash it or call a method
+ *     of its generated class.</li>
  * </ul>
  *
  * A read of an attribute fixed at construction is allowed: the stub primes its slot when it takes its
@@ -68,6 +70,11 @@ public final class EventLoopSafety {
     );
 
     private static final String OBJECT = "java.lang.Object";
+
+    /**
+     * The methods of {@code Object} the generated class of a Python class answers through its Python object.
+     */
+    private static final Set<String> OBJECT_METHODS = Set.of("toString", "equals", "hashCode");
 
     private EventLoopSafety() {
     }
@@ -169,7 +176,19 @@ public final class EventLoopSafety {
             case Ir.SelfProperty property -> property.accessor() || !property.fixed()
                 ? "reads [self." + property.property() + "] from the Python object"
                 : null;
-            case Ir.InvokeJava call -> first(scan(call.receiver(), pythonClass), scan(call.arguments(), pythonClass));
+            case Ir.InvokeJava call -> {
+                // Java code handed a Python object may render, compare or hash it, or call a method of its
+                // generated class: each runs Python
+                if (call.receiver() != null && OBJECT_METHODS.contains(call.name()) && mentions(call.receiver().type(), pythonClass)) {
+                    yield "calls [" + call.name() + "] of a Python object";
+                }
+                for (Ir.Expression argument : call.arguments()) {
+                    if (mentions(argument.type(), pythonClass)) {
+                        yield "hands a Python object to [" + call.owner() + "." + call.name() + "]";
+                    }
+                }
+                yield first(scan(call.receiver(), pythonClass), scan(call.arguments(), pythonClass));
+            }
             case Ir.InvokeSibling call -> "python".equals(call.dispatch())
                 ? "calls [" + call.name() + "] through the Python object"
                 : scan(call.arguments(), pythonClass);
