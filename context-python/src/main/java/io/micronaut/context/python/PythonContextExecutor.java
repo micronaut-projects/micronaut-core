@@ -37,6 +37,10 @@ public interface PythonContextExecutor {
     /**
      * Execute a callback using an exclusively owned Python context.
      *
+     * <p>A thread already executing in a Python context, such as Java code called from Python, gets
+     * that context: it is already exclusive to the thread, and waiting for a second one could wait
+     * forever once every context of the pool is held that way.</p>
+     *
      * @param callback The callback
      * @param <T> The callback result type
      * @return The callback result, possibly {@code null}

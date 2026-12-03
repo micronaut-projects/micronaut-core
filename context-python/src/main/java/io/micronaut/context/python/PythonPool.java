@@ -481,12 +481,9 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
             // A tracked frame: a closing event-loop context refuses the call instead of being revived.
             return PythonContextRegistry.withTrackedExecutionFrame(eventLoopContext, () -> callback.apply(eventLoopContext));
         }
-        Context borrowed = borrow();
-        try {
-            return PythonContextRegistry.withExecutionFrame(borrowed, () -> callback.apply(borrowed));
-        } finally {
-            release(borrowed);
-        }
+        // a callback reached from guest code already owns the context it runs in; borrowing a
+        // second one would wait forever once every context is held by such a caller
+        return inContext(callback);
     }
 
     /**
@@ -528,7 +525,7 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
      * @param <T> The callback result type
      * @return The callback result
      */
-    private <T> T inContext(java.util.function.Function<Context, T> fn) {
+    private <T extends @Nullable Object> T inContext(java.util.function.Function<Context, T> fn) {
         Context entered = PythonContextRegistry.currentContext();
         if (entered != null) {
             return fn.apply(entered);
