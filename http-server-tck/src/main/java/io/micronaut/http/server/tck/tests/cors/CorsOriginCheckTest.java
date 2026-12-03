@@ -124,9 +124,9 @@ public class CorsOriginCheckTest {
     }
 
     @Test
-    void sameHostOverPlainHttpIsServed() throws IOException {
-        // the scheme is not compared: behind a proxy that terminates TLS the server sees plain HTTP
-        asserts(SPECNAME, ALL, post("/check-plain", "http://micronautexample.com"), ok("plain"));
+    void sameHostOverPlainHttpIsRejectedForHttpsHost() throws IOException {
+        // the host is resolved as https, so a page served over plain http is another origin
+        asserts(SPECNAME, ALL, post("/check-plain", "http://micronautexample.com"), forbidden());
     }
 
     @Test
