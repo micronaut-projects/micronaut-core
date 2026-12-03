@@ -55,10 +55,12 @@ import org.reactivestreams.Publisher;
 
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Array;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -95,10 +97,31 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
     private static final String AWAIT_STAGE = "__micronaut_await_stage";
     private static final String INTERCEPTED_CALL = "__micronaut_intercepted_call";
 
-    private final Collection<TargetTypeMapping<?>> targetTypeMappings;
+    /**
+     * The {@code (Value)} constructor of a generated wrapper type, or empty for any other type, looked
+     * up once per class: every argument and result of an advised call is boxed, and most target types
+     * ({@code String}, {@code Long}, {@code Object}, ...) have no such constructor.
+     */
+    private static final ClassValue<Optional<Constructor<?>>> VALUE_CONSTRUCTORS = new ClassValue<>() {
+        @Override
+        protected Optional<Constructor<?>> computeValue(Class<?> type) {
+            try {
+                return Optional.of(type.getDeclaredConstructor(Value.class));
+            } catch (NoSuchMethodException e) {
+                return Optional.empty();
+            }
+        }
+    };
+
+    private final Map<Class<?>, TargetTypeMapping<?>> targetTypeMappings;
 
     public PythonProxyCreator(Collection<TargetTypeMapping<?>> targetTypeMappings, BeanContext beanContext) {
-        this.targetTypeMappings = GraalPyHostAccessFactory.mergeTargetTypeMappings(targetTypeMappings, beanContext.getClassLoader());
+        Map<Class<?>, TargetTypeMapping<?>> byType = new HashMap<>();
+        for (TargetTypeMapping<?> mapping : GraalPyHostAccessFactory.mergeTargetTypeMappings(targetTypeMappings, beanContext.getClassLoader())) {
+            // the first mapping of a type wins, as it did when the mappings were scanned in order
+            byType.putIfAbsent(mapping.targetType(), mapping);
+        }
+        this.targetTypeMappings = byType;
     }
 
     @Override
@@ -847,10 +870,14 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
         if (mappedValue != null) {
             return mappedValue;
         }
-        try {
-            return type.getDeclaredConstructor(Value.class).newInstance(value);
-        } catch (NoSuchMethodException | IllegalAccessException e) {
+        Constructor<?> constructor = VALUE_CONSTRUCTORS.get(type).orElse(null);
+        if (constructor == null) {
             // not a generated wrapper: let the polyglot conversion decide
+            return value.as(type);
+        }
+        try {
+            return type.cast(constructor.newInstance(value));
+        } catch (IllegalAccessException e) {
             return value.as(type);
         } catch (InstantiationException | InvocationTargetException e) {
             Throwable cause = e instanceof InvocationTargetException invocation && invocation.getCause() != null ? invocation.getCause() : e;
@@ -860,12 +887,8 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
 
     @SuppressWarnings("unchecked")
     private <T> @Nullable T mapTargetType(Class<T> type, Value value) {
-        for (TargetTypeMapping<?> targetTypeMapping : targetTypeMappings) {
-            if (targetTypeMapping.targetType().equals(type)) {
-                return (T) targetTypeMapping.convert(value);
-            }
-        }
-        return null;
+        TargetTypeMapping<?> targetTypeMapping = targetTypeMappings.get(type);
+        return targetTypeMapping == null ? null : (T) targetTypeMapping.convert(value);
     }
 
     @Nullable
