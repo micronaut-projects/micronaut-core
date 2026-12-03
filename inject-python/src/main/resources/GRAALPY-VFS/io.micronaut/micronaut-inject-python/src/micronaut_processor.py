@@ -2039,12 +2039,9 @@ class MicronautAstVisitor(ast.NodeVisitor):
             # Legacy string handling
             return type_annotation == 'None' or any(part.strip() == 'None' for part in type_annotation.split('|'))
         elif hasattr(type_annotation, 'name'):
-            # TypeRef object: None itself, a union containing None, or a nullable type argument
-            return (
-                type_annotation.isNone()
-                or type_annotation.isNullableUnion()
-                or any(self._is_nullable_type_annotation(type_arg) for type_arg in type_annotation.typeArguments())
-            )
+            # TypeRef object: None itself or a union containing None; a nullable type argument
+            # (list[str | None]) makes the elements nullable, not the attribute
+            return type_annotation.isNone() or type_annotation.isNullableUnion()
         else:
             return False
 
