@@ -131,59 +131,38 @@ final class NettyPythonEventLoopServerCustomizer implements BeanCreatedEventList
         }
 
         @Override
-        public void channelActive(ChannelHandlerContext ctx) throws Exception {
-            provider.call(ctx.channel().eventLoop(), () -> {
-                super.channelActive(ctx);
-                return null;
-            });
+        public void channelActive(ChannelHandlerContext ctx) {
+            provider.run(ctx.channel().eventLoop(), ctx::fireChannelActive);
         }
 
         @Override
-        public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
-            provider.call(ctx.channel().eventLoop(), () -> {
-                super.channelRead(ctx, msg);
-                return null;
-            });
+        public void channelRead(ChannelHandlerContext ctx, Object msg) {
+            provider.run(ctx.channel().eventLoop(), () -> ctx.fireChannelRead(msg));
         }
 
         @Override
-        public void channelReadComplete(ChannelHandlerContext ctx) throws Exception {
-            provider.call(ctx.channel().eventLoop(), () -> {
-                super.channelReadComplete(ctx);
-                return null;
-            });
+        public void channelReadComplete(ChannelHandlerContext ctx) {
+            provider.run(ctx.channel().eventLoop(), ctx::fireChannelReadComplete);
         }
 
         @Override
-        public void channelInactive(ChannelHandlerContext ctx) throws Exception {
-            provider.call(ctx.channel().eventLoop(), () -> {
-                super.channelInactive(ctx);
-                return null;
-            });
+        public void channelInactive(ChannelHandlerContext ctx) {
+            provider.run(ctx.channel().eventLoop(), ctx::fireChannelInactive);
         }
 
         @Override
-        public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
-            provider.call(ctx.channel().eventLoop(), () -> {
-                super.userEventTriggered(ctx, evt);
-                return null;
-            });
+        public void userEventTriggered(ChannelHandlerContext ctx, Object evt) {
+            provider.run(ctx.channel().eventLoop(), () -> ctx.fireUserEventTriggered(evt));
         }
 
         @Override
-        public void channelWritabilityChanged(ChannelHandlerContext ctx) throws Exception {
-            provider.call(ctx.channel().eventLoop(), () -> {
-                super.channelWritabilityChanged(ctx);
-                return null;
-            });
+        public void channelWritabilityChanged(ChannelHandlerContext ctx) {
+            provider.run(ctx.channel().eventLoop(), ctx::fireChannelWritabilityChanged);
         }
 
         @Override
-        public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) throws Exception {
-            provider.call(ctx.channel().eventLoop(), () -> {
-                super.exceptionCaught(ctx, cause);
-                return null;
-            });
+        public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
+            provider.run(ctx.channel().eventLoop(), () -> ctx.fireExceptionCaught(cause));
         }
     }
 }
