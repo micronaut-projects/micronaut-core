@@ -323,7 +323,8 @@ public final class PythonAsyncioStreams {
         private final AtomicBoolean terminated = new AtomicBoolean();
         private final AtomicBoolean released = new AtomicBoolean();
         private final AtomicBoolean executing = new AtomicBoolean();
-        // driver and pendingDemand are only touched on the loop (or, without a loop, under the GIL)
+        // driver and pendingDemand are only touched on the loop, or without a loop by the serial calls
+        // Reactive Streams requires of a subscriber: by default the GIL does not cover Java code
         private @Nullable Value driver;
         private long pendingDemand;
         private boolean startFailed;
