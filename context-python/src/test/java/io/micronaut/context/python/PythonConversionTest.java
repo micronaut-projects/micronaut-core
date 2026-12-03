@@ -846,6 +846,133 @@ class PythonConversionTest {
     }
 
     @Test
+    void testConvertHttpResponseCopiesPythonContainerBody() {
+        Value responseValue = context.eval("python", """
+            import java
+            HttpResponse = java.type("io.micronaut.http.HttpResponse")
+            HttpResponse.ok({"a": [1, {"b": 2}], "t": ("x", 3), "s": {4}})
+            """);
+        HttpResponse<?> rawResponse = responseValue.as(HttpResponse.class);
+
+        HttpResponse<Object> response = PythonHttpConversion.convertHttpResponse(rawResponse, Object.class);
+
+        // copies made while the Python call holds the context, not views the serializer reads later
+        Object body = response.body();
+        assertEquals(LinkedHashMap.class, body.getClass());
+        Map<?, ?> map = (Map<?, ?>) body;
+        assertEquals(ArrayList.class, map.get("a").getClass());
+        List<?> list = (List<?>) map.get("a");
+        assertEquals(1, list.get(0));
+        assertEquals(LinkedHashMap.class, list.get(1).getClass());
+        assertEquals(Map.of("b", 2), list.get(1));
+        // GraalPy maps the int of a tuple to a Long and that of a list to an Integer, copied or not
+        assertEquals(ArrayList.class, map.get("t").getClass());
+        List<?> tuple = (List<?>) map.get("t");
+        assertEquals("x", tuple.get(0));
+        assertEquals(3, ((Number) tuple.get(1)).intValue());
+        assertEquals(java.util.LinkedHashSet.class, map.get("s").getClass());
+        assertEquals(Set.of(4), map.get("s"));
+    }
+
+    @Test
+    void testConvertHttpResponseCopyIsDetachedFromThePythonContainer() {
+        context.eval("python", """
+            import java
+            HttpResponse = java.type("io.micronaut.http.HttpResponse")
+            body = {"items": [1]}
+            response = HttpResponse.ok(body)
+            """);
+        HttpResponse<?> rawResponse = context.getBindings("python").getMember("response").as(HttpResponse.class);
+
+        HttpResponse<Object> response = PythonHttpConversion.convertHttpResponse(rawResponse, Object.class);
+        context.eval("python", "body['items'].append(2)\nbody['late'] = True");
+
+        assertEquals(Map.of("items", List.of(1)), response.body());
+    }
+
+    @Test
+    void testConvertHttpResponseRefusesBodyThatContainsItself() {
+        Value responseValue = context.eval("python", """
+            import java
+            HttpResponse = java.type("io.micronaut.http.HttpResponse")
+            body = {"name": "loop"}
+            body["self"] = [body]
+            HttpResponse.ok(body)
+            """);
+        HttpResponse<?> rawResponse = responseValue.as(HttpResponse.class);
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+            () -> PythonHttpConversion.convertHttpResponse(rawResponse, Object.class));
+        assertTrue(error.getMessage().contains("contains itself"), error.getMessage());
+    }
+
+    @Test
+    void testConvertHttpResponseKeepsSharedContainersThatAreNotCycles() {
+        Value responseValue = context.eval("python", """
+            import java
+            HttpResponse = java.type("io.micronaut.http.HttpResponse")
+            shared = {"n": 1}
+            HttpResponse.ok({"first": shared, "second": shared})
+            """);
+        HttpResponse<?> rawResponse = responseValue.as(HttpResponse.class);
+
+        HttpResponse<Object> response = PythonHttpConversion.convertHttpResponse(rawResponse, Object.class);
+
+        assertEquals(Map.of("first", Map.of("n", 1), "second", Map.of("n", 1)), response.body());
+    }
+
+    @Test
+    void testConvertHttpResponseCopiesTypedContainerBody() {
+        Value responseValue = context.eval("python", """
+            import java
+            HttpResponse = java.type("io.micronaut.http.HttpResponse")
+            HttpResponse.ok({"a": [1, {"b": 2}]})
+            """);
+        HttpResponse<?> rawResponse = responseValue.as(HttpResponse.class);
+
+        HttpResponse<Map> response = PythonHttpConversion.convertHttpResponse(rawResponse, Map.class);
+
+        assertEquals(LinkedHashMap.class, response.body().getClass());
+        assertEquals(ArrayList.class, ((Map<?, ?>) response.body()).get("a").getClass());
+    }
+
+    @Test
+    void testConvertPublisherCopiesServerSentEventData() {
+        Value publisherValue = context.eval("python", """
+            import java
+            Event = java.type("io.micronaut.http.sse.Event")
+            Flux = java.type("reactor.core.publisher.Flux")
+            Flux.just(Event.of({"n": [1, 2]}).id("7").name("tick").comment("c").retry(java.type("java.time.Duration").ofSeconds(3)))
+            """);
+
+        Object item = reactor.core.publisher.Flux.from(PythonHttpConversion.convertPublisher(publisherValue, io.micronaut.http.sse.Event.class))
+            .blockFirst();
+
+        io.micronaut.http.sse.Event<?> event = (io.micronaut.http.sse.Event<?>) item;
+        assertNotNull(event);
+        assertEquals(LinkedHashMap.class, event.getData().getClass());
+        assertEquals(Map.of("n", List.of(1, 2)), event.getData());
+        assertEquals("7", event.getId());
+        assertEquals("tick", event.getName());
+        assertEquals("c", event.getComment());
+        assertEquals(Duration.ofSeconds(3), event.getRetry());
+    }
+
+    @Test
+    void testConvertPublisherCopiesPythonContainerItems() {
+        Value publisherValue = context.eval("python", """
+            import java
+            Flux = java.type("reactor.core.publisher.Flux")
+            Flux.just({"n": [1]})
+            """);
+
+        Object item = reactor.core.publisher.Flux.from(PythonHttpConversion.convertPublisher(publisherValue, Object.class)).blockFirst();
+
+        assertEquals(LinkedHashMap.class, item.getClass());
+        assertEquals(ArrayList.class, ((Map<?, ?>) item).get("n").getClass());
+    }
+
+    @Test
     void testConvertSetWithIntegers() {
         // Create a Python set with integers
         Value pythonSet = context.eval("python", "{1, 2, 3, 4, 5}");

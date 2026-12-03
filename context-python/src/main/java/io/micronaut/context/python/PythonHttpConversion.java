@@ -21,6 +21,7 @@ import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.reflect.ClassUtils;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.MutableHttpResponse;
+import io.micronaut.http.sse.Event;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -261,7 +262,26 @@ public final class PythonHttpConversion {
     }
 
     private static <T> @Nullable T convertPublishedValue(@Nullable Object item, Class<T> itemType) {
-        if (item == null || itemType.isInstance(item)) {
+        if (item == null) {
+            return null;
+        }
+        if (item instanceof Event<?> event && itemType.isAssignableFrom(Event.class)) {
+            // the data is read by the event stream encoder later, as a response body is
+            Object data = PythonConversion.convertObjectResponseBody(event.getData());
+            return itemType.cast(data == null || data == event.getData() ? event : Event.of(event, data));
+        }
+        if (item instanceof Value && Object.class.equals(itemType)) {
+            // an item a Python publisher emitted, which would otherwise reach the encoder as it is
+            return itemType.cast(PythonConversion.convertObjectResponseBody(item));
+        }
+        if (PythonConversion.isGuestView(item)) {
+            Object copy = PythonConversion.convertObjectResponseBody(item);
+            if (itemType.isInstance(copy)) {
+                return itemType.cast(copy);
+            }
+            return PythonConversion.convertValue(Value.asValue(item), itemType);
+        }
+        if (itemType.isInstance(item)) {
             return itemType.cast(item);
         }
         switch (item) {
@@ -287,7 +307,13 @@ public final class PythonHttpConversion {
             T converted = (T) PythonConversion.convertObjectResponseBody(rawBody);
             return converted;
         }
-        if (bodyType.isInstance(rawBody)) {
+        if (PythonConversion.isGuestView(rawBody)) {
+            // a dict passed to HttpResponse.ok is a view of the Python object; a copy is serialised
+            Object copy = PythonConversion.convertObjectResponseBody(rawBody);
+            if (bodyType.isInstance(copy)) {
+                return bodyType.cast(copy);
+            }
+        } else if (bodyType.isInstance(rawBody)) {
             return bodyType.cast(rawBody);
         }
         if (rawBody instanceof ProxyObject proxyObject && proxyObject.hasMember(ValueCoercible.HOST_OBJECT_MEMBER)) {

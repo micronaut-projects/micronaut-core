@@ -526,6 +526,71 @@ def model() -> HttpResponse:
         context?.close()
     }
 
+    void "test raw http response copies a Python dict body before the call returns"() {
+        given:
+        def context = buildContext('''
+from micronaut.http.annotation import Get
+from micronaut.http import HttpResponse
+
+@Get("/classless/containers")
+def containers() -> HttpResponse:
+    return HttpResponse.ok({"a": [1, {"b": 2}]})
+
+''', true)
+
+        def controllerClass = context.classLoader.loadClass("python.Script")
+        def controller = context.getBean(controllerClass)
+        def body = controllerClass.getDeclaredMethod("containers").invoke(controller).getBody().get()
+        def embeddedServer = context.getBean(EmbeddedServer)
+        embeddedServer.start()
+        def client = context.createBean(HttpClient, embeddedServer.URL)
+
+        expect: "Java copies, not views of the Python objects the serializer would read after the call"
+        body.getClass() == LinkedHashMap
+        body["a"].getClass() == ArrayList
+        body["a"][1].getClass() == LinkedHashMap
+        body == [a: [1, [b: 2]]]
+        client.toBlocking().retrieve("/classless/containers") == '{"a":[1,{"b":2}]}'
+
+        cleanup:
+        client?.close()
+        context?.close()
+    }
+
+    void "test server-sent events carrying Python dict data are served as JSON"() {
+        given:
+        def context = buildContext('''
+import java
+from micronaut.http import MediaType
+from micronaut.http.annotation import Get
+from micronaut.http.sse import Event
+
+Flux = java.type("reactor.core.publisher.Flux")
+Publisher = java.type("org.reactivestreams.Publisher")
+
+@Get(value="/classless/events", produces=MediaType.TEXT_EVENT_STREAM)
+def events() -> Publisher[Event]:
+    return Flux.just(Event.of({"n": [1, 2]}).id("1"), Event.of({"n": [3]}).id("2"))
+
+''', true)
+
+        def embeddedServer = context.getBean(EmbeddedServer)
+        embeddedServer.start()
+        def client = context.createBean(HttpClient, embeddedServer.URL)
+
+        when:
+        def body = client.toBlocking().retrieve(HttpRequest.GET("/classless/events").accept(MediaType.TEXT_EVENT_STREAM_TYPE), String)
+
+        then:
+        body.contains('data: {"n":[1,2]}')
+        body.contains('data: {"n":[3]}')
+        body.contains('id: 2')
+
+        cleanup:
+        client?.close()
+        context?.close()
+    }
+
     void "test classless python controller generic JSON entity body response"() {
         given:
         def context = buildContext('''
