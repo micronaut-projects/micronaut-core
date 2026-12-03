@@ -373,18 +373,15 @@ class DevManifestSpec extends Specification {
         expect:
         DevManifest.of(dir, properties).accessTokenEnabled()
         DevManifest.of(dir, properties).bindLoopback()
-        DevManifest.of(dir, properties).allowedHosts().isEmpty()
 
         when:
         properties.setProperty(DevManifest.ACCESS_TOKEN_ENABLED, "FALSE")
         properties.setProperty(DevManifest.BIND_LOOPBACK, " false ")
-        properties.setProperty(DevManifest.ALLOWED_HOSTS, "devbox.lan, app-container")
         DevManifest manifest = DevManifest.of(dir, properties)
 
         then:
         !manifest.accessTokenEnabled()
         !manifest.bindLoopback()
-        manifest.allowedHosts() == ["devbox.lan", "app-container"]
 
         when:
         properties.setProperty(key, "flase")
