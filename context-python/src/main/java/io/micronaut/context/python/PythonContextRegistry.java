@@ -1177,7 +1177,10 @@ final class PythonContextRegistry {
             asyncFunctionKinds.clear();
             helpers.clear();
             classes.clear();
-            scopedProxies.clear();
+            synchronized (scopedProxies) {
+                // every other access holds the map's monitor; a call in flight may still resolve a proxy
+                scopedProxies.clear();
+            }
             viewedValues.clear();
             handedOverCopies.clear();
             foreignEnumMembers.clear();
