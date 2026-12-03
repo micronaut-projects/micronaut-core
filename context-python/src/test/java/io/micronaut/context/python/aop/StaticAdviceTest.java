@@ -40,6 +40,11 @@ class StaticAdviceTest {
         assertThrows(ClassCastException.class, () -> StaticAdvice.result(2.5, "int"));
         assertThrows(ClassCastException.class, () -> StaticAdvice.result(1L << 40, "int"));
         assertThrows(ClassCastException.class, () -> StaticAdvice.result((1L << 53) + 1, "double"));
+        // the boundaries a saturating cast maps onto Long.MAX_VALUE and back
+        assertThrows(ClassCastException.class, () -> StaticAdvice.result(0x1p63, "long"));
+        assertThrows(ClassCastException.class, () -> StaticAdvice.result(Long.MAX_VALUE, "double"));
+        assertEquals(Long.MIN_VALUE, StaticAdvice.result(-0x1p63, "long"));
+        assertEquals(-0x1p63, StaticAdvice.result(Long.MIN_VALUE, "double"));
         assertThrows(ClassCastException.class, () -> StaticAdvice.result("4", "int"));
         assertThrows(ClassCastException.class, () -> StaticAdvice.result(1L, "boolean"));
         assertThrows(ClassCastException.class, () -> StaticAdvice.result("xy", "char"));
