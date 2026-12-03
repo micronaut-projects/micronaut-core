@@ -16,9 +16,11 @@
 package io.micronaut.context.python.netty;
 
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.util.ExceptionUtils;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.http.netty.channel.NettyChannelType;
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelException;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelOption;
 import io.netty.channel.EventLoop;
@@ -55,6 +57,7 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.InvocationTargetException;
 import java.net.StandardProtocolFamily;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.spi.SelectorProvider;
@@ -241,6 +244,8 @@ final class NettyPythonEventLoopSupport {
             }
             // a transport without a family-specific constructor: its default socket
             return newChannel(eventLoop, type);
+        } catch (InvocationTargetException e) {
+            throw constructorFailure(e);
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException("Cannot create a " + family + " " + type + " channel of type " + channelClass.getName(), e);
         }
@@ -249,9 +254,34 @@ final class NettyPythonEventLoopSupport {
     Channel newChannel(EventLoop eventLoop, NettyChannelType type) {
         try {
             return channelClass(eventLoop, type).getDeclaredConstructor().newInstance();
+        } catch (InvocationTargetException e) {
+            throw constructorFailure(e);
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException("Cannot create Netty channel for " + type, e);
         }
+    }
+
+    /**
+     * The failure of a channel constructor as the channel would have thrown it: a socket that cannot
+     * be opened (no IPv6, too many open files) is the {@link IOException} Netty wraps in a
+     * {@link ChannelException}, which Python raises as an {@code OSError} that asyncio code handles.
+     *
+     * @param e The failure of the constructor
+     * @return The exception to throw; an I/O failure is thrown from here, undeclared
+     */
+    static RuntimeException constructorFailure(InvocationTargetException e) {
+        Throwable cause = e.getCause();
+        if (cause instanceof ChannelException channelException && channelException.getCause() instanceof IOException ioException) {
+            // thrown undeclared: every caller completes a future with what it catches
+            return ExceptionUtils.<RuntimeException, RuntimeException>sneakyThrow(ioException);
+        }
+        if (cause instanceof RuntimeException runtimeException) {
+            return runtimeException;
+        }
+        if (cause instanceof Error error) {
+            throw error;
+        }
+        return new ChannelException(cause);
     }
 
     SocketAddress domainSocketAddress(EventLoop eventLoop, String path) {

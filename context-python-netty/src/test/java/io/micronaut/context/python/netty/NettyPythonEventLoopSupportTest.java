@@ -10,6 +10,7 @@ import io.netty.channel.kqueue.KQueue;
 import io.netty.channel.kqueue.KQueueIoHandler;
 import io.netty.channel.nio.NioIoHandler;
 import io.netty.channel.embedded.EmbeddedChannel;
+import io.netty.channel.ChannelException;
 import io.netty.handler.ssl.SslContext;
 import io.netty.handler.ssl.SslHandler;
 import io.netty.handler.ssl.util.SelfSignedCertificate;
@@ -17,6 +18,8 @@ import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 
+import java.lang.reflect.InvocationTargetException;
+import java.net.SocketException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
@@ -193,6 +196,20 @@ final class NettyPythonEventLoopSupportTest {
     private static String endpointIdentification(NettyPythonEventLoopSupport support, EmbeddedChannel channel, Object ssl) throws Exception {
         NettyPythonEventLoopSupport.TlsOptions options = support.tlsOptions(ssl, false, "localhost", 443, null, null);
         return support.sslHandler(channel, options).engine().getSSLParameters().getEndpointIdentificationAlgorithm();
+    }
+
+    @Test
+    void aSocketThatCannotBeOpenedIsAnIoFailure() {
+        SocketException socketFailure = new SocketException("Protocol family unavailable");
+        // what Netty's channel constructors throw: the I/O failure, which Python raises as an OSError
+        SocketException thrown = assertThrows(SocketException.class, () -> {
+            throw NettyPythonEventLoopSupport.constructorFailure(new InvocationTargetException(new ChannelException("Failed to open a socket.", socketFailure)));
+        });
+        assertSame(socketFailure, thrown);
+        IllegalStateException state = new IllegalStateException("x");
+        assertSame(state, NettyPythonEventLoopSupport.constructorFailure(new InvocationTargetException(state)));
+        Exception checked = new Exception("checked");
+        assertSame(checked, NettyPythonEventLoopSupport.constructorFailure(new InvocationTargetException(checked)).getCause());
     }
 
 }
