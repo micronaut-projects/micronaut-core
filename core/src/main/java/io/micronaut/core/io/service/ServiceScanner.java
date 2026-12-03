@@ -303,6 +303,7 @@ final class ServiceScanner<S> {
                 } catch (Throwable e) {
                     throw new SoftServiceLoader.ServiceLoadingException("Failed to load a service: " + e.getMessage(), e);
                 }
+                //noinspection ConstantValue
                 if (val != null) {
                     consumer.accept(val);
                 }
