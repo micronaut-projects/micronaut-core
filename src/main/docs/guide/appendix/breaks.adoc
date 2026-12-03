@@ -12,6 +12,18 @@ To use the public address supplied by a trusted proxy, enable the header family 
 
 Both properties default to `false`. Enabling both restores the previous header precedence. See <<hostResolution, Host Resolution>>.
 
+=== Servers bound to a loopback address check the `Host` header (5.3)
+
+A listener bound to a loopback address, such as `127.0.0.1` or `localhost`, now answers only requests whose `Host`, or HTTP/2 and HTTP/3 `:authority`, is `localhost`, a name ending in `.localhost`, a loopback address, the host of `micronaut.server.host`, or a host listed in the new `micronaut.server.allowed-hosts-on-loopback`. Other requests, WebSocket handshakes included, are answered with `421 Misdirected Request` before any filter or route runs. Development mode binds the server to `localhost` in run mode, so this applies there by default. Listeners bound to the wildcard address or to another address are not affected. See <<loopbackHostCheck, Host Check on Loopback Listeners>>.
+
+This affects a loopback-bound application that is reached under another name, for example:
+
+* a name in `/etc/hosts` that points to `127.0.0.1`
+* a development container or tunnel whose forwarded port is reached under its own name
+* a reverse proxy on the same machine that forwards the client's `Host` unchanged
+
+List such names in `micronaut.server.allowed-hosts-on-loopback`, or set `micronaut.server.loopback-host-check` to `false` to restore the previous behaviour.
+
 === `HttpRequest.getRemoteAddress()` is nullable (5.3)
 
 `HttpRequest.getRemoteAddress()` is now annotated `@Nullable`: a request whose peer has no IP address, such as one on a UNIX domain socket listener, returns `null` instead of failing with a `ClassCastException`. Kotlin code sees the return type as `InetSocketAddress?` and has to handle `null`, for example with `?.`. Behind a load balancer, the address is still the load balancer's; use `HttpClientAddressResolver` for the client address.

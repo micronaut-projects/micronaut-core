@@ -72,6 +72,9 @@ record HttpToHttpsRedirectHandler(
 
     @Override
     public void accept(ChannelHandlerContext ctx, HttpRequest request, CloseableByteBody body, OutboundAccess outboundAccess) {
+        if (NettyLoopbackHostCheck.refuse(ctx, request, body, outboundAccess, serverConfiguration)) {
+            return;
+        }
         String location;
         try {
             location = location(ctx, request, body);

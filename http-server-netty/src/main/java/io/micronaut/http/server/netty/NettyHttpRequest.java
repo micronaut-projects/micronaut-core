@@ -78,6 +78,8 @@ import io.micronaut.http.server.netty.multipart.FormDemuxer;
 import io.micronaut.web.router.RouteAttributes;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
+import io.netty.channel.socket.DatagramChannel;
+import io.netty.channel.ServerChannel;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInitializer;
@@ -116,6 +118,7 @@ import org.slf4j.LoggerFactory;
 
 import javax.net.ssl.SSLSession;
 import java.net.InetSocketAddress;
+import java.net.SocketAddress;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.Charset;
@@ -596,6 +599,24 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
         return (InetSocketAddress) getChannelHandlerContext()
             .channel()
             .localAddress();
+    }
+
+    /**
+     * The local address of the channel the connection was accepted on: the server channel of a
+     * TCP listener, or the UDP channel of an HTTP/3 listener, which the connection and stream
+     * channels descend from. A connection without such a channel, e.g. one accepted by another
+     * process and handed over as a file descriptor, has no listener address.
+     *
+     * @return The address the listener is bound to, or {@code null}
+     */
+    @Override
+    public @Nullable SocketAddress getListenerAddress() {
+        Channel channel = getChannelHandlerContext().channel();
+        while (channel.parent() != null) {
+            channel = channel.parent();
+        }
+        // the local address of any other channel is the address the connection arrived at
+        return channel instanceof ServerChannel || channel instanceof DatagramChannel ? channel.localAddress() : null;
     }
 
     @Override
@@ -1513,6 +1534,11 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
         @Override
         public InetSocketAddress getServerAddress() {
             return NettyHttpRequest.this.getServerAddress();
+        }
+
+        @Override
+        public @Nullable SocketAddress getListenerAddress() {
+            return NettyHttpRequest.this.getListenerAddress();
         }
 
         @Override
