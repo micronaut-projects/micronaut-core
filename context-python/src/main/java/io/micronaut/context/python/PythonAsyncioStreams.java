@@ -323,10 +323,13 @@ public final class PythonAsyncioStreams {
         private final AtomicBoolean terminated = new AtomicBoolean();
         private final AtomicBoolean released = new AtomicBoolean();
         private final AtomicBoolean executing = new AtomicBoolean();
-        // driver and pendingDemand are only touched on the loop, or without a loop by the serial calls
-        // Reactive Streams requires of a subscriber: by default the GIL does not cover Java code
-        private @Nullable Value driver;
-        private long pendingDemand;
+        // On the loop, driver and pendingDemand are only touched by the loop thread. Without a loop the
+        // GIL does not cover this Java code, and a subscriber may call request() from another thread
+        // while start() creates the driver (Reactive Streams orders request and cancel with each other
+        // only), so the driver is published before the demand is drained, and demand added while the
+        // driver is null is drained again by its adder once the driver is there: each unit is drained once.
+        private volatile @Nullable Value driver;
+        private final AtomicLong pendingDemand = new AtomicLong();
         private boolean startFailed;
 
         private GeneratorSubscription(Subscriber<? super Object> subscriber, Value start, @Nullable PythonEventLoop eventLoop, Context context) {
@@ -362,8 +365,7 @@ public final class PythonAsyncioStreams {
                 created.invokeMember("cancel");
                 return;
             }
-            long demand = pendingDemand;
-            pendingDemand = 0;
+            long demand = pendingDemand.getAndSet(0);
             if (demand > 0) {
                 created.invokeMember("request", demand);
             }
@@ -386,10 +388,16 @@ public final class PythonAsyncioStreams {
                 if (startFailed || terminated.get()) {
                     return;
                 }
-                if (driver == null) {
-                    pendingDemand = pendingDemand + n < 0 ? SATURATED : pendingDemand + n;
-                } else {
-                    driver.invokeMember("request", n);
+                Value current = driver;
+                long demand = n;
+                if (current == null) {
+                    pendingDemand.accumulateAndGet(n, (pending, added) -> pending + added < 0 ? SATURATED : pending + added);
+                    current = driver;
+                    // created meanwhile: what createDriver did not drain is this thread's to pass on
+                    demand = current == null ? 0 : pendingDemand.getAndSet(0);
+                }
+                if (current != null && demand > 0) {
+                    current.invokeMember("request", demand);
                 }
             }, () -> failWithoutPython(new IllegalStateException("The Python context of the stream is closing")));
         }
