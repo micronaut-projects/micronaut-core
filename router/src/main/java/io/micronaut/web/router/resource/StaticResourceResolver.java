@@ -105,7 +105,7 @@ public class StaticResourceResolver {
         Map<String, Mapping> mappings = new LinkedHashMap<>();
         for (StaticResourceConfiguration config : configurations) {
             if (config.isEnabled()) {
-                mappings.put(config.getMapping(), new Mapping(config.getResourceLoaders(),
+                mappings.put(config.getMapping(), new Mapping(literalPrefix(config.getMapping()), config.getResourceLoaders(),
                     config.isPreCompressed() ? new PreCompressedResources() : null,
                     config.getCacheMaxEntries() > 0 ? new StaticResourceCache(config.getCacheMaxEntries(), config.getCacheMaxEntrySize()) : null));
             }
@@ -151,11 +151,57 @@ public class StaticResourceResolver {
         return mapped.isPresent() ? mapped : Optional.of(new MappedResource(new ResolvedResource(url.get(), false), null, null));
     }
 
+    /**
+     * Resolves the path of a request to the resource of the first mapping that has it, like
+     * {@link #resolveResource(String)}. The literal part of a mapping, e.g. the server context path
+     * and the directories before its first wildcard, must be spelled out in the raw path of the
+     * request, as the router requires of the literal segments of a route: only the part of the path
+     * that the wildcards of the mapping match is percent-decoded. A request whose raw path spells
+     * the literal part of the mapping in another form, e.g. {@code /%69ntranet/a.txt} for the mapping
+     * {@code /intranet/**}, resolves to no resource, so that the server does not serve a resource
+     * on a path the filters and the security rules of the mapping do not see as that mapping's.
+     *
+     * @param rawPath     The raw, percent-encoded path of the request
+     * @param decodedPath The percent-decoded path of the request
+     * @return The resource, if a mapping has it
+     * @since 5.3.1
+     */
+    @Internal
+    public Optional<MappedResource> resolveRequest(String rawPath, String decodedPath) {
+        if (getClass() == StaticResourceResolver.class) {
+            return resolveMapped(rawPath, decodedPath);
+        }
+        // the resolution of a subclass decides, of a path that spells the literal part of a mapping
+        // that matches it as the request does
+        if (!rawPath.equals(decodedPath) && !spellsMatchingMapping(rawPath, decodedPath)) {
+            return Optional.empty();
+        }
+        return resolveResource(decodedPath);
+    }
+
+    private boolean spellsMatchingMapping(String rawPath, String decodedPath) {
+        Map<String, Mapping> mappings = resourceMappings;
+        if (mappings.isEmpty()) {
+            // a subclass without mappings resolves the path itself
+            return true;
+        }
+        for (Map.Entry<String, Mapping> entry : mappings.entrySet()) {
+            if (entry.getValue().spelledBy(rawPath) && pathMatcher.matches(entry.getKey(), decodedPath)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private Optional<MappedResource> resolveMapped(String resourcePath) {
+        return resolveMapped(null, resourcePath);
+    }
+
+    private Optional<MappedResource> resolveMapped(@Nullable String rawPath, String resourcePath) {
         for (Map.Entry<String, Mapping> entry : resourceMappings.entrySet()) {
             List<ResourceLoader> loaders = entry.getValue().loaders();
             String mapping = entry.getKey();
-            if (!loaders.isEmpty() && pathMatcher.matches(mapping, resourcePath)) {
+            if (!loaders.isEmpty() && (rawPath == null || entry.getValue().spelledBy(rawPath)) && pathMatcher.matches(mapping, resourcePath)) {
                 String path = pathMatcher.extractPathWithinPattern(mapping, resourcePath);
                 Optional<ResolvedResource> resource = resolveResource(loaders, path, INDEX_PAGE);
                 if (resource.isPresent()) {
@@ -257,6 +303,23 @@ public class StaticResourceResolver {
     }
 
     /**
+     * The literal part of a mapping: the whole mapping without wildcards, otherwise the mapping up to
+     * the slash before its first wildcard, e.g. {@code /intranet/} of {@code /intranet/**}.
+     *
+     * @param mapping The mapping
+     * @return The literal part of the mapping
+     */
+    static String literalPrefix(String mapping) {
+        for (int i = 0; i < mapping.length(); i++) {
+            char c = mapping.charAt(i);
+            if (c == '*' || c == '?' || c == '{') {
+                return mapping.substring(0, mapping.lastIndexOf('/', i) + 1);
+            }
+        }
+        return mapping;
+    }
+
+    /**
      * A resolved resource.
      *
      * @param url    The URL of the resource
@@ -297,7 +360,30 @@ public class StaticResourceResolver {
         }
     }
 
-    private record Mapping(List<ResourceLoader> loaders, @Nullable PreCompressedResources preCompressed,
+    /**
+     * @param literalPrefix The literal part of the mapping, see {@link #literalPrefix(String)}
+     * @param loaders       The loaders of the mapping
+     * @param preCompressed The pre-compressed siblings of the mapping, or {@code null} if it does not serve them
+     * @param cache         The in-memory cache of the mapping, or {@code null} for none
+     */
+    private record Mapping(String literalPrefix, List<ResourceLoader> loaders, @Nullable PreCompressedResources preCompressed,
                            @Nullable StaticResourceCache cache) {
+
+        /**
+         * Whether a raw request path spells the literal part of the mapping as it is: the path
+         * starts with it, or is it without its trailing slash, e.g. {@code /intranet} for the
+         * mapping {@code /intranet/**}.
+         *
+         * @param rawPath The raw, percent-encoded request path
+         * @return Whether the path spells the literal part of the mapping
+         */
+        boolean spelledBy(String rawPath) {
+            if (rawPath.startsWith(literalPrefix)) {
+                return true;
+            }
+            int length = literalPrefix.length();
+            return length > 1 && literalPrefix.charAt(length - 1) == '/' && rawPath.length() == length - 1
+                && literalPrefix.startsWith(rawPath);
+        }
     }
 }
