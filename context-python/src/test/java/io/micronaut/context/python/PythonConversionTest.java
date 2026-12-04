@@ -78,6 +78,21 @@ class PythonConversionTest {
     }
 
     @Test
+    void aJavaNullAssignedToAnAttributeIsStoredAsTheNoneOfTheContext() {
+        Value target = context.eval("python", "class Target: pass\nTarget()");
+        PythonCoercion.putMember(target, "member", null);
+        PythonCoercion.putMembers(target, new String[] {"element"}, new Object[] {null});
+        PythonContextRuntime.setInstanceProperty(target, "property", null);
+        // a plain assignment keeps the ForeignNone a Java null arrives as (which `is None` holds for)
+        context.eval("python", "lambda target, values: setattr(target, 'plain', values[0])").execute(target, (Object) new Object[] {null});
+
+        Value types = context.eval("python", "lambda target: ','.join(f'{n}:{type(getattr(target, n)).__name__}:{getattr(target, n) is None}' "
+            + "for n in ('member', 'element', 'property', 'plain'))");
+        assertEquals("member:NoneType:True,element:NoneType:True,property:NoneType:True,plain:ForeignNone:True",
+            types.execute(target).asString());
+    }
+
+    @Test
     void testConvertListWithIntegers() {
         // Create a Python list with integers
         Value pythonList = context.eval("python", "[1, 2, 3, 4, 5]");
