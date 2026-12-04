@@ -5,8 +5,9 @@
 # and edit them there. Note that it will be sync'ed to all the Micronaut repos
 name: Review policy
 # Re-runs the review-policy check of risk-tier.yml when a review is submitted or dismissed. The job has the same name,
-# so the latest result is the one that counts. It only reads: the review request to the maintainers rotation is made
-# by risk-tier.yml. The policy is described in MAINTAINING.md, under "Review policy".
+# so the latest result is the one that counts. Once the AI reviewer's review is in, it asks the [review] team when
+# nobody has been asked yet. On pull requests from forks GitHub gives this event a read-only token, so the request
+# fails there with a warning and the AI reviewer asks the team instead. The policy is described in MAINTAINING.md, under "Review policy".
 on:
   pull_request_review:
     types: [submitted, dismissed]
@@ -25,7 +26,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      pull-requests: read
+      # Reads reviews, and requests a review from the [review] team.
+      pull-requests: write
+      # Reads the AI reviewer's check run on its own pull requests.
+      checks: read
     steps:
       - name: "📥 Checkout base branch"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -52,4 +56,4 @@ jobs:
       - name: "👀 Check the reviews the tier needs"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 .github/scripts/risk-tier.py --rules .risk-tier-template/.github/risk-tiers.global.toml review
+        run: python3 .github/scripts/risk-tier.py --rules .risk-tier-template/.github/risk-tiers.global.toml review --request
