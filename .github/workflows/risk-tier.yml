@@ -100,8 +100,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      # Reads reviews, and requests a review from the maintainers rotation.
+      # Reads reviews, and requests a review from the [review] team.
       pull-requests: write
+      # Reads the AI reviewer's check run on its own pull requests.
+      checks: read
     steps:
       - name: "📥 Checkout base branch"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
