@@ -72,7 +72,7 @@ public final class ApplicationEventPublisherFactory<T>
     private final AnnotationMetadata annotationMetadata;
     @Nullable
     @SuppressWarnings("java:S3077")
-    private volatile ApplicationEventPublisher applicationObjectEventPublisher;
+    private volatile ApplicationEventPublisher<Object> applicationObjectEventPublisher;
     private final Map<Argument<?>, ApplicationEventPublisher<Object>> publishers = new ConcurrentHashMap<>();
     private final Map<Class<?>, ApplicationEventPublisher<Object>> objectPublishers = new ConcurrentHashMap<>();
     @Nullable
@@ -197,12 +197,12 @@ public final class ApplicationEventPublisherFactory<T>
             }
         }
         if (eventType.getType().equals(Object.class)) {
-            ApplicationEventPublisher publisher = this.applicationObjectEventPublisher;
+            ApplicationEventPublisher<Object> publisher = this.applicationObjectEventPublisher;
             if (publisher == null) {
                 publisher = createObjectEventPublisher(context, resolvedExecutorSupplier);
                 this.applicationObjectEventPublisher = publisher;
             }
-            return publisher;
+            return (ApplicationEventPublisher<T>) publisher;
         }
         return (ApplicationEventPublisher<T>) getTypedEventPublisher(eventType, context, resolvedExecutorSupplier);
     }

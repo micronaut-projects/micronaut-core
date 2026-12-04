@@ -204,7 +204,7 @@ public final class DefaultInterceptorRegistry implements InterceptorRegistry {
         if (applicableBindings.isEmpty()) {
             return ZERO_INTERCEPTORS;
         }
-        final Interceptor<T, T>[] resolvedInterceptors = (Interceptor<T, T>[]) findInterceptors(
+        final Interceptor<T, T>[] resolvedInterceptors = findInterceptors(
             constructor.getDeclaringBeanType(),
             (Collection) interceptors,
             ExactInterceptorBindingQualifier.of(annotationMetadata, InterceptorKind.AROUND_CONSTRUCT, applicableBindings),

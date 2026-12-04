@@ -221,19 +221,15 @@ public final class InterceptorBindingQualifier<T> extends FilteringQualifier<T> 
         }
         for (AnnotationValue<?> interceptorBinding : interceptorValues) {
             final String annotationName = interceptorBinding.stringValue().orElse(null);
-            if (annotationName == null) {
-                continue;
-            }
-            final List<AnnotationValue<?>> bound = supportedAnnotationNames.get(annotationName);
-            if (bound == null) {
-                continue;
-            }
-            if (bound == MATCH_BY_NAME) {
-                return true;
-            }
-            final List<AnnotationValue<?>> candidateOccurrences = resolveBoundOccurrences(interceptorBinding, annotationMetadata);
-            if (candidateOccurrences == null || anyMatch(candidateOccurrences, bound)) {
-                return true;
+            final List<AnnotationValue<?>> bound = annotationName != null ? supportedAnnotationNames.get(annotationName) : null;
+            if (bound != null) {
+                if (bound == MATCH_BY_NAME) {
+                    return true;
+                }
+                final List<AnnotationValue<?>> candidateOccurrences = resolveBoundOccurrences(interceptorBinding, annotationMetadata);
+                if (candidateOccurrences == null || anyMatch(candidateOccurrences, bound)) {
+                    return true;
+                }
             }
         }
         return false;

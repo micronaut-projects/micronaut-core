@@ -155,12 +155,8 @@ public final class ExactInterceptorBindingQualifier<T> extends FilteringQualifie
             }
             List<AnnotationValue<?>> bound =
                 InterceptorBindingQualifier.resolveDeclaredOccurrences(binding, interceptionPoint, true);
-            List<List<AnnotationValue<?>>> list = occurrences.get(annotationName);
-            if (list == null) {
-                list = new ArrayList<>(2);
-                occurrences.put(annotationName, list);
-            }
-            list.add(bound != null ? bound : List.of());
+            occurrences.computeIfAbsent(annotationName, k -> new ArrayList<>(2))
+                .add(bound != null ? bound : List.of());
         }
         return new ExactInterceptorBindingQualifier<>(kind, occurrences, interceptorTypes);
     }
@@ -242,27 +238,37 @@ public final class ExactInterceptorBindingQualifier<T> extends FilteringQualifie
         }
         boolean bound = false;
         for (AnnotationValue<InterceptorBinding> binding : bindings) {
-            String annotationName = binding.stringValue().orElse(null);
-            if (annotationName == null) {
-                continue;
-            }
-            InterceptorKind specifiedKind = binding.enumValue("kind", InterceptorKind.class).orElse(null);
-            if (specifiedKind != null && specifiedKind != kind) {
-                continue;
-            }
-            bound = true;
-            List<List<AnnotationValue<?>>> point = pointOccurrences.get(annotationName);
-            if (point == null) {
-                return false;
-            }
-            List<AnnotationValue<?>> candidateOccurrences =
-                InterceptorBindingQualifier.resolveDeclaredOccurrences(binding, candidateMetadata, false);
-            if (candidateOccurrences != null
-                && !applies(point, candidateOccurrences, binding.booleanValue(InterceptorBinding.META_MATCH_ALL_OCCURRENCES).orElse(false))) {
-                return false;
+            String annotationName = bindingNameOfKind(binding);
+            if (annotationName != null) {
+                bound = true;
+                List<List<AnnotationValue<?>>> point = pointOccurrences.get(annotationName);
+                if (point == null) {
+                    return false;
+                }
+                List<AnnotationValue<?>> candidateOccurrences =
+                    InterceptorBindingQualifier.resolveDeclaredOccurrences(binding, candidateMetadata, false);
+                if (candidateOccurrences != null
+                    && !applies(point, candidateOccurrences, binding.booleanValue(InterceptorBinding.META_MATCH_ALL_OCCURRENCES).orElse(false))) {
+                    return false;
+                }
             }
         }
         return bound;
+    }
+
+    /**
+     * The name of the annotation a binding binds, when the binding is of the kind of this qualifier.
+     *
+     * @param binding The binding
+     * @return The annotation name or {@code null} if the binding names no annotation or is of another kind
+     */
+    private @Nullable String bindingNameOfKind(AnnotationValue<InterceptorBinding> binding) {
+        String annotationName = binding.stringValue().orElse(null);
+        if (annotationName == null) {
+            return null;
+        }
+        InterceptorKind specifiedKind = binding.enumValue("kind", InterceptorKind.class).orElse(null);
+        return specifiedKind != null && specifiedKind != kind ? null : annotationName;
     }
 
     private boolean matchesBindings(AnnotationMetadata candidateMetadata, Collection<AnnotationValue<?>> bindings) {
