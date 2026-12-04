@@ -37,6 +37,7 @@ import org.jspecify.annotations.Nullable;
 @Requires(property = PythonAsyncioConfiguration.ENABLED_PROPERTY, notEquals = "false")
 final class NettyPythonEventLoopServerCustomizer implements BeanCreatedEventListener<NettyServerCustomizer.Registry> {
     static final String HANDLER_NAME = "python-asyncio-event-loop";
+    static final String IDLE_HANDLER_NAME = HANDLER_NAME + "-idle";
 
     private final NettyPythonEventLoopProvider provider;
 
@@ -55,10 +56,12 @@ final class NettyPythonEventLoopServerCustomizer implements BeanCreatedEventList
     }
 
     static NettyServerCustomizer binderCustomizer(NettyPythonEventLoopProvider provider) {
-        return new BinderCustomizer(new NettyPythonEventLoopBindingHandler(provider), null);
+        return new BinderCustomizer(new NettyPythonEventLoopBindingHandler(provider), new IdleEventBindingHandler(provider), null);
     }
 
-    private record BinderCustomizer(NettyPythonEventLoopBindingHandler handler, @Nullable Channel channel) implements NettyServerCustomizer {
+    private record BinderCustomizer(NettyPythonEventLoopBindingHandler handler,
+                                    IdleEventBindingHandler idleHandler,
+                                    @Nullable Channel channel) implements NettyServerCustomizer {
 
         @Override
         public NettyServerCustomizer specializeForChannel(Channel channel, ChannelRole role) {
@@ -70,9 +73,9 @@ final class NettyPythonEventLoopServerCustomizer implements BeanCreatedEventList
                         // HTTP/2 request) before the next one: bound from the start, those requests are bound too
                         bindFirst(channel);
                     }
-                    yield new BinderCustomizer(handler, channel);
+                    yield new BinderCustomizer(handler, idleHandler, channel);
                 }
-                case REQUEST_STREAM -> new BinderCustomizer(handler, channel);
+                case REQUEST_STREAM -> new BinderCustomizer(handler, idleHandler, channel);
                 case LISTENER, PUSH_PROMISE_STREAM -> this;
             };
         }
@@ -81,12 +84,17 @@ final class NettyPythonEventLoopServerCustomizer implements BeanCreatedEventList
          * The connection pipeline: HTTP/1, HTTP/2 over ALPN and h2c dispatch requests from handlers of
          * the connection itself (the HTTP/2 connection handler and the h2c upgrade or prior-knowledge
          * handlers have no stable name to insert before), so the loop is bound at the head of the
-         * pipeline, around every inbound event of the connection.
+         * pipeline, around every inbound event of the connection. The idle state handler fires its
+         * events from its own timer, past the head, so they are bound after it as well.
          */
         @Override
         public void onInitialPipelineBuilt() {
             if (channel != null && !(channel instanceof DatagramChannel)) {
                 bindFirst(channel);
+                if (channel.pipeline().get(ChannelPipelineCustomizer.HANDLER_IDLE_STATE) != null
+                    && channel.pipeline().get(IDLE_HANDLER_NAME) == null) {
+                    channel.pipeline().addAfter(ChannelPipelineCustomizer.HANDLER_IDLE_STATE, IDLE_HANDLER_NAME, idleHandler);
+                }
             }
         }
 
@@ -163,6 +171,30 @@ final class NettyPythonEventLoopServerCustomizer implements BeanCreatedEventList
         @Override
         public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
             provider.run(ctx.channel().eventLoop(), () -> ctx.fireExceptionCaught(cause));
+        }
+    }
+
+    /**
+     * Binds the channel's event loop around the events the idle state handler fires when its timer
+     * runs: they start at that handler, past the binding at the head of the pipeline, and reach the
+     * idle handling of the connection (a WebSocket's close on idle). An event that came through the
+     * head is bound already and passes on as it is.
+     */
+    @ChannelHandler.Sharable
+    private static final class IdleEventBindingHandler extends ChannelInboundHandlerAdapter {
+        private final NettyPythonEventLoopProvider provider;
+
+        private IdleEventBindingHandler(NettyPythonEventLoopProvider provider) {
+            this.provider = provider;
+        }
+
+        @Override
+        public void userEventTriggered(ChannelHandlerContext ctx, Object evt) {
+            if (provider.currentLoop() != null) {
+                ctx.fireUserEventTriggered(evt);
+            } else {
+                provider.run(ctx.channel().eventLoop(), () -> ctx.fireUserEventTriggered(evt));
+            }
         }
     }
 }

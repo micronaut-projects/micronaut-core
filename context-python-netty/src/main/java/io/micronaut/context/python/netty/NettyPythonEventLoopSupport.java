@@ -54,6 +54,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.lang.reflect.Constructor;
@@ -67,6 +69,7 @@ import java.net.UnixDomainSocketAddress;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -90,10 +93,12 @@ final class NettyPythonEventLoopSupport {
     static final double DEFAULT_SSL_SHUTDOWN_TIMEOUT = 30.0;
     /** The options of an {@code ssl={...}} mapping. */
     static final Set<String> TLS_OPTIONS = Set.of("certfile", "keyfile", "key_password", "cafile", "trust_all", "client_auth", "protocols", "ciphers");
+    /** How many TLS contexts are kept: a client rotating through versioned certificate paths keeps the latest. */
+    static final int MAX_CACHED_SSL_CONTEXTS = 32;
     private static final String HTTPS_ENDPOINT_IDENTIFICATION = "HTTPS";
 
     private final Set<Channel> channels = ConcurrentHashMap.newKeySet();
-    /** Guards the closed flag, channel tracking and resolver creation against shutdown. */
+    /** Guards the closed flag, channel tracking, resolver creation and the TLS caches against shutdown. */
     private final Object lifecycle = new Object();
     private volatile boolean closed;
     /** Completes once every tracked channel, late ones included, has closed after shutdown. */
@@ -105,9 +110,17 @@ final class NettyPythonEventLoopSupport {
     /**
      * TLS contexts by their options: building one reads the PEM files (or the JDK trust store) and
      * runs on the event loop of the connection, so it happens once per set of options and again only
-     * when one of the files changes.
+     * when one of the files changes. The least recently used goes past {@link #MAX_CACHED_SSL_CONTEXTS}.
+     * Guarded by {@link #lifecycle}, so a context built after shutdown is never kept.
      */
-    private final Map<TlsKey, CachedSslContext> sslContexts = new ConcurrentHashMap<>();
+    private final Map<TlsKey, CachedSslContext> sslContexts = new LinkedHashMap<>(16, 0.75f, true) {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<TlsKey, CachedSslContext> eldest) {
+            return size() > MAX_CACHED_SSL_CONTEXTS;
+        }
+    };
     /** The client context of {@code ssl=True}, built on first use. */
     private final AtomicReference<@Nullable SslContext> defaultClientSslContext = new AtomicReference<>();
 
@@ -254,8 +267,20 @@ final class NettyPythonEventLoopSupport {
     }
 
     Channel newChannel(EventLoop eventLoop, NettyChannelType type) {
+        return newChannel(channelClass(eventLoop, type), type);
+    }
+
+    /**
+     * A new channel of a class, for the bootstraps: the failure of its constructor is thrown as the
+     * channel threw it, see {@link #constructorFailure(InvocationTargetException)}.
+     *
+     * @param channelClass The class of the channel
+     * @param type The type of the channel, for the message of a failure
+     * @return The channel
+     */
+    static Channel newChannel(Class<? extends Channel> channelClass, NettyChannelType type) {
         try {
-            return channelClass(eventLoop, type).getDeclaredConstructor().newInstance();
+            return channelClass.getDeclaredConstructor().newInstance();
         } catch (InvocationTargetException e) {
             throw constructorFailure(e);
         } catch (ReflectiveOperationException e) {
@@ -368,10 +393,11 @@ final class NettyPythonEventLoopSupport {
             snapshot = List.copyOf(channels);
             resolverSnapshot = List.copyOf(resolvers.values());
             resolvers.clear();
+            // no key material is kept once the application's networking is shut down, and a context
+            // an operation admitted before builds now is not cached again: closed is set
+            sslContexts.clear();
+            defaultClientSslContext.set(null);
         }
-        // no key material is kept once the application's networking is shut down
-        sslContexts.clear();
-        defaultClientSslContext.set(null);
         resolverSnapshot.forEach(AddressResolverGroup::close);
         for (Channel channel : snapshot) {
             if (channel.isOpen()) {
@@ -383,6 +409,15 @@ final class NettyPythonEventLoopSupport {
         // nothing tracked and nothing in flight: complete now; otherwise the last close or completion does
         completeIfDrained();
         return drained.copy();
+    }
+
+    /**
+     * @return How many TLS contexts are cached, for tests
+     */
+    int cachedSslContexts() {
+        synchronized (lifecycle) {
+            return sslContexts.size();
+        }
     }
 
     @Nullable TlsOptions tlsOptions(@Nullable Object ssl,
@@ -449,7 +484,11 @@ final class NettyPythonEventLoopSupport {
             context = SslContextBuilder.forClient()
                 .endpointIdentificationAlgorithm(HTTPS_ENDPOINT_IDENTIFICATION)
                 .build();
-            defaultClientSslContext.set(context);
+            synchronized (lifecycle) {
+                if (!closed) {
+                    defaultClientSslContext.set(context);
+                }
+            }
         }
         return context;
     }
@@ -532,13 +571,20 @@ final class NettyPythonEventLoopSupport {
             options.stringListOption("protocols"),
             options.stringListOption("ciphers")
         );
-        List<Long> modified = key.lastModified();
-        CachedSslContext cached = sslContexts.get(key);
-        if (cached != null && cached.lastModified().equals(modified)) {
-            return cached.context();
+        List<FileStamp> files = key.files();
+        synchronized (lifecycle) {
+            CachedSslContext cached = sslContexts.get(key);
+            if (cached != null && cached.files().equals(files)) {
+                return cached.context();
+            }
         }
+        // built without the lock: it reads files
         SslContext context = sslContextBuilder(key, keyPassword).build();
-        sslContexts.put(key, new CachedSslContext(modified, context));
+        synchronized (lifecycle) {
+            if (!closed) {
+                sslContexts.put(key, new CachedSslContext(files, context));
+            }
+        }
         return context;
     }
 
@@ -789,32 +835,47 @@ final class NettyPythonEventLoopSupport {
                           List<String> protocols,
                           List<String> ciphers) {
 
-        /** The modification times of the files the context reads, so a replaced certificate is picked up. */
-        List<Long> lastModified() {
-            List<Long> modified = new ArrayList<>(3);
+        /** The files the context reads, as they are now, so a replaced certificate is picked up. */
+        List<FileStamp> files() {
+            List<FileStamp> stamps = new ArrayList<>(3);
             for (String file : Arrays.asList(certfile, keyfile, cafile)) {
-                long time = -1;
+                FileStamp stamp = FileStamp.NONE;
                 if (StringUtils.isNotEmpty(file)) {
                     try {
-                        time = Files.getLastModifiedTime(Path.of(file)).toMillis();
+                        BasicFileAttributes attributes = Files.readAttributes(Path.of(file), BasicFileAttributes.class);
+                        stamp = new FileStamp(attributes.lastModifiedTime(), attributes.fileKey(), attributes.size());
                     } catch (IOException | InvalidPathException e) {
                         // a missing file is reported by the build of the context
-                        time = -2;
+                        stamp = FileStamp.MISSING;
                     }
                 }
-                modified.add(time);
+                stamps.add(stamp);
             }
-            return modified;
+            return stamps;
         }
     }
 
     /**
-     * A built TLS context and the modification times of the files it was built from.
+     * A file a TLS context reads, as it was when the context was built: its modification time at the
+     * precision of the file system, its identity where the file system has one (the inode, so a file
+     * replaced by a rename that keeps the time is told apart) and its size.
      *
-     * @param lastModified The modification times, as {@link TlsKey#lastModified()} gives them
+     * @param modified The modification time, or null for no file
+     * @param identity The file key, or null
+     * @param size The size, or -1 for no file and -2 for a missing one
+     */
+    private record FileStamp(@Nullable FileTime modified, @Nullable Object identity, long size) {
+        static final FileStamp NONE = new FileStamp(null, null, -1);
+        static final FileStamp MISSING = new FileStamp(null, null, -2);
+    }
+
+    /**
+     * A built TLS context and the files it was built from.
+     *
+     * @param files The files, as {@link TlsKey#files()} gives them
      * @param context The context
      */
-    private record CachedSslContext(List<Long> lastModified, SslContext context) {
+    private record CachedSslContext(List<FileStamp> files, SslContext context) {
     }
 
     record TlsOptions(SslContext sslContext,

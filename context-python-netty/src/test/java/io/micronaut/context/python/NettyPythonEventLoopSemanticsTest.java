@@ -1093,6 +1093,58 @@ final class NettyPythonEventLoopSemanticsTest {
     }
 
     @Test
+    void closeStopsDeliveringDataWhileTheBufferedDataDrains() throws Exception {
+        assertEquals("received=4194304,late=0,lost=None", runPython("""
+            import asyncio
+            SIZE = 4 * 1024 * 1024
+            class Sink(asyncio.Protocol):
+                def __init__(self, loop, done):
+                    self.loop = loop
+                    self.done = done
+                    self.received = 0
+                def connection_made(self, transport):
+                    # the peer reads late, so the client's close waits for its data to drain, and it
+                    # keeps sending meanwhile
+                    transport.pause_reading()
+                    for delay in (0.05, 0.1, 0.15):
+                        self.loop.call_later(delay, transport.write, b"late")
+                    self.loop.call_later(0.2, transport.resume_reading)
+                def data_received(self, data):
+                    self.received += len(data)
+                def connection_lost(self, exc):
+                    self.done.set_result(self.received)
+            class Client(asyncio.Protocol):
+                def __init__(self, lost):
+                    self.lost = lost
+                    self.late = 0
+                def connection_made(self, transport):
+                    self.transport = transport
+                def data_received(self, data):
+                    if self.transport.is_closing():
+                        # asyncio stops reading when close() is called
+                        self.late += len(data)
+                def connection_lost(self, exc):
+                    self.lost.set_result(exc)
+            async def run(_):
+                loop = asyncio.get_running_loop()
+                done = loop.create_future()
+                lost = loop.create_future()
+                server = await loop.create_server(lambda: Sink(loop, done), "127.0.0.1", 0)
+                try:
+                    transport, client = await loop.create_connection(lambda: Client(lost), *server.sockets[0].getsockname())
+                    transport.write(b"x" * SIZE)
+                    transport.close()
+                    received = await asyncio.wait_for(done, 10)
+                    exc = await asyncio.wait_for(lost, 10)
+                    return f"received={received},late={client.late},lost={exc!r}"
+                finally:
+                    server.close()
+                    await server.wait_closed()
+            run
+            """, null));
+    }
+
+    @Test
     void writeBufferLimitsOfALargeLowWaterMarkDoNotOverflow() throws Exception {
         assertEquals("(600000000, 2147483647)", runPython("""
             import asyncio

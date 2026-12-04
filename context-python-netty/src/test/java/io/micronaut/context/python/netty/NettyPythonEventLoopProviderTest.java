@@ -22,6 +22,8 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.DefaultEventLoop;
 import io.netty.channel.embedded.EmbeddedChannel;
+import io.netty.handler.timeout.IdleStateEvent;
+import io.netty.handler.timeout.IdleStateHandler;
 import io.netty.resolver.AddressResolverGroup;
 import org.junit.jupiter.api.Test;
 
@@ -240,6 +242,41 @@ final class NettyPythonEventLoopProviderTest {
             "exceptionCaught", true,
             "channelInactive", true
         ), bound);
+        assertFalse(provider.current().isPresent());
+        channel.finishAndReleaseAll();
+    }
+
+    /**
+     * The idle state handler fires its events from its own context when its timer runs: they start
+     * there, past the binding at the head of the pipeline, and reach the idle handling of the
+     * connection (a WebSocket's close on idle) from that handler on.
+     */
+    @Test
+    void serverCustomizerBindsEventLoopAroundAnIdleEventOfTheIdleStateHandlersTimer() {
+        NettyPythonEventLoopProvider provider = new NettyPythonEventLoopProvider();
+        Map<String, Boolean> bound = new ConcurrentHashMap<>();
+        EmbeddedChannel channel = new EmbeddedChannel();
+        channel.pipeline().addLast(ChannelPipelineCustomizer.HANDLER_IDLE_STATE, new IdleStateHandler(0, 0, 100, TimeUnit.MILLISECONDS));
+        channel.pipeline().addLast(new ChannelInboundHandlerAdapter() {
+            @Override
+            public void userEventTriggered(ChannelHandlerContext ctx, Object evt) {
+                if (evt instanceof IdleStateEvent idle) {
+                    bound.put(idle.state().name(), boundTo(provider, ctx));
+                } else {
+                    bound.put(String.valueOf(evt), boundTo(provider, ctx));
+                }
+            }
+        });
+        NettyPythonEventLoopServerCustomizer.binderCustomizer(provider)
+            .specializeForChannel(channel, NettyServerCustomizer.ChannelRole.CONNECTION)
+            .onInitialPipelineBuilt();
+
+        channel.advanceTimeBy(200, TimeUnit.MILLISECONDS);
+        channel.runScheduledPendingTasks();
+        // an event from the head passes both bindings
+        channel.pipeline().fireUserEventTriggered("other");
+
+        assertEquals(Map.of("ALL_IDLE", true, "other", true), bound);
         assertFalse(provider.current().isPresent());
         channel.finishAndReleaseAll();
     }
