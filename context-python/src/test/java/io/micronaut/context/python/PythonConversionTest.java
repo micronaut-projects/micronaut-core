@@ -16,6 +16,7 @@
 package io.micronaut.context.python;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -640,6 +641,40 @@ class PythonConversionTest {
                 declaredType.getSimpleName() + ": " + result);
         }
         assertSame(list, PythonCoercion.coerceToContext(list, context, Object.class));
+    }
+
+    @Test
+    void aPlainJdkCollectionForACollectionParameterIsCoercedAsAListIs() {
+        Value object = context.eval("python", "object()");
+        ValueCoercible wrapper = () -> object;
+        ArrayDeque<Object> deque = new ArrayDeque<>(List.of(wrapper));
+
+        for (Class<?> declaredType : List.of(Collection.class, Iterable.class)) {
+            Object result = PythonCoercion.coerceToContext(deque, context, declaredType);
+            assertTrue(result instanceof List<?> coerced && coerced.size() == 1 && coerced.get(0) == object,
+                declaredType.getSimpleName() + ": " + result);
+        }
+    }
+
+    @Test
+    void anAdvisedCollectionKeepsTheWrapperOfABeanOfAnotherContext() {
+        try (Context other = Context.newBuilder("python").allowAllAccess(true).build()) {
+            Value foreign = other.eval("python", "object()");
+            ValueCoercible wrapper = () -> foreign;
+            Value local = context.eval("python", "object()");
+            ValueCoercible own = () -> local;
+
+            Object list = PythonCoercion.coerceAdvisedValue(new ArrayList<>(List.of(wrapper, own)), context, null);
+            assertTrue(list instanceof List<?> coerced && coerced.size() == 2 && coerced.get(0) == wrapper && coerced.get(1) == local,
+                String.valueOf(list));
+            Object nested = PythonCoercion.coerceAdvisedValue(List.of(List.of(wrapper)), context, List.class);
+            assertTrue(nested instanceof List<?> outer && outer.get(0) instanceof List<?> inner && inner.get(0) == wrapper,
+                String.valueOf(nested));
+            Object map = PythonCoercion.coerceAdvisedValue(Map.of("key", wrapper), context, null);
+            assertTrue(map instanceof Map<?, ?> coerced && coerced.get("key") == wrapper, String.valueOf(map));
+            Object array = PythonCoercion.coerceAdvisedValue(new Object[] {wrapper}, context, null);
+            assertTrue(array instanceof Object[] coerced && coerced[0] == wrapper, String.valueOf(array));
+        }
     }
 
     @Test

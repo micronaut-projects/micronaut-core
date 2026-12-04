@@ -1102,4 +1102,119 @@ class Caller:
         context?.close()
     }
 
+
+    void "test an advised Python method sees its arguments as the interceptors left them, and they see its changes"() {
+        given:
+        def pythonCode = '''
+from collections.abc import Iterable
+from datetime import date
+
+from jakarta.inject import Singleton
+from micronaut.aop import InterceptorBean, MethodInvocationContext, Around
+from micronaut.context.annotation import Executable
+import java
+
+@Around
+def Passing(func):
+    return func
+
+@Around
+def AddsInner(func):
+    return func
+
+@Around
+def ReplacesFirst(func):
+    return func
+
+@Around
+def ReadsAfter(func):
+    return func
+
+MethodInterceptor = java.type("io.micronaut.aop.MethodInterceptor")
+LocalDate = java.type("java.time.LocalDate")
+
+@InterceptorBean(Passing)
+class PassingInterceptor(MethodInterceptor):
+    def intercept(self, context : MethodInvocationContext):
+        return context.proceed()
+
+@InterceptorBean(AddsInner)
+class AddsInnerInterceptor(MethodInterceptor):
+    def intercept(self, context : MethodInvocationContext):
+        context.getParameterValues()[0][0].add("y")
+        return context.proceed()
+
+@InterceptorBean(ReplacesFirst)
+class ReplacesFirstInterceptor(MethodInterceptor):
+    def intercept(self, context : MethodInvocationContext):
+        context.getParameterValues()[0][0] = LocalDate.of(2020, 1, 2)
+        return context.proceed()
+
+@InterceptorBean(ReadsAfter)
+class ReadsAfterInterceptor(MethodInterceptor):
+    def intercept(self, context : MethodInvocationContext):
+        result = context.proceed()
+        return result + "/" + ",".join(context.getParameterValues()[0])
+
+@Singleton
+class Advised:
+    @Passing
+    @Executable
+    def joined(self, items: Iterable[str]) -> str:
+        return ",".join(items)
+
+    @Passing
+    @Executable
+    def joinedList(self, items: list[str]) -> str:
+        return ",".join(items)
+
+    @AddsInner
+    @Executable
+    def rows(self, rows: list[list[str]]) -> str:
+        return ";".join(",".join(row) for row in rows)
+
+    @ReplacesFirst
+    @Executable
+    def dates(self, *dates: date) -> str:
+        return f"{dates[0].year}:{id(dates[1])}"
+
+    @ReadsAfter
+    @Executable
+    def appends(self, items: list[str]) -> str:
+        items.append("x")
+        return "done"
+
+@Singleton
+class Caller:
+    def __init__(self, advised: Advised):
+        self.advised = advised
+
+    @Executable
+    def run(self) -> str:
+        second = date(2024, 5, 7)
+        items = ["a"]
+        appended = self.advised.appends(items)
+        return "|".join([
+            self.advised.joined(name for name in ["a", "b"]),
+            self.advised.joinedList(name for name in ["c", "d"]),
+            self.advised.rows([["a"], ["b"]]),
+            str(self.advised.dates(date(2024, 5, 6), second) == f"2020:{id(second)}"),
+            appended,
+            ",".join(items),
+        ])
+'''
+        def context = buildContext(pythonCode)
+        def advised = getBean(context, "python.Advised")
+        def caller = getBean(context, "python.Caller")
+
+        expect: "a generator is read once, a nested list changed in place reaches the method, an untouched vararg is the caller's own object, and an append by the method reaches the interceptor and the caller"
+        caller.run() == "a,b|c,d|a,y;b|True|done/a,x|a,x"
+
+        and: "a Java caller too"
+        advised.rows([["a"], ["b"]]) == "a,y;b"
+
+        cleanup:
+        context?.close()
+    }
+
 }

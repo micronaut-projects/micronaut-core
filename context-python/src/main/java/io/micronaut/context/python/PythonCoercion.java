@@ -68,6 +68,9 @@ import org.reactivestreams.Subscription;
 @Internal
 public final class PythonCoercion {
 
+    /** The declared types for which a plain JDK collection argument is copied with coerced elements. */
+    private static final Set<Class<?>> COPIED_CONTAINER_TYPES = Set.of(List.class, Map.class, Set.class, Collection.class, Iterable.class);
+
     private static final String TRANSFERABLE_MEMBER_NAMES = "__micronaut_transferable_member_names";
 
     private static final String PUT_MEMBER = "__micronaut_put_member";
@@ -561,9 +564,12 @@ public final class PythonCoercion {
                 coerceToContext(value, context);
             case Set<?> _ when Set.class.equals(declaredType) ->
                 coerceToContext(value, context);
-            // a parameter declared as a Collection or an Iterable receives Python objects, as a List one does
-            case Collection<?> _ when Collection.class.equals(declaredType) || Iterable.class.equals(declaredType) ->
-                coerceToContext(value, context);
+            // a parameter declared as a Collection or an Iterable receives Python objects, as a List one does,
+            // and a plain JDK collection of another kind (an ArrayDeque, say) a list of them
+            case Collection<?> collection when Collection.class.equals(declaredType) || Iterable.class.equals(declaredType) ->
+                collection instanceof List<?> || collection instanceof Set<?> || !isPlainCollection(collection)
+                    ? coerceToContext(value, context)
+                    : withContextConversion(context, () -> copyCollection(new ArrayList<>(collection), context));
             default -> value;
         };
     }
@@ -588,13 +594,86 @@ public final class PythonCoercion {
         if (value == null) {
             return PythonContextRuntime.none(context);
         }
-        if (value instanceof ValueCoercible coercible
-            && !(value instanceof PooledValueCoercible)
-            && !isValueInContext(coercible.asPolyglotValue(), context)) {
+        if (isForeignWrapper(value, context)) {
             return value;
         }
-        Object coerced = declaredType == null ? coerceToContext(value, context) : coerceToContext(value, context, declaredType);
+        Object coerced;
+        if ((declaredType == null || declaredType.isArray() || COPIED_CONTAINER_TYPES.contains(declaredType))
+            && holdsForeignWrapper(value, context)) {
+            // copied as a bridge argument is, keeping the wrappers that cannot be reconstructed here
+            coerced = withContextConversion(context, () -> coerceAdvisedContainer(value, context));
+        } else {
+            coerced = declaredType == null ? coerceToContext(value, context) : coerceToContext(value, context, declaredType);
+        }
         return coerced == null ? PythonContextRuntime.none(context) : coerced;
+    }
+
+    private static boolean isForeignWrapper(Object value, Context context) {
+        return value instanceof ValueCoercible coercible
+            && !(value instanceof PooledValueCoercible)
+            && !isValueInContext(coercible.asPolyglotValue(), context);
+    }
+
+    /**
+     * Whether a plain JDK collection, map or object array holds, at any depth, the generated wrapper of an
+     * object of another context, which {@link #coerceToContext(Object, Context)} refuses to reconstruct.
+     */
+    private static boolean holdsForeignWrapper(@Nullable Object value, Context context) {
+        return switch (value) {
+            case null -> false;
+            case Object[] array -> {
+                for (Object element : array) {
+                    if (isForeignWrapper(element, context) || holdsForeignWrapper(element, context)) {
+                        yield true;
+                    }
+                }
+                yield false;
+            }
+            case Map<?, ?> map when isPlainCollection(map) -> holdsForeignWrapper(map.keySet().toArray(), context)
+                || holdsForeignWrapper(map.values().toArray(), context);
+            case Collection<?> collection when isPlainCollection(collection) -> holdsForeignWrapper(collection.toArray(), context);
+            default -> false;
+        };
+    }
+
+    private static @Nullable Object coerceAdvisedContainer(@Nullable Object value, Context context) {
+        if (value == null || isForeignWrapper(value, context)) {
+            return value;
+        }
+        if (!holdsForeignWrapper(value, context)) {
+            return coerceToContext(value, context);
+        }
+        return switch (value) {
+            case Object[] array -> {
+                Object[] result = new Object[array.length];
+                for (int i = 0; i < array.length; i++) {
+                    result[i] = coerceAdvisedContainer(array[i], context);
+                }
+                yield result;
+            }
+            case Map<?, ?> map -> {
+                Map<Object, Object> result = new LinkedHashMap<>(map.size());
+                for (Map.Entry<?, ?> entry : map.entrySet()) {
+                    result.put(coerceAdvisedContainer(entry.getKey(), context), coerceAdvisedContainer(entry.getValue(), context));
+                }
+                yield result;
+            }
+            case Set<?> set -> {
+                Set<@Nullable Object> result = new HashSet<>();
+                for (Object element : set) {
+                    result.add(coerceAdvisedContainer(element, context));
+                }
+                yield result;
+            }
+            case Collection<?> collection -> {
+                List<@Nullable Object> result = new ArrayList<>(collection.size());
+                for (Object element : collection) {
+                    result.add(coerceAdvisedContainer(element, context));
+                }
+                yield result;
+            }
+            default -> value;
+        };
     }
 
     /**
