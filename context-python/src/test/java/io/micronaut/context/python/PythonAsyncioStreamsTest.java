@@ -637,6 +637,76 @@ final class PythonAsyncioStreamsTest {
     }
 
     @Test
+    void aViolationFromAnotherThreadIsNotSignalledWhileOnSubscribeRuns() throws Exception {
+        Publisher<?> publisher = publisher("""
+            from micronaut_asyncio import as_publisher
+            async def numbers():
+                value = 0
+                while True:
+                    yield value
+                    value += 1
+            as_publisher(numbers)
+            """);
+        AtomicInteger inSignal = new AtomicInteger();
+        AtomicInteger maxInSignal = new AtomicInteger();
+        ProbeSubscriber probe = new ProbeSubscriber() {
+            @Override
+            public void onSubscribe(Subscription subscription) {
+                maxInSignal.accumulateAndGet(inSignal.incrementAndGet(), Math::max);
+                try {
+                    // the subscriber hands the subscription to another thread before onSubscribe returns
+                    Thread other = new Thread(() -> subscription.request(0));
+                    other.start();
+                    other.join(TimeUnit.SECONDS.toMillis(10));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    super.onSubscribe(subscription);
+                    inSignal.decrementAndGet();
+                }
+            }
+
+            @Override
+            public void onError(Throwable throwable) {
+                maxInSignal.accumulateAndGet(inSignal.incrementAndGet(), Math::max);
+                super.onError(throwable);
+                inSignal.decrementAndGet();
+            }
+        };
+        publisher.subscribe(probe);
+
+        // Reactive Streams 1.3: onError waits for onSubscribe to return
+        assertTrue(probe.terminated.await(10, TimeUnit.SECONDS));
+        assertInstanceOf(IllegalArgumentException.class, probe.error.get());
+        assertEquals(1, maxInSignal.get(), "onError was signalled while onSubscribe runs");
+        awaitReleased();
+    }
+
+    @Test
+    void theIteratorFactoryRunsInThePropagatedContextOfAPlainSubscriber() throws Exception {
+        bindContextualClient();
+        Publisher<?> publisher = publisher("""
+            from micronaut_asyncio import as_publisher
+            def values():
+                # a synchronous factory reading the context, as __anext__ does
+                element = target.client.propagatedElement()
+                async def generate():
+                    yield element
+                return generate()
+            as_publisher(values)
+            """);
+        ProbeSubscriber probe = new ProbeSubscriber();
+        try (PropagatedContext.Scope ignored = PropagatedContext.getOrEmpty().plus(new TestElement("E3")).propagate()) {
+            publisher.subscribe(probe);
+        }
+        probe.subscription.request(10);
+        assertTrue(probe.terminated.await(10, TimeUnit.SECONDS));
+        assertNull(probe.error.get());
+        assertEquals(List.of("E3"), probe.items);
+        awaitReleased();
+    }
+
+    @Test
     void theGeneratorAwaitsPublishersInTheReactorContextOfTheSubscriber() throws Exception {
         bindContextualClient();
         Publisher<?> publisher = publisher("""

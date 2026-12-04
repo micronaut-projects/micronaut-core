@@ -1545,19 +1545,29 @@ class _MicronautGeneratorDriver:
     def _drain(self):
         if self._advancing is not None or self._demand <= 0 or self._done or self._cancelled:
             return
+        with _CurrentLoopForCall(self._loop):
+            self._advancing = self._loop.create_task(self._advance(), context=self._context)
+        self._advancing.add_done_callback(self._advanced)
+
+    def _advanced(self, task):
+        # a task cancelled before its first step never ran _advance, which releases the stream itself
+        # otherwise: it opened no iterator either
+        if task.cancelled() and self._iterator is None:
+            self._advancing = None
+            self._release()
+
+    async def _advance(self):
         if self._iterator is None:
+            # opened in the task, so a factory runs in the context of the subscriber, as __anext__ does
             try:
                 with _CurrentLoopForCall(self._loop):
                     self._iterator = _open_async_iterator(self._source)
             except BaseException as exc:
+                self._advancing = None
                 self._finish()
                 self._java.error(exc)
                 self._release()
                 return
-        with _CurrentLoopForCall(self._loop):
-            self._advancing = self._loop.create_task(self._advance(), context=self._context)
-
-    async def _advance(self):
         try:
             item = await self._iterator.__anext__()
         except StopAsyncIteration:

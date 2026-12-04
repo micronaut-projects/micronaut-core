@@ -301,8 +301,7 @@ public final class PythonAsyncioStreams {
             Objects.requireNonNull(subscriber, "subscriber");
             // the generator's tasks run in the reactive context of the subscriber, as a coroutine's do
             GeneratorSubscription subscription = new GeneratorSubscription(subscriber, start, eventLoop, context, PythonPublishers.subscriberContext(subscriber));
-            subscriber.onSubscribe(subscription);
-            subscription.start();
+            subscription.subscribe();
         }
     }
 
@@ -317,9 +316,9 @@ public final class PythonAsyncioStreams {
      * the subscription until the driver has released the iterator, so a graceful shutdown waits
      * for the generator's cleanup.
      * <p>
-     * Signals reach the subscriber one at a time (Reactive Streams 1.3), although they start on two
-     * threads: elements on the loop, and a failure on the thread of a {@code request(n <= 0)} or of
-     * a refused dispatch. A signal that arrives while another is being delivered is queued and
+     * Signals reach the subscriber one at a time (Reactive Streams 1.3), {@code onSubscribe} included,
+     * although they start on several threads: {@code onSubscribe} on the subscribing thread, elements
+     * on the loop, and a failure on the thread of a {@code request(n <= 0)} or of a refused dispatch. A signal that arrives while another is being delivered is queued and
      * delivered by the thread delivering, once that one has returned. No monitor is held while a
      * signal is delivered: the subscriber's own code runs there, and a subscriber waiting for a
      * thread that signals this subscription would deadlock against it.
@@ -567,6 +566,29 @@ public final class PythonAsyncioStreams {
                 }
                 missed = signalling.addAndGet(-missed);
             }
+        }
+
+        /**
+         * Signal {@code onSubscribe}, then start the driver. {@code onSubscribe} is a signal like the
+         * others: a failure that another thread raises through the subscription before it returns is
+         * delivered after it. A subscriber throwing from {@code onSubscribe} has its subscription
+         * cancelled, and the exception reaches the caller of {@code subscribe} (Reactive Streams 2.13).
+         */
+        private void subscribe() {
+            AtomicReference<@Nullable RuntimeException> thrown = new AtomicReference<>();
+            signal(() -> {
+                try {
+                    subscriber.onSubscribe(this);
+                } catch (RuntimeException e) {
+                    thrown.set(e);
+                }
+            });
+            RuntimeException failure = thrown.get();
+            if (failure != null) {
+                cancelled.set(true);
+                throw failure;
+            }
+            start();
         }
 
         private void deliver(Runnable signal) {

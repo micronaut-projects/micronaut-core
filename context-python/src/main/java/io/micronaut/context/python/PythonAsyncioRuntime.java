@@ -213,20 +213,34 @@ public final class PythonAsyncioRuntime {
                 + "micronaut.python.pool.max-event-loop-contexts.", Thread.currentThread().getName());
         }
         try {
+            // the worker holds an execution of the context from its submission: a cancel of the future
+            // while the worker waits in the queue must not leave the context idle, and so lent to
+            // another caller, before the worker has entered it
+            PythonContextRegistry.enterExecution(context);
+        } catch (RuntimeException e) {
+            future.completeExceptionally(e);
+            return true;
+        }
+        try {
             // the worker runs guest code of its own: host calls of the coroutine resolve this context
             Runnable tracked = () -> {
                 try {
-                    PythonContextRegistry.withTrackedExecutionFrame(context, () -> {
-                        scheduler.run();
-                        return null;
-                    });
+                    if (!future.isDone()) {
+                        PythonContextRegistry.withTrackedExecutionFrame(context, () -> {
+                            scheduler.run();
+                            return null;
+                        });
+                    }
                 } catch (Throwable e) { // NOSONAR nothing else observes this worker: any failure must complete the future
                     future.completeExceptionally(e);
+                } finally {
+                    PythonContextRegistry.exitExecution(context);
                 }
             };
             executor.execute(PropagatedContext.wrapCurrent(tracked));
             return true;
         } catch (RuntimeException e) {
+            PythonContextRegistry.exitExecution(context);
             LOG.debug("The blocking executor refused a Python coroutine; it runs on the calling thread", e);
             return false;
         }
@@ -850,6 +864,8 @@ public final class PythonAsyncioRuntime {
     @Experimental
     public static final class PythonCompletableFuture extends CompletableFuture<Object> {
         private static final Runnable CANCELLED = new CancelledCallback();
+        /** Set once the future completed otherwise: the callback, and the Python task it holds, is dropped. */
+        private static final Runnable COMPLETED = new CancelledCallback();
         private final AtomicReference<@Nullable Runnable> cancelCallback = new AtomicReference<>();
 
         /**
@@ -864,8 +880,43 @@ public final class PythonAsyncioRuntime {
                 }
                 return;
             }
-            if (isCancelled() && this.cancelCallback.compareAndSet(cancelCallback, CANCELLED)) {
-                cancelCallback.run();
+            if (isCancelled()) {
+                if (this.cancelCallback.compareAndSet(cancelCallback, CANCELLED)) {
+                    cancelCallback.run();
+                }
+            } else if (isDone()) {
+                // completed before the callback was set: nothing will cancel the task, so it is not kept
+                this.cancelCallback.compareAndSet(cancelCallback, COMPLETED);
+            }
+        }
+
+        @Override
+        public boolean complete(@Nullable Object value) {
+            boolean completed = super.complete(value);
+            if (completed) {
+                forgetCancelCallback();
+            }
+            return completed;
+        }
+
+        @Override
+        public boolean completeExceptionally(Throwable ex) {
+            boolean completed = super.completeExceptionally(ex);
+            if (completed) {
+                forgetCancelCallback();
+            }
+            return completed;
+        }
+
+        /**
+         * Drop the cancellation of a future that completed otherwise: it holds the Python task and its
+         * loop, which a caller keeping the result stage would otherwise keep reachable, and with them
+         * the context.
+         */
+        private void forgetCancelCallback() {
+            Runnable callback = cancelCallback.get();
+            if (callback != CANCELLED) {
+                cancelCallback.compareAndSet(callback, COMPLETED);
             }
         }
 
@@ -891,8 +942,10 @@ public final class PythonAsyncioRuntime {
         /**
          * Cancel a Python task of a Python loop running on another thread when this future is
          * cancelled. The callable (a thread-safe hand-off to that loop) runs on the cancelling thread
-         * inside an execution frame of its context, so a close of the context sees it, and it is
-         * skipped once the context is closing; a failure is logged rather than thrown out of
+         * inside an execution frame of its context, so a close of the context sees it. A closing
+         * context still takes it while something executes in it, the worker driving the task
+         * included: the close waits for that worker, which only the cancel may end, and it is skipped
+         * once the context is idle. A failure is logged rather than thrown out of
          * {@link #cancel(boolean)}, which has cancelled this future already.
          *
          * @param callback The Python callable cancelling the task
@@ -901,7 +954,7 @@ public final class PythonAsyncioRuntime {
             Context context = callback.getContext();
             setCancelCallback(() -> {
                 try {
-                    if (!PythonContextRegistry.tryWithExecutionFrame(context, callback::executeVoid)) {
+                    if (!PythonContextRegistry.tryWithExecutionFrameWhileBusy(context, callback::executeVoid)) {
                         LOG.debug("Skipping the cancellation of a Python task whose context is closing");
                     }
                 } catch (RuntimeException e) {
@@ -909,6 +962,15 @@ public final class PythonAsyncioRuntime {
                     LOG.debug("The cancellation of a Python task failed", e);
                 }
             });
+        }
+
+        /**
+         * @return Whether this future still holds a callback cancelling its Python task; for tests of
+         * what a completed future keeps reachable
+         */
+        boolean holdsCancelCallback() {
+            Runnable callback = cancelCallback.get();
+            return callback != null && callback != CANCELLED && callback != COMPLETED;
         }
 
         @Override
