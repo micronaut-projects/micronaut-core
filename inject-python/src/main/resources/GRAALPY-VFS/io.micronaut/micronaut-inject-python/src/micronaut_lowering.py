@@ -2759,6 +2759,15 @@ class Lowering:
         if node.keywords:
             self._refuse("kwargs-to-java", "keyword arguments to a Java method or constructor have no static lowering", node)
         lowered_arguments = [self._expression(argument) for argument in node.args]
+        if self.python_entry is None and not self._of_compilation(owner):
+            # Java code handed the object of a Python class of the compilation through a Java type the class
+            # implements (a static helper or a constructor taking the interface) may call its methods, which run Python
+            for argument in lowered_arguments:
+                implementer = python_implementer(self.checker, argument.type())
+                if implementer is not None:
+                    callee = owner if kind == "constructor" else f"{owner}.{name}"
+                    self.python_entry = f"hands a [{_erased(argument.type())}] to [{callee}], which the Python class [{implementer}] implements"
+                    break
         signature = self._most_specific(list(matching), lowered_arguments, owner, name, node)
         parameter_types = list(signature.parameterTypes())
         if signature.varargs():

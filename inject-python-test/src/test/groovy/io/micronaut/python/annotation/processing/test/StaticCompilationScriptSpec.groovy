@@ -312,6 +312,59 @@ class SafetyController:
         context?.close()
     }
 
+    void "a compiled route handing a Python object to a Java helper or constructor stays off the event loop"() {
+        given:
+        ApplicationContext context = buildContext('''
+from jakarta.inject import Singleton
+from micronaut.http.annotation import Controller, Get
+from io.micronaut.python.annotation.processing.test import GreetingRelay, PooledGreeting
+
+@Singleton
+class PyGreeting(PooledGreeting):
+    def greet(self, name: str) -> str:
+        return "hi " + name
+
+@Singleton
+class Note:
+    def text(self) -> str:
+        return "note"
+
+@Controller("/relay")
+class RelayController:
+    def __init__(self, greeting: PooledGreeting, note: Note):
+        self.greeting = greeting
+        self.note = note
+
+    @Get("/plain/{name}")
+    def plain(self, name: str) -> str:
+        return GreetingRelay(name).text()
+
+    @Get("/helper/{name}")
+    def helper(self, name: str) -> str:
+        return GreetingRelay.relay(self.greeting, name)
+
+    @Get("/constructed/{name}")
+    def constructed(self, name: str) -> str:
+        return GreetingRelay(self.note).text() + name
+''', true)
+        def controller = context.classLoader.loadClass("python.RelayController")
+        def definition = context.getBeanDefinition(controller)
+        def safe = { String method -> definition.findMethod(method, String).get().hasAnnotation("io.micronaut.context.python.annotation.EventLoopSafe") }
+
+        expect: "a static helper takes the Java interface a Python bean of the compilation implements; a constructor may render the Python object"
+        ['plain', 'helper', 'constructed'].every { name ->
+            def decision = decisions.find { it.qualifiedName() == "RelayController.$name" }
+            assert decision.outcome() == StaticCompilationDecision.Outcome.COMPILED : "$name: ${decision.reasons()*.message()}"
+            true
+        }
+        safe('plain')
+        !safe('helper')
+        !safe('constructed')
+
+        cleanup:
+        context?.close()
+    }
+
     void "an advised module route is not compiled: its validation and its interceptors run"() {
         given:
         PythonStatic.resetEntries()

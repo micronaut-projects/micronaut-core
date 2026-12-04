@@ -225,6 +225,124 @@ class GreetingUser:
         context?.close()
     }
 
+    void "pooled class implementing a Java interface with a private helper keeps the helper's Java body"() {
+        given:
+        def context = buildContext('''
+from jakarta.inject import Singleton
+from micronaut.context.python.scope import ContextPooled
+from io.micronaut.python.annotation.processing.test import PooledHelperGreeting
+
+@ContextPooled
+@Singleton
+class HelpedGreeter(PooledHelperGreeting):
+    def greet(self, name: str) -> str:
+        return "hello " + name
+''', true, ["micronaut.python.pool.size": 2])
+
+        expect:
+        context.getBean(PooledHelperGreeting).loudly("ann") == "HELLO ANN"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "pooled Comparator needs no equals: the stub inherits Object's"() {
+        given:
+        def context = buildContext('''
+from java.util import Comparator
+from jakarta.inject import Singleton
+from micronaut.context.python.scope import ContextPooled
+
+@ContextPooled
+@Singleton
+class ByLength(Comparator[str]):
+    def compare(self, left: str, right: str) -> int:
+        return len(left) - len(right)
+''', true, ["micronaut.python.pool.size": 2])
+        def comparator = (Comparator) context.getBean(context.classLoader.loadClass("python.ByLength"))
+
+        expect:
+        ["ccc", "a", "bb"].sort(false, comparator) == ["a", "bb", "ccc"]
+
+        cleanup:
+        context?.close()
+    }
+
+    void "pooled class with introduction advice compiles without the methods of the introduced interface"() {
+        given:
+        def context = buildContext('''
+from micronaut.aop import InterceptorBean, Introduction, MethodInvocationContext
+from micronaut.context.annotation import Executable
+from micronaut.context.python.scope import ContextPooled
+from jakarta.inject import Singleton
+import java
+
+MethodInterceptor = java.type("io.micronaut.aop.MethodInterceptor")
+
+@Introduction(interfaces="java.lang.Runnable")
+def RunnableAdvice(cls):
+    return cls
+
+@InterceptorBean(RunnableAdvice)
+@Singleton
+class RunnableAdviceInterceptor(MethodInterceptor):
+    runs: int = 0
+
+    def intercept(self, context: MethodInvocationContext):
+        if context.getMethodName() == "run":
+            self.runs += 1
+            return None
+        return context.proceed()
+
+@RunnableAdvice
+@ContextPooled
+@Singleton
+class PooledRunnableBean:
+    @Executable
+    def get_foo(self) -> str:
+        return "good"
+''', true, ["micronaut.python.pool.size": 2])
+        def bean = context.getBean(context.classLoader.loadClass("python.PooledRunnableBean"))
+
+        expect: "the interface of @Introduction advice is the proxy's to implement, not the pooled stub's"
+        bean.get_foo() == "good"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "pooled class implementing two interfaces with covariant get returns the narrower type in either order"() {
+        given:
+        def context = buildContext('''
+from jakarta.inject import Singleton
+from micronaut.context.python.scope import ContextPooled
+from io.micronaut.python.annotation.processing.test import ObjectSource, TextSource
+
+@ContextPooled
+@Singleton
+class WideFirst(ObjectSource, TextSource):
+    def get(self) -> str:
+        return "wide first"
+
+@ContextPooled
+@Singleton
+class NarrowFirst(TextSource, ObjectSource):
+    def get(self) -> str:
+        return "narrow first"
+''', true, ["micronaut.python.pool.size": 2])
+        def wide = context.getBean(context.classLoader.loadClass("python.WideFirst"))
+        def narrow = context.getBean(context.classLoader.loadClass("python.NarrowFirst"))
+
+        expect:
+        ((TextSource) wide).get() == "wide first"
+        ((ObjectSource) wide).get() == "wide first"
+        ((TextSource) narrow).get() == "narrow first"
+        ((ObjectSource) narrow).get() == "narrow first"
+
+        cleanup:
+        context?.close()
+    }
+
     void "pooled class implementing a Java interface with unhinted methods takes the interface's signatures"() {
         given:
         def python = '''
