@@ -677,14 +677,14 @@ final class DefaultEnvironment implements Environment, PropertyResolverDelegate 
     private Collection<PropertySourceLoader> evaluatePropertySourceLoaders() {
         SoftServiceLoader<PropertySourceLoader> definitions = SoftServiceLoader.load(PropertySourceLoader.class, getClassLoader());
         List<PropertySourceLoader> propertySourceLoaders = definitions.collectAll();
-        Collection<PropertySourceLoader> allLoaders = CollectionUtils.concat(List.<PropertySourceLoader>of(
-            new YamlPropertySourceLoader(logEnabled),
+        var builtinLoaders = List.of(new YamlPropertySourceLoader(logEnabled),
             new PropertiesPropertySourceLoader(logEnabled),
-            new ConstantPropertySourceLoader()
-        ), propertySourceLoaders);
+            new ConstantPropertySourceLoader());
+        Collection<PropertySourceLoader> allLoaders = CollectionUtils.concat(builtinLoaders, propertySourceLoaders);
         for (Iterator<PropertySourceLoader> iterator = allLoaders.iterator(); iterator.hasNext(); ) {
             PropertySourceLoader propertySourceLoader = iterator.next();
-            if (!propertySourceLoader.isEnabled()) {
+            if ((!builtinLoaders.contains(propertySourceLoader) && !configuration.isPropertySourceLoaderAllowed(propertySourceLoader)) ||
+                !propertySourceLoader.isEnabled()) {
                 iterator.remove();
                 continue;
             }
