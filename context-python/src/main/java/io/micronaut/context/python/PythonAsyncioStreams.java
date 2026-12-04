@@ -328,7 +328,7 @@ public final class PythonAsyncioStreams {
         // while start() creates the driver (Reactive Streams orders request and cancel with each other
         // only), so the driver is published before the demand is drained, and demand added while the
         // driver is null is drained again by its adder once the driver is there: each unit is drained once.
-        private volatile @Nullable Value driver;
+        private final AtomicReference<@Nullable Value> driver = new AtomicReference<>();
         private final AtomicLong pendingDemand = new AtomicLong();
         private boolean startFailed;
 
@@ -360,7 +360,7 @@ public final class PythonAsyncioStreams {
                 failWithoutPython(e);
                 return;
             }
-            driver = created;
+            driver.set(created);
             if (cancelled.get()) {
                 created.invokeMember("cancel");
                 return;
@@ -388,11 +388,11 @@ public final class PythonAsyncioStreams {
                 if (startFailed || terminated.get()) {
                     return;
                 }
-                Value current = driver;
+                Value current = driver.get();
                 long demand = n;
                 if (current == null) {
                     pendingDemand.accumulateAndGet(n, (pending, added) -> pending + added < 0 ? SATURATED : pending + added);
-                    current = driver;
+                    current = driver.get();
                     // created meanwhile: what createDriver did not drain is this thread's to pass on
                     demand = current == null ? 0 : pendingDemand.getAndSet(0);
                 }
@@ -416,7 +416,7 @@ public final class PythonAsyncioStreams {
         }
 
         private void cancelDriver() {
-            Value current = driver;
+            Value current = driver.get();
             if (current != null) {
                 current.invokeMember("cancel");
             } else if (startFailed) {
