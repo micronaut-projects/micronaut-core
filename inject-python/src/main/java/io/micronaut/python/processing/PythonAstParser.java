@@ -931,6 +931,28 @@ public final class PythonAstParser {
     }
 
     /**
+     * Whether a directory met while walking a source directory is another of the source directories,
+     * nested in it: that one owns its sources, so they are found once, when it is walked.
+     *
+     * @param srcDirs The source directories
+     * @param walked The source directory being walked
+     * @param directory The directory met
+     * @return Whether the directory is another source directory
+     */
+    static boolean isNestedSourceDir(String[] srcDirs, java.nio.file.Path walked, java.nio.file.Path directory) {
+        java.nio.file.Path normalized = directory.toAbsolutePath().normalize();
+        if (normalized.equals(walked.toAbsolutePath().normalize())) {
+            return false;
+        }
+        for (String srcDir : srcDirs) {
+            if (java.nio.file.Path.of(srcDir).toAbsolutePath().normalize().equals(normalized)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * The source directory a source belongs to: the innermost of those that contain it, so a root
      * nested in another one gives its sources their package, and a source is never taken for one of
      * two roots at once.

@@ -35,9 +35,24 @@ class IncrementalCompilationFingerprintTest {
     }
 
     @Test
+    void anAttributeMovedUnderAConditionIsNoLongerPartOfTheClass() {
+        // the processor models only the direct assignments of the initializer
+        assertNotEquals(fingerprint(BASE), fingerprint(BASE.replace("        self.alias = raw", "        if raw:\n            self.alias = raw")));
+    }
+
+    @Test
+    void theArgumentsPassedToAnExplicitSuperInitializerArePartOfTheClass() {
+        String explicit = BASE.replace("super().__init__()", "super(Base, self).__init__()");
+        assertNotEquals(fingerprint(explicit), fingerprint(explicit.replace("super(Base, self).__init__()", "super(Base, self).__init__(raw)")));
+    }
+
+    @Test
     void theRestOfABodyIsNot() {
         assertEquals(fingerprint(BASE), fingerprint(BASE.replace("raw.strip()", "raw.upper()")));
         assertEquals(fingerprint(BASE), fingerprint(BASE.replace("return self.alias", "return self.alias.upper()")));
+        // an attribute set to anything but a parameter is no property of the class: a body edit, which dev mode patches in place
+        assertEquals(fingerprint(BASE), fingerprint(BASE.replace("        local = raw.strip()", "        self.extra = 'x'\n        local = raw.strip()")));
+        assertEquals(fingerprint(BASE), fingerprint(BASE.replace("        local = raw.strip()", "        self.pages: int = 0\n        local = raw.strip()")));
     }
 
     @Test

@@ -92,8 +92,11 @@ final class IncrementalCompilation {
     private static final Pattern PYTHON_DECLARATION = Pattern.compile(PYTHON_IDENTIFIER + "\\s*(?::|=(?!=))");
     // what an initializer declares about its class: the attributes it assigns on self (modelled as
     // properties) and the arguments it passes to the base initializer
-    private static final Pattern PYTHON_SELF_ASSIGNMENT = Pattern.compile("self\\s*\\.\\s*" + PYTHON_IDENTIFIER + "\\s*(?::|=(?!=))");
-    private static final Pattern PYTHON_BASE_INITIALIZER_CALL = Pattern.compile("super\\s*\\(\\s*\\)\\s*\\.\\s*__init__\\s*\\(");
+    // what the processor models of an initializer: self.name = parameter (a property of the class), and the
+    // arguments of super().__init__ or super(Class, self).__init__
+    private static final Pattern PYTHON_SELF_ASSIGNMENT = Pattern.compile(
+        "self\\s*\\.\\s*" + PYTHON_IDENTIFIER + "\\s*=(?!=)\\s*" + PYTHON_IDENTIFIER + "\\s*(?:#.*)?");
+    private static final Pattern PYTHON_BASE_INITIALIZER_CALL = Pattern.compile("super\\s*\\([^()]*\\)\\s*\\.\\s*__init__\\s*\\(");
     private static final Pattern PYTHON_INITIALIZER_HEADER = Pattern.compile("(?:async\\s+)?def\\s+__init__\\s*\\(");
     private static final Pattern DYNAMIC_PYTHON_REFERENCE = Pattern.compile(
         "\\b(?:__import__|import_module|globals|locals)\\s*\\(|@\\s*Mixin\\b"
@@ -861,11 +864,13 @@ final class IncrementalCompilation {
     private Map<String, ScannedSource> scanSources() {
         Map<String, ScannedSource> sources = new LinkedHashMap<>();
         if (javaRoot != null && Files.isDirectory(javaRoot)) {
-            scanRoot(javaRoot, JAVA_EXTENSION, Language.JAVA, sources);
+            scanRoot(javaRoot, JAVA_EXTENSION, Language.JAVA, sources, path -> true);
         }
         for (Path pythonRoot : pythonRoots) {
             if (Files.isDirectory(pythonRoot)) {
-                scanRoot(pythonRoot, ".py", Language.PYTHON, sources);
+                // a root nested in this one owns its sources, which are scanned once, relative to it
+                List<Path> nested = pythonRoots.stream().filter(other -> !other.equals(pythonRoot) && other.startsWith(pythonRoot)).toList();
+                scanRoot(pythonRoot, ".py", Language.PYTHON, sources, path -> nested.stream().noneMatch(path::startsWith));
             }
         }
         return sources;
@@ -874,9 +879,11 @@ final class IncrementalCompilation {
     private static void scanRoot(Path root,
                                  String extension,
                                  Language language,
-                                 Map<String, ScannedSource> sources) {
+                                 Map<String, ScannedSource> sources,
+                                 Predicate<Path> owned) {
         try (Stream<Path> paths = Files.walk(root)) {
             paths.filter(Files::isRegularFile)
+                .filter(owned)
                 .filter(path -> path.getFileName().toString().endsWith(extension))
                 .sorted()
                 .forEach(path -> {
@@ -1050,7 +1057,7 @@ final class IncrementalCompilation {
                 // the initializer of a class is a body, but what it assigns on self and passes to
                 // super().__init__ is part of the class others see
                 boolean initializerDeclaration = !scopes.isEmpty() && scopes.peek().initializer()
-                    && (PYTHON_SELF_ASSIGNMENT.matcher(stripped).lookingAt()
+                    && (PYTHON_SELF_ASSIGNMENT.matcher(stripped).matches()
                         || PYTHON_BASE_INITIALIZER_CALL.matcher(stripped).lookingAt());
                 boolean sharedInput = continuation || initializerDeclaration || (!insideFunction && (
                     stripped.startsWith("@")
@@ -1061,7 +1068,8 @@ final class IncrementalCompilation {
                         || PYTHON_DECLARATION.matcher(stripped).lookingAt()
                 ));
                 if (sharedInput) {
-                    update(digest, stripped);
+                    // how deep in the initializer: only its direct assignments are properties
+                    update(digest, initializerDeclaration ? (indentation - scopes.peek().indentation()) + ":" + stripped : stripped);
                     bracketDepth += bracketDelta(stripped);
                     continuation = bracketDepth > 0 || stripped.endsWith("\\");
                     if (!continuation) {

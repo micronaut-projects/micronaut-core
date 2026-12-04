@@ -1150,7 +1150,7 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
                                 public @NotNull FileVisitResult preVisitDirectory(@NotNull Path dir,
                                                                                   @NotNull BasicFileAttributes attrs)
                                     throws IOException {
-                                    if (Files.isHidden(dir) || dir.toFile().getName().startsWith(".")) {
+                                    if (Files.isHidden(dir) || dir.toFile().getName().startsWith(".") || PythonAstParser.isNestedSourceDir(srcDirs, directory, dir)) {
                                         return FileVisitResult.SKIP_SUBTREE;
                                     }
                                     return super.preVisitDirectory(dir, attrs);

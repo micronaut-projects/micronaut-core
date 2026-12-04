@@ -207,6 +207,55 @@ class RuntimeTransformerTest(unittest.TestCase):
         self.assertIn("registry.AppConfig('name')", code)
         self.assertIn("Dependency('mine')", code)
 
+    def test_a_parameter_of_a_build_name_is_the_function_s_own(self):
+        source = (
+            "from pyronaut.build import Dependency as configure\n"
+            "def apply(configure):\n"
+            "    configure('live')\n"
+            "def keyword(*, configure):\n"
+            "    configure('keyword')\n"
+        )
+        code = self._runtime_code(source)
+        self.assertIn("configure('live')", code)
+        self.assertIn("configure('keyword')", code)
+
+    def test_an_annotation_without_a_value_leaves_a_build_name_bound(self):
+        code = self._runtime_code("from pyronaut.build import Dependency as dep\ndep: object\ndep('org:artifact:1.0')\n")
+        self.assertNotIn("org:artifact", code)
+
+    def test_a_build_name_rebound_in_one_branch_is_still_a_build_name_in_the_other(self):
+        source = (
+            "from pyronaut.build import Dependency as configure\n"
+            "if flag:\n"
+            "    configure = print\n"
+            "    configure('assigned')\n"
+            "else:\n"
+            "    configure('org:artifact:1.0')\n"
+        )
+        code = self._runtime_code(source)
+        self.assertIn("configure('assigned')", code)
+        self.assertNotIn("org:artifact", code)
+
+    def test_a_relative_import_of_a_module_named_pyronaut_build_is_the_application_s(self):
+        code = self._runtime_code("from .pyronaut.build import Dependency\nDependency('mine')\n")
+        self.assertIn("from .pyronaut.build import Dependency", code)
+        self.assertIn("Dependency('mine')", code)
+
+    def test_a_module_import_of_pyronaut_build_is_removed_with_its_calls(self):
+        code = self._runtime_code(
+            "import pyronaut.build as pb, os\n"
+            "pb.Dependency('org:artifact:1.0')\n"
+            "@pb.CompileStatic\n"
+            "def double(value):\n"
+            "    return value * 2\n"
+            "result = double(2), os.sep\n"
+        )
+        self.assertNotIn("pyronaut.build", code)
+        self.assertNotIn("org:artifact", code)
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual((4, os.sep), namespace["result"])
+
 
 class DecoratorFormTest(unittest.TestCase):
     """
