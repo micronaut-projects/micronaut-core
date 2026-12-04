@@ -70,6 +70,8 @@ sealed class BeanDefinitionDelegate<T> extends AbstractBeanContextConditional
     private final Map<String, List<Argument<?>>> typeArgumentsMap;
     @Nullable
     private final BeanDefinition<?> originatingDefinition;
+    @Nullable
+    Object singletonIdentity;
 
     private BeanDefinitionDelegate(BeanDefinition<T> definition,
                                    @Nullable Qualifier<T> qualifier,

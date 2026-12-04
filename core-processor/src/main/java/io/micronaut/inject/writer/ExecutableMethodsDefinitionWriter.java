@@ -23,7 +23,6 @@ import io.micronaut.core.annotation.Generated;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.reflect.ReflectionUtils;
 import io.micronaut.core.type.Argument;
-import io.micronaut.inject.ExecutableMethod;
 import io.micronaut.inject.ExecutableMethodsDefinition;
 import io.micronaut.inject.processing.definition.OutputObjectDef;
 import io.micronaut.inject.annotation.AnnotationMetadataGenUtils;
@@ -93,7 +92,7 @@ public class ExecutableMethodsDefinitionWriter implements Buildable<OutputObject
         AbstractExecutableMethodsDefinition.class,
         AbstractExecutableMethodsDefinition.MethodReference[].class);
 
-    private static final Method GET_METHOD = ReflectionUtils.getRequiredInternalMethod(AbstractExecutableMethodsDefinition.class, "getMethod", String.class, Class[].class);
+    private static final Method FIND_METHOD_INDEX = ReflectionUtils.getRequiredInternalMethod(AbstractExecutableMethodsDefinition.class, "findMethodIndex", String.class, Class[].class);
 
     private static final Method AT_INDEX_MATCHED_METHOD = ReflectionUtils.getRequiredInternalMethod(AbstractExecutableMethodsDefinition.class, "methodAtIndexMatches", int.class, String.class, Class[].class);
 
@@ -363,7 +362,7 @@ public class ExecutableMethodsDefinitionWriter implements Buildable<OutputObject
         );
 
         if (methodDispatchWriter.getDispatchTargets().size() > MIN_METHODS_TO_GENERATE_GET_METHOD) {
-            classDefBuilder.addMethod(buildGetMethod());
+            classDefBuilder.addMethod(buildFindMethodIndex());
         }
         List<StatementDef> staticStatements = new ArrayList<>();
         AnnotationMetadataGenUtils.addAnnotationDefaults(staticStatements, annotationMetadataWithDefaults, loadClassValueExpressionFn);
@@ -388,11 +387,11 @@ public class ExecutableMethodsDefinitionWriter implements Buildable<OutputObject
         }
     }
 
-    private MethodDef buildGetMethod() {
-        return MethodDef.override(GET_METHOD)
+    private MethodDef buildFindMethodIndex() {
+        return MethodDef.override(FIND_METHOD_INDEX)
             .build((aThis, methodParameters) -> {
                 Map<ExpressionDef.Constant, StatementDef> switchCases = new HashMap<>();
-                Map<String, List<DispatchWriter.DispatchTarget>> hashToMethods = new TreeMap<>();
+                Map<String, List<Integer>> nameToIndexes = new TreeMap<>();
                 List<DispatchWriter.DispatchTarget> dispatchTargets = methodDispatchWriter.getDispatchTargets();
                 for (int index = 0; index < dispatchTargets.size(); index++) {
                     DispatchWriter.DispatchTarget dispatchTarget = dispatchTargets.get(index);
@@ -400,21 +399,21 @@ public class ExecutableMethodsDefinitionWriter implements Buildable<OutputObject
                     if (methodElement == null || isLifecycleMethod(index)) {
                         continue;
                     }
-                    hashToMethods.computeIfAbsent(methodElement.getName(), name -> new ArrayList<>()).add(dispatchTarget);
+                    nameToIndexes.computeIfAbsent(methodElement.getName(), name -> new ArrayList<>(2)).add(index);
                 }
 
-                for (Map.Entry<String, List<DispatchWriter.DispatchTarget>> e : hashToMethods.entrySet()) {
-                    List<StatementDef> statements = new ArrayList<>();
-                    for (DispatchWriter.DispatchTarget dispatchTarget : e.getValue()) {
-                        int index = methodDispatchWriter.getDispatchTargets().indexOf(dispatchTarget);
+                for (Map.Entry<String, List<Integer>> e : nameToIndexes.entrySet()) {
+                    List<Integer> indexes = e.getValue();
+                    List<StatementDef> statements = new ArrayList<>(indexes.size());
+                    for (int index : indexes) {
+                        ExpressionDef indexConstant = ExpressionDef.constant(index);
                         StatementDef statementDef = aThis.superRef().invoke(
                             AT_INDEX_MATCHED_METHOD,
-
-                            ExpressionDef.constant(index),
+                            indexConstant,
                             methodParameters.get(0),
                             methodParameters.get(1)
                         ).ifTrue(
-                            aThis.superRef().invoke(GET_EXECUTABLE_AT_INDEX_METHOD, ExpressionDef.constant(index)).returning()
+                            indexConstant.returning()
                         );
                         statements.add(statementDef);
                     }
@@ -424,8 +423,8 @@ public class ExecutableMethodsDefinitionWriter implements Buildable<OutputObject
 
                 return StatementDef.multi(
                     methodParameters.get(0)
-                        .asStatementSwitch(TypeDef.of(ExecutableMethod.class), switchCases),
-                    ExpressionDef.nullValue().returning()
+                        .asStatementSwitch(TypeDef.Primitive.INT, switchCases),
+                    ExpressionDef.constant(-1).returning()
                 );
             });
     }

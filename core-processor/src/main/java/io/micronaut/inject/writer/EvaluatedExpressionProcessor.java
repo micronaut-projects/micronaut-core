@@ -90,32 +90,37 @@ public final class EvaluatedExpressionProcessor implements Buildable<List<Output
         if (annotationMetadata instanceof AnnotationMetadataHierarchy) {
             annotationMetadata = annotationMetadata.getDeclaredMetadata();
         }
+        if (annotationMetadata.isEmpty() || !annotationMetadata.hasEvaluatedExpressions()) {
+            return;
+        }
 
         Collection<EvaluatedExpressionReference> expressionReferences =
             EvaluatedExpressionsUtils.findEvaluatedExpressionReferences(annotationMetadata);
 
-        expressionReferences.stream()
-            .map(expressionReference -> {
-                ExpressionEvaluationContext evaluationContext = expressionCompilationContextFactory.buildContext(expressionReference, thisElement);
-                return new ExpressionWithContext(expressionReference, evaluationContext);
-            })
-            .forEach(this::addExpression);
+        for (EvaluatedExpressionReference expressionReference : expressionReferences) {
+            ExpressionEvaluationContext evaluationContext = expressionCompilationContextFactory.buildContext(expressionReference, thisElement);
+            addExpression(new ExpressionWithContext(expressionReference, evaluationContext));
+        }
     }
 
     public void processEvaluatedExpressions(MethodElement methodElement) {
-        Collection<EvaluatedExpressionReference> expressionReferences =
-            EvaluatedExpressionsUtils.findEvaluatedExpressionReferences(methodElement.getMethodAnnotationMetadata());
+        AnnotationMetadata methodMetadata = methodElement.getMethodAnnotationMetadata();
+        if (!methodMetadata.isEmpty() && methodMetadata.hasEvaluatedExpressions()) {
+            Collection<EvaluatedExpressionReference> expressionReferences =
+                EvaluatedExpressionsUtils.findEvaluatedExpressionReferences(methodMetadata);
 
-        expressionReferences.stream()
-            .map(expression -> {
+            for (EvaluatedExpressionReference expression : expressionReferences) {
                 ExpressionEvaluationContext evaluationContext = expressionCompilationContextFactory.buildContextForMethod(expression, methodElement);
-                return new ExpressionWithContext(expression, evaluationContext);
-            })
-            .forEach(this::addExpression);
+                addExpression(new ExpressionWithContext(expression, evaluationContext));
+            }
+        }
 
-        ClassElement resolvedThis = methodElement.isStatic() || methodElement instanceof ConstructorElement ? null : methodElement.getOwningType();
-        for (ParameterElement parameter: methodElement.getParameters()) {
-            processEvaluatedExpressions(parameter.getAnnotationMetadata(), resolvedThis);
+        ParameterElement[] parameters = methodElement.getParameters();
+        if (parameters.length > 0) {
+            ClassElement resolvedThis = methodElement.isStatic() || methodElement instanceof ConstructorElement ? null : methodElement.getOwningType();
+            for (ParameterElement parameter : parameters) {
+                processEvaluatedExpressions(parameter.getAnnotationMetadata(), resolvedThis);
+            }
         }
     }
 

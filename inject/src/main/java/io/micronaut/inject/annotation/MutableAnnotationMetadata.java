@@ -138,9 +138,6 @@ public class MutableAnnotationMetadata extends DefaultAnnotationMetadata {
                 hasPropertyExpressions,
                 hasEvaluatedExpressions
         );
-        if (annotationDefaultValues != null) {
-            cloned.annotationDefaultValues = new LinkedHashMap<>(annotationDefaultValues);
-        }
         if (annotationRepeatableContainer != null) {
             cloned.annotationRepeatableContainer = new LinkedHashMap<>(annotationRepeatableContainer);
         }
@@ -198,23 +195,30 @@ public class MutableAnnotationMetadata extends DefaultAnnotationMetadata {
         if (CollectionUtils.isEmpty(values)) {
             return false;
         }
-        return values.values().stream().anyMatch(v -> {
+        for (Object v : values.values()) {
             if (v instanceof CharSequence) {
-                return v.toString().contains(DefaultPropertyPlaceholderResolver.PREFIX);
-            } else if (v instanceof String[] strings) {
-                return Arrays.stream(strings).anyMatch(s -> s != null && s.contains(DefaultPropertyPlaceholderResolver.PREFIX));
-            } else if (v instanceof AnnotationValue<?> annotationValue) {
-                return hasPropertyExpressions(annotationValue.getValues());
-            } else if (v instanceof AnnotationValue<?>[] annotationValues) {
-                if (annotationValues.length > 0) {
-                    return Arrays.stream(annotationValues).anyMatch(av -> av != null && hasPropertyExpressions(av.getValues()));
-                } else {
-                    return false;
+                if (v.toString().contains(DefaultPropertyPlaceholderResolver.PREFIX)) {
+                    return true;
                 }
-            } else {
-                return false;
+            } else if (v instanceof String[] strings) {
+                for (String s : strings) {
+                    if (s != null && s.contains(DefaultPropertyPlaceholderResolver.PREFIX)) {
+                        return true;
+                    }
+                }
+            } else if (v instanceof AnnotationValue<?> annotationValue) {
+                if (hasPropertyExpressions(annotationValue.getValues())) {
+                    return true;
+                }
+            } else if (v instanceof AnnotationValue<?>[] annotationValues) {
+                for (AnnotationValue<?> av : annotationValues) {
+                    if (av != null && hasPropertyExpressions(av.getValues())) {
+                        return true;
+                    }
+                }
             }
-        });
+        }
+        return false;
     }
 
     /**
@@ -552,7 +556,7 @@ public class MutableAnnotationMetadata extends DefaultAnnotationMetadata {
         }
         boolean hasOtherMembers = false;
         boolean repeatableAnnotationContainer = isRepeatableAnnotationContainer(annotation);
-        if (isRepeatableAnnotationContainer(annotation)) {
+        if (repeatableAnnotationContainer) {
             for (Map.Entry<CharSequence, Object> entry : values.entrySet()) {
                 if (entry.getKey().equals(AnnotationMetadata.VALUE_MEMBER)) {
                     Object v = entry.getValue();
@@ -616,10 +620,8 @@ public class MutableAnnotationMetadata extends DefaultAnnotationMetadata {
                 existing = new LinkedHashMap<>();
                 currentAnnotationValues.put(annotation, existing);
             }
-            for (CharSequence key : values.keySet()) {
-                if (!existing.containsKey(key)) {
-                    existing.put(key, values.get(key));
-                }
+            for (Map.Entry<CharSequence, Object> entry : values.entrySet()) {
+                existing.putIfAbsent(entry.getKey(), entry.getValue());
             }
         } else {
             if (!hasValues) {
@@ -1169,20 +1171,21 @@ public class MutableAnnotationMetadata extends DefaultAnnotationMetadata {
         if (CollectionUtils.isEmpty(annotationValues)) {
             return false;
         }
-
-        return annotationValues.values().stream().anyMatch(value -> {
+        for (Object value : annotationValues.values()) {
             if (value instanceof EvaluatedExpressionReference) {
                 return true;
-            } else if (value instanceof AnnotationValue av) {
-                return hasEvaluatedExpressions(av.getValues());
-            } else if (value instanceof AnnotationValue[] avArray) {
-                return Arrays.stream(avArray)
-                           .filter(av -> av != null)
-                           .map(AnnotationValue::getValues)
-                           .anyMatch(this::hasEvaluatedExpressions);
-            } else {
-                return false;
+            } else if (value instanceof AnnotationValue<?> av) {
+                if (hasEvaluatedExpressions(av.getValues())) {
+                    return true;
+                }
+            } else if (value instanceof AnnotationValue<?>[] avArray) {
+                for (AnnotationValue<?> av : avArray) {
+                    if (av != null && hasEvaluatedExpressions(av.getValues())) {
+                        return true;
+                    }
+                }
             }
-        });
+        }
+        return false;
     }
 }

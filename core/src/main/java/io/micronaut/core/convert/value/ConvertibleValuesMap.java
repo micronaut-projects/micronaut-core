@@ -25,13 +25,13 @@ import io.micronaut.core.type.Argument;
 
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiConsumer;
-import java.util.stream.Collectors;
 
 /**
  * An implementation of {@link ConvertibleValues} backed by a map.
@@ -115,8 +115,24 @@ public class ConvertibleValuesMap<V> implements ConvertibleValues<V>, Conversion
     }
 
     @Override
+    public boolean isEmpty() {
+        Class<?> type = getClass();
+        if (type == ConvertibleValuesMap.class || type == MutableConvertibleValuesMap.class) {
+            return map.isEmpty();
+        }
+        return ConvertibleValues.super.isEmpty();
+    }
+
+    @Override
     public Set<String> names() {
-        return map.keySet().stream().map(CharSequence::toString).collect(Collectors.toSet());
+        if (map.isEmpty()) {
+            return Collections.emptySet();
+        }
+        Set<String> result = HashSet.newHashSet(map.size());
+        for (CharSequence key : map.keySet()) {
+            result.add(key.toString());
+        }
+        return result;
     }
 
     @Override

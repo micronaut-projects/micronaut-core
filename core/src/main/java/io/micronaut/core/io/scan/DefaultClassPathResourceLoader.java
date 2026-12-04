@@ -68,8 +68,9 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
     private final String basePath;
     @Nullable
     private final URL baseURL;
-    private final Map<String, Boolean> isDirectoryCache = new ConcurrentLinkedHashMap.Builder<String, Boolean>()
-        .maximumWeightedCapacity(50).build();
+    @Nullable
+    @SuppressWarnings("java:S3077") // a concurrent map, created once: volatile only publishes it
+    private volatile Map<String, Boolean> isDirectoryCache;
     private final boolean missingPath;
     private final boolean checkBase;
 
@@ -369,6 +370,9 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
         } catch (IOException e) {
             return Stream.empty();
         }
+        if (!all.hasMoreElements()) {
+            return Stream.empty();
+        }
         Stream.Builder<URL> builder = Stream.builder();
         while (all.hasMoreElements()) {
             URL url = all.nextElement();
@@ -422,9 +426,19 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
         return path;
     }
 
+    private Map<String, Boolean> getIsDirectoryCache() {
+        Map<String, Boolean> cache = isDirectoryCache;
+        if (cache == null) {
+            cache = new ConcurrentLinkedHashMap.Builder<String, Boolean>()
+                .maximumWeightedCapacity(50).build();
+            isDirectoryCache = cache;
+        }
+        return cache;
+    }
+
     @SuppressWarnings("ConstantConditions")
     private boolean isDirectory(String path) {
-        return isDirectoryCache.computeIfAbsent(path, s -> {
+        return getIsDirectoryCache().computeIfAbsent(path, s -> {
             URL url = classLoader.getResource(prefixPath(path));
             if (url != null) {
                 try {

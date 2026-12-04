@@ -79,6 +79,14 @@ public sealed interface BeanDefinitionService permits DefaultBeanDefinitionServi
     Iterable<BeanDefinition<Object>> getProcessedBeans(BeanContext beanContext);
 
     /**
+     * Returns whether any bean definition is eligible for parallel creation during startup.
+     *
+     * @return true if at least one parallel bean definition exists
+     * @since 5.3.0
+     */
+    boolean hasParallelBeans();
+
+    /**
      * Returns bean definitions that are safe to be instantiated in parallel during startup.
      *
      * @param beanContext the bean context to eliminate disabled beans

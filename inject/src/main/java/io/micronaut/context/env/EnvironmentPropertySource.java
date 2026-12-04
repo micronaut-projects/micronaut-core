@@ -17,11 +17,9 @@ package io.micronaut.context.env;
 
 import org.jspecify.annotations.Nullable;
 
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Pattern;
 
 /**
  * Loads properties from environment variables via {@link System#getenv()}.
@@ -30,10 +28,6 @@ import java.util.regex.Pattern;
  * @since 1.0
  */
 public class EnvironmentPropertySource extends MapPropertySource {
-    /**
-     * Converts list elements defined as _0 or _0_ into names that the resolver can understand; i.e., [0].
-     */
-    private static final Pattern LIST_CONVERTER_REGEX = Pattern.compile("_([0-9]{1,2})(?:_|$)");
 
     /**
      * The position of the loader.
@@ -83,7 +77,7 @@ public class EnvironmentPropertySource extends MapPropertySource {
     }
 
     static Map getEnv(Map<String, String> env, @Nullable List<String> includes, @Nullable List<String> excludes) {
-        Map<String, String> result = new LinkedHashMap<>();
+        Map<String, String> result = LinkedHashMap.newLinkedHashMap(env.size());
         for (Map.Entry<String, String> entry : env.entrySet()) {
             String envVar = entry.getKey();
             if (excludes != null && excludes.contains(envVar)) {
@@ -93,11 +87,59 @@ public class EnvironmentPropertySource extends MapPropertySource {
                 continue;
             }
 
-            String convertedEnvVar = LIST_CONVERTER_REGEX.matcher(envVar).replaceAll("[$1]");
-
-            result.put(convertedEnvVar, entry.getValue());
+            result.put(convertListIndexes(envVar), entry.getValue());
         }
 
         return result;
+    }
+
+    /**
+     * Equivalent to {@code Pattern.compile("_([0-9]{1,2})(?:_|$)").matcher(envVar).replaceAll("[$1]")}
+     * without allocating a {@link java.util.regex.Matcher} when no list index pattern is present.
+     */
+    private static String convertListIndexes(String envVar) {
+        int len = envVar.length();
+        int idx = envVar.indexOf('_');
+        if (idx < 0 || idx + 1 >= len) {
+            return envVar;
+        }
+        StringBuilder sb = null;
+        int lastCopied = 0;
+        int i = idx;
+        while (i < len) {
+            if (envVar.charAt(i) == '_' && i + 1 < len) {
+                char c1 = envVar.charAt(i + 1);
+                if (c1 >= '0' && c1 <= '9') {
+                    int digitEnd = i + 2;
+                    if (digitEnd < len) {
+                        char c2 = envVar.charAt(digitEnd);
+                        if (c2 >= '0' && c2 <= '9') {
+                            digitEnd++;
+                        }
+                    }
+                    if (digitEnd == len || envVar.charAt(digitEnd) == '_') {
+                        if (sb == null) {
+                            sb = new StringBuilder(len + 4);
+                        }
+                        sb.append(envVar, lastCopied, i);
+                        sb.append('[');
+                        sb.append(envVar, i + 1, digitEnd);
+                        sb.append(']');
+                        int matchEnd = digitEnd < len ? digitEnd + 1 : digitEnd;
+                        lastCopied = matchEnd;
+                        i = matchEnd;
+                        continue;
+                    }
+                }
+            }
+            i++;
+        }
+        if (sb == null) {
+            return envVar;
+        }
+        if (lastCopied < len) {
+            sb.append(envVar, lastCopied, len);
+        }
+        return sb.toString();
     }
 }

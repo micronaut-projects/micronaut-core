@@ -47,7 +47,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -453,10 +452,8 @@ public abstract class AbstractEnvironmentAnnotationMetadata implements Annotatio
     public <T extends Annotation> List<AnnotationValue<T>> getAnnotationValuesByType(Class<T> annotationType) {
         Environment environment = getEnvironment();
         List<AnnotationValue<T>> values = environmentAnnotationMetadata.getAnnotationValuesByType(annotationType);
-        if (environment != null) {
-            return values.stream().map(entries ->
-                new EnvironmentAnnotationValue<>(environment, entries)
-            ).collect(Collectors.toList());
+        if (environment != null && !values.isEmpty()) {
+            return wrapAnnotationValues(environment, values);
         }
         return values;
     }
@@ -465,10 +462,8 @@ public abstract class AbstractEnvironmentAnnotationMetadata implements Annotatio
     public <T extends Annotation> List<AnnotationValue<T>> getAnnotationValuesByName(String annotationType) {
         Environment environment = getEnvironment();
         List<AnnotationValue<T>> values = environmentAnnotationMetadata.getAnnotationValuesByName(annotationType);
-        if (environment != null) {
-            return values.stream().map(entries ->
-                new EnvironmentAnnotationValue<>(environment, entries)
-            ).collect(Collectors.toList());
+        if (environment != null && !values.isEmpty()) {
+            return wrapAnnotationValues(environment, values);
         }
         return values;
     }
@@ -477,9 +472,8 @@ public abstract class AbstractEnvironmentAnnotationMetadata implements Annotatio
     public <T extends Annotation> List<AnnotationValue<T>> getAnnotationValuesByStereotype(@Nullable String stereotype) {
         Environment environment = getEnvironment();
         List<AnnotationValue<T>> values = environmentAnnotationMetadata.getAnnotationValuesByStereotype(stereotype);
-        if (environment != null) {
-            return values.stream().map(entries -> new EnvironmentAnnotationValue<>(environment, entries))
-                .collect(Collectors.toList());
+        if (environment != null && !values.isEmpty()) {
+            return wrapAnnotationValues(environment, values);
         }
         return values;
     }
@@ -488,9 +482,8 @@ public abstract class AbstractEnvironmentAnnotationMetadata implements Annotatio
     public <T extends Annotation> List<AnnotationValue<T>> getDeclaredAnnotationValuesByType(Class<T> annotationType) {
         Environment environment = getEnvironment();
         List<AnnotationValue<T>> values = environmentAnnotationMetadata.getDeclaredAnnotationValuesByType(annotationType);
-        if (environment != null) {
-            return values.stream().map(entries -> new EnvironmentAnnotationValue<>(environment, entries))
-                .collect(Collectors.toList());
+        if (environment != null && !values.isEmpty()) {
+            return wrapAnnotationValues(environment, values);
         }
         return values;
     }
@@ -499,11 +492,22 @@ public abstract class AbstractEnvironmentAnnotationMetadata implements Annotatio
     public <T extends Annotation> List<AnnotationValue<T>> getDeclaredAnnotationValuesByName(String annotationType) {
         Environment environment = getEnvironment();
         List<AnnotationValue<T>> values = environmentAnnotationMetadata.getDeclaredAnnotationValuesByName(annotationType);
-        if (environment != null) {
-            return values.stream().map(entries -> new EnvironmentAnnotationValue<>(environment, entries))
-                .collect(Collectors.toList());
+        if (environment != null && !values.isEmpty()) {
+            return wrapAnnotationValues(environment, values);
         }
         return values;
+    }
+
+    private static <T extends Annotation> List<AnnotationValue<T>> wrapAnnotationValues(Environment environment, List<AnnotationValue<T>> values) {
+        int size = values.size();
+        if (size == 1) {
+            return List.of(new EnvironmentAnnotationValue<>(environment, values.get(0)));
+        }
+        List<AnnotationValue<T>> result = new ArrayList<>(size);
+        for (int i = 0; i < size; i++) {
+            result.add(new EnvironmentAnnotationValue<>(environment, values.get(i)));
+        }
+        return result;
     }
 
     @SuppressWarnings("unchecked")
@@ -611,29 +615,75 @@ public abstract class AbstractEnvironmentAnnotationMetadata implements Annotatio
     }
 
     @Override
+    public <T extends Annotation> @Nullable AnnotationValue<T> getAnnotation(String annotation) {
+        ArgumentUtils.requireNonNull("annotation", annotation);
+        AnnotationValue<T> av = environmentAnnotationMetadata.getAnnotation(annotation);
+        if (av == null) {
+            return null;
+        }
+        Environment env = getEnvironment();
+        return env != null ? new EnvironmentAnnotationValue<>(env, av) : av;
+    }
+
+    @Override
+    public <T extends Annotation> @Nullable AnnotationValue<T> getAnnotation(Class<T> annotationClass) {
+        ArgumentUtils.requireNonNull(MEMBER_ANNOTATION_CLASS, annotationClass);
+        AnnotationValue<T> av = environmentAnnotationMetadata.getAnnotation(annotationClass);
+        if (av == null) {
+            return null;
+        }
+        Environment env = getEnvironment();
+        return env != null ? new EnvironmentAnnotationValue<>(env, av) : av;
+    }
+
+    @Override
+    public <T extends Annotation> @Nullable AnnotationValue<T> getDeclaredAnnotation(String annotation) {
+        ArgumentUtils.requireNonNull("annotation", annotation);
+        AnnotationValue<T> av = environmentAnnotationMetadata.getDeclaredAnnotation(annotation);
+        if (av == null) {
+            return null;
+        }
+        Environment env = getEnvironment();
+        return env != null ? new EnvironmentAnnotationValue<>(env, av) : av;
+    }
+
+    @Override
+    public <T extends Annotation> @Nullable AnnotationValue<T> getDeclaredAnnotation(Class<T> annotationClass) {
+        ArgumentUtils.requireNonNull(MEMBER_ANNOTATION_CLASS, annotationClass);
+        AnnotationValue<T> av = environmentAnnotationMetadata.getDeclaredAnnotation(annotationClass);
+        if (av == null) {
+            return null;
+        }
+        Environment env = getEnvironment();
+        return env != null ? new EnvironmentAnnotationValue<>(env, av) : av;
+    }
+
+    @Override
     public <T extends Annotation> Optional<AnnotationValue<T>> findAnnotation(String annotation) {
         ArgumentUtils.requireNonNull("annotation", annotation);
-        Environment env = getEnvironment();
+        AnnotationValue<T> av = getAnnotation(annotation);
+        return Optional.ofNullable(av);
+    }
 
-        Optional<AnnotationValue<T>> values = environmentAnnotationMetadata.findAnnotation(annotation);
-
-        if (env != null) {
-            return values.map(av -> new EnvironmentAnnotationValue<>(env, av));
-        }
-        return values;
+    @Override
+    public <T extends Annotation> Optional<AnnotationValue<T>> findAnnotation(Class<T> annotationClass) {
+        ArgumentUtils.requireNonNull(MEMBER_ANNOTATION_CLASS, annotationClass);
+        AnnotationValue<T> av = getAnnotation(annotationClass);
+        return Optional.ofNullable(av);
     }
 
     @Override
     public <T extends Annotation> Optional<AnnotationValue<T>> findDeclaredAnnotation(String annotation) {
         ArgumentUtils.requireNonNull("annotation", annotation);
-        Environment env = getEnvironment();
+        AnnotationValue<T> av = getDeclaredAnnotation(annotation);
+        return Optional.ofNullable(av);
+    }
 
-        Optional<AnnotationValue<T>> values = environmentAnnotationMetadata.findDeclaredAnnotation(annotation);
-
-        if (env != null) {
-            return values.map(av -> new EnvironmentAnnotationValue<>(env, av));
-        }
-        return values;
+    @Override
+    public <T extends Annotation> Optional<AnnotationValue<T>> findDeclaredAnnotation(Class<T> annotationClass) {
+        ArgumentUtils.requireNonNull(MEMBER_ANNOTATION_CLASS, annotationClass);
+        AnnotationValue<T> av = getDeclaredAnnotation(annotationClass);
+        return Optional.ofNullable(av);
     }
 
     @Override

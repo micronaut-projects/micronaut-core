@@ -26,12 +26,13 @@ import io.micronaut.expressions.parser.compilation.ExpressionVisitorContext;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.visitor.VisitorContext;
+import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.stream.Stream;
+import java.util.Set;
 
 /**
  * Utility class for working with annotation metadata containing
@@ -91,36 +92,47 @@ public final class EvaluatedExpressionsUtils {
      * @return collection of expression references
      */
     public static Collection<EvaluatedExpressionReference> findEvaluatedExpressionReferences(AnnotationMetadata annotationMetadata) {
-        return Stream.concat(
-                annotationMetadata.getAnnotationNames().stream(),
-                annotationMetadata.getStereotypeAnnotationNames().stream())
-            .map(annotationMetadata::getAnnotation)
-            .flatMap(annotation -> getNestedAnnotationValues(annotation).stream())
-            .flatMap(av -> av.getValues().values().stream())
-            .filter(EvaluatedExpressionReference.class::isInstance)
-            .map(EvaluatedExpressionReference.class::cast)
-            .distinct()
-            .toList();
+        if (annotationMetadata.isEmpty() || !annotationMetadata.hasEvaluatedExpressions()) {
+            return List.of();
+        }
+        Set<EvaluatedExpressionReference> references = null;
+        for (String annotationName : annotationMetadata.getAnnotationNames()) {
+            AnnotationValue<?> annotation = annotationMetadata.getAnnotation(annotationName);
+            if (annotation != null) {
+                references = collectEvaluatedExpressionReferences(annotation, references);
+            }
+        }
+        for (String stereotypeName : annotationMetadata.getStereotypeAnnotationNames()) {
+            AnnotationValue<?> annotation = annotationMetadata.getAnnotation(stereotypeName);
+            if (annotation != null) {
+                references = collectEvaluatedExpressionReferences(annotation, references);
+            }
+        }
+        return references == null ? List.of() : new ArrayList<>(references);
     }
 
-    private static Collection<AnnotationValue<?>> getNestedAnnotationValues(Object value) {
-        List<AnnotationValue<?>> result = new ArrayList<>();
-        if (value instanceof AnnotationValue<?> annotationValue) {
-            for (Object nestedValue : annotationValue.getValues().values()) {
-                result.addAll(getNestedAnnotationValues(nestedValue));
-            }
-            result.add(annotationValue);
-        } else {
-            Iterable<?> nestedValues = null;
-            if (value instanceof Iterable<?> iterable) {
-                nestedValues = iterable;
-            } else if (value instanceof AnnotationValue<?>[] values) {
-                nestedValues = Arrays.asList(values);
-            }
-            if (nestedValues != null) {
-                for (Object nextValue : nestedValues) {
-                    if (nextValue instanceof AnnotationValue) {
-                        result.addAll(getNestedAnnotationValues(nextValue));
+    @Nullable
+    private static Set<EvaluatedExpressionReference> collectEvaluatedExpressionReferences(AnnotationValue<?> annotationValue,
+                                                                                          @Nullable Set<EvaluatedExpressionReference> result) {
+        for (Object value : annotationValue.getValues().values()) {
+            if (value instanceof EvaluatedExpressionReference ref) {
+                if (result == null) {
+                    result = new LinkedHashSet<>(4);
+                }
+                result.add(ref);
+            } else if (value instanceof AnnotationValue<?> nested) {
+                result = collectEvaluatedExpressionReferences(nested, result);
+            } else if (value instanceof AnnotationValue<?>[] nestedArray) {
+                for (AnnotationValue<?> nested : nestedArray) {
+                    // programmatic metadata can leave a slot of the array empty
+                    if (nested != null) {
+                        result = collectEvaluatedExpressionReferences(nested, result);
+                    }
+                }
+            } else if (value instanceof Iterable<?> iterable) {
+                for (Object nextValue : iterable) {
+                    if (nextValue instanceof AnnotationValue<?> nested) {
+                        result = collectEvaluatedExpressionReferences(nested, result);
                     }
                 }
             }
