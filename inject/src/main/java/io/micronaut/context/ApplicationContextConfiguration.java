@@ -245,6 +245,8 @@ public interface ApplicationContextConfiguration extends BeanContextConfiguratio
 
     /**
      * Whether the default environment may use a discovered property source loader.
+     * The environment instantiates discovered loaders before calling this method, so rejecting
+     * a loader prevents it from reading configuration but does not prevent its constructor from running.
      * Built-in loaders bypass this check.
      *
      * @param loader the discovered loader
