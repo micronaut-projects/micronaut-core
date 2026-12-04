@@ -812,6 +812,7 @@ public final class MicronautMetaServiceLoaderUtils {
             return collection;
         }
 
+        @SuppressWarnings("java:S1948") // a task is never serialized
         private static final class ServiceChunkLoader<S> extends RecursiveAction {
             private final ClassLoader classLoader;
             private final String[] entries;

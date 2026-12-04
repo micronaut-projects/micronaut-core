@@ -69,6 +69,7 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
     @Nullable
     private final URL baseURL;
     @Nullable
+    @SuppressWarnings("java:S3077") // a concurrent map, created once: volatile only publishes it
     private volatile Map<String, Boolean> isDirectoryCache;
     private final boolean missingPath;
     private final boolean checkBase;

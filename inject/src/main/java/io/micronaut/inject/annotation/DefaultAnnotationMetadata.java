@@ -90,6 +90,7 @@ public class DefaultAnnotationMetadata extends AbstractAnnotationMetadata implem
     // Created on the first cached lookup: most metadata never resolves values by type.
     // The snapshot pairs the cache map with the repeatable-annotations version it was built for,
     // so readers always validate the version against the same map they query.
+    @SuppressWarnings("java:S3077") // the snapshot is replaced, its version never changes: volatile only publishes it
     private volatile CachedAnnotationValues annotationValuesByType = NO_CACHED_VALUES;
 
     private final boolean hasPropertyExpressions;

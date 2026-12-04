@@ -205,9 +205,8 @@ public class JavaAnnotationMetadataBuilder extends AbstractAnnotationMetadataBui
 
     @Override
     protected Optional<Element> getAnnotationMirror(String annotationName) {
-        Optional<Element> cached = annotationMirrorCache.get(annotationName);
-        if (cached != null) {
-            return cached;
+        if (annotationMirrorCache.containsKey(annotationName)) {
+            return annotationMirrorCache.get(annotationName);
         }
         TypeElement typeElement = elementUtils.getTypeElement(annotationName);
         if (typeElement == null && annotationName.indexOf('$') >= 0) {

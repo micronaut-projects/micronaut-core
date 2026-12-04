@@ -6,6 +6,7 @@ import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.inject.annotation.DefaultAnnotationMetadata;
 import org.junit.jupiter.api.Test;
 
+import java.lang.annotation.Annotation;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -18,7 +19,7 @@ class AbstractInitializableBeanDefinitionCliPrefixTest {
     static final class DummyConfig {
     }
 
-    static final class TestConfigBeanDefinition extends AbstractInitializableBeanDefinition<DummyConfig> {
+    static class TestConfigBeanDefinition extends AbstractInitializableBeanDefinition<DummyConfig> {
         TestConfigBeanDefinition(AnnotationMetadata annotationMetadata) {
             super(
                 DummyConfig.class,
@@ -77,6 +78,42 @@ class AbstractInitializableBeanDefinitionCliPrefixTest {
 
             assertEquals("second-value", definition.resolveCliOption("value"));
         }
+    }
+
+    @Test
+    void evaluatedExpressionCliPrefixIsResolvedOnEveryLookup() {
+        String configPropsAnn = ConfigurationProperties.class.getName();
+        Map<CharSequence, Object> members = Map.of("value", "demo", "cliPrefix", "first-");
+        String[] currentPrefix = {"first-"};
+        DefaultAnnotationMetadata evaluatedMetadata = new DefaultAnnotationMetadata(
+            Map.of(configPropsAnn, members),
+            null,
+            null,
+            Map.of(configPropsAnn, members),
+            null,
+            false,
+            true
+        ) {
+            @Override
+            public Optional<String> stringValue(Class<? extends Annotation> annotation, String member) {
+                if (annotation == ConfigurationProperties.class && "cliPrefix".equals(member)) {
+                    // stands for a #{...} expression whose result depends on a bean or the environment
+                    return Optional.of(currentPrefix[0]);
+                }
+                return super.stringValue(annotation, member);
+            }
+        };
+        TestConfigBeanDefinition definition = new TestConfigBeanDefinition(evaluatedMetadata) {
+            @Override
+            public AnnotationMetadata getAnnotationMetadata() {
+                // the metadata as an evaluation in a context would answer it, without a context to evaluate in
+                return evaluatedMetadata;
+            }
+        };
+
+        assertEquals("first-value", definition.resolveCliOption("value"));
+        currentPrefix[0] = "second-";
+        assertEquals("second-value", definition.resolveCliOption("value"));
     }
 
     @Test

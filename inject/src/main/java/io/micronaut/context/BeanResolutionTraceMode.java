@@ -53,6 +53,7 @@ public enum BeanResolutionTraceMode {
     private static final String TRACERS_SYS_PROP = "micronaut.inject.trace.tracers";
     private static final String TRACERS_ENV_VAR = "MICRONAUT_INJECT_TRACE_TRACERS";
 
+    @SuppressWarnings("java:S3077") // the tracer is created once: volatile only publishes it
     private volatile @Nullable BeanResolutionTracer resolutionTracer;
 
     /**

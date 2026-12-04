@@ -78,6 +78,13 @@ public final class CharSequenceToEnumConverter<T extends Enum<T>> implements Typ
         return Optional.empty();
     }
 
+    /**
+     * The constants of an enum type and their names: compared by identity, as the lookup is cached per type.
+     *
+     * @param constants The constants
+     * @param byName    The constants by name
+     */
+    @SuppressWarnings("java:S6218") // never compared or printed: it is only the cached value of a type
     private record EnumLookup(Enum<?>[] constants, Map<String, Enum<?>> byName) {
     }
 }

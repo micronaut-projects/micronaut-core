@@ -106,6 +106,7 @@ public class AopProxyWriter extends ProxyingBeanDefinitionWriter {
 
     public static final int ADDITIONAL_PARAMETERS_COUNT = 5;
 
+    private static final String CANDIDATE_RESOLVER = "candidateResolver";
     private static final Method METHOD_GET_PROXY_TARGET_BEAN_WITH_BEAN_DEFINITION_AND_CONTEXT = ReflectionUtils.getRequiredInternalMethod(
         BeanResolutionContext.class,
         "getProxyTargetBean",
@@ -194,7 +195,7 @@ public class AopProxyWriter extends ProxyingBeanDefinitionWriter {
     private static final Method GET_BEAN_BY_ARGUMENT = ReflectionUtils.getRequiredInternalMethod(
         BeanLocator.class, "getBean", Argument.class);
     private static final Method GET_CANDIDATE_RESOLVER = ReflectionUtils.getRequiredInternalMethod(
-        InterceptorChainFactory.class, "candidateResolver");
+        InterceptorChainFactory.class, CANDIDATE_RESOLVER);
     private static final Method METHOD_FIND_BEAN_DEFINITION_BY_DEFINITION_CLASS = ReflectionUtils.getRequiredInternalMethod(
         BeanDefinitionRegistry.class, "findBeanDefinitionByDefinitionClass", Class.class);
     private static final Method METHOD_OPTIONAL_OR_ELSE = ReflectionUtils.getRequiredInternalMethod(Optional.class, "orElse", Object.class);
@@ -1019,7 +1020,7 @@ public class AopProxyWriter extends ProxyingBeanDefinitionWriter {
                         )).toList()
                 )
             ),
-            aThis.field(FIELD_CHAIN_FACTORY).invoke(GET_CANDIDATE_RESOLVER).newLocal("candidateResolver", candidateResolverVar ->
+            aThis.field(FIELD_CHAIN_FACTORY).invoke(GET_CANDIDATE_RESOLVER).newLocal(CANDIDATE_RESOLVER, candidateResolverVar ->
                 aThis.field(interceptorsField).assign(
                     ClassTypeDef.of(Interceptor.class).array(2).instantiate(
                         methods.stream().map(methodElement -> {
@@ -1134,7 +1135,7 @@ public class AopProxyWriter extends ProxyingBeanDefinitionWriter {
         ExpressionDef kindExpr = ExpressionDef.constant(isIntroduction ? InterceptorKind.INTRODUCTION : InterceptorKind.AROUND);
         return StatementDef.multi(
             proxyMethods,
-            aThis.field(FIELD_CHAIN_FACTORY).invoke(GET_CANDIDATE_RESOLVER).newLocal("candidateResolver", candidateResolverVar ->
+            aThis.field(FIELD_CHAIN_FACTORY).invoke(GET_CANDIDATE_RESOLVER).newLocal(CANDIDATE_RESOLVER, candidateResolverVar ->
                 aThis.field(interceptorsField).assign(
                     ClassTypeDef.of(Interceptor.class).array(2).instantiate(
                         methods.stream().map(methodElement ->

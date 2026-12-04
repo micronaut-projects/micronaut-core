@@ -124,7 +124,10 @@ public final class EvaluatedExpressionsUtils {
                 result = collectEvaluatedExpressionReferences(nested, result);
             } else if (value instanceof AnnotationValue<?>[] nestedArray) {
                 for (AnnotationValue<?> nested : nestedArray) {
-                    result = collectEvaluatedExpressionReferences(nested, result);
+                    // programmatic metadata can leave a slot of the array empty
+                    if (nested != null) {
+                        result = collectEvaluatedExpressionReferences(nested, result);
+                    }
                 }
             } else if (value instanceof Iterable<?> iterable) {
                 for (Object nextValue : iterable) {

@@ -2665,6 +2665,14 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
         return new ProcessedAnnotation(annotationType, av);
     }
 
+    private static void recordAnyMutation() {
+        hasAnyMutation = true;
+    }
+
+    private static void recordMutation(Object mutationKey, CachedAnnotationMetadata metadata) {
+        MUTATED_ANNOTATION_METADATA.putIfAbsent(mutationKey, metadata);
+        hasRecordedMutations = true;
+    }
 
     /**
      * Used to clear mutated metadata at the end of a compilation cycle.
@@ -3178,14 +3186,13 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
             }
             this.annotationMetadata = annotationMetadata;
             isMutated = true;
-            hasAnyMutation = true;
+            recordAnyMutation();
             if (!mutationKeyResolved) {
                 mutationKey = getMutationKey(cacheKey);
                 mutationKeyResolved = true;
             }
             if (mutationKey != null) {
-                MUTATED_ANNOTATION_METADATA.putIfAbsent(mutationKey, this);
-                hasRecordedMutations = true;
+                recordMutation(mutationKey, this);
             }
         }
 

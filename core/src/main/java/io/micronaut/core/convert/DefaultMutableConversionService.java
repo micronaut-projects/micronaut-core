@@ -213,6 +213,12 @@ public class DefaultMutableConversionService implements MutableConversionService
     private boolean batchRegistering;
 
     /**
+     * True when an internal registration replaced the converter of a pair: a resolved converter can hold the
+     * converter it replaced without having written to the cache, so the generation must change even in a batch.
+     */
+    private boolean internalConverterReplaced;
+
+    /**
      * The converter each pair was registered for: the pair's own converter, or the one a variation of
      * the source type was registered with, so that a removal takes the variations that still belong
      * to the converter and leaves a pair something else registered since.
@@ -539,8 +545,9 @@ public class DefaultMutableConversionService implements MutableConversionService
      */
     @Internal
     public <S, T> void addInternalConverter(Class<S> sourceType, Class<T> targetType, TypeConverter<S, T> typeConverter) {
+        internalConverterReplaced = false;
         addConverterAnalyzeSource(internalConverters, sourceType, targetType, typeConverter, new Registration(typeConverter, sourceType, targetType));
-        if (!batchRegistering || !converterCache.isEmpty()) {
+        if (!batchRegistering || internalConverterReplaced || !converterCache.isEmpty()) {
             invalidateConverterCache();
         }
     }
@@ -657,7 +664,10 @@ public class DefaultMutableConversionService implements MutableConversionService
                                           TypeConverter<S, T> typeConverter,
                                           Registration owner) {
         ConvertiblePair pair = newPair(sourceType, targetType, typeConverter);
-        typeConverters.put(pair, typeConverter);
+        TypeConverter previous = typeConverters.put(pair, typeConverter);
+        if (previous != null && previous != typeConverter && typeConverters == internalConverters) {
+            internalConverterReplaced = true;
+        }
         ownersOf(typeConverters).put(pair, owner);
         if (pair.formattingAnnotation == null) {
             if (typeConverters == internalConverters) {

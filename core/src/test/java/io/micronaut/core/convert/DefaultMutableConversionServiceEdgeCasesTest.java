@@ -82,6 +82,24 @@ class DefaultMutableConversionServiceEdgeCasesTest {
     }
 
     @Test
+    void retainedResolvedConverterSeesConverterReplacedInBatch() {
+        DefaultMutableConversionService service = new DefaultMutableConversionService();
+        service.addInternalConverter(BaseSource.class, CustomTarget.class, source -> new CustomTarget("old"));
+        TypeConverter<BaseSource, CustomTarget> resolved = service.resolveConverter(BaseSource.class, Argument.of(CustomTarget.class));
+        assertEquals("old", resolved.convert(new BaseSource(), CustomTarget.class).orElseThrow().label());
+        assertTrue(service.converterCache.isEmpty(), "the exact internal match is not expected to be cached");
+
+        boolean[] seenDuringBatch = new boolean[1];
+        service.registerInternalTypeConverters(List.of(cs -> {
+            cs.addConverter(BaseSource.class, CustomTarget.class, source -> new CustomTarget("new"));
+            seenDuringBatch[0] = "new".equals(resolved.convert(new BaseSource(), CustomTarget.class).orElseThrow().label());
+        }));
+
+        assertTrue(seenDuringBatch[0]);
+        assertEquals("new", resolved.convert(new BaseSource(), CustomTarget.class).orElseThrow().label());
+    }
+
+    @Test
     void evictingUnformattedCacheRemovesEmptySourceEntries() {
         DefaultMutableConversionService fresh = new DefaultMutableConversionService();
         DefaultMutableConversionService.ConverterCache freshCache = fresh.converterCache;

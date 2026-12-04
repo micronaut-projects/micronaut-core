@@ -163,6 +163,7 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
     private byte scopedProxyFlag;
     private byte hasDependsOnFlag;
     @Nullable
+    @SuppressWarnings("java:S3077") // holds a String or a sentinel, both immutable: volatile only publishes it
     private volatile Object cliPrefix;
     /**
      * How the values of {@link #getCachedValue(Class, Function)} are kept, set when the definition is configured for a
@@ -2808,7 +2809,8 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
             return null;
         }
         String resolved = metadata.stringValue(ConfigurationProperties.class, "cliPrefix").orElse(null);
-        if (!metadata.hasPropertyExpressions()) {
+        // a placeholder or an evaluated expression can resolve to another prefix on the next lookup
+        if (!metadata.hasPropertyExpressions() && !metadata.hasEvaluatedExpressions()) {
             cliPrefix = resolved != null ? resolved : NO_CLI_PREFIX;
         }
         return resolved != null ? resolved + name : null;

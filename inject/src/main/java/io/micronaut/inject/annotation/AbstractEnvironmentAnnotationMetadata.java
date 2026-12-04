@@ -627,7 +627,7 @@ public abstract class AbstractEnvironmentAnnotationMetadata implements Annotatio
 
     @Override
     public <T extends Annotation> @Nullable AnnotationValue<T> getAnnotation(Class<T> annotationClass) {
-        ArgumentUtils.requireNonNull("annotationClass", annotationClass);
+        ArgumentUtils.requireNonNull(MEMBER_ANNOTATION_CLASS, annotationClass);
         AnnotationValue<T> av = environmentAnnotationMetadata.getAnnotation(annotationClass);
         if (av == null) {
             return null;
@@ -649,7 +649,7 @@ public abstract class AbstractEnvironmentAnnotationMetadata implements Annotatio
 
     @Override
     public <T extends Annotation> @Nullable AnnotationValue<T> getDeclaredAnnotation(Class<T> annotationClass) {
-        ArgumentUtils.requireNonNull("annotationClass", annotationClass);
+        ArgumentUtils.requireNonNull(MEMBER_ANNOTATION_CLASS, annotationClass);
         AnnotationValue<T> av = environmentAnnotationMetadata.getDeclaredAnnotation(annotationClass);
         if (av == null) {
             return null;
@@ -667,7 +667,7 @@ public abstract class AbstractEnvironmentAnnotationMetadata implements Annotatio
 
     @Override
     public <T extends Annotation> Optional<AnnotationValue<T>> findAnnotation(Class<T> annotationClass) {
-        ArgumentUtils.requireNonNull("annotationClass", annotationClass);
+        ArgumentUtils.requireNonNull(MEMBER_ANNOTATION_CLASS, annotationClass);
         AnnotationValue<T> av = getAnnotation(annotationClass);
         return Optional.ofNullable(av);
     }
@@ -681,7 +681,7 @@ public abstract class AbstractEnvironmentAnnotationMetadata implements Annotatio
 
     @Override
     public <T extends Annotation> Optional<AnnotationValue<T>> findDeclaredAnnotation(Class<T> annotationClass) {
-        ArgumentUtils.requireNonNull("annotationClass", annotationClass);
+        ArgumentUtils.requireNonNull(MEMBER_ANNOTATION_CLASS, annotationClass);
         AnnotationValue<T> av = getDeclaredAnnotation(annotationClass);
         return Optional.ofNullable(av);
     }

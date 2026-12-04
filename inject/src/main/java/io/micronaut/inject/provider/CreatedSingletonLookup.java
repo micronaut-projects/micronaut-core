@@ -43,6 +43,7 @@ final class CreatedSingletonLookup {
      * singleton. A stale value only skips the shortcut, it never returns a wrong bean.
      */
     private volatile boolean prototypeTarget;
+    @SuppressWarnings("java:S3077") // holds an immutable record: volatile only publishes it
     private volatile @Nullable CachedSingleton cachedSingleton;
 
     private record CachedSingleton(BeanRegistration<Object> registration, long epoch) {
