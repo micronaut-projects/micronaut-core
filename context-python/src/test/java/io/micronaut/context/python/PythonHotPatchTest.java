@@ -688,6 +688,62 @@ final class PythonHotPatchTest {
             class Service:
                 def __init__(self, rate):
                     self.rate = rate
+
+            class Other:
+                def __init__(self, rate):
+                    self.rate = rate
+            ''')
+            service = m.Service(1)
+            other = m.Other(1)
+            """);
+        Value service = context.getBindings(PYTHON).getMember("service");
+        Value other = context.getBindings(PYTHON).getMember("other");
+        PythonFixedAttributes attributes = new PythonFixedAttributes();
+        PythonFixedAttributes.Slot slot = new PythonFixedAttributes.Slot();
+        PythonFixedAttributes.Slot otherSlot = new PythonFixedAttributes.Slot();
+        PolyglotValueConverter<Object> converter = value -> value == null ? null : value.asLong();
+        assertEquals(1L, slot.read(service, "rate", attributes, converter, false));
+        assertEquals(1L, otherSlot.read(other, "rate", attributes, converter, false));
+        run("""
+            edit('hot.fixed', '''
+            class Service:
+                def __init__(self, rate):
+                    self.rate = rate
+
+                def __setattr__(self, name, value):
+                    object.__setattr__(self, name, value * 10)
+
+            class Other:
+                def __init__(self, rate):
+                    self.rate = rate
+            ''')
+            """);
+        hotPatch("hot/fixed.py");
+
+        // read straight after the patch, then written and read again: the class now writes its attributes
+        // itself, past the hook that reported the writes to the slots
+        assertEquals(1L, slot.read(service, "rate", attributes, converter, false));
+        run("service.rate = 2");
+        assertEquals(20L, slot.read(service, "rate", attributes, converter, false), "the write after the patch is read");
+        run("service.rate = 3");
+        assertEquals(30L, slot.read(service, "rate", attributes, converter, false), "a second write after the patch is read");
+        // the hook the runtime installs on every class it watches is not the patched class's to change
+        run("other.rate = 2");
+        assertEquals(2L, otherSlot.read(other, "rate", attributes, converter, false), "another class still writes its own way");
+        run("other.rate = 3");
+        assertEquals(3L, otherSlot.read(other, "rate", attributes, converter, false), "another class still reports its writes");
+    }
+
+    @Test
+    void aSetattrAddedByAPatchToABaseClassIsNotShadowedInAWatchedSubclass() {
+        run("""
+            m = define('hot.fixedbase', '''
+            class Base:
+                pass
+
+            class Service(Base):
+                def __init__(self, rate):
+                    self.rate = rate
             ''')
             service = m.Service(1)
             """);
@@ -697,20 +753,24 @@ final class PythonHotPatchTest {
         PolyglotValueConverter<Object> converter = value -> value == null ? null : value.asLong();
         assertEquals(1L, slot.read(service, "rate", attributes, converter, false));
         run("""
-            edit('hot.fixed', '''
-            class Service:
+            edit('hot.fixedbase', '''
+            class Base:
+                def __setattr__(self, name, value):
+                    object.__setattr__(self, name, value * 10)
+
+            class Service(Base):
                 def __init__(self, rate):
                     self.rate = rate
-
-                def __setattr__(self, name, value):
-                    object.__setattr__(self, name, value)
             ''')
             """);
-        hotPatch("hot/fixed.py");
+        hotPatch("hot/fixedbase.py");
 
-        // the class now writes its attributes itself, past the hook that reported the writes to the slots
+        assertEquals(1L, slot.read(service, "rate", attributes, converter, false));
         run("service.rate = 2");
-        assertEquals(2L, slot.read(service, "rate", attributes, converter, false), "the write after the patch is read");
+        run("assert service.rate == 20, service.rate");
+        assertEquals(20L, slot.read(service, "rate", attributes, converter, false), "the base class's setter ran");
+        run("service.rate = 3");
+        assertEquals(30L, slot.read(service, "rate", attributes, converter, false), "a second write is read");
     }
 
     @Test

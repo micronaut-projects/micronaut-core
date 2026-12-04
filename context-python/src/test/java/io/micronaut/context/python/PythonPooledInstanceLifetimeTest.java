@@ -16,6 +16,7 @@
 package io.micronaut.context.python;
 
 import org.graalvm.polyglot.Context;
+import org.graalvm.polyglot.Value;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -25,6 +26,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -71,6 +73,32 @@ class PythonPooledInstanceLifetimeTest {
             assertEquals(1, holder.contextCount());
 
             PythonContextRegistry.unregisterContext(context);
+        }
+    }
+
+    @Test
+    void aLatePublisherOfADroppedStateLeavesTheReplacementInPlace() {
+        try (Context context = Context.create()) {
+            AtomicInteger constructed = new AtomicInteger();
+            PythonPooledInstance holder = PythonPooledInstance.producedBy(
+                "Test", ctx -> ctx.asValue("instance " + constructed.incrementAndGet())
+            );
+            // the old publisher stored its instance and registered with the state of the time
+            PythonContextRegistry.ContextState dropped = PythonContextRegistry.state(context);
+            Value first = holder.in(context);
+            // the context is reset before that publisher checks the state: clear() forgets the instance, and
+            // another thread publishes a replacement into the state created since
+            PythonContextRegistry.unregisterContext(context);
+            Value replacement = holder.in(context);
+            assertEquals(2, constructed.get());
+
+            // the old publisher resumes and sees its state dropped
+            holder.releaseIfDropped(dropped, context, first);
+
+            assertEquals(replacement, holder.in(context), "the replacement was evicted");
+            assertEquals(2, constructed.get(), "the bean was constructed again");
+            PythonContextRegistry.unregisterContext(context);
+            assertEquals(0, holder.contextCount());
         }
     }
 

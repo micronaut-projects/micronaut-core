@@ -268,13 +268,27 @@ public final class PythonPooledInstance {
         }
         PythonContextRegistry.ContextState state = PythonContextRegistry.state(context);
         state.pooledHolders.add(this);
-        if (state.isDropped()) {
-            // the context was unregistered or reset after the state was looked up: its clear() ran or
-            // took its snapshot before this add, so nothing would tell this bean to forget the context
-            state.pooledHolders.remove(this);
-            forget(context);
-        }
+        releaseIfDropped(state, context, instance);
         return instance;
+    }
+
+    /**
+     * Forgets an instance this bean published into a state that was dropped while it registered.
+     *
+     * <p>The context was unregistered or reset after the state was looked up: its {@code clear()} ran or
+     * took its snapshot before the instance registered, so nothing would tell this bean to forget it.
+     * Only that instance goes: once the state was cleared, another thread may already have published a
+     * replacement into the state created since, and that one stays.
+     *
+     * @param state The state the instance registered with
+     * @param context The context
+     * @param instance The instance published
+     */
+    void releaseIfDropped(PythonContextRegistry.ContextState state, Context context, Value instance) {
+        if (state.isDropped()) {
+            state.pooledHolders.remove(this);
+            instances.remove(context, instance);
+        }
     }
 
     /**

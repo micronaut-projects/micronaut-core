@@ -182,6 +182,9 @@ def __micronaut_bind_compiled(instance, owner, delegate):
 # side reads the attribute again. A write of any other attribute reports nothing. Held weakly by the
 # class: a class created at run time goes with its objects.
 _MICRONAUT_FIXED_EPOCHS = weakref.WeakKeyDictionary()
+# The classes given _micronaut_fixed_setattr and _micronaut_fixed_delattr as their own, whether or not a
+# slot then watched them: a hot patch may give a base class its own methods, which the hooks would shadow.
+_MICRONAUT_FIXED_HOOKED = weakref.WeakSet()
 
 
 def _micronaut_fixed_changed(cls, name):
@@ -193,10 +196,33 @@ def _micronaut_fixed_changed(cls, name):
                 epoch.changed()
 
 
+def _micronaut_fixed_shadows(cls):
+    """Whether the hooks a class was given hide a __setattr__ or __delattr__ a base class now has of its own."""
+    for name, hook in (("__setattr__", _micronaut_fixed_setattr), ("__delattr__", _micronaut_fixed_delattr)):
+        for klass in cls.__mro__[1:]:
+            if klass is object:
+                break
+            if name in klass.__dict__:
+                if klass.__dict__[name] is not hook:
+                    return True
+                break
+    return False
+
+
 def _micronaut_fixed_patched():
     """Moves every epoch on after a hot patch: the patch may have given a class its own __setattr__ or
     __delattr__ (or a base class one), which writes past the hooks that report changes, or a class
-    attribute of a name a slot holds, so every slot asks __micronaut_fixed_member again."""
+    attribute of a name a slot holds, so every slot asks __micronaut_fixed_member again. A class whose
+    hooks would hide a base class's new methods gives them up, and inherits them as it would have."""
+    for cls in list(_MICRONAUT_FIXED_HOOKED):
+        if _micronaut_fixed_shadows(cls):
+            for name, hook in (("__setattr__", _micronaut_fixed_setattr), ("__delattr__", _micronaut_fixed_delattr)):
+                if cls.__dict__.get(name) is hook:
+                    try:
+                        type.__delattr__(cls, name)
+                    except (TypeError, AttributeError):
+                        pass
+            _MICRONAUT_FIXED_HOOKED.discard(cls)
     epochs = {}
     for watched in list(_MICRONAUT_FIXED_EPOCHS.values()):
         for by_id in list(watched.values()):
@@ -249,6 +275,8 @@ def __micronaut_fixed_member(instance, name, epoch, epoch_id):
         if cls.__setattr__ is not object.__setattr__ or cls.__delattr__ is not object.__delattr__:
             return False
         try:
+            # recorded first: a class the hooks were given is one a hot patch may have to take them from
+            _MICRONAUT_FIXED_HOOKED.add(cls)
             type.__setattr__(cls, "__setattr__", _micronaut_fixed_setattr)
             type.__setattr__(cls, "__delattr__", _micronaut_fixed_delattr)
         except (TypeError, AttributeError):
@@ -1582,6 +1610,11 @@ class _MicronautModulePatch:
             if name in old_members:
                 old_value = old_members[name]
                 if old_value is new_value:
+                    continue
+                if old_value is _micronaut_fixed_setattr or old_value is _micronaut_fixed_delattr:
+                    # the runtime's hook, which every watched class shares: the class's own method takes its
+                    # place, and the hook stays as it is for the others
+                    self.actions.append(lambda n=name, v=new_value: setattr(old, n, self.adopt(v, old)))
                     continue
                 bound = self.plan_value(old_value, new_value, member)
                 if bound is not old_value:
