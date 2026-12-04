@@ -837,7 +837,8 @@ final class DefaultAsyncRequestBody implements AsyncRequestBody, AsyncHandlerBod
                 throw e;
             }, body::close);
         }
-        return new ByteBodyElements<>(body, pieceReader, Function.identity());
+        // an element that does not decode is a bad request, like a whole body that does not
+        return new ByteBodyElements<>(body, pieceReader, failure -> ServerBodyAnnotationBinder.elementDecodingFailure(type, failure));
     }
 
     private <T> ChunkedMessageBodyReader<T> chunkedReader(Argument<T> type, @Nullable MediaType contentType) {
