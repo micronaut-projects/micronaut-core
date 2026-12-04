@@ -197,6 +197,21 @@ final class GraalPyContextFactoryTest {
 
     @Test
     void aBuilderSettingTheContextFactoryLeavesAloneStillApplies() {
+        // allowed, a Python thread starts, runs its target and joins
+        try (ApplicationContext applicationContext = ApplicationContext.run(Map.of("graalpy.context.allow-create-thread", true))) {
+            Context context = applicationContext.getBean(Context.class);
+            Value ran = context.eval(PYTHON, """
+                import threading
+                ran = []
+                t = threading.Thread(target=lambda: ran.append(threading.current_thread() is not threading.main_thread()))
+                t.start()
+                t.join()
+                ran
+                """);
+            assertEquals(1, ran.getArraySize());
+            assertTrue(ran.getArrayElement(0).asBoolean(), "the target ran on the new thread");
+        }
+        // refused, starting one fails
         try (ApplicationContext applicationContext = ApplicationContext.run(Map.of("graalpy.context.allow-create-thread", false))) {
             Context context = applicationContext.getBean(Context.class);
             PolyglotException refused = assertThrows(PolyglotException.class,
