@@ -1042,7 +1042,9 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
                 target.clear();
                 target.addAll(elements);
             } else if (current != null && current.getClass() == copy.getClass() && Array.getLength(current) == Array.getLength(copy)) {
-                System.arraycopy(current, 0, copy, 0, Array.getLength(copy));
+                for (int index = 0; index < Array.getLength(copy); index++) {
+                    Array.set(copy, index, Array.get(current, index));
+                }
             }
             // a later proceed() passes the caller's object again, which now holds what the copy holds
             boxedArgs[i] = BoxedValue.of(copy);
@@ -1109,7 +1111,7 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
          * The copies among the elements of a copy ({@code list[list[str]]}), which an interceptor may
          * change in place as well; {@code null} when there are none, the usual case.
          */
-        private static @Nullable BoxedValue @Nullable [] nestedCopies(Object[] snapshot) {
+        private static @Nullable BoxedValue @Nullable [] nestedCopies(@Nullable Object[] snapshot) {
             @Nullable BoxedValue[] nested = null;
             for (int i = 0; i < snapshot.length; i++) {
                 Object element = snapshot[i];

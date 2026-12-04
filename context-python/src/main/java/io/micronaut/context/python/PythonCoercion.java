@@ -601,7 +601,7 @@ public final class PythonCoercion {
         if ((declaredType == null || declaredType.isArray() || COPIED_CONTAINER_TYPES.contains(declaredType))
             && holdsForeignWrapper(value, context)) {
             // copied as a bridge argument is, keeping the wrappers that cannot be reconstructed here
-            coerced = withContextConversion(context, () -> coerceAdvisedContainer(value, context));
+            coerced = withContextConversion(context, () -> copyKeepingForeignWrappers(value, context));
         } else {
             coerced = declaredType == null ? coerceToContext(value, context) : coerceToContext(value, context, declaredType);
         }
@@ -620,7 +620,6 @@ public final class PythonCoercion {
      */
     private static boolean holdsForeignWrapper(@Nullable Object value, Context context) {
         return switch (value) {
-            case null -> false;
             case Object[] array -> {
                 for (Object element : array) {
                     if (isForeignWrapper(element, context) || holdsForeignWrapper(element, context)) {
@@ -632,43 +631,48 @@ public final class PythonCoercion {
             case Map<?, ?> map when isPlainCollection(map) -> holdsForeignWrapper(map.keySet().toArray(), context)
                 || holdsForeignWrapper(map.values().toArray(), context);
             case Collection<?> collection when isPlainCollection(collection) -> holdsForeignWrapper(collection.toArray(), context);
-            default -> false;
+            case null, default -> false;
         };
     }
 
-    private static @Nullable Object coerceAdvisedContainer(@Nullable Object value, Context context) {
+    private static @Nullable Object coerceAdvisedElement(@Nullable Object value, Context context) {
         if (value == null || isForeignWrapper(value, context)) {
             return value;
         }
-        if (!holdsForeignWrapper(value, context)) {
-            return coerceToContext(value, context);
-        }
+        return holdsForeignWrapper(value, context) ? copyKeepingForeignWrappers(value, context) : coerceToContext(value, context);
+    }
+
+    /**
+     * A copy of a plain JDK collection, map or object array that {@link #holdsForeignWrapper} holds such a
+     * wrapper, with its other elements coerced as {@link #coerceToContext(Object, Context)} coerces them.
+     */
+    private static Object copyKeepingForeignWrappers(Object value, Context context) {
         return switch (value) {
             case Object[] array -> {
-                Object[] result = new Object[array.length];
+                @Nullable Object[] result = new Object[array.length];
                 for (int i = 0; i < array.length; i++) {
-                    result[i] = coerceAdvisedContainer(array[i], context);
+                    result[i] = coerceAdvisedElement(array[i], context);
                 }
                 yield result;
             }
             case Map<?, ?> map -> {
-                Map<Object, Object> result = new LinkedHashMap<>(map.size());
+                Map<@Nullable Object, @Nullable Object> result = new LinkedHashMap<>(map.size());
                 for (Map.Entry<?, ?> entry : map.entrySet()) {
-                    result.put(coerceAdvisedContainer(entry.getKey(), context), coerceAdvisedContainer(entry.getValue(), context));
+                    result.put(coerceAdvisedElement(entry.getKey(), context), coerceAdvisedElement(entry.getValue(), context));
                 }
                 yield result;
             }
             case Set<?> set -> {
                 Set<@Nullable Object> result = new HashSet<>();
                 for (Object element : set) {
-                    result.add(coerceAdvisedContainer(element, context));
+                    result.add(coerceAdvisedElement(element, context));
                 }
                 yield result;
             }
             case Collection<?> collection -> {
                 List<@Nullable Object> result = new ArrayList<>(collection.size());
                 for (Object element : collection) {
-                    result.add(coerceAdvisedContainer(element, context));
+                    result.add(coerceAdvisedElement(element, context));
                 }
                 yield result;
             }
