@@ -77,6 +77,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Internal Netty transport, DNS, and TLS support used by the Python asyncio loop.
@@ -107,7 +108,8 @@ final class NettyPythonEventLoopSupport {
      * when one of the files changes.
      */
     private final Map<TlsKey, CachedSslContext> sslContexts = new ConcurrentHashMap<>();
-    private volatile @Nullable SslContext defaultClientSslContext;
+    /** The client context of {@code ssl=True}, built on first use. */
+    private final AtomicReference<@Nullable SslContext> defaultClientSslContext = new AtomicReference<>();
 
     /**
      * The transport an event loop runs on. Netty 4.2 event loops are all
@@ -369,7 +371,7 @@ final class NettyPythonEventLoopSupport {
         }
         // no key material is kept once the application's networking is shut down
         sslContexts.clear();
-        defaultClientSslContext = null;
+        defaultClientSslContext.set(null);
         resolverSnapshot.forEach(AddressResolverGroup::close);
         for (Channel channel : snapshot) {
             if (channel.isOpen()) {
@@ -441,13 +443,13 @@ final class NettyPythonEventLoopSupport {
      * @throws SSLException If the context cannot be built
      */
     private SslContext defaultClientSslContext() throws SSLException {
-        SslContext context = defaultClientSslContext;
+        SslContext context = defaultClientSslContext.get();
         if (context == null) {
             // a race builds it twice at worst
             context = SslContextBuilder.forClient()
                 .endpointIdentificationAlgorithm(HTTPS_ENDPOINT_IDENTIFICATION)
                 .build();
-            defaultClientSslContext = context;
+            defaultClientSslContext.set(context);
         }
         return context;
     }
