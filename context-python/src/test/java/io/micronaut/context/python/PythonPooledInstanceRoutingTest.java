@@ -79,6 +79,41 @@ final class PythonPooledInstanceRoutingTest {
     }
 
     @Test
+    void anAsyncCallFromAVirtualThreadCompletesWhenTheIoExecutorIsVirtual() throws Exception {
+        try (ApplicationContext applicationContext = ApplicationContext.run(Map.of(
+            "micronaut.python.pool.enabled", true,
+            "micronaut.python.pool.size", 1,
+            "micronaut.executors.io.virtual", true
+        ))) {
+            applicationContext.getBean(PythonPool.class);
+            PythonPooledInstance holder = PythonPooledInstance.producedBy("Test", context -> context.eval(PYTHON, """
+                class Probe:
+                    async def answer(self):
+                        return 42
+                Probe()
+                """));
+            AtomicReference<Object> result = new AtomicReference<>();
+            AtomicReference<Throwable> failure = new AtomicReference<>();
+
+            // the I/O worker is itself a virtual thread: offloading from it again would never reach Python
+            Thread caller = Thread.ofVirtual().start(() -> {
+                try {
+                    result.set(PythonPooledRuntime.invokePooledInstanceAsync(holder, "answer")
+                        .toCompletableFuture()
+                        .get(20, TimeUnit.SECONDS));
+                } catch (Throwable e) {
+                    failure.set(e);
+                }
+            });
+            caller.join(TimeUnit.SECONDS.toMillis(30));
+
+            assertFalse(caller.isAlive(), "the call was offloaded again and again");
+            assertNull(failure.get());
+            assertEquals(42, ((Number) result.get()).intValue());
+        }
+    }
+
+    @Test
     void aVirtualThreadHoldingAPooledContextRunsANestedCallInIt() throws Exception {
         try (ApplicationContext applicationContext = ApplicationContext.run(Map.of(
             "micronaut.python.pool.enabled", true,

@@ -9,6 +9,7 @@ import java.util.Map;
 
 import static io.micronaut.context.python.PythonContextRuntime.PYTHON;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
@@ -32,6 +33,25 @@ final class PythonPoolReentrancyTest {
             assertSame(seen[0], seen[1], "the nested callback must get the context the outer one holds");
             assertEquals(available, pool.availableContextCount(), "the context must be back in the pool");
             assertEquals(3, (int) pool.<Integer>withContext(ctx -> ctx.eval(PYTHON, "1 + 2").asInt()));
+        }
+    }
+
+    @Test
+    void aCallerInAFrameOfThePrimaryContextGetsAPooledContextOfItsOwn() {
+        try (ApplicationContext applicationContext = ApplicationContext.run(Map.of(
+            "micronaut.python.pool.enabled", true,
+            "micronaut.python.pool.size", 1
+        ))) {
+            PythonPool pool = applicationContext.getBean(PythonPool.class);
+            Context primary = PythonContextRuntime.getContext();
+
+            // the primary context is shared by every thread in a frame of it: withContext promises one
+            // the caller holds alone
+            Context seen = assertTimeoutPreemptively(Duration.ofSeconds(30), () ->
+                PythonContextRuntime.withPrimaryContext(outer -> pool.withContext(inner -> inner)));
+
+            assertNotSame(primary, seen, "a caller in a frame of the primary context must not share it");
+            assertEquals(pool.pooledContextCount(), pool.availableContextCount(), "the context must be back in the pool");
         }
     }
 }

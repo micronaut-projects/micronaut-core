@@ -1020,6 +1020,8 @@ final class PythonContextRegistry {
         final Set<PythonPooledInstance> pooledHolders = Collections.newSetFromMap(new WeakHashMap<>());
         /** Helper functions and cached pooled values, keyed by name or expression. */
         final Map<String, Value> helpers = new ConcurrentHashMap<>();
+        /** Instances of pooled classes being constructed for this context, which other callers wait for. */
+        final Map<String, PythonContextRuntime.PendingInstance> pendingInstances = new ConcurrentHashMap<>();
         /** The micronaut_runtime module imported into this context, once resolved. */
         final AtomicReference<@Nullable Value> runtimeModule = new AtomicReference<>();
         /** Python classes resolved in this context, keyed by their qualified name. */
@@ -1161,6 +1163,7 @@ final class PythonContextRegistry {
             preparedIntroductionClasses.clear();
             asyncFunctionKinds.clear();
             helpers.clear();
+            pendingInstances.clear();
             classes.clear();
             scopedProxies.clear();
             viewedValues.clear();

@@ -151,10 +151,11 @@ class CounterController:
 
         cleanup:
         client?.close()
-        context?.close()
         if (reuse) {
+            // before the close: this application created the context, and releases it only when not reused
             PythonContextRuntime.setReuseContext(false)
         }
+        context?.close()
 
         where:
         mode                    | properties                              | reuse
