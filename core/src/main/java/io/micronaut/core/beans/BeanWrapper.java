@@ -21,12 +21,10 @@ import io.micronaut.core.convert.ArgumentConversionContext;
 import io.micronaut.core.convert.ConversionContext;
 import io.micronaut.core.convert.ConversionError;
 import io.micronaut.core.convert.exceptions.ConversionErrorException;
-import io.micronaut.core.reflect.ReflectionUtils;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.util.ArgumentUtils;
 import org.jspecify.annotations.Nullable;
 import java.util.Collection;
-import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -78,18 +76,8 @@ public interface BeanWrapper<T> extends AnnotationMetadataProvider {
     default <P> P getRequiredProperty(String name, Class<P> type) {
         ArgumentUtils.requireNonNull("name", name);
         ArgumentUtils.requireNonNull("type", type);
-        Optional<BeanProperty<T, Object>> property = getIntrospection().getProperty(name);
-        if (property.isPresent()) {
-            Object v = property.get().get(getBean());
-            if (v != null) {
-                Class<?> targetType = type.isPrimitive() ? ReflectionUtils.getWrapperType(type) : type;
-                if (targetType == Object.class || (targetType.isInstance(v) && !(v instanceof Iterable) && !(v instanceof Map))) {
-                    //noinspection unchecked
-                    return (P) v;
-                }
-            }
-        }
-        return getRequiredProperty(name, Argument.of(type));
+        final Argument<P> argument = Argument.of(type);
+        return getRequiredProperty(name, argument);
     }
 
     /**
@@ -155,8 +143,8 @@ public interface BeanWrapper<T> extends AnnotationMetadataProvider {
     default <P> Optional<P> getProperty(String name, Class<P> type) {
         ArgumentUtils.requireNonNull("name", name);
         ArgumentUtils.requireNonNull("type", type);
-        Optional<BeanProperty<T, Object>> property = getIntrospection().getProperty(name);
-        return property.isPresent() ? property.get().get(getBean(), type) : Optional.empty();
+        final Argument<P> argument = Argument.of(type);
+        return getProperty(name, argument);
     }
 
     /**
@@ -169,8 +157,8 @@ public interface BeanWrapper<T> extends AnnotationMetadataProvider {
     default <P> Optional<P> getProperty(String name, Argument<P> type) {
         ArgumentUtils.requireNonNull("name", name);
         ArgumentUtils.requireNonNull("type", type);
-        Optional<BeanProperty<T, Object>> property = getIntrospection().getProperty(name);
-        return property.isPresent() ? property.get().get(getBean(), type) : Optional.empty();
+        final ArgumentConversionContext<P> context = ConversionContext.of(type);
+        return getProperty(name, context);
     }
 
     /**
@@ -184,8 +172,8 @@ public interface BeanWrapper<T> extends AnnotationMetadataProvider {
         ArgumentUtils.requireNonNull("name", name);
         ArgumentUtils.requireNonNull("context", context);
 
-        Optional<BeanProperty<T, Object>> property = getIntrospection().getProperty(name);
-        return property.isPresent() ? property.get().get(getBean(), context) : Optional.empty();
+        return getIntrospection().getProperty(name)
+                                 .flatMap(prop -> prop.get(getBean(), context));
     }
 
     /**
@@ -198,10 +186,9 @@ public interface BeanWrapper<T> extends AnnotationMetadataProvider {
     default BeanWrapper<T> setProperty(String name, @Nullable Object value) {
         ArgumentUtils.requireNonNull("name", name);
 
-        Optional<BeanProperty<T, Object>> property = getIntrospection().getProperty(name);
-        if (property.isPresent()) {
-            property.get().convertAndSet(getBean(), value);
-        }
+        getIntrospection()
+                .getProperty(name)
+                .ifPresent(prop -> prop.convertAndSet(getBean(), value));
         return this;
     }
 

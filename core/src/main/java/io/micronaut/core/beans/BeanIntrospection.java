@@ -484,8 +484,9 @@ public interface BeanIntrospection<T> extends AnnotationMetadataDelegate, BeanIn
             return StringUtils.EMPTY_STRING_ARRAY;
         }
         String[] names = new String[size];
-        for (int i = 0; i < size; i++) {
-            names[i] = properties.get(i).getName();
+        int i = 0;
+        for (BeanReadProperty<T, Object> property : properties) {
+            names[i++] = property.getName();
         }
         return names;
     }

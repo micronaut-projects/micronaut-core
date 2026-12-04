@@ -85,7 +85,7 @@ public interface BeanReadProperty<B, T> extends AnnotatedElement, AnnotationMeta
             //noinspection unchecked
             return Optional.of((T2) v);
         }
-        return ConversionService.SHARED.convert(v, type);
+        return ConversionService.SHARED.convert(v, ConversionContext.of(Argument.of(type)));
     }
 
     /**

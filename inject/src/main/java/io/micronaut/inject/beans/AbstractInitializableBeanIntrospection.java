@@ -171,7 +171,7 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
             boolean hasAnyRead = false;
             boolean hasAnyWrite = false;
             for (int i = 0; i < len; i++) {
-                BeanPropertyRef<Object> beanPropertyRef = propertiesRefs[i];
+                BeanPropertyRef<Object> beanPropertyRef = Objects.requireNonNull(propertiesRefs[i]);
                 props[i] = new BeanPropertyImpl<>(beanPropertyRef);
                 if (beanPropertyRef.readyOnly) {
                     hasAnyRead = true;
@@ -189,7 +189,8 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
                     if (beanPropertyRef.readArgument != null && beanPropertyRef.readArgument != beanPropertyRef.argument) {
                         allSharedRead = false;
                     }
-                    if (beanPropertyRef.writeArgument != null && beanPropertyRef.writeArgument != beanPropertyRef.argument) {
+                    if (beanPropertyRef.withMethodIndex != -1 || beanPropertyRef.setMethodIndex == -1
+                        || (beanPropertyRef.writeArgument != null && beanPropertyRef.writeArgument != beanPropertyRef.argument)) {
                         allSharedWrite = false;
                     }
                 }
@@ -227,7 +228,7 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
             @SuppressWarnings("unchecked")
             BeanMethod<B, Object>[] methods = new BeanMethod[methodsRefs.length];
             for (int i = 0; i < methodsRefs.length; i++) {
-                methods[i] = new BeanMethodImpl<>(methodsRefs[i]);
+                methods[i] = new BeanMethodImpl<>(Objects.requireNonNull(methodsRefs[i]));
             }
             this.beanMethodsList = Collections.unmodifiableList(Arrays.asList(methods));
         } else {
@@ -239,7 +240,7 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
                                                                       BeanProperty<B, Object>[] props) {
         List<BeanReadProperty<B, Object>> readList = new ArrayList<>(propertiesRefs.length);
         for (int i = 0; i < propertiesRefs.length; i++) {
-            BeanPropertyRef<Object> beanPropertyRef = propertiesRefs[i];
+            BeanPropertyRef<Object> beanPropertyRef = Objects.requireNonNull(propertiesRefs[i]);
             if (!beanPropertyRef.writeOnly) {
                 if (beanPropertyRef.readArgument != null && beanPropertyRef.readArgument != beanPropertyRef.argument) {
                     readList.add(new BeanReadPropertyImpl<>(beanPropertyRef));
@@ -255,9 +256,10 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
                                                                         BeanProperty<B, Object>[] props) {
         List<BeanWriteProperty<B, Object>> writeList = new ArrayList<>(propertiesRefs.length);
         for (int i = 0; i < propertiesRefs.length; i++) {
-            BeanPropertyRef<Object> beanPropertyRef = propertiesRefs[i];
+            BeanPropertyRef<Object> beanPropertyRef = Objects.requireNonNull(propertiesRefs[i]);
             if (!beanPropertyRef.readyOnly) {
-                if (beanPropertyRef.writeOnly || (beanPropertyRef.writeArgument != null && beanPropertyRef.writeArgument != beanPropertyRef.argument)) {
+                if (beanPropertyRef.writeOnly || beanPropertyRef.withMethodIndex != -1 || beanPropertyRef.setMethodIndex == -1
+                    || (beanPropertyRef.writeArgument != null && beanPropertyRef.writeArgument != beanPropertyRef.argument)) {
                     writeList.add(new BeanWritePropertyImpl<>(beanPropertyRef));
                 } else {
                     writeList.add(props[i]);
@@ -1788,13 +1790,13 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
 
         @Override
         public B withValueUnsafe(B bean, @Nullable P value) {
+            if (ref.withMethodIndex == -1 && !ref.readyOnly && ref.setMethodIndex != -1) {
+                dispatchOneVoid(ref.setMethodIndex, bean, value);
+                return bean;
+            }
             if (!ref.writeOnly && value == getUnsafe(bean)) {
                 return bean;
             } else if (ref.withMethodIndex == -1) {
-                if (!ref.readyOnly && ref.setMethodIndex != -1) {
-                    dispatchOneVoid(ref.setMethodIndex, bean, value);
-                    return bean;
-                }
                 return UnsafeBeanProperty.super.withValue(bean, value);
             } else {
                 return Objects.requireNonNull(dispatchOne(ref.withMethodIndex, bean, value));

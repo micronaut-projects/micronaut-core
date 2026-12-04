@@ -18,11 +18,16 @@ package io.micronaut.core.beans;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Introspected;
 import io.micronaut.core.beans.exceptions.IntrospectionException;
+import io.micronaut.core.convert.ArgumentConversionContext;
+import io.micronaut.core.convert.ConversionService;
+import io.micronaut.core.convert.MutableConversionService;
+import io.micronaut.core.convert.TypeConverter;
 import io.micronaut.core.type.Argument;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
 import java.lang.annotation.Annotation;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
@@ -30,6 +35,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -69,6 +75,16 @@ class BeanIntrospectionOptimizationTest {
         assertEquals(4, keys.size());
         assertTrue(keys.contains("name"));
         assertFalse(keys.contains("missing"));
+        Object nonStringKey = new StringBuilder().append("name");
+        assertFalse(keys.contains(nonStringKey));
+        Set<Object> charSeqSet = Set.of(
+            nonStringKey,
+            new StringBuilder().append("count"),
+            new StringBuilder().append("optional"),
+            new StringBuilder().append("items")
+        );
+        assertFalse(keys.equals(charSeqSet));
+        assertFalse(charSeqSet.equals(keys));
         assertEquals(Set.of("name", "count", "optional", "items"), keys);
 
         Collection<Object> values = map.values();
@@ -163,11 +179,90 @@ class BeanIntrospectionOptimizationTest {
     }
 
     @Test
-    void findIntrospectionsByPackagesPrecomputesPrefixesAndHandlesEmpty() {
+    void defaultBeanWrapperGetRequiredPropertyCallsGetterOnceOnConversionFallback() {
+        AtomicInteger calls = new AtomicInteger();
+        SampleIntrospection introspection = new SampleIntrospection(
+            new SimpleProperty<>(null, Argument.of(String.class, "seq"), b -> String.valueOf(calls.incrementAndGet()), (b, v) -> {})
+        );
+        SampleBean bean = new SampleBean(null, 0, null, List.of());
+        BeanWrapper<SampleBean> wrapper = new DefaultBeanWrapper<>(bean, introspection);
+
+        assertEquals(1, wrapper.getRequiredProperty("seq", Integer.class));
+        assertEquals(1, calls.get());
+    }
+
+    @Test
+    void customBeanWrapperOverrideOfContextGetPropertyIsPreserved() {
+        SampleBean bean = new SampleBean("real", 0, null, List.of());
+        SampleIntrospection introspection = new SampleIntrospection();
+        BeanWrapper<SampleBean> customWrapper = new BeanWrapper<>() {
+            @Override
+            public BeanIntrospection<SampleBean> getIntrospection() {
+                return introspection;
+            }
+
+            @Override
+            public SampleBean getBean() {
+                return bean;
+            }
+
+            @Override
+            @SuppressWarnings("unchecked")
+            public <P> Optional<P> getProperty(String name, ArgumentConversionContext<P> context) {
+                if ("virtual".equals(name) && context.getArgument().getType() == String.class) {
+                    return Optional.of((P) "from-override");
+                }
+                return BeanWrapper.super.getProperty(name, context);
+            }
+        };
+
+        assertEquals(Optional.of("from-override"), customWrapper.getProperty("virtual", String.class));
+        assertEquals(Optional.of("from-override"), customWrapper.getProperty("virtual", Argument.STRING));
+    }
+
+    @Test
+    void beanReadPropertyConversionFallbackPassesArgumentConversionContext() {
+        MutableConversionService conversionService = (MutableConversionService) ConversionService.SHARED;
+        TypeConverter<String, ContextAwareTarget> converter = (object, targetType, context) -> {
+            if (context instanceof ArgumentConversionContext<?> acc && acc.getArgument().getType() == ContextAwareTarget.class) {
+                return Optional.of(new ContextAwareTarget(object));
+            }
+            return Optional.empty();
+        };
+        conversionService.addConverter(String.class, ContextAwareTarget.class, converter);
+        try {
+            SampleBean bean = new SampleBean("ctx-value", 0, null, List.of());
+            SampleIntrospection introspection = new SampleIntrospection();
+            BeanReadProperty<SampleBean, Object> prop = introspection.getRequiredReadProperty("name", Object.class);
+            Optional<ContextAwareTarget> result = prop.get(bean, ContextAwareTarget.class);
+            assertTrue(result.isPresent());
+            assertEquals("ctx-value", result.get().value());
+        } finally {
+            conversionService.removeConverter(String.class, ContextAwareTarget.class, converter);
+        }
+    }
+
+    @Test
+    void findIntrospectionsByPackagesFiltersByPrefixAndStereotype() {
+        SampleIntrospection matchIntrospection = new SampleIntrospection();
+        List<BeanIntrospectionReference<Object>> candidates = List.of(
+            stubReference("io.micronaut.core.beans.MatchedBean", true, matchIntrospection),
+            stubReference("io.micronaut.core.beansx.SiblingPackageBean", true, matchIntrospection),
+            stubReference("io.micronaut.other.UnrelatedBean", true, matchIntrospection),
+            stubReference("io.micronaut.core.beans.MissingStereotypeBean", false, matchIntrospection)
+        );
+        List<String> matchedNames = new ArrayList<>();
         BeanIntrospector introspector = new BeanIntrospector() {
             @Override
             public Collection<BeanIntrospection<Object>> findIntrospections(Predicate<? super BeanIntrospectionReference<?>> filter) {
-                return Collections.emptyList();
+                List<BeanIntrospection<Object>> result = new ArrayList<>();
+                for (BeanIntrospectionReference<Object> ref : candidates) {
+                    if (filter.test(ref)) {
+                        matchedNames.add(ref.getName());
+                        result.add(ref.load());
+                    }
+                }
+                return result;
             }
 
             @Override
@@ -181,9 +276,49 @@ class BeanIntrospectionOptimizationTest {
             }
         };
 
-        assertTrue(introspector.findIntrospections(Introspected.class).isEmpty());
         assertTrue(introspector.findIntrospections(Introspected.class, new String[0]).isEmpty());
-        assertTrue(introspector.findIntrospections(Introspected.class, "io.micronaut.core.beans").isEmpty());
+        Collection<BeanIntrospection<Object>> found = introspector.findIntrospections(Introspected.class, "io.micronaut.core.beans");
+        assertEquals(1, found.size());
+        assertEquals(List.of("io.micronaut.core.beans.MatchedBean"), matchedNames);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static BeanIntrospectionReference<Object> stubReference(String name, boolean hasIntrospected, BeanIntrospection<?> introspection) {
+        AnnotationMetadata metadata = new AnnotationMetadata() {
+            @Override
+            public boolean hasStereotype(Class<? extends Annotation> annotation) {
+                return hasIntrospected && annotation == Introspected.class;
+            }
+        };
+        return new BeanIntrospectionReference<>() {
+            @Override
+            public boolean isPresent() {
+                return true;
+            }
+
+            @Override
+            public Class<Object> getBeanType() {
+                return Object.class;
+            }
+
+            @Override
+            public BeanIntrospection<Object> load() {
+                return (BeanIntrospection<Object>) introspection;
+            }
+
+            @Override
+            public String getName() {
+                return name;
+            }
+
+            @Override
+            public AnnotationMetadata getAnnotationMetadata() {
+                return metadata;
+            }
+        };
+    }
+
+    private record ContextAwareTarget(String value) {
     }
 
     private static final class SampleBean {
@@ -203,16 +338,25 @@ class BeanIntrospectionOptimizationTest {
     }
 
     private static final class SampleIntrospection implements BeanIntrospection<SampleBean> {
-        private final List<BeanProperty<SampleBean, Object>> properties = List.of(
-            new SimpleProperty<>(this, Argument.of(String.class, "name"), b -> b.name, (b, v) -> b.name = (String) v),
-            new SimpleProperty<>(this, Argument.of(int.class, "count"), b -> b.count, (b, v) -> b.count = v == null ? 0 : (Integer) v),
-            new SimpleProperty<>(this, Argument.of(String.class, "optional"), b -> b.optional, (b, v) -> b.optional = (String) v),
-            new SimpleProperty<>(this, Argument.listOf(String.class).withName("items"), b -> b.items, (b, v) -> {
-                @SuppressWarnings("unchecked")
-                List<String> list = (List<String>) v;
-                b.items = list == null ? List.of() : list;
-            })
-        );
+        private final List<BeanProperty<SampleBean, Object>> properties;
+
+        SampleIntrospection() {
+            this.properties = List.of(
+                new SimpleProperty<>(this, Argument.of(String.class, "name"), b -> b.name, (b, v) -> b.name = (String) v),
+                new SimpleProperty<>(this, Argument.of(int.class, "count"), b -> b.count, (b, v) -> b.count = v == null ? 0 : (Integer) v),
+                new SimpleProperty<>(this, Argument.of(String.class, "optional"), b -> b.optional, (b, v) -> b.optional = (String) v),
+                new SimpleProperty<>(this, Argument.listOf(String.class).withName("items"), b -> b.items, (b, v) -> {
+                    @SuppressWarnings("unchecked")
+                    List<String> list = (List<String>) v;
+                    b.items = list == null ? List.of() : list;
+                })
+            );
+        }
+
+        @SafeVarargs
+        SampleIntrospection(BeanProperty<SampleBean, Object>... customProperties) {
+            this.properties = List.of(customProperties);
+        }
 
         @Override
         public Collection<BeanProperty<SampleBean, Object>> getBeanProperties() {

@@ -28,7 +28,6 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.RandomAccess;
 import java.util.Set;
 
@@ -144,9 +143,9 @@ final class BeanIntrospectionMap<T> implements BeanMap<T> {
     private void setPropertyValue(BeanProperty<T, Object> bp, @Nullable Object value) {
         final Class<Object> propertyType = bp.getType();
         if (value != null && !propertyType.isInstance(value)) {
-            Optional<?> converted = ConversionService.SHARED.convert(value, propertyType);
-            if (converted.isPresent()) {
-                bp.set(bean, converted.get());
+            Object converted = ConversionService.SHARED.convert(value, propertyType).orElse(null);
+            if (converted != null) {
+                bp.set(bean, converted);
             }
         } else {
             bp.set(bean, value);
@@ -200,7 +199,7 @@ final class BeanIntrospectionMap<T> implements BeanMap<T> {
 
             @Override
             public boolean contains(Object o) {
-                return containsKey(o);
+                return o instanceof String name && beanIntrospection.propertyIndexOf(name) >= 0;
             }
         };
     }

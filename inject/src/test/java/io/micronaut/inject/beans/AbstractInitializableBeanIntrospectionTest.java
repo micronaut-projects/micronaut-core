@@ -159,6 +159,19 @@ class AbstractInitializableBeanIntrospectionTest {
         assertEquals(String.class, rt1.getType());
     }
 
+    @Test
+    void writePropertyWithValueAlwaysInvokesMutableSetterEvenForSameReference() {
+        SideEffectBean bean = new SideEffectBean();
+        String sameValue = "unchanged";
+        bean.name = sameValue;
+        SideEffectBeanIntrospection introspection = new SideEffectBeanIntrospection();
+        BeanWriteProperty<SideEffectBean, Object> writeProp = introspection.getWriteProperty("name").orElseThrow();
+
+        assertSame(bean, writeProp.withValue(bean, sameValue));
+        assertEquals(1, introspection.setterCalls);
+        assertEquals(0, introspection.getterCalls);
+    }
+
     private static final class TestBean {
     }
 
@@ -373,6 +386,53 @@ class AbstractInitializableBeanIntrospectionTest {
             if (index == 2) {
                 ((PrimitiveTestBean) target).value = (Integer) value;
             }
+        }
+
+        @Override
+        protected Method getTargetMethodByIndex(int index) {
+            throw new UnsupportedOperationException();
+        }
+    }
+
+    private static final class SideEffectBean {
+        private String name;
+    }
+
+    private static final class SideEffectBeanIntrospection extends AbstractInitializableBeanIntrospection<SideEffectBean> {
+        private int getterCalls;
+        private int setterCalls;
+
+        private SideEffectBeanIntrospection() {
+            super(
+                SideEffectBean.class,
+                AnnotationMetadata.EMPTY_METADATA,
+                AnnotationMetadata.EMPTY_METADATA,
+                Argument.ZERO_ARGUMENTS,
+                new BeanPropertyRef[]{
+                    new BeanPropertyRef<>(Argument.of(String.class, "name"), 0, 1, -1, false, true)
+                },
+                null
+            );
+        }
+
+        @Override
+        @SuppressWarnings({"unchecked", "TypeParameterUnusedInFormals"})
+        protected <V> V dispatchOne(int index, Object target, Object value) {
+            if (index == 0) {
+                getterCalls++;
+                return (V) ((SideEffectBean) target).name;
+            }
+            throw unknownDispatchAtIndexException(index);
+        }
+
+        @Override
+        protected void dispatchOneVoid(int index, Object target, Object value) {
+            if (index == 1) {
+                setterCalls++;
+                ((SideEffectBean) target).name = (String) value;
+                return;
+            }
+            throw unknownDispatchAtIndexException(index);
         }
 
         @Override

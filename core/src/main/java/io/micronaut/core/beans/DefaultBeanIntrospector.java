@@ -53,8 +53,11 @@ class DefaultBeanIntrospector implements ReloadableBeanIntrospector {
     private static final String MICRONAUT_INTROSPECTIONS_USE_CONTEXT_CLASSLOADER = "micronaut.introspections.use.context.classloader";
 
     @Nullable
-    @SuppressWarnings("java:S3077") // resolveIntrospections returns an immutable record with unmodifiable byName map and concurrent byType cache, published once under double checked locking
-    private volatile ResolvedIntrospections introspectionMap;
+    @SuppressWarnings("java:S3077") // resolveIntrospections returns an unmodifiable map, published once under double checked locking
+    private volatile Map<String, BeanIntrospectionReference<Object>> introspectionMap;
+    @Nullable
+    @SuppressWarnings("java:S3077") // ResolvedIntrospections pairs an introspectionMap reference with its concurrent byType cache
+    private volatile ResolvedIntrospections introspectionCache;
     @Nullable
     @SuppressWarnings("java:S3077") // resolveFallbacks returns an immutable List.copyOf, published once under double checked locking
     private volatile List<BeanIntrospectionFallback> fallbacks;
@@ -166,7 +169,7 @@ class DefaultBeanIntrospector implements ReloadableBeanIntrospector {
                 if (LOG.isDebugEnabled()) {
                     LOG.debug("Found BeanIntrospection for type: {},", reference.getBeanType());
                 }
-                return Optional.ofNullable(reference.load());
+                return Optional.of(reference.load());
             }
         } catch (Throwable e) {
             throw new IntrospectionException("Error loading BeanIntrospection for type [" + beanType + "]: " + e.getMessage(), e);
@@ -251,12 +254,17 @@ class DefaultBeanIntrospector implements ReloadableBeanIntrospector {
         synchronized (this) {
             if (sees(classLoader, changed)) {
                 introspectionMap = null;
+                introspectionCache = null;
                 fallbacks = null;
             } else if (holdsClassesItsLoaderDoesNotSee(classLoader, introspectionMap)) {
                 introspectionMap = null;
+                introspectionCache = null;
             }
-            otherIntrospections.entrySet().removeIf(entry -> sees(entry.getKey(), changed)
-                || holdsClassesItsLoaderDoesNotSee(entry.getKey(), entry.getValue().get()));
+            otherIntrospections.entrySet().removeIf(entry -> {
+                ResolvedIntrospections resolved = entry.getValue().get();
+                return sees(entry.getKey(), changed)
+                    || holdsClassesItsLoaderDoesNotSee(entry.getKey(), resolved != null ? resolved.byName() : null);
+            });
             removeSeeing(otherFallbacks, changed);
             invalidations++;
         }
@@ -267,9 +275,9 @@ class DefaultBeanIntrospector implements ReloadableBeanIntrospector {
      * class loader of the thread that resolved the index sees, and such a thread may have been running a generation
      * the launcher has since retired.
      */
-    private static boolean holdsClassesItsLoaderDoesNotSee(@Nullable ClassLoader loader, @Nullable ResolvedIntrospections index) {
+    private static boolean holdsClassesItsLoaderDoesNotSee(@Nullable ClassLoader loader, @Nullable Map<String, BeanIntrospectionReference<Object>> index) {
         if (index != null) {
-            for (BeanIntrospectionReference<Object> reference : index.byName().values()) {
+            for (BeanIntrospectionReference<Object> reference : index.values()) {
                 ClassLoader defining = reference.getClass().getClassLoader();
                 if (defining != null && !sees(loader, defining)) {
                     return true;
@@ -303,19 +311,25 @@ class DefaultBeanIntrospector implements ReloadableBeanIntrospector {
         if (effectiveClassLoader != classLoader) {
             // the index of another loader (the thread context loader, or the loader of a bean type) is kept
             // per loader rather than scanned on every lookup
-            return cached(otherIntrospections, effectiveClassLoader, this::resolveIntrospections);
+            return cached(otherIntrospections, effectiveClassLoader, this::resolveOtherIntrospections);
         }
-        ResolvedIntrospections resolvedIntrospectionMap = this.introspectionMap;
+        Map<String, BeanIntrospectionReference<Object>> resolvedIntrospectionMap = this.introspectionMap;
         if (resolvedIntrospectionMap == null) {
             synchronized (this) { // double check
                 resolvedIntrospectionMap = this.introspectionMap;
                 if (resolvedIntrospectionMap == null) {
                     resolvedIntrospectionMap = resolveIntrospections(classLoader);
                     this.introspectionMap = resolvedIntrospectionMap;
+                    this.introspectionCache = new ResolvedIntrospections(resolvedIntrospectionMap, new ConcurrentHashMap<>());
                 }
             }
         }
-        return resolvedIntrospectionMap;
+        ResolvedIntrospections cache = this.introspectionCache;
+        if (cache == null || cache.byName() != resolvedIntrospectionMap) {
+            cache = new ResolvedIntrospections(resolvedIntrospectionMap, new ConcurrentHashMap<>());
+            this.introspectionCache = cache;
+        }
+        return cache;
     }
 
     /**
@@ -396,13 +410,17 @@ class DefaultBeanIntrospector implements ReloadableBeanIntrospector {
      * of names iterates the same way on every run, where a {@code Map.copyOf} is randomized per JVM. The order is
      * kept as it was before the map was made immutable, since consumers came to depend on it.
      */
-    private ResolvedIntrospections resolveIntrospections(ClassLoader classLoader) {
+    private ResolvedIntrospections resolveOtherIntrospections(ClassLoader classLoader) {
+        return new ResolvedIntrospections(resolveIntrospections(classLoader), new ConcurrentHashMap<>());
+    }
+
+    private Map<String, BeanIntrospectionReference<Object>> resolveIntrospections(ClassLoader classLoader) {
         List<BeanIntrospectionReference<Object>> beanIntrospectionReferences = BeanIntrospectionProviders.get().provide(classLoader);
         Map<String, BeanIntrospectionReference<Object>> resolvedIntrospectionMap = CollectionUtils.newHashMap(beanIntrospectionReferences.size());
         for (BeanIntrospectionReference<Object> reference : beanIntrospectionReferences) {
             resolvedIntrospectionMap.put(reference.getName(), reference);
         }
-        return new ResolvedIntrospections(Collections.unmodifiableMap(resolvedIntrospectionMap), new ConcurrentHashMap<>());
+        return Collections.unmodifiableMap(resolvedIntrospectionMap);
     }
 
     /**
