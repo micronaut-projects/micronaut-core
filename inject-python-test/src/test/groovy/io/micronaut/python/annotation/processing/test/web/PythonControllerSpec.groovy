@@ -592,10 +592,67 @@ def events() -> Publisher[Event]:
         context?.close()
     }
 
+    void "test streamed Python dicts in a response of a publisher or a publisher of responses are copied"() {
+        given:
+        def context = buildContext('''
+import java
+from micronaut.http import HttpResponse, MediaType
+from micronaut.http.annotation import Controller, Get
+from micronaut.http.sse import Event
+
+Flux = java.type("reactor.core.publisher.Flux")
+Publisher = java.type("org.reactivestreams.Publisher")
+
+@Controller("/streamed-bodies")
+class StreamedBodies:
+    @Get("/dicts")
+    def dicts(self) -> HttpResponse[Publisher[dict]]:
+        return HttpResponse.ok(Flux.just({"a": [1, {"b": 2}]}))
+
+    @Get(value="/events", produces=MediaType.TEXT_EVENT_STREAM)
+    def events(self) -> HttpResponse[Publisher[Event]]:
+        return HttpResponse.ok(Flux.just(Event.of({"n": [1, 2]}).id("1")))
+
+    @Get("/responses")
+    def responses(self) -> Publisher[HttpResponse]:
+        return Flux.just(HttpResponse.ok({"a": [1]}))
+
+''', true)
+
+        def controller = context.getBean(context.classLoader.loadClass("python.StreamedBodies"))
+        def dict = reactor.core.publisher.Flux.from(controller.dicts().body()).blockFirst()
+        def event = reactor.core.publisher.Flux.from(controller.events().body()).blockFirst()
+        def response = reactor.core.publisher.Flux.from(controller.responses()).blockFirst()
+        def embeddedServer = context.getBean(EmbeddedServer)
+        embeddedServer.start()
+        def client = context.createBean(HttpClient, embeddedServer.URL)
+
+        expect: "the items of a publisher body are Java copies, as the elements of a publisher route are"
+        dict.getClass() == LinkedHashMap
+        dict["a"][1].getClass() == LinkedHashMap
+        dict == [a: [1, [b: 2]]]
+        event.data.getClass() == LinkedHashMap
+        event.data == [n: [1, 2]]
+
+        and: "the body of a streamed response is copied too"
+        response.body().getClass() == LinkedHashMap
+        response.body() == [a: [1]]
+
+        and: "they are served"
+        client.toBlocking().retrieve("/streamed-bodies/dicts") == '[{"a":[1,{"b":2}]}]'
+        client.toBlocking().retrieve(HttpRequest.GET("/streamed-bodies/events").accept(MediaType.TEXT_EVENT_STREAM_TYPE), String)
+            .contains('data: {"n":[1,2]}')
+
+        cleanup:
+        client?.close()
+        context?.close()
+    }
+
     void "test typed http response whose body does not convert fails instead of serving the raw body"() {
         given:
         def context = buildContext('''
 from dataclasses import dataclass
+from typing import cast
 from micronaut.core.annotation import Introspected
 from micronaut.http.annotation import Get
 from micronaut.http import HttpResponse
@@ -607,7 +664,8 @@ class Book:
 
 @Get("/classless/book")
 def book() -> HttpResponse[Book]:
-    return HttpResponse.ok({"unknown": 1})
+    # cast: the static compiler would otherwise reject the dict where a Book is declared
+    return HttpResponse.ok(cast(Book, {"unknown": 1}))
 
 ''', true)
 

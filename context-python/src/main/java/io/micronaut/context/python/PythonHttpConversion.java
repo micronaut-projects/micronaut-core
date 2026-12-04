@@ -271,6 +271,10 @@ public final class PythonHttpConversion {
             Object data = PythonConversion.convertObjectResponseBody(event.getData());
             return itemType.cast(data == null || data == event.getData() ? event : Event.of(event, data));
         }
+        if (item instanceof HttpResponse<?> response && HttpResponse.class.isAssignableFrom(itemType)) {
+            // a Java response is already of the item type, but its body may still be a view of a Python value
+            return itemType.cast(convertHttpResponse(response, Object.class));
+        }
         if (item instanceof Value && Object.class.equals(itemType)) {
             // an item a Python publisher emitted, which would otherwise reach the encoder as it is
             return itemType.cast(PythonConversion.convertObjectResponseBody(item));
@@ -285,20 +289,13 @@ public final class PythonHttpConversion {
         if (itemType.isInstance(item)) {
             return itemType.cast(item);
         }
-        switch (item) {
-            case HttpResponse<?> response when HttpResponse.class.isAssignableFrom(itemType) -> {
-                return itemType.cast(convertHttpResponse(response, Object.class));
-            }
-            case Value value -> {
-                return PythonConversion.convertValue(value, itemType);
-            }
-            default -> {
-                try {
-                    return PythonConversion.convertValue(Value.asValue(item), itemType);
-                } catch (ClassCastException | IllegalArgumentException | IllegalStateException | UnsupportedOperationException e) {
-                    return itemType.cast(item);
-                }
-            }
+        if (item instanceof Value value) {
+            return PythonConversion.convertValue(value, itemType);
+        }
+        try {
+            return PythonConversion.convertValue(Value.asValue(item), itemType);
+        } catch (ClassCastException | IllegalArgumentException | IllegalStateException | UnsupportedOperationException e) {
+            return itemType.cast(item);
         }
     }
 
@@ -307,6 +304,11 @@ public final class PythonHttpConversion {
             @SuppressWarnings("unchecked")
             T converted = (T) PythonConversion.convertObjectResponseBody(rawBody);
             return converted;
+        }
+        if (rawBody instanceof Publisher<?> publisher && Publisher.class.isAssignableFrom(bodyType)) {
+            // a streamed body: its items reach the encoder as the elements of a publisher route do, and
+            // the item type the route declares is erased, so they are converted as items of Object
+            return convertReactive(convertPublisher(publisher, Object.class), bodyType);
         }
         if (PythonConversion.isGuestView(rawBody)) {
             // a dict passed to HttpResponse.ok is a view of the Python object; a copy is serialised
