@@ -979,4 +979,40 @@ class FooConfig {
                 ]
         ])
     }
+
+    void "test class-level @Property is not used as setter name in metadata"() {
+        when:
+        String metadataJson = buildConfigurationMetadata('''
+package test;
+
+import io.micronaut.context.annotation.*;
+
+@ConfigurationProperties("foo")
+@Property(name = "shared")
+class FooConfig {
+
+    public void setHost(String host) {
+    }
+
+    public void setShared(String shared) {
+    }
+
+    @Property(name = "foo.explicit-x")
+    public void setExplicitX(int explicitX) {
+    }
+}
+''')
+
+        then:
+        jsonEquals(metadataJson, [
+                groups    : [
+                        [name: 'foo', type: "test.FooConfig"],
+                ],
+                properties: [
+                        [name: 'foo.explicit-x', type: "int", sourceType: "test.FooConfig"],
+                        [name: 'foo.host', type: "java.lang.String", sourceType: "test.FooConfig"],
+                        [name: 'foo.shared', type: "java.lang.String", sourceType: "test.FooConfig"]
+                ]
+        ])
+    }
 }

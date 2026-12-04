@@ -174,7 +174,9 @@ public class ConfigurationMetadataWriterVisitor implements TypeElementVisitor<Co
                                 MemberElement memberElement = writeMemberElement.get();
                                 String docs = getPropertyDocs(propertyElement);
                                 String defaultValue = propertyElement.getAnnotationMetadata().stringValue(Bindable.class, "defaultValue").orElse(null);
-                                Optional<String> explicitPath = memberElement.stringValue(Property.class, "name");
+                                Optional<String> explicitPath = (memberElement instanceof MethodElement methodElement)
+                                    ? methodElement.getMethodAnnotationMetadata().stringValue(Property.class, "name")
+                                    : Optional.empty();
                                 PropertyMetadata metadata;
                                 if (explicitPath.isPresent()) {
                                     metadata = metadataBuilder.visitProperty(
