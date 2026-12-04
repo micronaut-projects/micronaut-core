@@ -39,6 +39,7 @@ import org.reactivestreams.Publisher;
 
 import javax.net.ssl.SSLSession;
 import java.net.InetSocketAddress;
+import java.net.SocketAddress;
 import java.net.URI;
 import java.security.cert.Certificate;
 import java.util.Optional;
@@ -211,7 +212,7 @@ sealed class MutableServerRequest<B> extends HttpRequestWrapper<B> implements Mu
     }
 
     @Override
-    public InetSocketAddress getRemoteAddress() {
+    public @Nullable InetSocketAddress getRemoteAddress() {
         return request.getRemoteAddress();
     }
 
@@ -253,6 +254,11 @@ sealed class MutableServerRequest<B> extends HttpRequestWrapper<B> implements Mu
     @Override
     public @Nullable Runnable whenAbandoned(Runnable callback) {
         return request.whenAbandoned(callback);
+    }
+
+    @Override
+    public @Nullable SocketAddress getListenerAddress() {
+        return request.getListenerAddress();
     }
 
     @Override

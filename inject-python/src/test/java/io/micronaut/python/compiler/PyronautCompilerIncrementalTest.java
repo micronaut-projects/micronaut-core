@@ -41,6 +41,8 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -649,6 +651,79 @@ final class PyronautCompilerIncrementalTest {
         compilePython(python, java, output, cache, true);
         assertFalse(Files.exists(alphaBytecode));
         assertTrue(Files.isRegularFile(betaBytecode));
+    }
+
+    @Test
+    void tracksFilesOriginatingFromTypeAnnotatedTypesIncrementally(@TempDir Path directory) throws Exception {
+        Path python = Files.createDirectories(directory.resolve("python"));
+        Path java = Files.createDirectories(directory.resolve("java"));
+        Path output = directory.resolve("classes");
+        Path cache = directory.resolve("incremental");
+        Path alpha = python.resolve("alpha.py");
+        String alphaSource = """
+            from enum import Enum
+            from io.micronaut.python.compiler import TestTypeUseOrigin
+
+            class Color(Enum):
+                RED = "red"
+
+            class Shape:
+                sides: int = 3
+
+            @TestTypeUseOrigin
+            class Alpha:
+                color: Color | None = None
+                shape: Shape | None = None
+                label: str | None = None
+
+                def favourite(self) -> Color | None:
+                    return self.color
+            """;
+        Files.writeString(alpha, alphaSource);
+        Files.writeString(python.resolve("beta.py"), """
+            from enum import Enum
+            from io.micronaut.python.compiler import TestTypeUseOrigin
+
+            class Size(Enum):
+                SMALL = "small"
+
+            @TestTypeUseOrigin
+            class Beta:
+                size: Size | None = None
+            """);
+
+        compilePython(python, java, output, cache);
+        Path alphaColor = output.resolve("META-INF/pyronaut/type-use-Alpha-color.txt");
+        Path alphaShape = output.resolve("META-INF/pyronaut/type-use-Alpha-shape.txt");
+        Path alphaFavourite = output.resolve("META-INF/pyronaut/type-use-Alpha-favourite.txt");
+        Path alphaLabel = output.resolve("META-INF/pyronaut/type-use-Alpha-label.txt");
+        Path betaSize = output.resolve("META-INF/pyronaut/type-use-Beta-size.txt");
+        assertEquals("TypeAnnotatedEnumElement", Files.readString(alphaColor));
+        assertEquals("TypeAnnotatedClassElement", Files.readString(alphaShape));
+        assertEquals("TypeAnnotatedEnumElement", Files.readString(alphaFavourite));
+        assertEquals("TypeAnnotatedClassElement", Files.readString(alphaLabel));
+        assertEquals("TypeAnnotatedEnumElement", Files.readString(betaSize));
+        assertTrue(sourceOutputs(cache, "alpha.py").containsAll(Set.of(
+            "META-INF/pyronaut/type-use-Alpha-color.txt",
+            "META-INF/pyronaut/type-use-Alpha-shape.txt",
+            "META-INF/pyronaut/type-use-Alpha-favourite.txt",
+            "META-INF/pyronaut/type-use-Alpha-label.txt"
+        )), Files.readString(cache.resolve("state.properties")));
+        assertTrue(sourceOutputs(cache, "beta.py").contains("META-INF/pyronaut/type-use-Beta-size.txt"));
+        Files.setLastModifiedTime(betaSize, UNCHANGED_MARKER);
+
+        Files.writeString(alpha, alphaSource.replace("RED = \"red\"", "RED = \"crimson\""));
+        compilePython(python, java, output, cache);
+        assertTrue(Files.isRegularFile(alphaColor));
+        assertEquals(UNCHANGED_MARKER, Files.getLastModifiedTime(betaSize));
+
+        Files.delete(alpha);
+        compilePython(python, java, output, cache);
+        assertFalse(Files.exists(alphaColor));
+        assertFalse(Files.exists(alphaShape));
+        assertFalse(Files.exists(alphaFavourite));
+        assertFalse(Files.exists(alphaLabel));
+        assertTrue(Files.isRegularFile(betaSize));
     }
 
     @Test
@@ -1954,6 +2029,71 @@ final class PyronautCompilerIncrementalTest {
             .toList());
     }
 
+    @Test
+    void filesListMatchesThePythonOutputsAfterClassesAndModulesChange(@TempDir Path directory)
+        throws Exception {
+        Path python = Files.createDirectories(directory.resolve("python/bookshelf"));
+        Path java = Files.createDirectories(directory.resolve("java"));
+        Path output = directory.resolve("classes");
+        Path cache = directory.resolve("incremental");
+        Path widget = python.resolve("widget.py");
+        Files.writeString(widget, "class Widget:\n    value: int = 1\n");
+        Files.writeString(python.resolve("other.py"), "def helper() -> int:\n    return 1\n");
+        compilePython(directory.resolve("python"), java, output, cache);
+        assertFilesListMatchesVfs(output);
+        Path packageDirectory = output.resolve("META-INF/GRAALPY-VFS/micronaut-application/src/bookshelf");
+
+        // renaming a class replaces the members module of the package, named after its content
+        Files.writeString(widget, "class Gadget:\n    value: int = 1\n");
+        compilePython(directory.resolve("python"), java, output, cache);
+        assertFilesListMatchesVfs(output);
+        assertTrue(packageMembers(packageDirectory).contains("from .widget import Gadget"));
+
+        // adding a class
+        Files.writeString(widget, "class Gadget:\n    value: int = 1\nclass Sprocket:\n    value: int = 2\n");
+        compilePython(directory.resolve("python"), java, output, cache);
+        assertFilesListMatchesVfs(output);
+        assertTrue(packageMembers(packageDirectory).contains("from .widget import Sprocket"));
+
+        // removing a class
+        Files.writeString(widget, "class Sprocket:\n    value: int = 2\n");
+        compilePython(directory.resolve("python"), java, output, cache);
+        assertFilesListMatchesVfs(output);
+        assertFalse(packageMembers(packageDirectory).contains("Gadget"));
+
+        // adding a module with a class, then deleting it
+        Path extra = python.resolve("extra.py");
+        Files.writeString(extra, "class Extra:\n    value: int = 3\n");
+        compilePython(directory.resolve("python"), java, output, cache);
+        assertFilesListMatchesVfs(output);
+        assertTrue(packageMembers(packageDirectory).contains("from .extra import Extra"));
+        Files.delete(extra);
+        compilePython(directory.resolve("python"), java, output, cache);
+        assertFilesListMatchesVfs(output);
+        assertFalse(packageMembers(packageDirectory).contains("Extra"));
+    }
+
+    /**
+     * Asserts that the VFS file list names exactly the files of the VFS: the GraalPy virtual
+     * file system fails to initialise for a listed file that is missing.
+     */
+    private static void assertFilesListMatchesVfs(Path output) throws IOException {
+        Path metaInf = output.resolve("META-INF");
+        Path vfsRoot = metaInf.resolve("GRAALPY-VFS/micronaut-application");
+        Path filesList = vfsRoot.resolve("fileslist.txt");
+        Set<String> files;
+        try (var paths = Files.walk(vfsRoot)) {
+            files = paths.filter(Files::isRegularFile)
+                .filter(path -> !path.equals(filesList))
+                .map(path -> "/META-INF/" + metaInf.relativize(path).toString().replace('\\', '/'))
+                .collect(Collectors.toCollection(TreeSet::new));
+        }
+        Set<String> listed = Files.readAllLines(filesList).stream()
+            .filter(line -> !line.isBlank())
+            .collect(Collectors.toCollection(TreeSet::new));
+        assertEquals(files, listed, "fileslist.txt entries of " + vfsRoot);
+    }
+
     /**
      * The members a compilation contributes to a package, written to a module named after
      * its content next to the package initialiser that merges them: exactly one such module
@@ -2279,6 +2419,17 @@ final class PyronautCompilerIncrementalTest {
             properties.load(input);
         }
         return properties;
+    }
+
+    private static Set<String> sourceOutputs(Path cache, String relativePath) throws Exception {
+        Properties state = state(cache);
+        for (String property : state.stringPropertyNames()) {
+            if (property.endsWith(".relative") && state.getProperty(property).endsWith(relativePath)) {
+                String prefix = property.substring(0, property.length() - "relative".length());
+                return decodeStateList(state.getProperty(prefix + "outputs"));
+            }
+        }
+        return Set.of();
     }
 
     private static Set<String> decodeStateList(String value) {

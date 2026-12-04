@@ -25,6 +25,9 @@ DecoratorDef = java.type("io.micronaut.python.processing.model.DecoratorDef")
 ArgumentsDef = java.type("io.micronaut.python.processing.model.ArgumentsDef")
 ArgumentDef = java.type("io.micronaut.python.processing.model.ArgumentDef")
 DefaultFactoryDef = java.type("io.micronaut.python.processing.model.DefaultFactoryDef")
+UnevaluatedDefaultDef = java.type("io.micronaut.python.processing.model.UnevaluatedDefaultDef")
+ExcludedFromInitDef = java.type("io.micronaut.python.processing.model.ExcludedFromInitDef")
+AssignedInInitDef = java.type("io.micronaut.python.processing.model.AssignedInInitDef")
 ReturnDef = java.type("io.micronaut.python.processing.model.ReturnDef")
 TypeRef = java.type("io.micronaut.python.processing.model.TypeRef")
 ScriptDef = java.type("io.micronaut.python.processing.model.ScriptDef")
@@ -293,6 +296,10 @@ class MicronautAstVisitor(ast.NodeVisitor):
         self.python_annotation_decorators = set()
         self.current_class = None
         self.current_class_attributes = []
+        # attribute name -> source of a default that is not a literal (an enum member, a call, a name)
+        self.current_class_unevaluated_defaults = {}
+        # names of the dataclass fields declared with field(init=False), which __init__ does not take
+        self.current_class_non_init_fields = set()
         self.current_class_properties = {}  # Track properties being built: name -> PropertyDef
         self.last_attribute = None  # Track last processed attribute for docstring handling
         self.in_function = False  # Track if we're inside a function definition
@@ -820,6 +827,8 @@ class MicronautAstVisitor(ast.NodeVisitor):
 
         previous_class = self.current_class
         previous_class_attributes = self.current_class_attributes
+        previous_class_unevaluated_defaults = self.current_class_unevaluated_defaults
+        previous_class_non_init_fields = self.current_class_non_init_fields
         previous_class_properties = self.current_class_properties
         previous_nested_types = self.current_class_nested_types
         previous_last_attribute = self.last_attribute
@@ -832,8 +841,11 @@ class MicronautAstVisitor(ast.NodeVisitor):
             decorators = []
             for d in node.decorator_list:
                 if self._is_dataclass_decorator(d):
-                    # Keep the marker spelling understood by the Java element model, including aliases.
-                    decorators.append(DecoratorDef("dataclass", "dataclasses.dataclass", None, {}, []))
+                    # Keep the marker spelling understood by the Java element model, including aliases;
+                    # @dataclass(init=False) keeps its init member, which tells the class element that the
+                    # class inherits its __init__
+                    members = {"init": False} if self._is_no_init_dataclass_decorator(d) else {}
+                    decorators.append(DecoratorDef("dataclass", "dataclasses.dataclass", None, members, []))
                     continue
                 # First try to get it as a Micronaut decorator
                 micronaut_decorator = decorator_to_function(self, d)
@@ -865,6 +877,8 @@ class MicronautAstVisitor(ast.NodeVisitor):
             )
             self.current_class = JavaClassDef(class_name, self.package_name, bases, decorators, type_params, [], [], [], None, frozen_dataclass, False, [], class_doc).withSpan(self._span(node))
             self.current_class_attributes = []
+            self.current_class_unevaluated_defaults = {}
+            self.current_class_non_init_fields = set()
             self.current_class_properties = {}
             self.last_attribute = None
 
@@ -878,7 +892,9 @@ class MicronautAstVisitor(ast.NodeVisitor):
                 result = super().visit(node)
             finally:
                 # Check if this is a dataclass and generate constructor if needed
-                is_dataclass = any(self._is_dataclass_decorator(dec) for dec in node.decorator_list)
+                # @dataclass(init=False) generates no __init__: the class inherits one, as in Python
+                is_dataclass = any(self._is_dataclass_decorator(dec) and not self._is_no_init_dataclass_decorator(dec)
+                                   for dec in node.decorator_list)
 
                 if is_dataclass:
                     # Data's MappedEntity mapper supplies identity indexes; do not shadow it
@@ -904,10 +920,15 @@ class MicronautAstVisitor(ast.NodeVisitor):
                     for attr in self.current_class_attributes:
                         # Only annotated attributes are dataclass fields; an unannotated
                         # class attribute (typed from its literal) is a plain class variable
-                        if not attr.isStatic() and attr.annotation() is not None and attr.typeName() and attr.typeName() != "None":
+                        if not attr.isStatic() and attr.annotation() is not None and attr.typeName() and attr.typeName() != "None" \
+                                and attr.name() not in self.current_class_non_init_fields:
                             # Create argument with same name as attribute
                             # a default factory is called by Python: it is not a value the generated code can reproduce
                             default_value = DefaultFactoryDef(attr.defaultFactoryName()) if attr.defaultFactoryName() is not None else attr.value()
+                            unevaluated_default = self.current_class_unevaluated_defaults.get(attr.name())
+                            if unevaluated_default is not None:
+                                # Python evaluates it: the generated code cannot reproduce it, nor take it for None
+                                default_value = UnevaluatedDefaultDef(unevaluated_default)
                             arg_def = ArgumentDef.of(
                                 attr.name(),  # arg_name
                                 attr.annotation() or "",  # annotation
@@ -967,6 +988,8 @@ class MicronautAstVisitor(ast.NodeVisitor):
         finally:
             self.current_class = previous_class
             self.current_class_attributes = previous_class_attributes
+            self.current_class_unevaluated_defaults = previous_class_unevaluated_defaults
+            self.current_class_non_init_fields = previous_class_non_init_fields
             self.current_class_properties = previous_class_properties
             self.current_class_nested_types = previous_nested_types
             self.last_attribute = previous_last_attribute
@@ -987,6 +1010,17 @@ class MicronautAstVisitor(ast.NodeVisitor):
     def _is_dataclass_decorator(self, decorator):
         target = decorator.func if isinstance(decorator, ast.Call) else decorator
         return self._resolved_callable_name(target) == "dataclasses.dataclass"
+
+    def _is_no_init_dataclass_decorator(self, decorator):
+        """
+        Whether a decorator is @dataclass(init=False), which generates no __init__.
+        """
+        if not isinstance(decorator, ast.Call) or not self._is_dataclass_decorator(decorator):
+            return False
+        for keyword in decorator.keywords:
+            if keyword.arg == "init" and isinstance(keyword.value, ast.Constant):
+                return keyword.value.value is False
+        return False
 
     def _is_frozen_dataclass_decorator(self, decorator):
         if not isinstance(decorator, ast.Call) or not self._is_dataclass_decorator(decorator):
@@ -1089,6 +1123,23 @@ class MicronautAstVisitor(ast.NodeVisitor):
                     has_default = default is not None or factory is not None or None in keywords
                     value = literal_attribute_value(default) if default is not None else None
                     default_factory_name = self._callable_name(factory) if factory is not None else None
+                    init = keywords.get("init")
+                    if isinstance(init, ast.Constant) and init.value is False:
+                        self.current_class_non_init_fields.add(attr_name)
+                        # the value of a field(...) call is not a literal: record that the field is not an __init__
+                        # argument, which tells the class element that only Python initializes the field, whatever
+                        # the signature of __init__ (generated or written by hand)
+                        value = ExcludedFromInitDef(ast.unparse(node.value))
+                    elif default is not None and not self._literal_constant_value(default)[0]:
+                        self.current_class_unevaluated_defaults[attr_name] = ast.unparse(default)
+                    elif factory is not None and default_factory_name is None:
+                        # a factory the processor cannot name (a lambda): Python calls it
+                        self.current_class_unevaluated_defaults[attr_name] = ast.unparse(factory)
+                    elif None in keywords:
+                        # **options the processor cannot read: Python applies what they declare
+                        self.current_class_unevaluated_defaults[attr_name] = ast.unparse(node.value)
+                elif has_default and not self._literal_constant_value(node.value)[0]:
+                    self.current_class_unevaluated_defaults[attr_name] = ast.unparse(node.value)
                 attr_def = JavaAttributeDef(attr_name, annotation, type_name, value, has_default, decorators, None, is_static, None, default_factory_name).withSpan(self._span(node))
                 self.current_class_attributes.append(attr_def)
                 self.last_attribute = attr_def
@@ -1278,8 +1329,9 @@ class MicronautAstVisitor(ast.NodeVisitor):
             # Constructor-assigned instance attributes need to be part of the Python
             # source model so generated stubs expose host-readable bean properties.
             # Do not copy injection decorators like @Parameter to the attribute; the
-            # constructor parameter remains the injection point.
-            attr_def = JavaAttributeDef(attr_name, parameter.annotation(), parameter.typeAnnotation(), None, False, [], parameter.documentation(), False, None).withSpan(self._span(stmt))
+            # constructor parameter remains the injection point. The value marks an attribute the class body does
+            # not declare: it is not a dataclass field a dataclass subclass takes as an __init__ argument.
+            attr_def = JavaAttributeDef(attr_name, parameter.annotation(), parameter.typeAnnotation(), AssignedInInitDef(stmt.value.id), False, [], parameter.documentation(), False, None).withSpan(self._span(stmt))
             self.current_class_attributes.append(attr_def)
             existing_attributes.add(attr_name)
 
@@ -1966,11 +2018,17 @@ class MicronautAstVisitor(ast.NodeVisitor):
             left = self._extract_type_name(type_node.left)
             right = self._extract_type_name(type_node.right)
             return left == 'None' or right == 'None'
+        elif isinstance(type_node, ast.Subscript) and self._is_typing_union_name(self._extract_type_name(type_node.value)):
+            # Union[str, None]
+            return any(self._is_nullable_union_type(arg) for arg in self._extract_subscript_args(type_node))
         elif isinstance(type_node, ast.Name):
             return type_node.id == 'None'
         elif isinstance(type_node, ast.Constant) and type_node.value is None:
             return True
         return False
+
+    def _is_typing_union_name(self, type_name):
+        return type_name in ("Union", "typing.Union")
 
     def _is_nullable_type_annotation(self, type_annotation):
         """
@@ -2387,6 +2445,9 @@ class MicronautAstVisitor(ast.NodeVisitor):
             type_args = self._extract_subscript_args(type_node)
             # Recursively parse each type argument
             type_arg_defs = [self._parse_type(arg) for arg in type_args]
+            if self._is_typing_union_name(base_name):
+                # Union[str, None] is str | None
+                return TypeRef.unionOf(type_arg_defs)
             return TypeRef(base_name, type_arg_defs)
         elif isinstance(type_node, ast.BinOp) and isinstance(type_node.op, ast.BitOr):
             # PEP 604 unions stay structured: TypeRef("|", [members...]), None included, so the Java

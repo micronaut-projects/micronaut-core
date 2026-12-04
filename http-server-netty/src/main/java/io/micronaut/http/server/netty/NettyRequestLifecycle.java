@@ -34,6 +34,7 @@ import io.micronaut.web.router.RouteLocator;
 import io.micronaut.web.router.RouteMatch;
 import io.netty.handler.codec.DecoderResult;
 import io.netty.handler.codec.TooLongFrameException;
+import io.netty.handler.codec.http.TooLongHttpLineException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -72,6 +73,12 @@ final class NettyRequestLifecycle extends RequestLifecycle implements Function<T
         this.outboundAccess = outboundAccess;
     }
 
+    @Override
+    protected @Nullable HttpResponse<?> checkLoopbackHost(HttpRequest<?> request) {
+        // checked as it arrived, with the configuration of its server: see NettyLoopbackHostCheck
+        return null;
+    }
+
     void handleNormal(NettyHttpRequest<?> request) {
         this.nettyRequest = request;
 
@@ -86,7 +93,12 @@ final class NettyRequestLifecycle extends RequestLifecycle implements Function<T
         DecoderResult decoderResult = request.getNativeRequest().decoderResult();
         if (decoderResult.isFailure()) {
             Throwable cause = decoderResult.cause();
-            HttpStatus status = cause instanceof TooLongFrameException ? HttpStatus.REQUEST_ENTITY_TOO_LARGE : HttpStatus.BAD_REQUEST;
+            HttpStatus status;
+            if (cause instanceof TooLongHttpLineException) {
+                status = HttpStatus.REQUEST_URI_TOO_LONG;
+            } else {
+                status = cause instanceof TooLongFrameException ? HttpStatus.REQUEST_ENTITY_TOO_LARGE : HttpStatus.BAD_REQUEST;
+            }
             try {
                 result = onStatusError(
                     request,
@@ -184,9 +196,10 @@ final class NettyRequestLifecycle extends RequestLifecycle implements Function<T
 
     @Override
     protected ExecutionFlow<RouteMatch<?>> fulfillArguments(RouteMatch<?> routeMatch, HttpRequest<?> request) {
-        // handle decoding failure
+        // handle decoding failure. A status or error route answers that failure, see handleNormal,
+        // so it runs with the request as it is
         DecoderResult decoderResult = Objects.requireNonNull(nettyRequest).getNativeRequest().decoderResult();
-        if (decoderResult.isFailure()) {
+        if (decoderResult.isFailure() && !routeMatch.getRouteInfo().isErrorRoute()) {
             return ExecutionFlow.error(decoderResult.cause());
         }
         return super.fulfillArguments(routeMatch, request);
@@ -205,4 +218,13 @@ final class NettyRequestLifecycle extends RequestLifecycle implements Function<T
         onError(nettyRequest, cause).onComplete((response, throwable) -> rib.writeResponse(outboundAccess, nettyRequest, response, throwable));
     }
 
+    @Override
+    protected void requestContextResolved(HttpRequest<?> request, PropagatedContext propagatedContext) {
+        // the request terminated event is published in it
+        // the filters may have replaced the request with a wrapper
+        NettyHttpRequest<?> netty = nettyRequest;
+        if (netty != null) {
+            netty.responseContext = propagatedContext;
+        }
+    }
 }

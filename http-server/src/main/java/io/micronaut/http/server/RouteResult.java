@@ -28,6 +28,7 @@ import java.util.function.Supplier;
 import io.micronaut.core.async.publisher.Publishers;
 import io.micronaut.core.execution.CompletableFutureExecutionFlow;
 import io.micronaut.core.execution.ExecutionFlow;
+import io.micronaut.core.execution.ImperativeExecutionFlow;
 import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.type.ReturnType;
@@ -145,6 +146,83 @@ abstract sealed class RouteResult {
      */
     private static boolean streamedBody(@Nullable Object body) {
         return body != null && Publishers.isConvertibleToPublisher(body) && !Publishers.isSingle(body.getClass());
+    }
+
+    ExecutionFlow<MutableHttpResponse<?>> fromCompletionStageFlow(HttpRequest<?> request,
+                                                                  CompletionStage<Object> completionStage,
+                                                                  RouteInfo<?> routeInfo) {
+        if (completionStage instanceof CompletableFuture<Object> cf
+            && cf.getClass() == CompletableFuture.class
+            && cf.isDone()
+            && !cf.isCompletedExceptionally()) {
+            try {
+                return fromCompletedStageValue(request, cf.join(), routeInfo);
+            } catch (Throwable t) {
+                return ExecutionFlow.error(t);
+            }
+        }
+        return CompletableFutureExecutionFlow.just(fromCompletionStage(request, completionStage, routeInfo));
+    }
+
+    private ExecutionFlow<MutableHttpResponse<?>> fromCompletedStageValue(HttpRequest<?> request,
+                                                                          @Nullable Object asyncBody,
+                                                                          RouteInfo<?> routeInfo) {
+        if (asyncBody instanceof Optional<?> optional) {
+            if (optional.isPresent()) {
+                asyncBody = optional.get();
+            } else if (owner.serverConfiguration.isNotFoundOnMissingBody()) {
+                return ExecutionFlow.just(notFoundErrorResponse(request));
+            } else {
+                return ExecutionFlow.just(noContentResponse(routeInfo));
+            }
+        }
+        MutableHttpResponse<?> mutableResponse;
+        boolean explicitResponse = false;
+        if (asyncBody instanceof HttpResponse<?> httpResponse) {
+            MutableHttpResponse<?> explicit = httpResponse.toMutableResponse();
+            if (nestedResponseBodyAsync(routeInfo)) {
+                Object rawBody = explicit.body();
+                if (rawBody == null) {
+                    return ExecutionFlow.just(notFoundErrorResponse(request));
+                }
+                if (!(rawBody instanceof CompletionStage<?> inner)) {
+                    return ExecutionFlow.error(new ClassCastException("Expected CompletionStage body, got " + rawBody.getClass().getName()));
+                }
+                if (inner instanceof CompletableFuture<?> innerCf
+                    && innerCf.getClass() == CompletableFuture.class
+                    && innerCf.isDone()
+                    && !innerCf.isCompletedExceptionally()) {
+                    @Nullable Object innerBody = innerCf.join();
+                    return ExecutionFlow.just(innerBody == null ? notFoundErrorResponse(request) : explicit.body(innerBody));
+                }
+                return CompletableFutureExecutionFlow.just(inner.thenApply(innerBody -> {
+                    if (innerBody == null) {
+                        return notFoundErrorResponse(request);
+                    }
+                    return explicit.body(innerBody);
+                }));
+            }
+            mutableResponse = explicit;
+            explicitResponse = true;
+        } else if (asyncBody instanceof HttpStatus status) {
+            mutableResponse = owner.forStatus(routeInfo, status);
+            explicitResponse = true;
+        } else {
+            mutableResponse = owner.forStatus(routeInfo, null);
+            if (asyncBody != null) {
+                mutableResponse = mutableResponse.body(asyncBody);
+            }
+        }
+        if (mutableResponse.body() == null && !explicitResponse) {
+            if (routeInfo.isVoid()) {
+                return ExecutionFlow.just(voidResponse(routeInfo));
+            } else if (owner.serverConfiguration.isNotFoundOnMissingBody()) {
+                return ExecutionFlow.just(notFoundErrorResponse(request));
+            } else {
+                return ExecutionFlow.just(noContentResponse(routeInfo));
+            }
+        }
+        return ExecutionFlow.just(mutableResponse);
     }
 
     CompletionStage<MutableHttpResponse<?>> fromCompletionStage(HttpRequest<?> request,
@@ -271,33 +349,28 @@ abstract sealed class RouteResult {
         boolean isSingle = declaredSingle(routeInfo) || Publishers.isSingle(publisher.getClass());
         boolean isCompletable = !isSingle && routeInfo.isVoid() && routeInfo.isCompletable();
         if (isSingle || isCompletable) {
+            if (publisher instanceof Fuseable.ScalarCallable<?> scalar) {
+                @Nullable Object value;
+                try {
+                    value = scalar.call();
+                } catch (Throwable t) {
+                    return ExecutionFlow.error(t);
+                }
+                return fromSingleValue(propagatedContext, request, value, routeInfo);
+            }
             // full response case: the publisher is subscribed to right away, a publisher that
             // completes synchronously yields an imperative flow and the rest of the lifecycle
             // stays free of Reactor operators
-            return subscribeSingle(propagatedContext, request, publisher, routeInfo)
-                .<MutableHttpResponse<?>>flatMap(o -> {
-                    if (o instanceof Optional<?> optional) {
-                        o = optional.isPresent() ? optional.get() : EMPTY;
-                    }
-                    if (o == EMPTY) {
-                        // empty publisher, or empty Optional
-                        return ExecutionFlow.just(emptyResponse(request, routeInfo));
-                    }
-                    MutableHttpResponse<?> singleResponse;
-                    if (o instanceof HttpResponse<?> httpResponse) {
-                        singleResponse = httpResponse.toMutableResponse();
-                        // Mono<HttpResponse<Mono<T>>>
-                        if (nestedPublisherBody(routeInfo, singleResponse)) {
-                            return processPublisherBody(propagatedContext, request, singleResponse, routeInfo);
-                        }
-                    } else if (o instanceof HttpStatus status) {
-                        singleResponse = owner.forStatus(routeInfo, status);
-                    } else {
-                        singleResponse = owner.forStatus(routeInfo, null)
-                            .body(o);
-                    }
-                    return ExecutionFlow.just(singleResponse);
-                });
+            ExecutionFlow<Object> flow = subscribeSingle(propagatedContext, request, publisher, routeInfo);
+            ImperativeExecutionFlow<Object> immediate = flow.tryComplete();
+            if (immediate != null) {
+                Throwable error = immediate.getError();
+                if (error != null) {
+                    return ExecutionFlow.error(error);
+                }
+                return fromSingleValue(propagatedContext, request, immediate.getValue(), routeInfo);
+            }
+            return flow.flatMap(o -> fromSingleValue(propagatedContext, request, o, routeInfo));
         }
         // streaming case
         if (streamOfResponses(routeInfo)) {
@@ -319,22 +392,38 @@ abstract sealed class RouteResult {
         return processPublisherBody(propagatedContext, request, owner.forStatus(routeInfo, null), false, RouteExecutor.releaseWhenStreamEnds(request, publisher), routeInfo);
     }
 
+    private ExecutionFlow<MutableHttpResponse<?>> fromSingleValue(PropagatedContext propagatedContext,
+                                                                  HttpRequest<?> request,
+                                                                  @Nullable Object o,
+                                                                  RouteInfo<?> routeInfo) {
+        if (o instanceof Optional<?> optional) {
+            o = optional.isPresent() ? optional.get() : EMPTY;
+        }
+        if (o == null || o == EMPTY) {
+            // empty publisher, or empty Optional
+            return ExecutionFlow.just(emptyResponse(request, routeInfo));
+        }
+        MutableHttpResponse<?> singleResponse;
+        if (o instanceof HttpResponse<?> httpResponse) {
+            singleResponse = httpResponse.toMutableResponse();
+            // Mono<HttpResponse<Mono<T>>>
+            if (nestedPublisherBody(routeInfo, singleResponse)) {
+                return processPublisherBody(propagatedContext, request, singleResponse, routeInfo);
+            }
+        } else if (o instanceof HttpStatus status) {
+            singleResponse = owner.forStatus(routeInfo, status);
+        } else {
+            singleResponse = owner.forStatus(routeInfo, null)
+                .body(o);
+        }
+        return ExecutionFlow.just(singleResponse);
+    }
+
     /**
-     * The flow of the first value of a single-valued publisher, {@link #EMPTY} if there is none. The
-     * request and the propagated context are available in the Reactor context of the publisher, and
-     * the propagated context is bound as a thread-local for the subscription and the signals.
-     * <p>The publisher is subscribed to right away, so a publisher that completes synchronously
-     * yields an imperative flow. A value that arrives during the subscription is only seen once
-     * the subscription returns, which is soon on the event loop, where nothing may block. There
-     * are two exceptions, where the publisher stays lazy and is subscribed to by the consumer of
-     * the response, so its value is passed on as it arrives:
-     * <ul>
-     *     <li>A filter that subscribes to the response publisher itself
-     *     ({@link ReactiveFilterChainElement}): it may add values to the Reactor context.</li>
-     *     <li>A route on an executor: it may block. A publisher that emits the response and then
-     *     keeps the thread, e.g. a {@code Mono.create} that emits the first event of a streamed
-     *     body and goes on working, would hold the response until it is done.</li>
-     * </ul>
+     * The flow of the first value of a single-valued publisher, {@link #EMPTY} or {@code null} if
+     * there is none. The request and the propagated context are available in the Reactor context
+     * of the publisher, and the propagated context is bound as a thread-local for the subscription
+     * and the signals.
      *
      * @param propagatedContext The propagated context
      * @param request           The request
@@ -343,11 +432,10 @@ abstract sealed class RouteResult {
      * @return The flow of the first value, immediate if the publisher completed synchronously
      */
     ExecutionFlow<Object> subscribeSingle(PropagatedContext propagatedContext, HttpRequest<?> request, Publisher<Object> publisher,
-                                                  RouteInfo<?> routeInfo) {
+                                          RouteInfo<?> routeInfo) {
         if (publisher instanceof Fuseable.ScalarCallable<?>) {
             // Mono.just, Mono.empty, Mono.error: nothing observes the context
-            return ReactiveExecutionFlow.fromPublisherEager(publisher, propagatedContext)
-                .map(o -> o == null ? EMPTY : o);
+            return ReactiveExecutionFlow.fromPublisherEager(publisher, propagatedContext);
         }
         if (ReactiveFilterChainElement.isPresent(propagatedContext) || hasExecutor(routeInfo)) {
             Mono<Object> lazy = Mono.from(publisher)
@@ -355,21 +443,28 @@ abstract sealed class RouteResult {
                 .defaultIfEmpty(EMPTY);
             return ReactiveExecutionFlow.fromPublisher(ReactivePropagation.propagate(propagatedContext, lazy));
         }
-        Mono<Object> mono = Mono.from(publisher)
-            .contextWrite(context -> context.put(ServerRequestContext.KEY, request));
-        return ReactiveExecutionFlow.fromPublisherEager(mono, propagatedContext)
-            .map(o -> o == null ? EMPTY : o);
+        ExecutionFlow<Object> flow = ReactiveExecutionFlow.fromPublisherEager(publisher, propagatedContext, ServerRequestContext.KEY, request);
+        if (flow.tryComplete() != null) {
+            // the callers read a completed flow's null value as an empty publisher
+            return flow;
+        }
+        // an empty publisher that completes later leaves a null value, which flatMap skips:
+        // mark it as empty, as the lazy path does
+        return flow.map(o -> o == null ? EMPTY : o);
     }
 
     ExecutionFlow<MutableHttpResponse<?>> processPublisherBody(PropagatedContext propagatedContext,
-                                                                       HttpRequest<?> request,
-                                                                       MutableHttpResponse<?> response,
-                                                                       RouteInfo<?> routeInfo) {
+                                                               HttpRequest<?> request,
+                                                               MutableHttpResponse<?> response,
+                                                               RouteInfo<?> routeInfo) {
         Object body = response.body();
         if (body == null) {
             return ExecutionFlow.just(response);
         }
-        Publisher<Object> bodyPublisher = Publishers.convertToPublisher(owner.conversionService, body);
+        @SuppressWarnings("unchecked")
+        Publisher<Object> bodyPublisher = body instanceof Publisher<?> p
+            ? (Publisher<Object>) p
+            : Publishers.convertToPublisher(owner.conversionService, body);
         boolean isSinglePublisher = Publishers.isSingle(body.getClass());
         if (!isSinglePublisher) {
             // a streamed response keeps the bodies of the route until its stream ends
@@ -379,30 +474,54 @@ abstract sealed class RouteResult {
     }
 
     ExecutionFlow<MutableHttpResponse<?>> processPublisherBody(PropagatedContext propagatedContext,
-                                                                       HttpRequest<?> request,
-                                                                       MutableHttpResponse<?> response,
-                                                                       boolean isSinglePublisher,
-                                                                       Publisher<Object> bodyPublisher,
-                                                                       RouteInfo<?> routeInfo) {
+                                                               HttpRequest<?> request,
+                                                               MutableHttpResponse<?> response,
+                                                               boolean isSinglePublisher,
+                                                               Publisher<Object> bodyPublisher,
+                                                               RouteInfo<?> routeInfo) {
         if (isSinglePublisher) {
+            if (bodyPublisher instanceof Fuseable.ScalarCallable<?> scalar) {
+                @Nullable Object value;
+                try {
+                    value = scalar.call();
+                } catch (Throwable t) {
+                    return ExecutionFlow.error(t);
+                }
+                return ExecutionFlow.just(singleBodyResponse(request, response, value, routeInfo));
+            }
             // the single value is the body, an empty publisher is a missing body
-            return subscribeSingle(propagatedContext, request, bodyPublisher, routeInfo)
-                .map(b -> b == EMPTY ? emptyResponse(request, routeInfo) : response.body(b));
+            ExecutionFlow<Object> flow = subscribeSingle(propagatedContext, request, bodyPublisher, routeInfo);
+            ImperativeExecutionFlow<Object> immediate = flow.tryComplete();
+            if (immediate != null) {
+                Throwable error = immediate.getError();
+                if (error != null) {
+                    return ExecutionFlow.error(error);
+                }
+                return ExecutionFlow.just(singleBodyResponse(request, response, immediate.getValue(), routeInfo));
+            }
+            return flow.map(b -> singleBodyResponse(request, response, b, routeInfo));
         }
         MediaType mediaType = response.getContentType().orElseGet(() -> owner.resolveDefaultResponseContentType(request, routeInfo));
 
         // the streaming body is subscribed to by the response writer: the request and the
         // propagated context are in its Reactor context, and the propagated context is bound for
         // the subscription and the signals
-        Flux<Object> streamingBody = owner.applyExecutorToPublisher(
-            bodyPublisher,
-            streamExecutor(routeInfo),
-            propagatedContext
-        ).contextWrite(cv -> ReactorPropagation.addPropagatedContext(cv, propagatedContext).put(ServerRequestContext.KEY, request));
+        ExecutorService executor = streamExecutor(routeInfo);
+        Flux<Object> streamingBody = (executor == null
+            ? Flux.from(bodyPublisher)
+            : owner.applyExecutorToPublisher(bodyPublisher, executor, propagatedContext))
+            .contextWrite(cv -> ReactorPropagation.addPropagatedContext(cv, propagatedContext).put(ServerRequestContext.KEY, request));
 
         return ExecutionFlow.just(response
             .contentType(mediaType)
             .body(ReactivePropagation.propagate(propagatedContext, streamingBody)));
+    }
+
+    private MutableHttpResponse<?> singleBodyResponse(HttpRequest<?> request,
+                                                      MutableHttpResponse<?> response,
+                                                      @Nullable Object value,
+                                                      RouteInfo<?> routeInfo) {
+        return value == null || value == EMPTY ? emptyResponse(request, routeInfo) : response.body(value);
     }
 
     /**
@@ -607,9 +726,7 @@ abstract sealed class RouteResult {
                 return fromImperativeExecute(propagatedContext, request, routeInfo, body);
             }
             if (routeInfo.isAsync()) {
-                return CompletableFutureExecutionFlow.just(
-                    fromCompletionStage(request, (CompletionStage<Object>) body, routeInfo)
-                );
+                return fromCompletionStageFlow(request, (CompletionStage<Object>) body, routeInfo);
             }
             // special case HttpResponse because FullNettyClientHttpResponse implements Completable...
             boolean isReactive = routeInfo.isReactive() || (Publishers.isConvertibleToPublisher(body) && !(body instanceof HttpResponse<?>));
@@ -753,9 +870,7 @@ abstract sealed class RouteResult {
 
         @Override
         ExecutionFlow<MutableHttpResponse<?>> adapt(PropagatedContext propagatedContext, HttpRequest<?> request, Object body, RouteInfo<?> routeInfo) {
-            return CompletableFutureExecutionFlow.just(
-                fromCompletionStage(request, (CompletionStage<Object>) body, routeInfo)
-            );
+            return fromCompletionStageFlow(request, (CompletionStage<Object>) body, routeInfo);
         }
     }
 

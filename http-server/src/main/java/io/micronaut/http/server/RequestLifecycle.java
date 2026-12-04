@@ -51,6 +51,9 @@ import io.micronaut.http.server.exceptions.response.ErrorContext;
 import io.micronaut.http.server.multipart.FormFactory;
 import io.micronaut.http.server.multipart.FormRouteCompleter;
 import io.micronaut.http.server.types.files.FileCustomizableResponseType;
+import io.micronaut.http.server.types.files.StaticResourceResponses;
+import io.micronaut.web.router.resource.StaticResourceResolver;
+import io.micronaut.http.server.types.files.StreamedFile;
 import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.ExecutableMethod;
 import io.micronaut.inject.qualifiers.Qualifiers;
@@ -86,6 +89,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
@@ -97,6 +101,10 @@ import java.util.function.Supplier;
 @Internal
 public class RequestLifecycle {
     private static final Logger LOG = LoggerFactory.getLogger(RequestLifecycle.class);
+    private static final BiFunction<HttpRequest<?>, PropagatedContext, ExecutionFlow<HttpResponse<?>>> UNEXPECTED_FILTER_TARGET =
+        (httpRequest, propagatedContext) -> {
+            throw new IllegalStateException("Should not be called");
+        };
 
     private final RouteExecutor routeExecutor;
     private final boolean multipartEnabled;
@@ -118,8 +126,7 @@ public class RequestLifecycle {
      */
     protected RequestLifecycle(RouteExecutor routeExecutor) {
         this.routeExecutor = Objects.requireNonNull(routeExecutor, "routeExecutor");
-        Optional<Boolean> isMultiPartEnabled = routeExecutor.serverConfiguration.getMultipart().getEnabled();
-        this.multipartEnabled = isMultiPartEnabled.isEmpty() || isMultiPartEnabled.get();
+        this.multipartEnabled = routeExecutor.multipartEnabled;
     }
 
     /**
@@ -170,6 +177,18 @@ public class RequestLifecycle {
     }
 
     /**
+     * The {@link LoopbackHostCheck} of a request, before its filters run. A server that checks the requests as they
+     * arrive, with the configuration of the server that received them, returns {@code null}.
+     *
+     * @param request The request
+     * @return The refusal of the request, or {@code null} to proceed
+     * @since 5.3.0
+     */
+    protected @Nullable HttpResponse<?> checkLoopbackHost(HttpRequest<?> request) {
+        return LoopbackHostCheck.check(request, routeExecutor.serverConfiguration);
+    }
+
+    /**
      * Execute this request normally.
      *
      * @param request The request
@@ -178,6 +197,11 @@ public class RequestLifecycle {
     protected final ExecutionFlow<HttpResponse<?>> normalFlow(@Nullable HttpRequest<?> request) {
         try {
             Objects.requireNonNull(request, "request");
+            // before the filters and the routing: a refused request reaches nothing of the application
+            HttpResponse<?> misdirected = checkLoopbackHost(request);
+            if (misdirected != null) {
+                return ExecutionFlow.just(misdirected);
+            }
             if (!multipartEnabled) {
                 MediaType contentType = request.getContentType().orElse(null);
                 if (contentType != null &&
@@ -204,6 +228,14 @@ public class RequestLifecycle {
                                                         PropagatedContext propagatedContext,
                                                         RouteMatch<?> routeMatch) {
         ExecutionFlow<RouteMatch<?>> routeMatchFlow = fulfillArguments(routeMatch, request);
+        if (routeMatchFlow.tryCompleteValue() == null) {
+            routeMatchFlow = routeMatchFlow.onErrorResume(e -> {
+                // the route will not run, so a streaming body argument that was already bound
+                // would never be consumed
+                BasicHttpAttributes.discardUnconsumedBodies(request);
+                return ExecutionFlow.error(e);
+            });
+        }
         ExecutionFlow<HttpResponse<?>> responseFlow = callRoute(routeMatchFlow, request, propagatedContext);
         responseFlow = handleStatusException(responseFlow, request, routeMatch, propagatedContext);
         return onErrorNoFilter(responseFlow, request, propagatedContext);
@@ -347,6 +379,13 @@ public class RequestLifecycle {
         return previousRequestRouteInfo.map(RouteInfo::getDeclaringType).orElse(null);
     }
 
+    private ExecutionFlow<HttpResponse<?>> executeStatusRoute(HttpRequest<?> request, PropagatedContext propagatedContext, RouteMatch<?> statusRoute) {
+        // like an error route, the status route is the route of the request from now on: e.g. the
+        // body it binds belongs to it
+        RouteExecutor.setRouteAttributes(request, statusRoute);
+        return executeRoute(request, propagatedContext, statusRoute);
+    }
+
     private ExecutionFlow<HttpResponse<?>> handleErrorRoute(HttpRequest<?> request, PropagatedContext propagatedContext, RouteMatch<?> errorRoute, Throwable cause) {
         RouteExecutor.setRouteAttributes(request, errorRoute);
         if (routeExecutor.serverConfiguration.isLogHandledExceptions()) {
@@ -456,6 +495,64 @@ public class RequestLifecycle {
                 return responseProvider.apply(filteredRequest, propagatedContext);
             }) {
                 @Override
+                protected boolean isProceedOnce() {
+                    return true;
+                }
+
+                @Override
+                protected ExecutionFlow<HttpResponse<?>> processResponse(HttpRequest<?> request, HttpResponse<?> response, PropagatedContext propagatedContext) {
+                    RouteInfo<?> routeInfo = RouteAttributes.getRouteInfo(response).orElse(null);
+                    return handleStatusException(request, response, routeInfo, propagatedContext)
+                        .onErrorResume(throwable -> onErrorNoFilter(request, throwable, propagatedContext));
+                }
+
+                @Override
+                protected ExecutionFlow<HttpResponse<?>> processFailure(HttpRequest<?> request, Throwable failure, PropagatedContext propagatedContext) {
+                    return onErrorNoFilter(request, failure, propagatedContext);
+                }
+            };
+            return filterRunner.run(request);
+        } catch (Throwable e) {
+            return ExecutionFlow.error(e);
+        }
+    }
+
+    /**
+     * Run the pre-matching filters and the filters for this request, and then run the given flow.
+     * The route matcher runs after the pre-matching filters, which can change the request, and
+     * must set the matched route on the request.
+     *
+     * @param request          The request
+     * @param routeMatcher     Matches the route of the request returned by the pre-matching filters
+     * @param responseProvider Downstream flow, runs inside the filters
+     * @return Execution flow that completes after the all the filters and the downstream flow
+     * @since 5.2.21
+     */
+    protected final ExecutionFlow<HttpResponse<?>> runWithPreMatchingFilters(HttpRequest<?> request, Consumer<HttpRequest<?>> routeMatcher, BiFunction<HttpRequest<?>, PropagatedContext, ExecutionFlow<HttpResponse<?>>> responseProvider) {
+        try {
+            List<GenericHttpFilter> preMatchingFilters = routeExecutor.router.findPreMatchingFilters(request);
+            FilterRunner filterRunner = new LifecycleFilterRunner(preMatchingFilters, null, (filteredRequest, propagatedContext) -> {
+                onFilteredRequest(filteredRequest);
+                return responseProvider.apply(filteredRequest, propagatedContext);
+            }) {
+
+                @Override
+                protected boolean isProceedOnce() {
+                    return true;
+                }
+
+                @Override
+                protected List<GenericHttpFilter> findFiltersAfterRouteMatch(HttpRequest<?> request) {
+                    // the matched route selects the filters that apply to it, and brings its own route filters
+                    return routeExecutor.router.findFilters(request, RouteAttributes.getRouteMatch(request).orElse(null));
+                }
+
+                @Override
+                protected void doRouteMatch(HttpRequest<?> request) {
+                    routeMatcher.accept(request);
+                }
+
+                @Override
                 protected ExecutionFlow<HttpResponse<?>> processResponse(HttpRequest<?> request, HttpResponse<?> response, PropagatedContext propagatedContext) {
                     RouteInfo<?> routeInfo = RouteAttributes.getRouteInfo(response).orElse(null);
                     return handleStatusException(request, response, routeInfo, propagatedContext)
@@ -515,15 +612,15 @@ public class RequestLifecycle {
         try {
             PropagatedContext propagatedContext = PropagatedContext.get();
             List<GenericHttpFilter> preMatchingFilters = routeExecutor.router.findPreMatchingFilters(request);
-            FilterRunner filterRunner = new LifecycleFilterRunner(preMatchingFilters, null, new BiFunction<HttpRequest<?>, PropagatedContext, ExecutionFlow<HttpResponse<?>>>() {
-                @Override
-                public ExecutionFlow<HttpResponse<?>> apply(HttpRequest<?> httpRequest, PropagatedContext propagatedContext) {
-                    throw new IllegalStateException("Should not be called");
-                }
-            }) {
+            FilterRunner filterRunner = new LifecycleFilterRunner(preMatchingFilters, null, UNEXPECTED_FILTER_TARGET) {
 
                 @Nullable
                 UriRouteMatch<Object, Object> routeMatch;
+
+                @Override
+                protected boolean isProceedOnce() {
+                    return true;
+                }
 
                 @Override
                 protected List<GenericHttpFilter> findFiltersAfterRouteMatch(HttpRequest<?> request) {
@@ -533,6 +630,7 @@ public class RequestLifecycle {
 
                 @Override
                 protected ExecutionFlow<HttpResponse<?>> provideResponse(HttpRequest<?> request, PropagatedContext propagatedContext) {
+                    requestContextResolved(request, propagatedContext);
                     onFilteredRequest(request);
                     // a failed response is answered by the error handling here: without a filter
                     // that applies to the request, no filter would hand the failure to processFailure
@@ -685,9 +783,27 @@ public class RequestLifecycle {
                 return onRejection(request, rejected, propagatedContext);
             }
             //Check if there is a file for the route before returning route not found
-            FileCustomizableResponseType fileCustomizableResponseType = findFile(request);
-            if (fileCustomizableResponseType != null) {
-                return ExecutionFlow.just(HttpResponse.ok(fileCustomizableResponseType));
+            // static resources are default routes, not served on a listener that does not expose them
+            MutableHttpResponse<?> fileResponse = routeExecutor.router.exposesDefaultRoutes(request) ? findFileResponse(request) : null;
+            if (fileResponse != null) {
+                FileCustomizableResponseType fileCustomizableResponseType = (FileCustomizableResponseType) fileResponse.body();
+                HttpMethod method = request.getMethod();
+                if (method != HttpMethod.GET && method != HttpMethod.HEAD) {
+                    if (fileCustomizableResponseType instanceof StreamedFile streamedFile) {
+                        try {
+                            streamedFile.getInputStream().close();
+                        } catch (IOException e) {
+                            // ignore
+                        }
+                    }
+                    // Static resources are only served for GET and HEAD
+                    return onStatusError(
+                        request,
+                        new NotAllowedException(request.getMethodName(), request.getUri(), Set.of(HttpMethod.GET.name(), HttpMethod.HEAD.name())),
+                        null,
+                        propagatedContext);
+                }
+                return ExecutionFlow.just(fileResponse);
             }
             return onRouteMiss(request, propagatedContext);
         }
@@ -724,8 +840,11 @@ public class RequestLifecycle {
                 if (response instanceof ByteBodyHttpResponse<?> byteBodyResponse) {
                     // the status route replaces the response and its bytes
                     byteBodyResponse.close();
+                } else if (response instanceof MutableHttpResponse<?> mutable && mutable.body() instanceof BodyElements<?> elements) {
+                    // and its elements, which are never pulled, as a filter replacing the response closes them
+                    routeExecutor.discardElements(request, elements);
                 }
-                return executeRoute(request, propagatedContext, statusRoute);
+                return executeStatusRoute(request, propagatedContext, statusRoute);
             }
         }
         return ExecutionFlow.just(response);
@@ -799,7 +918,7 @@ public class RequestLifecycle {
             statusRoute = GroupErrorRoutes.findStatusRoute(request, rejected.getRouteInfo(), status.getCode());
         }
         if (statusRoute != null) {
-            return executeRoute(request, propagatedContext, statusRoute);
+            return executeStatusRoute(request, propagatedContext, statusRoute);
         }
         RouteMatch<?> errorRoute = router.findErrorRoute(declaringType, cause, request).orElse(null);
         if (errorRoute == null) {
@@ -930,6 +1049,18 @@ public class RequestLifecycle {
     }
 
     /**
+     * Called with the propagated context of the request once the request filters ran, e.g. with
+     * the MDC or the trace they added.
+     *
+     * @param request The request
+     * @param propagatedContext The context
+     * @since 5.2.21
+     */
+    protected void requestContextResolved(HttpRequest<?> request, PropagatedContext propagatedContext) {
+        // a hook for subclasses, e.g. the Netty server publishes the request terminated event in the context
+    }
+
+    /**
      * Build a status response. Calls any status routes, if available.
      *
      * @param request         The request
@@ -997,6 +1128,34 @@ public class RequestLifecycle {
     }
 
     /**
+     * Try to find a static file for this request, and build its response, e.g. with the headers of
+     * a pre-compressed file. When a configured mapping serves pre-compressed siblings or caches its
+     * resources, the response of the resource the {@link StaticResourceResolver} resolves, on any
+     * server; otherwise the response of {@link #findFile(HttpRequest)}.
+     *
+     * @param request The request
+     * @return The response of the file at this path, whose body is a
+     * {@link FileCustomizableResponseType}, or {@code null} if none is found
+     * @since 5.3.0
+     */
+    @Internal
+    protected @Nullable MutableHttpResponse<?> findFileResponse(HttpRequest<?> request) {
+        StaticResourceResolver resolver = routeExecutor.staticResourceResolver();
+        if (resolver != null && resolver.hasResponseOptions()) {
+            Optional<StaticResourceResolver.MappedResource> resource = resolver.resolveResource(request.getUri().getPath());
+            if (resource.isPresent()) {
+                StaticResourceResolver.MappedResource mapped = resource.get();
+                if (mapped.preCompressed() != null || mapped.cache() != null) {
+                    return StaticResourceResponses.respond(request, mapped.resource(), mapped.preCompressed(), mapped.cache(),
+                        StaticResourceResponses::isReadable);
+                }
+            }
+        }
+        FileCustomizableResponseType file = findFile(request);
+        return file == null ? null : HttpResponse.ok(file);
+    }
+
+    /**
      * Fulfill the arguments of the given route with data from the request. If necessary, this also
      * waits for body data to be available, if there are arguments that need immediate binding.<br>
      * Note that in some cases some arguments may still be unsatisfied after this, if they are
@@ -1022,8 +1181,11 @@ public class RequestLifecycle {
                 frc.start();
             }
 
-            // check if any argument binders are still waiting for data
-            ExecutionFlow<?> routeWaitsFor = BasicHttpAttributes.getRouteWaitsFor(request);
+            // check if any argument binders are still waiting for data. The conditions are taken
+            // off the request: a status route executed for the same request must not continue
+            // the flow it runs in
+            ExecutionFlow<?> taken = BasicHttpAttributes.takeRouteWaitsFor(request);
+            ExecutionFlow<?> routeWaitsFor = taken == null ? ExecutionFlow.empty() : taken;
             if (frc == null) {
                 ImperativeExecutionFlow<?> done = routeWaitsFor.tryComplete();
                 if (done != null && done.getError() == null) {
@@ -1099,7 +1261,7 @@ public class RequestLifecycle {
                                                                         HttpStatus status,
                                                                         PropagatedContext propagatedContext) {
         return routeExecutor.router.findStatusRoute(status, request)
-                .map(routeMatch -> executeRoute(request, propagatedContext, routeMatch))
+                .map(routeMatch -> executeStatusRoute(request, propagatedContext, routeMatch))
                 .orElse(null);
     }
 

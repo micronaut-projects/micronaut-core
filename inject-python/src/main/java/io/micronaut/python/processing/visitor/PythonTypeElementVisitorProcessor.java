@@ -168,13 +168,6 @@ public final class PythonTypeElementVisitorProcessor {
                         boolean applyMixins,
                         boolean writeAssociatedBeans) {
         PythonVisitorContext pythonVisitorContext = environment.visitorContext();
-        for (LoadedVisitor loadedVisitor : loadedVisitors) {
-            try {
-                loadedVisitor.getVisitor().start(pythonVisitorContext);
-            } catch (Throwable e) {
-                failVisitor(pythonVisitorContext, loadedVisitor, "start", e);
-            }
-        }
 
         if (applyMixins) {
             applyMixins(environment, pythonVisitorContext, sourceFilter);
@@ -202,6 +195,14 @@ public final class PythonTypeElementVisitorProcessor {
                 loadedVisitor.getVisitor().finishRound(pythonVisitorContext);
             } catch (Throwable e) {
                 failVisitor(pythonVisitorContext, loadedVisitor, "finishRound", e);
+            }
+        }
+        // ... and so its last round
+        for (LoadedVisitor loadedVisitor : loadedVisitors) {
+            try {
+                loadedVisitor.getVisitor().finishCompilation(pythonVisitorContext);
+            } catch (Exception e) {
+                failVisitor(pythonVisitorContext, loadedVisitor, "finishCompilation", e);
             }
         }
 

@@ -880,7 +880,11 @@ class Caller:
 '''
 
     private static Object newFromJava(ClassLoader classLoader, String className, int value) {
-        return classLoader.loadClass(className).getDeclaredConstructor(int).newInstance(value)
+        // a defaulted int field (amount: int = 0) is an Integer constructor argument, so that null is its default;
+        // the other one-argument constructor wraps an existing Python object
+        return classLoader.loadClass(className).declaredConstructors
+            .find { it.parameterTypes as List == [Integer] || it.parameterTypes as List == [int] }
+            .newInstance(value)
     }
 
     void "introspected objects created from java and rebuilt from their fields are bound for python callers"() {

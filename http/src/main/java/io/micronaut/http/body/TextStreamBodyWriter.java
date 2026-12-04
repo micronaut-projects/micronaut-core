@@ -25,6 +25,7 @@ import io.micronaut.http.annotation.Consumes;
 import io.micronaut.http.annotation.Produces;
 import io.micronaut.http.codec.CodecException;
 import io.micronaut.http.sse.Event;
+import io.micronaut.inject.annotation.AnnotationMetadataHierarchy;
 import jakarta.annotation.Nullable;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
@@ -83,10 +84,44 @@ final class TextStreamBodyWriter<T> implements MessageBodyWriter<T> {
     @SuppressWarnings("unchecked")
     private static Argument<Object> getBodyType(Argument<?> type) {
         if (type.getType().equals(Event.class)) {
-            return (Argument<Object>) type.getFirstTypeVariable().orElse(Argument.OBJECT_ARGUMENT);
+            return dataType(type);
         } else {
             return (Argument<Object>) type;
         }
+    }
+
+    /**
+     * The type of the data of an event. The annotations of the event type (for example a JSON view
+     * of the route) apply to its data.
+     *
+     * @param eventType The event type
+     * @return The data type
+     */
+    @SuppressWarnings("unchecked")
+    private static Argument<Object> dataType(Argument<?> eventType) {
+        Argument<Object> dataType = (Argument<Object>) eventType.getFirstTypeVariable().orElse(Argument.OBJECT_ARGUMENT);
+        if (dataType.getAnnotationMetadata().isEmpty()) {
+            return dataType.withAnnotationMetadata(eventType.getAnnotationMetadata());
+        }
+        // the type argument can carry type-use annotations (e.g. Event<@Valid T>), keep both
+        return dataType.withAnnotationMetadata(new AnnotationMetadataHierarchy(eventType.getAnnotationMetadata(), dataType.getAnnotationMetadata()));
+    }
+
+    /**
+     * The type to look up a writer for the data with when there is none for its declared type,
+     * e.g. the data of an {@code Event<?>}. The annotations of the declared type (for example a
+     * JSON view of the route) still apply to the data.
+     *
+     * @param declaredType The declared type of the data
+     * @param data         The data
+     * @return The type of the data
+     */
+    private static Argument<Object> dataInstanceType(Argument<Object> declaredType, Object data) {
+        Argument<Object> type = Argument.ofInstance(data);
+        if (declaredType.getAnnotationMetadata().isEmpty()) {
+            return type;
+        }
+        return type.withAnnotationMetadata(declaredType.getAnnotationMetadata());
     }
 
     @Override
@@ -106,7 +141,7 @@ final class TextStreamBodyWriter<T> implements MessageBodyWriter<T> {
         Event<?> event;
         if (object instanceof Event<?> e) {
             event = e;
-            bodyType = (Argument<Object>) type.getFirstTypeVariable().orElse(Argument.OBJECT_ARGUMENT);
+            bodyType = dataType(type);
         } else {
             event = Event.of(object);
         }
@@ -122,7 +157,7 @@ final class TextStreamBodyWriter<T> implements MessageBodyWriter<T> {
             if (messageBodyWriter == null) {
                 messageBodyWriter = registry.findWriter(bodyType, JSON_TYPE_LIST).orElse(null);
                 if (messageBodyWriter == null) {
-                    bodyType = Argument.ofInstance(data);
+                    bodyType = dataInstanceType(bodyType, data);
                     messageBodyWriter = registry.getWriter(bodyType, JSON_TYPE_LIST);
                 }
             }
