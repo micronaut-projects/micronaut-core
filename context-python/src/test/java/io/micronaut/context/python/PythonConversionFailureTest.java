@@ -32,4 +32,13 @@ final class PythonConversionFailureTest {
             assertThrows(RuntimeException.class, () -> PythonConversion.convertSet(mixedSet, Integer.class));
         }
     }
+
+    @Test
+    void aValueThatIsNotIterableIsNotAnEmptyList() {
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            Value number = context.eval(PYTHON, "5");
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> PythonConversion.convertList(number, Long.class));
+            assertEquals("Cannot convert Python value to a List: 5", e.getMessage());
+        }
+    }
 }

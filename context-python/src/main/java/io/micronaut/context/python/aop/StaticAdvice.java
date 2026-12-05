@@ -203,6 +203,10 @@ public final class StaticAdvice<T> {
             result = big.longValue();
         } else if (value instanceof Double || value instanceof Float) {
             double d = ((Number) value).doubleValue();
+            // the cast saturates: 2^63 and above become Long.MAX_VALUE, which compares equal to 2^63 as a double
+            if (!(d >= -0x1p63 && d < 0x1p63)) {
+                throw lossy(value, type);
+            }
             result = (long) d;
             if (result != d || (d == 0 && 1 / d < 0)) {
                 throw lossy(value, type);
@@ -223,7 +227,8 @@ public final class StaticAdvice<T> {
         if (value instanceof Long || value instanceof Integer || value instanceof Short || value instanceof Byte) {
             long l = ((Number) value).longValue();
             double d = l;
-            if ((long) d != l) {
+            // Long.MAX_VALUE rounds up to 2^63, which the saturating cast maps back onto Long.MAX_VALUE
+            if (d >= 0x1p63 || (long) d != l) {
                 throw lossy(value, type);
             }
             return d;
