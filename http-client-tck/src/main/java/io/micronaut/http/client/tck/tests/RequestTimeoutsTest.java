@@ -123,7 +123,7 @@ class RequestTimeoutsTest {
             ClientAttributes.setTimeouts(request, RequestTimeouts.builder().requestTimeout(Duration.ofMillis(300)).build());
             CompletableFuture<HttpResponse<String>> pending = Mono.from(client.exchange(request, String.class)).toFuture();
             awaitRequest(upstream);
-            assertTimeout(pending);
+            assertTimesOut(pending);
 
             // the next exchange of the client has the timeouts of the configuration again
             CompletableFuture<HttpResponse<String>> next = Mono.from(client.exchange(HttpRequest.GET("/slow"), String.class)).toFuture();
@@ -145,7 +145,7 @@ class RequestTimeoutsTest {
             awaitRequest(upstream).write("HTTP/1.1 302 Found\r\nLocation: " + upstream.uri("/silent") + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             awaitRequest(upstream);
 
-            assertTimeout(pending);
+            assertTimesOut(pending);
         }
     }
 
@@ -154,6 +154,11 @@ class RequestTimeoutsTest {
         Assertions.assertNotNull(connection, "The client did not connect");
         Assertions.assertTrue(connection.awaitRequest(TIMEOUT_SECONDS), "The request did not arrive");
         return connection;
+    }
+
+    private static void assertTimesOut(CompletableFuture<?> pending) {
+        ExecutionException failure = Assertions.assertThrows(ExecutionException.class, () -> pending.get(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        Assertions.assertTrue(failure.getCause() instanceof ReadTimeoutException, () -> String.valueOf(failure.getCause()));
     }
 
     private static ReadTimeoutException assertTimeout(CompletableFuture<?> pending) {
