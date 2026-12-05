@@ -178,6 +178,9 @@ $ mn create-app my-kotlin-app --lang kotlin
 
 This includes the Kotlin and Kotest dependencies in your project, and writes the appropriates values in `micronaut-cli.yml`.
 
+[.lang-typescript]
+NOTE: There is no `--lang typescript`. TypeScript support is experimental, and the CLI does not create TypeScript projects yet; see <<tsLimitations, Limitations>>. <<tsModules, Modules, Packages and npm>> describes where the sources of a TypeScript project go.
+
 === Build Tool
 
 By default, `create-app` creates a Gradle project, with a `build.gradle` file in the project root directory. To create an app using the Maven build tool, supply the appropriate option via the `build` flag:

@@ -1,0 +1,139 @@
+Because a GraalJS context can only be entered by one thread at a time, Micronaut assigns each event loop its own dedicated JavaScript context, and every context loads your application's modules independently. Understanding this execution model is essential for managing state in TypeScript beans.
+
+== One bean, one instance per event loop
+
+To Micronaut's `ApplicationContext` and Java callers, a TypeScript `@Singleton` is a single bean. Under the hood, each event loop maintains its own JavaScript instance of that bean, created lazily the first time the bean is invoked on that loop (unless `micronaut.typescript.warm-up` is enabled). Within the same event loop, TypeScript beans hold direct references to each other's JavaScript instances, so calls between them are normal JavaScript method calls with no bridge overhead.
+
+Where a call executes depends on the calling thread:
+
+* **From an event loop thread:** Executes immediately in that loop's JavaScript context.
+* **From any other thread:** Dispatched to an event loop; the caller either blocks for the result or receives a `CompletionStage` for async methods.
+* **Methods annotated with `@ExecuteOn`:** Executed directly on the configured executor's thread inside a worker context (see <<tsAsync, Promises and Blocking Calls>>).
+
+=== Exceptions to per-loop instances
+
+* **Beans extending a Java class:** Because there is only one underlying Java object (for example, a `DefaultRouteBuilder` that registers routes once), these beans have a single JavaScript instance pinned to one event loop. Calls from other loops are dispatched to that loop and wait for completion, and beans on other loops receive the Java wrapper object. See <<tsJavaInterfaces, Java Interfaces and Classes>>.
+* **Non-bean objects created by Java:** If Java instantiates a TypeScript class outside the `ApplicationContext` (for example, via a bean introspection builder) on an event loop, the object is pinned to that loop and cross-loop calls are dispatched there. Attempting to instantiate such a class from a non-event-loop thread leaves it with no owning loop, and subsequent calls fail.
+* **Proxied beans (such as `@Refreshable`):** Injected references dynamically forward to the current underlying instance, so callers automatically see the refreshed bean after a refresh.
+
+== Per-loop state and build warnings
+
+Instance fields on a bean and module-level variables exist separately on every event loop—writes on one loop are invisible to all other loops:
+
+snippet::docs.books[tags="bean", indent=0, source="main", language="typescript"]
+
+<1> Each event loop builds and maintains its own `Map`. This works well for rebuildable per-loop state such as caches, compiled templates, or read-only lookup tables initialized at startup.
+<2> Plain objects crossing to Java are copied (see <<tsShapes, Interfaces and Type Aliases>>).
+<3> An `async` method appears as a `CompletionStage` to Java callers.
+
+To help prevent accidental bugs from shared-state assumptions, the build emits a warning whenever a singleton method mutates a field or a function mutates a module variable. Mutations to `Array`, `Map`, or `Set` values held in fields or module variables are also detected (`push`, `set`, `add`, `delete`, index assignment like `items[i] = item`, etc.) when the field's declared type or initializer identifies it as one of those collections. Methods with the same names on other object types do not trigger false positives.
+
+* To acknowledge intentional per-loop state on a **field**, annotate it with `@LoopLocal` from `java:io.micronaut.context.typescript`.
+* To acknowledge intentional per-loop state on a **module variable** (which cannot take decorators), add `@LoopLocal` to its doc comment: `/** Each loop counts its own. @LoopLocal */`.
+* To disable these warnings project-wide, pass the annotation processor option `-Amicronaut.typescript.loop.state.messages=false`.
+
+== Shared state with `@OneObject`
+
+If multiple requests must see the same in-memory state (such as a counter or in-memory store), annotate the bean with `@OneObject` from `java:io.micronaut.context.typescript`:
+
+snippet::docs.eventloops.visits[tags="visits", indent=0, language="typescript"]
+
+A `@OneObject` bean has a single JavaScript instance pinned to one event loop—matching standard Java singleton semantics:
+
+* Calls from other event loops are dispatched to the owning loop, and the calling loop waits for the result. Beans on other loops receive the Java wrapper object that performs this dispatch.
+* **Deadlock-safe waiting:** While a loop waits for another loop to answer, it still services incoming requests from the target loop (for example, reading a field on an object passed from the waiting loop), so mutual calls between two loops do not deadlock.
+* **Eager creation:** Unlike per-loop beans (which instantiate lazily on each loop), a `@OneObject` bean's JavaScript instance is created immediately when Micronaut creates the bean, respecting `@DependsOn` ordering.
+* **Performance trade-off:** Cross-loop waiting adds contention. Keep hot-path beans stateless and reserve `@OneObject` for beans whose shared state is essential.
+* Beans extending a Java class are implicitly `@OneObject`.
+
+== Request-scoped beans
+
+A bean annotated with `@RequestScope` is created when a request first uses it and destroyed once the response completes. Like `@OneObject`, it has a single JavaScript instance—pinned to the event loop serving that request:
+
+snippet::docs.requests[tags="scope", indent=0, source="main", language="typescript"]
+
+<1> Imported from `java:io.micronaut.runtime.http.scope`.
+<2> `ServerRequestContext.currentRequest()` is available during construction and preserved across every `await` (see <<tsAsync, Promises and Blocking Calls>>).
+<3> Runs after the request finishes.
+
+Longer-lived beans such as singletons can inject a `@RequestScope` bean directly—each call resolves to the instance for the current request:
+
+snippet::docs.requests[tags="using", indent=0, source="main", language="typescript"]
+
+<1> Every loop's `Prices` instance holds a proxy to `Visit` that dynamically resolves per request.
+<2> After `await`, `this.visit` still refers to the same request's instance regardless of other requests handled in between.
+
+Every component participating in the request—filters, routes, injected services, and even `@ExecuteOn` worker methods (whose calls dispatch back to the request's event loop)—shares that single instance:
+
+snippet::docs.requests[tags="worker", indent=0, source="main", language="typescript"]
+
+<1> Even though this route runs in a worker context on an executor thread, it accesses the same `Visit` instance populated by the request filter.
+
+You can also implement `RequestAware` to receive the `HttpRequest` directly instead of querying `ServerRequestContext`:
+
+snippet::docs.requests[tags="aware", indent=0, source="main", language="typescript"]
+
+<1> Invoked automatically before the first business method on the bean runs.
+
+NOTE: **Initialization and destruction timing:** A `@RequestScope` bean's JavaScript instance is created lazily on its first method call—running the constructor, `@Inject` / `@PostConstruct`, and `setRequest()` in order—rather than while Micronaut holds its internal scope creation lock. Likewise, `@PreDestroy` runs as a task on the event loop shortly after the request ends. This prevents deadlocks if lifecycle methods call a `@OneObject` bean on another loop that might be waiting on the same lock.
+
+== Running a method on every loop with `@EveryLoop`
+
+Scheduled jobs (`@Scheduled`), event listeners (`@EventListener`), and calls from non-event-loop threads execute on a single event loop. To run a method across **every** event loop—for example, to evict a per-loop cache—annotate it with `@EveryLoop`:
+
+snippet::docs.eventloops.prices[tags="prices", indent=0, language="typescript"]
+
+* Methods annotated with `@EveryLoop` must return `void` or `Promise<void>`.
+* Calling an `@EveryLoop` method from another TypeScript object also fans out across all loops: the current loop runs it immediately and dispatches it asynchronously to all other loops without waiting.
+* Exported classes can also annotate `static` methods with `@EveryLoop`.
+
+== Static methods
+
+A `static` method on a TypeScript class compiles to a Java `static` method. Because each event loop loads the class independently, static fields hold per-loop state, and static methods run immediately on the caller's event loop (or on an event loop selected in turn when called from a non-loop thread). Static methods also support `@EveryLoop`.
+
+Because a static call has no bean instance identifying its `ApplicationContext`, Micronaut resolves the application from the current event loop. On a non-event-loop thread, Micronaut uses the sole TypeScript application running in the JVM—and rejects the call if multiple TypeScript applications are running simultaneously (for example, in parallel tests).
+
+== Objects stay on their owning loop
+
+Values crossing the Java/TypeScript boundary follow three rules:
+
+1. **Beans** cross as Micronaut Java beans.
+2. **Data classes** are copied across the boundary (see <<tsData, Data Classes>>).
+3. **Other exported class instances** created with `new` cross as a Java wrapper object pinned to the event loop that created them:
+
+snippet::docs.eventloops.carts[tags="carts", indent=0, language="typescript"]
+<1> Java receives a wrapper of `Cart`'s generated Java type. Invoking methods on it runs immediately on the creating loop, or dispatches there from other threads.
+<2> Passing the wrapper back into TypeScript unwraps the original `Cart` object, and calls receiving it run on that object's loop.
+
+Because the object never leaves its owning loop:
+
+* Cross-loop synchronous calls dispatch to the owning loop and wait for the result; `async` methods return a `CompletionStage` immediately without blocking the caller.
+* You can instantiate a TypeScript class implementing a Java interface and hand it to any Java API—even one that invokes callbacks from background threads.
+* Lists of exported class instances (or beans) convert automatically between Java `List` and TypeScript arrays.
+* **Export visibility:** An unexported class can cross to Java only when explicitly declared as a method's return type. Untyped Java APIs (like `Object`) can wrap only exported classes, because the runtime must perform `instanceof` checks against the class. Classes extending a Java class must be exported to be constructed with `new`.
+
+== Functions stay on their owning loop
+
+A TypeScript function or closure passed to Java (such as a functional route handler or callback) is also pinned to the event loop that created it, and Java can invoke it safely from any thread:
+
+snippet::docs.eventloops.routes[tags="routes", indent=0, language="typescript"]
+<1> Even when Netty invokes the handler from another connection's event loop, the call dispatches back to the loop that created the closure and waits for the response.
+<2> When the Java API accepts a function returning `CompletionStage`, pass an `async` function so the caller does not block.
+
+Keep in mind:
+
+* Every invocation runs on the creating loop, so captured closure variables have a single copy—but all routes registered this way share that one event loop (whereas `@Controller` methods run on each request's own event loop).
+* Passing an `async` function where Java expects a synchronous return value is rejected at runtime rather than leaking a raw Promise to Java.
+* Return values sent back to another thread must be Java objects, primitives, or copied data.
+
+== Graceful shutdown
+
+When <<gracefulShutdown, graceful shutdown>> is enabled (`micronaut.lifecycle.graceful-shutdown.enabled: true`), Micronaut waits for in-flight TypeScript work across **every event loop and every `@ExecuteOn` worker context** before closing them. Specifically, shutdown waits until:
+
+* All queued tasks on every event loop and worker context have completed.
+* No Java caller is waiting on an unsettled JavaScript promise.
+* No TypeScript code is `await`-ing an incomplete Java operation.
+
+While draining, event loops continue accepting calls so in-flight HTTP requests can finish cleanly. Pending TypeScript tasks are included in the health endpoint's active task count. Waiting stops when `micronaut.lifecycle.graceful-shutdown.grace-period` elapses (**15 seconds** by default), regardless of remaining work.
+
+NOTE: Pending timers (`setTimeout`, `setInterval`) that have not yet fired do not keep shutdown waiting. When graceful shutdown is disabled, event loops finish already-queued tasks and close immediately, abandoning any pending awaits.

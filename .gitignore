@@ -51,3 +51,6 @@ CLAUDE.local.md
 # Python bytecode
 __pycache__/
 *.pyc
+
+# npm packages of the TypeScript tests
+.github/typescript/node_modules/

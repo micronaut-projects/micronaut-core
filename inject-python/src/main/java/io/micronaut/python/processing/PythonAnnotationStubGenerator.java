@@ -22,6 +22,7 @@ import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.MethodElement;
+import io.micronaut.polyglot.processing.JavaSignatures;
 import io.micronaut.python.processing.util.AnnotationNames;
 import io.micronaut.python.processing.util.AnnotationScalars;
 import io.micronaut.python.processing.model.DecoratorDef;
@@ -603,7 +604,7 @@ final class PythonAnnotationStubGenerator {
 
     private static ClassTypeDef rawClassType(ClassElement classElement) {
         ClassElement rawClassElement = classElement.getRawClassElement();
-        return ClassTypeDef.of(AnnotationNames.rawTypeName(PythonStubGenerator.javaTypeName(rawClassElement)), rawClassElement.isInner());
+        return ClassTypeDef.of(AnnotationNames.rawTypeName(JavaSignatures.javaTypeName(rawClassElement)), rawClassElement.isInner());
     }
 
     private static @Nullable String annotationClassName(Object value, PythonVisitorContext visitorContext) {

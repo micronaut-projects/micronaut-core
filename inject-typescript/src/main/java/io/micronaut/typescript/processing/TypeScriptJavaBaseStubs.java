@@ -1,0 +1,215 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.typescript.processing;
+
+import io.micronaut.core.annotation.Internal;
+import io.micronaut.inject.ast.ClassElement;
+import io.micronaut.inject.ast.ElementQuery;
+import io.micronaut.inject.ast.MethodElement;
+import io.micronaut.inject.ast.ParameterElement;
+import io.micronaut.polyglot.processing.JavaSignatures;
+import io.micronaut.sourcegen.model.ClassDef;
+import io.micronaut.sourcegen.model.ClassTypeDef;
+import io.micronaut.sourcegen.model.ExpressionDef;
+import io.micronaut.sourcegen.model.MethodDef;
+import io.micronaut.sourcegen.model.ParameterDef;
+import io.micronaut.sourcegen.model.StatementDef;
+import io.micronaut.sourcegen.model.TypeDef;
+import io.micronaut.sourcegen.model.VariableDef;
+import io.micronaut.typescript.compiler.TypeScriptModel.SuperArgument;
+import io.micronaut.typescript.processing.TypeScriptClassElement.JavaMethod;
+
+import javax.lang.model.SourceVersion;
+import javax.lang.model.element.Modifier;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Generates Java base-class interop members for TypeScript classes that extend a Java class: {@code super} bridge
+ * methods, {@code super(...)} constructor forwarding, {@code micronautAdopt}, and {@code JsBean.extending} metadata.
+ */
+@Internal
+final class TypeScriptJavaBaseStubs {
+
+    private static final Map<String, String> PRIMITIVES = Map.of("java.lang.Byte", "byte", "java.lang.Short", "short", "java.lang.Integer", "int",
+        "java.lang.Long", "long", "java.lang.Float", "float", "java.lang.Double", "double");
+    private static final String SUPER_PREFIX = "micronautSuper$";
+    // how the name of an inherited method is told the number of parameters of an overload: one that takes varargs,
+    // and one that does not (JsBean.extending reads them)
+    private static final String VARARGS_ARITY = "/";
+    private static final String FIXED_ARITY = "#";
+
+    private TypeScriptJavaBaseStubs() {
+    }
+
+    static void addBridges(ClassDef.ClassDefBuilder builder, TypeScriptClassElement element, ClassElement javaBase,
+                           Set<String> javaMethods, Map<String, Set<String>> arities) {
+        Set<String> bridged = new HashSet<>();
+        for (MethodElement method : javaBase.getEnclosedElements(ElementQuery.ALL_METHODS)) {
+            if (method.isStatic() || method.isAbstract() || !(method.isPublic() || method.isProtected()) || SourceVersion.isKeyword(method.getName())
+                || method.getDeclaringType().getName().equals(Object.class.getName())
+                // a name with a $ is a placeholder to what writes the Java source, and is left to Java
+                || method.getName().indexOf('$') >= 0) {
+                continue;
+            }
+            javaMethods.add(method.getName());
+            arities.computeIfAbsent(method.getName(), ignored -> new LinkedHashSet<>())
+                .add((method.isVarArgs() ? VARARGS_ARITY : FIXED_ARITY) + method.getParameters().length);
+            if (element.directJavaBase() != null && bridged.add(erasedSignature(method))) {
+                builder.addMethod(superBridge(new JavaMethod(method, TypeScriptClassElement.typeArguments(javaBase, method))));
+            }
+        }
+    }
+
+    static void addAdoptMethod(ClassDef.ClassDefBuilder builder, TypeScriptClassElement element, String modulePath, String exportName,
+                               List<ClassElement> javaParameterTypes, List<TypeDef> javaParameterDefs, Set<String> javaMethods, Map<String, Set<String>> arities) {
+        // Where TypeScript creates an object of the class with new, the JavaScript object comes first. Its Java
+        // object is created as the constructor calls super(), with what the constructor passes: the constructor
+        // of the Java class is the one the build chose, and is handed the values as it takes them.
+        ClassTypeDef thisType = ClassTypeDef.of(element.getName());
+        builder.addMethod(MethodDef.builder(TypeScriptStubGenerator.ADOPT).addModifiers(Modifier.PUBLIC, Modifier.STATIC)
+            .addParameter(ParameterDef.of("object", TypeScriptStubGenerator.VALUE)).addParameter(ParameterDef.of("arguments", TypeScriptStubGenerator.VALUE)).returns(thisType)
+            .buildStatic(parameters -> {
+                List<ExpressionDef> values = new ArrayList<>();
+                values.add(TypeScriptStubGenerator.MARKER.getStaticField("BY_SUBCLASS", TypeScriptStubGenerator.MARKER));
+                for (int i = 0; i < javaParameterTypes.size(); i++) {
+                    values.add(TypeScriptStubGenerator.JS_CONVERSIONS.invokeStatic("argument", TypeDef.OBJECT, parameters.get(1), ExpressionDef.constant(i),
+                            TypeScriptStubConversions.classLiteral(javaParameterTypes.get(i)))
+                        .cast(javaParameterDefs.get(i)));
+                }
+                // the object is told the methods of the Java class as one Java creates is, with the numbers of
+                // parameters of a name that has an overload with varargs
+                return thisType.instantiate(values).newLocal("adopted", adopted -> StatementDef.multi(
+                    adopted.field(TypeScriptStubGenerator.BEAN, TypeScriptStubGenerator.JS_BEAN).assign(TypeScriptStubGenerator.JS_BEAN.invokeStatic("ofObject", TypeScriptStubGenerator.JS_BEAN,
+                        parameters.get(0), ExpressionDef.constant(modulePath), ExpressionDef.constant(exportName), adopted)
+                        .invoke("extending", TypeScriptStubGenerator.JS_BEAN, extended(adopted, javaMethods, arities))),
+                    adopted.returning()));
+            }));
+    }
+
+    static String erasedSignature(MethodElement method) {
+        StringBuilder signature = new StringBuilder(method.getName()).append('(');
+        for (ParameterElement parameter : method.getParameters()) {
+            signature.append(parameter.getType().getName()).append(parameter.getType().getArrayDimensions()).append(',');
+        }
+        return signature.append(')').toString();
+    }
+
+    // Calls the constructor of the Java class, or the constructor of the generated type of the class in between that
+    // hands the arguments on to it
+    static StatementDef javaSuperCall(VariableDef.Super superRef, boolean stubSuperclass, List<TypeDef> types, List<? extends ExpressionDef> arguments) {
+        if (!stubSuperclass) {
+            return superRef.invokeSuperConstructor(types, arguments.toArray(ExpressionDef[]::new));
+        }
+        List<TypeDef> withMarker = new ArrayList<>();
+        withMarker.add(TypeScriptStubGenerator.MARKER);
+        withMarker.addAll(types);
+        List<ExpressionDef> values = new ArrayList<>();
+        values.add(TypeScriptStubGenerator.MARKER.getStaticField("BY_SUBCLASS", TypeScriptStubGenerator.MARKER));
+        values.addAll(arguments);
+        return superRef.invokeSuperConstructor(withMarker, values.toArray(ExpressionDef[]::new));
+    }
+
+    // What super() of the TypeScript constructor passes, as the Java constructor takes it: a parameter of the
+    // constructor, as the number Java asks for where both are numbers, or a literal
+    static List<ExpressionDef> javaArguments(List<SuperArgument> passed, List<ClassElement> types, ParameterElement[] own, List<? extends ExpressionDef> parameters) {
+        List<ExpressionDef> arguments = new ArrayList<>();
+        for (int i = 0; i < types.size(); i++) {
+            ClassElement target = types.get(i);
+            SuperArgument argument = i < passed.size() ? passed.get(i) : new SuperArgument(SuperArgument.Kind.NULL, "undefined");
+            String primitive = PRIMITIVES.getOrDefault(target.getName(), target.getName());
+            boolean number = JavaSuperConstructor.isNumber(target) && !target.getName().equals("java.lang.Number");
+            arguments.add(switch (argument.kind()) {
+                case STRING -> ExpressionDef.constant(argument.text());
+                case BOOLEAN -> ExpressionDef.constant(Boolean.parseBoolean(argument.text()));
+                case NUMBER -> number ? ExpressionDef.constant(numberOf(argument.text())).cast(TypeDef.primitive(primitive)) : ExpressionDef.constant(numberOf(argument.text()));
+                case PARAMETER -> {
+                    ExpressionDef handedOn = ExpressionDef.nullValue();
+                    for (int index = 0; index < own.length && index < parameters.size(); index++) {
+                        if (own[index].getName().equals(argument.text())) {
+                            ClassElement given = own[index].getType();
+                            handedOn = number && given.isPrimitive() && !given.getName().equals(primitive) ? parameters.get(index).cast(TypeDef.primitive(primitive)) : parameters.get(index);
+                        }
+                    }
+                    yield handedOn;
+                }
+                default -> target.isPrimitive() && target.getArrayDimensions() == 0
+                    ? target.getName().equals("boolean") ? ExpressionDef.constant(false) : ExpressionDef.constant(0).cast(TypeDef.primitive(target.getName()))
+                    : ExpressionDef.nullValue();
+            });
+        }
+        return arguments;
+    }
+
+    // What JsBean.extending is given: the Java object, the names of the methods of the Java class, and where a name
+    // has an overload that takes varargs, the numbers of parameters of each. A bridge has an array where the Java
+    // method has varargs, which no model of a Java method can declare: JavaScript packs what a call gives beyond
+    // them into the array.
+    static List<ExpressionDef> extended(ExpressionDef object, Set<String> javaMethods, Map<String, Set<String>> arities) {
+        List<ExpressionDef> named = new ArrayList<>();
+        named.add(object);
+        javaMethods.forEach(name -> named.add(ExpressionDef.constant(name)));
+        arities.forEach((name, counts) -> {
+            if (counts.stream().anyMatch(count -> count.startsWith(VARARGS_ARITY))) {
+                counts.forEach(count -> named.add(ExpressionDef.constant(name + count)));
+            }
+        });
+        return named;
+    }
+
+    // Calls a method of the Java class the generated type extends, as the Java class implements it
+    private static MethodDef superBridge(JavaMethod inherited) {
+        MethodElement method = inherited.method();
+        Set<Integer> erasedParameters = inherited.erasedParameters();
+        ClassElement returned = method.getGenericReturnType();
+        TypeDef returns = erasedParameters.contains(TypeScriptMethodElement.RETURN_TYPE) ? ClassTypeDef.of(returned.getName())
+            : JavaSignatures.sourceSignatureType(inherited.bound(returned));
+        MethodDef.MethodDefBuilder definition = MethodDef.builder(SUPER_PREFIX + method.getName()).addModifiers(Modifier.PUBLIC).returns(returns);
+        TypeScriptStubCalls.typeVariables(inherited).forEach(definition::addTypeVariable);
+        ParameterElement[] declared = method.getParameters();
+        boolean erased = erasedParameters.stream().anyMatch(index -> index >= 0);
+        for (int i = 0; i < declared.length; i++) {
+            ClassElement parameterType = declared[i].getGenericType();
+            // a wildcard bounded by what the class passes as a type argument, as in Function<? super K, ? extends V>,
+            // has no element of its own: the parameter is the type without its arguments
+            definition.addParameter("argument" + i, erasedParameters.contains(i) ? ClassTypeDef.of(parameterType.getName()) : JavaSignatures.sourceSignatureType(inherited.bound(parameterType)));
+        }
+        for (ClassElement thrown : method.getThrownTypes()) {
+            definition.addThrows(ClassTypeDef.of(thrown.getName()));
+        }
+        return definition.build((aThis, parameters) -> {
+            ExpressionDef.InvokeInstanceMethod call = aThis.superRef().invoke(method.getName(), erased && !method.getReturnType().isVoid() ? TypeDef.OBJECT : returns, parameters);
+            if (method.getReturnType().isVoid()) {
+                return call;
+            }
+            // what a method returns that is given a type without its arguments is erased too
+            return (erased ? call.cast(returns) : call).returning();
+        });
+    }
+
+    private static double numberOf(String literal) {
+        String digits = literal.replace("_", "");
+        try {
+            return digits.startsWith("0x") || digits.startsWith("0X") ? Long.decode(digits) : Double.parseDouble(digits);
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+}

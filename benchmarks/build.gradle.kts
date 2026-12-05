@@ -4,6 +4,7 @@ import java.util.zip.ZipFile
 plugins {
     id("io.micronaut.build.internal.convention-base")
     id("io.micronaut.build.internal.convention-python")
+    id("io.micronaut.build.internal.convention-typescript")
     id("me.champeau.jmh") version "0.7.4"
 }
 
@@ -11,6 +12,11 @@ dependencies {
     annotationProcessor(projects.micronautInjectJava)
     jmhAnnotationProcessor(projects.micronautInjectJava)
     jmhAnnotationProcessor(libs.jmh.generator.annprocess)
+    // the serializers of the data of io.micronaut.typescript.benchmark
+    jmhAnnotationProcessor(libs.micronaut.serde.processor) {
+        exclude(group = "io.micronaut")
+    }
+    jmhAnnotationProcessor(projects.micronautJsonCore)
 
     annotationProcessor(platform(libs.test.boms.micronaut.validation))
     annotationProcessor(libs.micronaut.validation.processor) {
@@ -36,6 +42,13 @@ dependencies {
     api(projects.micronautRuntime)
     api(projects.micronautRetry)
     api(projects.micronautCoreReactive)
+    // the routes of io.micronaut.typescript.benchmark written in TypeScript, and the JSON they answer with. Micronaut
+    // Serialization is the primary JSON mapper where it is on the class path, so the JSON of every benchmark here is
+    // written and read by it
+    api(projects.micronautContextTypescript)
+    api(libs.micronaut.serde.jackson) {
+        exclude(group = "io.micronaut", module = "micronaut-inject")
+    }
     // FormDemuxerBenchmark decodes forms like the server does
     api(libs.managed.netty.contrib.multipart.core)
 
@@ -46,6 +59,13 @@ dependencies {
     }
 
     jmh(libs.jmh.core)
+}
+
+// The TypeScript sources of src/jmh/typescript are compiled by compileJmhTypeScript, where a TypeScript compiler is
+// named or -Pmicronaut.typescript.provision installs one
+typescript {
+    compileSourceSets()
+    packages.set("io.micronaut.,jakarta.,java.")
 }
 
 val jmhIncludes = providers.gradleProperty("jmh.includes")

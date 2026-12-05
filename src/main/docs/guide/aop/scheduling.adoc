@@ -12,6 +12,9 @@ dependency::micronaut-context[]
 
 NOTE: Remember that the scope of a bean impacts behaviour. A `@Singleton` bean shares state (the fields of the instance) each time the scheduled method is executed, while for a `@Prototype` bean a new instance is created for each execution.
 
+[.lang-typescript]
+NOTE: The scheduler calls a method of a TypeScript bean from its own thread, so each execution is carried to one event loop and runs there once. The fields it assigns are those of the object on that loop. A job whose state another call must see belongs to a bean marked `@OneObject`; see <<tsEventLoops, Event Loops and State>>.
+
 === Scheduling at a Fixed Rate
 
 To schedule a task at a fixed rate, use the `fixedRate` member. For example:

@@ -4,6 +4,11 @@ dependency::micronaut-inject-java[scope="annotationProcessor"]
 
 NOTE: For Kotlin, add the `micronaut-inject-java` dependency in `kapt` scope, and for Groovy add `micronaut-inject-groovy` in `compileOnly` scope.
 
+[.lang-typescript]
+--
+NOTE: TypeScript, which is experimental, needs no annotation processor of its own. The compiler of the `micronaut-inject-typescript` module, which compiles the sources, writes the introspections (<<compilerArch, Compiler>>). There is no build plugin for TypeScript applications yet (<<tsLimitations, Limitations>>).
+--
+
 dependency::micronaut-core[scope="runtimeOnly"]
 
 Once your build is configured you have a few ways to generate introspection data.

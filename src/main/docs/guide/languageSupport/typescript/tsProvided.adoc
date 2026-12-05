@@ -1,0 +1,44 @@
+Some methods are implemented by Micronaut at compile time or runtime rather than by your application code—for example, declarative HTTP client methods or Micronaut Data repository queries. In Java these methods are `abstract`. Because TypeScript disallows decorators on `abstract` methods, Micronaut supports two ways to declare them.
+
+== Using `provided()`
+
+Write the method with a body consisting solely of `return provided()` (imported from `micronaut`):
+
+snippet::docs.clients[tags="client", indent=0, language="typescript"]
+
+<1> Client methods return a `Promise` so HTTP calls never block the event loop. `null` represents a `404` response.
+<2> `provided()` has return type `never`, so it satisfies any declared return type. The build treats any method whose body is this single call as abstract.
+
+== Using `abstract` with a compiler directive
+
+Alternatively, declare the method `abstract` and instruct the TypeScript compiler to allow the decorator:
+
+snippet::docs.clients[tags="abstractClient", indent=0, language="typescript"]
+
+== How framework-implemented methods work
+
+With either syntax, the build generates an abstract Java class that Micronaut subclasses and implements. The bean's JavaScript instance receives the generated implementations, so TypeScript code calling its own client invokes the Micronaut implementation and receives instances of the declared TypeScript classes in return.
+
+Arguments passed to a framework-implemented method are copied to Java before execution:
+
+* Arrays are copied as Java `List`s.
+* `Map`s and plain objects used as maps are copied as Java `Map`s.
+* Data class instances are copied as their generated Java beans.
+
+Because arguments are copied at the boundary, the framework implementation can safely access them from any thread.
+
+=== Inheriting methods from a Java interface
+
+Framework-implemented methods can also come from a Java interface—such as a Micronaut Data repository. Declare an `abstract` class paired with a declaration-merged interface of the same name extending the Java interface (see <<tsJavaInterfaces, Java Interfaces and Classes>>).
+
+* Any interface method marked `@Blocking` (on the method itself or on the interface) is declared to return a `Promise`. It executes on a virtual thread just like blocking methods on injected Java objects (see <<tsAsync, Promises and Blocking Calls>>), and thrown exceptions reject the promise.
+* Methods you declare directly on the class keep their declared return types—declare them to return a `Promise` whenever they should run without blocking the event loop.
+
+== Reflection-based proxy frameworks (`@AllowsReflection`)
+
+By default, an abstract TypeScript class compiles to an abstract Java class that Micronaut implements. However, some libraries—such as LangChain4j AI services—implement user types with JDK dynamic proxies and inspect annotations via reflection. Because JDK dynamic proxies can only implement Java interfaces, the build emits a Java `interface` instead of an abstract class when both conditions hold:
+
+. Every method on the abstract class is implemented by the framework (no fields, no constructor parameters, and no concrete methods of its own).
+. The class carries `@AllowsReflection` from `java:io.micronaut.core.annotation`, either directly or as a meta-annotation (for example, `@AiService` in Micronaut LangChain4j 2.4+ includes it automatically).
+
+All source annotations on the class, its methods, and its parameters are preserved on the generated Java interface. If the class declares any fields, constructor parameters, or concrete methods, it remains an abstract Java class.

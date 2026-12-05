@@ -29,6 +29,7 @@ import io.micronaut.inject.ast.TypedElement;
 import io.micronaut.inject.ast.PropertyElement;
 import io.micronaut.inject.processing.ProcessingException;
 import io.micronaut.inject.visitor.VisitorContext;
+import io.micronaut.polyglot.processing.JavaSignatures;
 import io.micronaut.python.processing.element.PythonMethodElement;
 import io.micronaut.python.processing.staticcompile.StaticCompilationPlan;
 import io.micronaut.python.processing.staticcompile.StaticBodyGenerator;
@@ -58,6 +59,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 
+import static io.micronaut.polyglot.processing.JavaSignatures.erasedType;
 import static io.micronaut.python.processing.PythonStubGenerator.AS_POLYGLOT_VALUE;
 import static io.micronaut.python.processing.PythonStubGenerator.PYTHON_CONTEXT_RUNTIME;
 import static io.micronaut.python.processing.PythonStubGenerator.FROM_POLYGLOT_VALUE;
@@ -67,7 +69,6 @@ import static io.micronaut.python.processing.PythonStubGenerator.PYTHON_INVOCATI
 import static io.micronaut.python.processing.PythonStubGenerator.WITH_VARARGS;
 import static io.micronaut.python.processing.PythonStubGenerator.addReferencedPythonClassReferenceFields;
 import static io.micronaut.python.processing.PythonStubGenerator.convertedElementPublisher;
-import static io.micronaut.python.processing.PythonStubGenerator.erasedType;
 import static io.micronaut.python.processing.PythonStubGenerator.returnConvertedValue;
 import static io.micronaut.python.processing.PythonStubGenerator.PUBLISHER;
 import static io.micronaut.python.processing.PythonStubGenerator.isAsyncGeneratorPythonMethod;
@@ -277,7 +278,7 @@ final class PythonPooledStubGenerator {
 
         ClassElement superType = element.getSuperType().orElse(null);
         if (superType instanceof AbstractPythonClassElement) {
-            builder.superclass(ClassTypeDef.of(PythonStubGenerator.javaTypeName(superType)));
+            builder.superclass(ClassTypeDef.of(JavaSignatures.javaTypeName(superType)));
         }
         // The stub of a Python superclass is constructed from the Python object it wraps, or creates
         // one itself; this class has no single object to give it (it serves one per context) and

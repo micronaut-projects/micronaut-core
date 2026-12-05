@@ -1,0 +1,46 @@
+In TypeScript, data is often represented by plain objects described with an `interface` or `type` alias rather than a class. Any property-only interface or type alias referenced in a bean signature is automatically treated as a data shape:
+
+snippet::docs.books[tags="shape", indent=0, source="main", language="typescript"]
+
+<1> A property-only interface. Because `Library.shelf` returns it, the build generates a Java bean for it automatically.
+
+In TypeScript, values of a shape stay plain JavaScript objects in both directions. In Java, the build generates a serializable Java bean containing all properties—including properties inherited from extended interfaces—without requiring `@Serdeable`.
+
+A shape is also generated when referenced as a type argument in an `extends` or `implements` clause, or as a type-parameter bound. Conversely, a property-only interface that is never referenced in any signature produces no Java type: a class implementing it retains the properties in Java without implementing a Java interface.
+
+NOTE: The Java bean for a shape is generated in the first source set whose signatures reference it. If main sources declare an interface that only test signatures reference, the Java bean is generated in the test source set.
+
+== Inline object types
+
+You can also write an anonymous object type directly in a method signature. It is treated as a shape, and the build synthesizes a Java class name from its location:
+
+snippet::docs.shapes.library[tags="inline", indent=0, source="main", language="typescript"]
+
+<1> Return types are named `<Class><Method>Result` (here `LibrarySummaryResult`). Nested inline objects append the property name (`LibrarySummaryResultNewest`).
+<2> Parameter types append the parameter name (here `LibrarySearchFilter`).
+
+These synthesized names appear in Java and in generated API specifications such as OpenAPI. Extract a named `interface` or `type` alias if you want the schema name to remain stable when methods or parameters are renamed.
+
+An inline object type that includes non-property members (such as an index signature) or references a type variable from the enclosing class is not treated as a shape and maps to a Java `Map`.
+
+== Annotating shapes
+
+Because TypeScript does not allow decorators on interfaces or type aliases, attach Java annotations to a shape using a top-level `annotated<T>(...)` call. The build reads the annotations at compile time, and the TypeScript compiler verifies every property name against the shape:
+
+snippet::docs.annotated[tags="annotated", indent=0, source="main", language="typescript"]
+
+<1> Pass a single annotation or an array of annotations, such as `[NotBlank, JsonProperty("display_name")]`.
+
+To attach type-level annotations to the shape itself, pass them before the property map:
+
+[source,typescript]
+----
+annotated<Member>(Serdeable, { displayName: NotBlank });
+----
+
+Place `annotated` as a top-level statement in the module that declares the shape; it is a no-op at runtime. A shape that extends another shape inherits the property annotations from the parent.
+
+== Key rules
+
+* **Interfaces with methods are contracts, not data**: An interface declaring one or more methods is treated as a service contract, and classes implementing it can be injected by that interface type.
+* **Generic shapes**: A shape that extends a generic shape inherits its properties with substituted types—for example, `BookPage extends Page<Book>` has a `List<Book>` property in Java.

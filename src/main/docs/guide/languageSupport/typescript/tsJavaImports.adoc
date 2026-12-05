@@ -1,0 +1,89 @@
+Import any Java type from a module named after its Java package using the `java:` prefix:
+
+snippet::docs.javaimports.imports[tags="imports", indent=0, language="typescript"]
+
+During compilation, the build generates TypeScript declarations (`.d.ts`) from the Java classpath so the TypeScript compiler type-checks every call to Java code:
+
+* **Automatically declared**: Micronaut and Jakarta packages, every Java package directly imported by your TypeScript sources (for example, `import { LoggerFactory } from "java:org.slf4j"` requires no extra setup), and any JDK types imported by your sources or referenced by declared APIs.
+* **Transitively referenced packages**: For any other package on the classpath, the build declares types directly referenced by declared APIs—for example, a Netty type returned by a Micronaut method is type-checked even if you never import Netty. Types referenced only transitively by those types fall back to `any`.
+* **Full type metadata**: Annotations are declared as decorators, and classes include constructors, methods, fields, generics, and nullability.
+
+Editors also consume these generated declarations; see <<tsEditors, Editors>> below.
+
+== Numbers
+
+A TypeScript `number` maps to a Java `double`. To select Java `int` or `long` in signatures and calls, import the `int` and `long` type aliases from the `micronaut` module. Both behave as `number` in TypeScript while telling the build which Java numeric type to use:
+
+snippet::docs.javaimports.page[tags="page", indent=0, language="typescript"]
+
+== Bytes
+
+A Java `byte[]` is represented by the `bytes` type from the `micronaut` module—for example, for file uploads, file contents, or cryptographic digests:
+
+* **Java to TypeScript**: Java passes its native `byte[]`, which supports index access and `.length`. Elements are signed integers from `-128` to `127`. Use `Uint8Array.from(data)` to copy them into a standard `Uint8Array`.
+* **TypeScript to Java**: Passing a `Uint8Array` or `number[]` copies the contents into a Java `byte[]`. Passing a `bytes` array that originated from Java passes the underlying array back directly without copying.
+
+snippet::docs.javaimports.bytes[tags="bytes", indent=0, language="typescript"]
+
+TIP: Use `new TextEncoder().encode("text")` to obtain UTF-8 bytes from a string, and `new TextDecoder().decode(data)` to decode UTF-8 bytes back to a string.
+
+== Java wrapper classes and JDK collections
+
+`String`, `Long`, `Integer`, and other `java.lang` classes whose instances correspond to TypeScript primitive values can be imported whenever a Java method expects a `Class` argument. The imported symbol acts both as the TypeScript value type and as the Java class object (exposing its static members):
+
+snippet::docs.javaimports.classes[tags="classes", indent=0, language="typescript"]
+
+<1> `name` is a TypeScript `string` value, not a boxed Java object. Its declared type is `string | null` because `orElse` returns the type of its argument.
+
+The JDK collection interfaces—`List`, `Set`, and `Map` from `java:java.util`—work the same way:
+
+* The imported name represents the type accepted and returned by Java APIs, so `const tags: Set<string> = Set.of("a", "b")` type-checks.
+* The value exposes the interface's static factory methods.
+* `value instanceof Map` narrows `value` to the Java `Map`, and `Map.Entry` refers to its nested type.
+* `CompletableFuture`, which can be constructed with `new`, remains a normal class.
+
+Nested JDK types are imported alongside their enclosing type and referenced through it—for example, `WebSocket.Listener` from `java:java.net.http`.
+
+JDK types referenced by declared APIs (such as `Stream` returned by `BeanProvider.stream()`) are declared even if no source imports them directly, so calling a nonexistent method fails at compile time. Types referenced only transitively by those JDK types are typed as `any` to avoid declaring the entire JDK.
+
+== Method overloads
+
+GraalJS resolves Java method overloads at runtime based on the arguments passed:
+
+* When one overload accepts a `Map` and another accepts a functional interface, passing a JavaScript object or `Map` selects the `Map` overload, while passing a function selects the functional-interface overload.
+* Between two functional-interface overloads, GraalJS selects the one whose abstract method matches the function's declared parameter count. Two functional interfaces with the same parameter count are ambiguous and fail, except that `java.util.function.Function` takes precedence.
+
+The generated declarations omit or narrow overloads that GraalJS cannot dispatch to, turning potential runtime dispatch failures into compile-time errors.
+
+== Java interfaces as values
+
+A Java interface is declared as a non-constructible class. Generic helpers that take a class reference and return an instance—such as `inject` from `micronaut/test`—infer the return type from the class prototype, so `inject(ApplicationContext)` has type `ApplicationContext`.
+
+== Java exceptions
+
+Any Java exception caught in TypeScript is both a JavaScript `Error` and an instance of its Java exception class:
+
+snippet::docs.javaimports.exceptions[tags="exceptions", indent=0, language="typescript"]
+
+[[tsEditors]]
+== Editors
+
+Each compilation writes a `tsconfig.editor.json` file into its work directory (for example, `build/typescript/main/tsconfig.editor.json` for main sources in Gradle). It includes the build's compiler options, the generated Java API declarations, and declarations for previously compiled TypeScript sources (such as main sources when compiling tests, or library JARs).
+
+Add a `tsconfig.json` in your source directory that extends the generated configuration:
+
+[source,json]
+----
+{ "extends": "../../../build/typescript/main/tsconfig.editor.json" }
+----
+
+Test sources should have their own `tsconfig.json` extending `build/typescript/test/tsconfig.editor.json`.
+
+With this file in place:
+
+* Your editor resolves `java:` modules, the `micronaut` module, previously compiled TypeScript sources, and packages in `node_modules` (such as `vitest`) when the build is configured with `--node-modules`.
+* `tsconfig.editor.json` is written at the start of compilation, so your editor picks it up after the very first build—even if compilation fails.
+* Like the build, the editor reports errors only in your source files and skips checking `.d.ts` declaration files (including `node_modules`); the generated Java declarations type-check cleanly on their own.
+* When the compile tool is given `--documentation` pointing to Java source JARs or source directories, Javadoc comments for Java types, methods, and annotations (across all decorator forms) appear directly in editor hover tooltips.
+
+NOTE: Editors report two diagnostics that the Micronaut build intentionally allows: using a TypeScript interface as a value in a Java decorator (such as `@Replaces(Engine)`), and referencing a class in a decorator before its declaration in the same file.

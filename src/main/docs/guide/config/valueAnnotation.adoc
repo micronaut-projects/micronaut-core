@@ -9,6 +9,11 @@ snippet::io.micronaut.docs.config.value.EngineImpl[tags="imports,class",indent=0
 <1> The `@Value` annotation accepts a string that can have embedded placeholder values (the default value can be provided by specifying a value after the colon `:` character). Also try to avoid setting the member visibility to `private`, since this requires the Micronaut Framework to use reflection. Prefer to use `protected`.
 <2> The injected value can then be used within code.
 
+[.lang-typescript]
+--
+In TypeScript the field carries `!`, since Micronaut assigns it, and `private` is no obstacle. The examples below are written as Groovy fields; in TypeScript the same field is `@Value("10") protected number!: int;`. A placeholder goes in a string in quotes: in a template literal TypeScript reads `${...}` as an expression of its own. See <<tsDecorators, Annotations as Decorators>>.
+--
+
 Note that `@Value` can also be used to inject a static value. For example the following injects the number 10:
 
 .Static @Value Example
@@ -84,6 +89,11 @@ snippet::io.micronaut.docs.config.property.Engine[tags="imports,class",indent=0,
 <1> The `my.engine.cylinders` property is resolved from configuration and injected into the field.
 <2> Fields subject to injection should not be private because expensive reflection must be used
 <3> The `@Property` annotation is used to inject through the setter
+
+[.lang-typescript]
+--
+In TypeScript a private field is no obstacle either, and the setter is a method marked `@Inject` whose parameter carries `@Property`.
+--
 
 NOTE: Because it is not possible to define a default value with `@Property`, if the value doesn't exist or cannot be converted to the required type, bean instantiation will fail.
 

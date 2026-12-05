@@ -1,5 +1,6 @@
 package io.micronaut.http.server.stack;
 
+import io.micronaut.serde.annotation.Serdeable;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.http.MediaType;
@@ -215,6 +216,7 @@ public class StreamingResponseBenchmark {
      * @param message The message
      * @param value   The value
      */
+    @Serdeable
     public record Rec(int id, String message, long value) {
     }
 
