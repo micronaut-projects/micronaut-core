@@ -21,10 +21,12 @@ import org.jspecify.annotations.Nullable;
 import io.micronaut.core.convert.ArgumentConversionContext;
 import io.micronaut.core.convert.ConversionContext;
 import io.micronaut.core.convert.ConversionService;
+import io.micronaut.core.reflect.ReflectionUtils;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.type.ArgumentCoercible;
 import io.micronaut.core.util.ArgumentUtils;
 
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -74,8 +76,16 @@ public interface BeanReadProperty<B, T> extends AnnotatedElement, AnnotationMeta
     default <T2> Optional<T2> get(B bean, Class<T2> type) {
         ArgumentUtils.requireNonNull("bean", bean);
         ArgumentUtils.requireNonNull("type", type);
-        final Argument<T2> argument = Argument.of(type);
-        return get(bean, argument);
+        final T v = get(bean);
+        if (v == null) {
+            return Optional.empty();
+        }
+        final Class<?> targetType = type.isPrimitive() ? ReflectionUtils.getWrapperType(type) : type;
+        if (targetType == Object.class || (targetType.isInstance(v) && !(v instanceof Iterable) && !(v instanceof Map))) {
+            //noinspection unchecked
+            return Optional.of((T2) v);
+        }
+        return ConversionService.SHARED.convert(v, ConversionContext.of(Argument.of(type)));
     }
 
     /**
@@ -121,10 +131,17 @@ public interface BeanReadProperty<B, T> extends AnnotatedElement, AnnotationMeta
         //noinspection ConstantConditions
         if (type == null) {
             return defaultValue;
-        } else {
-            final T v = get(bean);
-            return ConversionService.SHARED.convert(v, type).orElse(defaultValue);
         }
+        final T v = get(bean);
+        if (v == null) {
+            return defaultValue;
+        }
+        final Class<?> targetType = type.isPrimitive() ? ReflectionUtils.getWrapperType(type) : type;
+        if (targetType == Object.class || (targetType.isInstance(v) && !(v instanceof Iterable) && !(v instanceof Map))) {
+            //noinspection unchecked
+            return (T2) v;
+        }
+        return ConversionService.SHARED.convert(v, type).orElse(defaultValue);
     }
 
     /**

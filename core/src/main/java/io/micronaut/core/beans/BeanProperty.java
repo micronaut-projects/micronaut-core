@@ -21,12 +21,10 @@ import org.jspecify.annotations.Nullable;
 import io.micronaut.core.convert.ArgumentConversionContext;
 import io.micronaut.core.convert.ConversionContext;
 import io.micronaut.core.convert.ConversionService;
-import io.micronaut.core.convert.exceptions.ConversionErrorException;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.type.ArgumentCoercible;
 import io.micronaut.core.util.ArgumentUtils;
 
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
@@ -72,10 +70,7 @@ public interface BeanProperty<B, T> extends BeanReadProperty<B, T>, BeanWritePro
      */
     @Override
     default <T2> Optional<T2> get(B bean, Class<T2> type) {
-        ArgumentUtils.requireNonNull("bean", bean);
-        ArgumentUtils.requireNonNull("type", type);
-        final Argument<T2> argument = Argument.of(type);
-        return get(bean, argument);
+        return BeanReadProperty.super.get(bean, type);
     }
 
     /**
@@ -120,14 +115,7 @@ public interface BeanProperty<B, T> extends BeanReadProperty<B, T>, BeanWritePro
      */
     @Override
     default @Nullable <T2> T2 get(B bean, Class<T2> type, @Nullable T2 defaultValue) {
-        ArgumentUtils.requireNonNull("bean", bean);
-        //noinspection ConstantConditions
-        if (type == null) {
-            return defaultValue;
-        } else {
-            final T v = get(bean);
-            return ConversionService.SHARED.convert(v, type).orElse(defaultValue);
-        }
+        return BeanReadProperty.super.get(bean, type, defaultValue);
     }
 
     /**
@@ -138,9 +126,16 @@ public interface BeanProperty<B, T> extends BeanReadProperty<B, T>, BeanWritePro
      * @since 2.3.0
      */
     default boolean hasSetterOrConstructorArgument() {
+        if (!isReadOnly()) {
+            return true;
+        }
         BeanIntrospection<B> declaringBean = getDeclaringBean();
-        return !isReadOnly() || Arrays.stream(declaringBean.getConstructorArguments())
-                                    .anyMatch(arg -> declaringBean.getProperty(arg.getName(), arg.getType()).isPresent());
+        for (Argument<?> arg : declaringBean.getConstructorArguments()) {
+            if (declaringBean.getProperty(arg.getName(), arg.getType()).isPresent()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -236,19 +231,7 @@ public interface BeanProperty<B, T> extends BeanReadProperty<B, T>, BeanWritePro
      */
     @Override
     default void convertAndSet(B bean, @Nullable Object value) {
-        ArgumentUtils.requireNonNull("bean", bean);
-        if (value != null) {
-            final Argument<T> argument = asArgument();
-            final ArgumentConversionContext<T> context = ConversionContext.of(argument);
-            final T converted = ConversionService.SHARED.convert(value, context).orElseThrow(() ->
-                    new ConversionErrorException(argument, context.getLastError()
-                            .orElse(() -> new IllegalArgumentException("Value [" + value + "] cannot be converted to type : " + getType())))
-            );
-            set(bean, converted);
-        } else {
-            //noinspection ConstantConditions,unchecked
-            set(bean, (T) value);
-        }
+        BeanWriteProperty.super.convertAndSet(bean, value);
     }
 
     /**
