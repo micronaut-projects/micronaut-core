@@ -24,6 +24,7 @@ import io.micronaut.core.util.StringUtils;
 import org.jspecify.annotations.Nullable;
 
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -49,6 +50,7 @@ public class StaticResourceResolver {
     };
 
     private static final String INDEX_PAGE = "index.html";
+    private static final char[] HEX = "0123456789ABCDEF".toCharArray();
     private final AntPathMatcher pathMatcher = PathMatcher.ANT;
     private volatile boolean responseOptions;
     private volatile Map<String, Mapping> resourceMappings; // NOSONAR java:S3077 a fresh map per update, never mutated once published
@@ -105,7 +107,7 @@ public class StaticResourceResolver {
         Map<String, Mapping> mappings = new LinkedHashMap<>();
         for (StaticResourceConfiguration config : configurations) {
             if (config.isEnabled()) {
-                mappings.put(config.getMapping(), new Mapping(config.getResourceLoaders(),
+                mappings.put(config.getMapping(), new Mapping(uriSpelling(config.getMapping()), config.getResourceLoaders(),
                     config.isPreCompressed() ? new PreCompressedResources() : null,
                     config.getCacheMaxEntries() > 0 ? new StaticResourceCache(config.getCacheMaxEntries(), config.getCacheMaxEntrySize()) : null));
             }
@@ -151,12 +153,58 @@ public class StaticResourceResolver {
         return mapped.isPresent() ? mapped : Optional.of(new MappedResource(new ResolvedResource(url.get(), false), null, null));
     }
 
+    /**
+     * Resolves the path of a request to the resource of the first mapping that has it, like
+     * {@link #resolveResource(String)}. The literal segments of a mapping, e.g. the server context
+     * path and the directories of the mapping, must be spelled out in the raw path of the request,
+     * as the router requires of the literal segments of a route: the mapping, spelled as a URI
+     * spells it (see {@link #uriSpelling(String)}), must match the raw path too, and only the
+     * segments that its wildcards match may be spelled percent-encoded. A request whose raw path
+     * spells a literal segment of the mapping in another form, e.g. {@code /%69ntranet/a.txt} for
+     * the mapping {@code /intranet/**}, resolves to no resource, so that the server does not serve
+     * a resource on a path the filters and the security rules of the mapping do not see as that
+     * mapping's. For the same reason a path with a {@code .} or {@code ..} segment in the part the
+     * wildcards match resolves to no resource. A subclass that resolves paths itself resolves a path
+     * that the decoding changes, or with a dot segment, only to the resource the mappings resolve the
+     * raw spelling to.
+     *
+     * @param rawPath     The raw, percent-encoded path of the request
+     * @param decodedPath The percent-decoded path of the request
+     * @return The resource, if a mapping has it
+     * @since 5.3.1
+     */
+    @Internal
+    public Optional<MappedResource> resolveRequest(String rawPath, String decodedPath) {
+        if (getClass() == StaticResourceResolver.class) {
+            return resolveMapped(rawPath, decodedPath);
+        }
+        // the resolution of a subclass decides. A path that the decoding changes, or with a dot
+        // segment, resolves only to the resource the mappings resolve the raw spelling of the path
+        // to: the subclass cannot tell which part of the path its resolution took literally
+        Optional<MappedResource> resolved = resolveResource(decodedPath);
+        if (resolved.isEmpty() || (rawPath.equals(decodedPath) && !hasDotSegment(decodedPath))) {
+            return resolved;
+        }
+        String url = resolved.get().url().toExternalForm();
+        Optional<MappedResource> spelled = resolveMapped(rawPath, decodedPath);
+        return spelled.isPresent() && spelled.get().url().toExternalForm().equals(url) ? resolved : Optional.empty();
+    }
+
     private Optional<MappedResource> resolveMapped(String resourcePath) {
+        return resolveMapped(null, resourcePath);
+    }
+
+    private Optional<MappedResource> resolveMapped(@Nullable String rawPath, String resourcePath) {
+        String normalizedRaw = rawPath == null ? null : normalizeEscapes(rawPath);
         for (Map.Entry<String, Mapping> entry : resourceMappings.entrySet()) {
             List<ResourceLoader> loaders = entry.getValue().loaders();
             String mapping = entry.getKey();
-            if (!loaders.isEmpty() && pathMatcher.matches(mapping, resourcePath)) {
+            if (!loaders.isEmpty() && (normalizedRaw == null || pathMatcher.matches(entry.getValue().uriMapping(), normalizedRaw)) && pathMatcher.matches(mapping, resourcePath)) {
                 String path = pathMatcher.extractPathWithinPattern(mapping, resourcePath);
+                if (normalizedRaw != null && hasDotSegment(path)) {
+                    // another spelling of a path the filters may see under another pattern
+                    continue;
+                }
                 Optional<ResolvedResource> resource = resolveResource(loaders, path, INDEX_PAGE);
                 if (resource.isPresent()) {
                     return Optional.of(new MappedResource(resource.get(), entry.getValue().preCompressed(), entry.getValue().cache()));
@@ -257,6 +305,96 @@ public class StaticResourceResolver {
     }
 
     /**
+     * Whether a path has a {@code .} or {@code ..} segment.
+     *
+     * @param path The decoded path
+     * @return Whether a segment of the path is a dot segment
+     */
+    static boolean hasDotSegment(String path) {
+        int start = 0;
+        while (start <= path.length()) {
+            int end = path.indexOf('/', start);
+            if (end == -1) {
+                end = path.length();
+            }
+            String segment = path.substring(start, end).trim();
+            if (segment.equals(".") || segment.equals("..")) {
+                return true;
+            }
+            start = end + 1;
+        }
+        return false;
+    }
+
+    /**
+     * The mapping as a URI spells it, to match the raw request path against: a character of the
+     * mapping that a URI path holds as it is stays, as do the wildcards and the variables of the
+     * mapping, and any other character, e.g. a space, a {@code %} or a character outside ASCII, is
+     * percent-encoded as UTF-8 with upper case hex digits.
+     *
+     * @param mapping The mapping
+     * @return The mapping as a URI spells it
+     */
+    static String uriSpelling(String mapping) {
+        StringBuilder spelled = new StringBuilder(mapping.length());
+        int depth = 0;
+        int i = 0;
+        while (i < mapping.length()) {
+            int codePoint = mapping.codePointAt(i);
+            i += Character.charCount(codePoint);
+            if (codePoint == '{') {
+                depth++;
+            } else if (codePoint == '}' && depth > 0) {
+                depth--;
+            }
+            if (depth > 0 || codePoint == '{' || codePoint == '}' || codePoint == '*' || codePoint == '?'
+                || (codePoint < 128 && isPathCharacter((char) codePoint))) {
+                spelled.appendCodePoint(codePoint);
+            } else {
+                for (byte b : new String(Character.toChars(codePoint)).getBytes(StandardCharsets.UTF_8)) {
+                    spelled.append('%').append(HEX[(b >> 4) & 0xF]).append(HEX[b & 0xF]);
+                }
+            }
+        }
+        return spelled.toString();
+    }
+
+    /**
+     * The raw request path with the hex digits of its percent escapes in upper case, the case of
+     * {@link #uriSpelling(String)}.
+     *
+     * @param rawPath The raw request path
+     * @return The path with upper case escapes
+     */
+    static String normalizeEscapes(String rawPath) {
+        int percent = rawPath.indexOf('%');
+        if (percent < 0) {
+            return rawPath;
+        }
+        char[] chars = rawPath.toCharArray();
+        for (int i = percent; i < chars.length; i++) {
+            if (chars[i] == '%' && i + 2 < chars.length) {
+                chars[i + 1] = Character.toUpperCase(chars[i + 1]);
+                chars[i + 2] = Character.toUpperCase(chars[i + 2]);
+                i += 2;
+            }
+        }
+        return new String(chars);
+    }
+
+    /**
+     * Whether a URI path holds a character as it is: the unreserved characters, the sub-delimiters,
+     * {@code :}, {@code @} and {@code /}, see RFC 3986.
+     *
+     * @param c The character
+     * @return Whether a URI path holds it unencoded
+     */
+    private static boolean isPathCharacter(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+            || "-._~!$&'()*+,;=:@/".indexOf(c) >= 0;
+    }
+
+    /**
      * A resolved resource.
      *
      * @param url    The URL of the resource
@@ -297,7 +435,13 @@ public class StaticResourceResolver {
         }
     }
 
-    private record Mapping(List<ResourceLoader> loaders, @Nullable PreCompressedResources preCompressed,
+    /**
+     * @param uriMapping    The mapping as a URI spells it, see {@link #uriSpelling(String)}
+     * @param loaders       The loaders of the mapping
+     * @param preCompressed The pre-compressed siblings of the mapping, or {@code null} if it does not serve them
+     * @param cache         The in-memory cache of the mapping, or {@code null} for none
+     */
+    private record Mapping(String uriMapping, List<ResourceLoader> loaders, @Nullable PreCompressedResources preCompressed,
                            @Nullable StaticResourceCache cache) {
     }
 }

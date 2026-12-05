@@ -8,6 +8,10 @@ TIP: Read the https://guides.micronaut.io/latest/micronaut-static-resources.html
 
 TIP: To serve static resources with the settings of a route, e.g. filters, conditions or a `Cache-Control` header, declare them as a functional route, see <<functionalRoutesStaticResources, Static Resources>> of the functional routes.
 
+=== Request Paths
+
+A mapping matches the raw request path the way a route does. Its literal segments, which are the server context path and the directories of the mapping, must appear in the request URL exactly as configured. Only the segments the wildcards match may be percent-encoded, and they are decoded before the resource is looked up. With the mapping `/docs/**` and the context path `/app`, `/app/docs/my%20file.txt` serves `my file.txt`, but `/app/d%6Fcs/my%20file.txt` and `/%61pp/docs/my%20file.txt` match nothing. A literal character that a URL cannot contain as it is, such as a space or a character outside ASCII, is matched in its percent-encoded UTF-8 form: the mapping `/team files/**` matches `/team%20files/index.html`, and `/100%/**` matches `/100%25/index.html`. A path with a `.` or `..` segment in the part the wildcards match never resolves to a resource.
+
 === Pre-compressed Files
 
 Set `pre-compressed` on a mapping to serve compressed files produced at build time, e.g. by a frontend bundler, instead of compressing on every request:
