@@ -3,9 +3,11 @@ package io.micronaut.context.python;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.inject.qualifiers.Qualifiers;
 import org.graalvm.polyglot.Context;
+import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.PolyglotException;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
 import java.util.Map;
 
 import static io.micronaut.context.python.PythonContextRuntime.PYTHON;
@@ -48,6 +50,94 @@ final class PythonApplicationRuntimeTest {
             PythonApplicationRuntime runtime = applicationContext.getBean(PythonApplicationRuntime.class);
             assertNull(runtime.pool());
             assertSame(applicationContext.getBean(PythonPool.class), applicationContext.getBean(PythonPool.class));
+        }
+    }
+
+    @Test
+    void invokePooledUsesAnInstanceWhenThePoolIsDisabled() {
+        try (ApplicationContext applicationContext = ApplicationContext.run(Map.of("micronaut.python.pool.enabled", false))) {
+            Context context = applicationContext.getBean(Context.class);
+            context.eval(PYTHON, """
+                class Greeter:
+                    def greet(self, name: str) -> str:
+                        return f"hello {name}"
+                """);
+            var reference = new PythonContextRuntime.PythonClassReference(
+                "__main__",
+                "Greeter",
+                new String[0],
+                "Greeter",
+                "class-instance:__main__.Greeter"
+            );
+
+            Value result = PythonContextRuntime.invokePooled(reference, "greet", "pen");
+
+            assertEquals("hello pen", result.asString());
+            Value first = PythonContextRuntime.withPooled(reference, value -> value);
+            Value second = PythonContextRuntime.withPooled(reference, value -> value);
+            assertSame(first, second, "the unpooled path should cache the no-arg instance");
+        }
+    }
+
+    @Test
+    void withPooledMayReturnNullOnThePrimaryContextPath() {
+        try (ApplicationContext applicationContext = ApplicationContext.run(Map.of("micronaut.python.pool.enabled", false))) {
+            Context context = applicationContext.getBean(Context.class);
+            context.eval(PYTHON, """
+                class Marker:
+                    pass
+                """);
+            var reference = new PythonContextRuntime.PythonClassReference(
+                "__main__",
+                "Marker",
+                new String[0],
+                "Marker",
+                "class-instance:__main__.Marker"
+            );
+
+            Object[] seen = new Object[1];
+            Object result = PythonContextRuntime.withPooled(reference, value -> {
+                seen[0] = value;
+                return null;
+            });
+
+            assertNotNull(seen[0], "the callback must still run");
+            assertNull(result);
+        }
+    }
+
+    @Test
+    void aSecondApplicationReusingTheContextGetsAFreshUnpooledBean() throws IOException {
+        PythonContextRuntime.setReuseContext(false);
+        PythonContextRuntime.resetContext();
+        try (Context context = GraalPyContextFactory.bootstrapReusableContext(getClass().getClassLoader())) {
+            var reference = new PythonContextRuntime.PythonClassReference(
+                "__main__",
+                "Counter",
+                new String[0],
+                "Counter",
+                "class-instance:__main__.Counter"
+            );
+            try (ApplicationContext first = ApplicationContext.run(Map.of("micronaut.python.pool.enabled", false))) {
+                assertSame(context, first.getBean(Context.class));
+                first.getBean(Context.class).eval(PYTHON, """
+                    class Counter:
+                        def __init__(self):
+                            self.value = 0
+                        def bump(self):
+                            self.value += 1
+                            return self.value
+                    """);
+                assertEquals(1, PythonContextRuntime.withPooled(reference, value -> value.invokeMember("bump")).asInt());
+            }
+            try (ApplicationContext second = ApplicationContext.run(Map.of("micronaut.python.pool.enabled", false))) {
+                assertSame(context, second.getBean(Context.class));
+                assertEquals(1, PythonContextRuntime.withPooled(reference, value -> value.invokeMember("bump")).asInt(),
+                    "the second application should get a fresh no-arg instance after the first mutated it");
+            }
+        } finally {
+            PythonContextRuntime.setReuseContext(false);
+            PythonContextRuntime.resetContext();
         }
     }
 

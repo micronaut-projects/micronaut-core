@@ -228,10 +228,10 @@ public final class PythonContextRuntime {
 
     /**
      * Uninstall every installed application runtime, so no application is running as far as
-     * generated code is concerned; with context reuse enabled it only reloads the Python modules
-     * of the primary context. An application shutting down uninstalls its own runtime through
-     * {@link GraalPyContextFactory}; this method serves tests and tooling that reset the JVM-wide
-     * state between applications.
+     * generated code is concerned; with context reuse enabled it reloads the Python modules
+     * of the primary context and drops cached no-arg {@code @ContextPooled} instances. An
+     * application shutting down uninstalls its own runtime through {@link GraalPyContextFactory};
+     * this method serves tests and tooling that reset the JVM-wide state between applications.
      */
     public static void resetContext() {
         PythonApplicationRuntime runtime = PythonApplicationRuntime.current();
@@ -239,6 +239,7 @@ public final class PythonContextRuntime {
             return;
         }
         if (isReuseContext()) {
+            PythonContextRegistry.forgetPooledInstances(runtime.context());
             runtime.context().eval(RELOAD_MODULES_SOURCE);
             return;
         }
@@ -572,7 +573,7 @@ public final class PythonContextRuntime {
     public static Value findPooledClass(PythonClassReference classReference) {
         if (usePrimaryContext()) {
             // the primary context is shared: the load runs inside a frame of it
-            return withPrimaryContext(context -> findClass(classReference, context));
+            return Objects.requireNonNull(withPrimaryContext(context -> pooledInstance(classReference, context)));
         }
         Context entered = enteredContext();
         if (entered != null) {
@@ -601,7 +602,7 @@ public final class PythonContextRuntime {
         // the caller owns the context (a borrowed pooled context, its loop's context); the load is
         // still counted as an execution so a close waits for it
         return PythonContextRegistry.withExecutionFrame(context, () -> useGivenContext()
-            ? findClass(classReference, context)
+            ? pooledInstance(classReference, context)
             : getPythonPool().getClass(context, classReference));
     }
 
@@ -610,17 +611,17 @@ public final class PythonContextRuntime {
      *
      * @param classReference The Python class reference
      * @param fn Function receiving the pooled Value
-     * @param <T> Result type returned by the function
+     * @param <T> Result type returned by the function; may be {@code null} when the function returns {@code null}
      * @return Result returned from the function
      * @since 5.2.0
      */
     @UsedByGeneratedCode
-    public static <T> T withPooled(PythonClassReference classReference, java.util.function.Function<Value, T> fn) {
+    public static <T extends @Nullable Object> @Nullable T withPooled(PythonClassReference classReference, java.util.function.Function<Value, T> fn) {
         if (shouldOffloadPooledExecution()) {
             return offloadPooledExecution(() -> withPooled(classReference, fn));
         }
         if (usePrimaryContext()) {
-            return withPrimaryContext(context -> fn.apply(findClass(classReference, context)));
+            return withPrimaryContext(context -> fn.apply(pooledInstance(classReference, context)));
         }
         Context entered = enteredContext();
         if (entered != null) {
@@ -788,7 +789,7 @@ public final class PythonContextRuntime {
             && PythonAsyncioRuntime.currentEventLoopForContext() == null;
     }
 
-    static <T> T offloadPooledExecution(Supplier<T> action) {
+    static <T extends @Nullable Object> T offloadPooledExecution(Supplier<T> action) {
         BeanProvider<ExecutorService> provider = pooledExecutorServiceProvider();
         if (provider == null || !provider.isResolvable()) {
             return action.get();
@@ -864,7 +865,7 @@ public final class PythonContextRuntime {
      */
     @UsedByGeneratedCode
     public static Value invokePooled(PythonClassReference classReference, String methodName, Object... args) {
-        return withPooled(classReference, v -> PythonInvocation.invokePooledMethod(v, methodName, args));
+        return Objects.requireNonNull(withPooled(classReference, v -> PythonInvocation.invokePooledMethod(v, methodName, args)));
     }
 
     /**
@@ -879,9 +880,9 @@ public final class PythonContextRuntime {
      */
     @UsedByGeneratedCode
     public static CompletionStage<?> invokePooledAsync(PythonClassReference classReference, String methodName, Object... args) {
-        return withPooledStage(classReference, v -> PythonAsyncioRuntime.toCompletionStage(
+        return Objects.requireNonNull(withPooledStage(classReference, v -> PythonAsyncioRuntime.toCompletionStage(
             PythonInvocation.invokePooledMethod(v, methodName, args)
-        ));
+        )));
     }
 
     /**
@@ -916,9 +917,9 @@ public final class PythonContextRuntime {
      */
     @UsedByGeneratedCode
     public static Publisher<?> invokePooledPublisher(PythonClassReference classReference, String methodName, Object... args) {
-        return withPooled(classReference, v -> PythonAsyncioRuntime.generatorToPublisher(
+        return Objects.requireNonNull(withPooled(classReference, v -> PythonAsyncioRuntime.generatorToPublisher(
             PythonInvocation.invokePooledMethod(v, methodName, args)
-        ));
+        )));
     }
 
     /**
@@ -939,12 +940,12 @@ public final class PythonContextRuntime {
         ));
     }
 
-    private static CompletionStage<?> withPooledStage(PythonClassReference classReference, Function<Value, CompletionStage<?>> fn) {
+    private static @Nullable CompletionStage<?> withPooledStage(PythonClassReference classReference, Function<Value, CompletionStage<?>> fn) {
         if (shouldOffloadPooledExecution()) {
             return offloadPooledExecution(() -> withPooledStage(classReference, fn));
         }
         if (usePrimaryContext()) {
-            return withPrimaryContext(context -> fn.apply(findClass(classReference, context)));
+            return withPrimaryContext(context -> fn.apply(pooledInstance(classReference, context)));
         }
         Context entered = enteredContext();
         if (entered != null) {
@@ -1533,6 +1534,25 @@ public final class PythonContextRuntime {
             length--;
         }
         return length == args.length ? args : Arrays.copyOf(args, length);
+    }
+
+    /**
+     * The instance used for {@code @ContextPooled} calls when there is no Python pool: a no-arg
+     * constructor is invoked once per context and cached, matching {@link PythonPool} behavior.
+     * Callers share the published instance. Concurrent first use can run the constructor more than
+     * once; {@code putIfAbsent} then keeps one instance and the others are discarded.
+     */
+    private static Value pooledInstance(PythonClassReference classReference, Context context) {
+        Map<String, Value> instances = PythonContextRegistry.state(context).instances;
+        String key = classReference.cacheKey();
+        Value existing = instances.get(key);
+        if (existing != null) {
+            return existing;
+        }
+        Value pythonClass = findClass(classReference, context);
+        Value created = pythonClass.canInstantiate() ? pythonClass.newInstance() : pythonClass;
+        Value prior = instances.putIfAbsent(key, created);
+        return prior != null ? prior : created;
     }
 
     /**
