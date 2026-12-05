@@ -1310,6 +1310,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
      * @param request The request
      * @return The read timeout, or {@code null} for the read timeout of the configuration
      */
+    @Internal
     public static @Nullable Duration readTimeoutOverride(HttpRequest<?> request) {
         Duration readIdleTimeout = request.getAttribute(READ_IDLE_TIMEOUT, Duration.class).orElse(null);
         if (readIdleTimeout != null) {
