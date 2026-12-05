@@ -84,7 +84,6 @@ class RequestTimeoutsTest {
     }
 
     @Test
-    @ClientDisabledCondition.ClientDisabled(httpClient = ClientDisabledCondition.JDK) // the JDK client has no read timeout for the body
     void aShorterReadTimeoutOfTheRequestWhileTheBodyIsRead() throws Exception {
         try (RawUpstream upstream = new RawUpstream();
              ServerUnderTest server = server("30s");
