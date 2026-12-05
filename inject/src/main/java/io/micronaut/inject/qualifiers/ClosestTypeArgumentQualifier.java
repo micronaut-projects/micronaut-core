@@ -21,13 +21,16 @@ import io.micronaut.core.reflect.ClassUtils;
 import io.micronaut.core.reflect.GenericTypeUtils;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.util.CollectionUtils;
-import io.micronaut.core.util.StreamUtils;
 import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.BeanType;
+import io.micronaut.inject.QualifiedBeanType;
 import org.slf4j.Logger;
 
-import java.util.*;
-import java.util.stream.Collectors;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.List;
 import java.util.stream.Stream;
 
 /**
@@ -64,62 +67,88 @@ public final class ClosestTypeArgumentQualifier<T> implements Qualifier<T> {
     }
 
     @Override
-    public <BT extends BeanType<T>> Stream<BT> reduce(Class<T> beanType, Stream<BT> candidates) {
-        return candidates
-                .filter(candidate -> beanType.isAssignableFrom(candidate.getBeanType()))
-                .map(candidate -> {
-                    List<Class<?>> typeArguments = getTypeArguments(beanType, candidate);
+    public <B extends BeanType<T>> Stream<B> reduce(Class<T> beanType, Stream<B> candidates) {
+        return filterCandidates(beanType, candidates.toList()).stream();
+    }
 
-                    int result = compare(typeArguments);
-                    if (LOG.isTraceEnabled() && result < 0) {
-                        LOG.trace("Bean type {} is not compatible with candidate generic types [{}] of candidate {}", beanType, CollectionUtils.toString(typeArguments), candidate);
-                    }
-                    return new AbstractMap.SimpleEntry<>(candidate, result);
-                })
-                .filter(entry -> entry.getValue() > -1)
-                .collect(StreamUtils.minAll(
-                        Comparator.comparingInt(Map.Entry::getValue),
-                        Collectors.toList())
-                )
-                .stream()
-                .map(Map.Entry::getKey);
+    @Override
+    public <B extends BeanType<T>> Collection<B> filter(Class<T> beanType, Collection<B> candidates) {
+        return filterCandidates(beanType, candidates);
+    }
+
+    @Override
+    public <B extends QualifiedBeanType<T>> Collection<B> filterQualified(Class<T> beanType, Collection<B> candidates) {
+        return filterCandidates(beanType, candidates);
+    }
+
+    private <B extends BeanType<T>> Collection<B> filterCandidates(Class<T> beanType, Collection<B> candidates) {
+        if (candidates.isEmpty()) {
+            return Collections.emptyList();
+        }
+        int bestScore = Integer.MAX_VALUE;
+        List<B> best = null;
+        for (B candidate : candidates) {
+            int score = scoreCandidate(beanType, candidate);
+            if (score >= 0 && score <= bestScore) {
+                if (best == null) {
+                    best = new ArrayList<>(2);
+                } else if (score < bestScore) {
+                    best.clear();
+                }
+                bestScore = score;
+                best.add(candidate);
+            }
+        }
+        return best != null ? best : Collections.emptyList();
+    }
+
+    private int scoreCandidate(Class<T> beanType, BeanType<T> candidate) {
+        if (!beanType.isAssignableFrom(candidate.getBeanType())) {
+            return -1;
+        }
+        if (candidate instanceof BeanDefinition<?> definition) {
+            List<Argument<?>> arguments = definition.getTypeArguments(beanType);
+            int result = -1;
+            if (arguments.size() == typeArguments.length) {
+                result = 0;
+                for (int i = 0; i < typeArguments.length && result >= 0; i++) {
+                    result = addTypeScore(result, i, arguments.get(i).getType());
+                }
+            }
+            if (LOG.isTraceEnabled() && result < 0) {
+                LOG.trace("Bean type {} is not compatible with candidate generic types [{}] of candidate {}", beanType, CollectionUtils.toString(arguments), candidate);
+            }
+            return result;
+        }
+        Class<?>[] classes = GenericTypeUtils.resolveTypeArguments(candidate.getBeanType(), beanType);
+        int result = -1;
+        if (classes.length == typeArguments.length) {
+            result = 0;
+            for (int i = 0; i < typeArguments.length && result >= 0; i++) {
+                result = addTypeScore(result, i, classes[i]);
+            }
+        }
+        if (LOG.isTraceEnabled() && result < 0) {
+            LOG.trace("Bean type {} is not compatible with candidate generic types [{}] of candidate {}", beanType, Arrays.toString(classes), candidate);
+        }
+        return result;
     }
 
     /**
-     * @param classesToCompare An array of classes
-     * @return Whether the types are compatible
+     * Adds the distance of the candidate type argument to the requested type argument at the given index.
+     *
+     * @param current The current score
+     * @param index The type argument index
+     * @param candidateType The candidate type argument
+     * @return The new score or -1 if the candidate type argument is not compatible
      */
-    private int compare(List<Class<?>> classesToCompare) {
-        if (classesToCompare.isEmpty() && typeArguments.length == 0) {
-            return 0;
-        } else if (classesToCompare.size() != typeArguments.length) {
-            return -1;
-        } else {
-            int comparison = 0;
-            for (int i = 0; i < classesToCompare.size(); i++) {
-                if (typeArguments[i] == Object.class) {
-                    continue;
-                }
-                Class<?> left = classesToCompare.get(i);
-                List<Class<?>> hierarchy =  hierarchies[i];
-                int index = hierarchy.indexOf(left);
-                if (index == -1) {
-                    comparison = -1;
-                    break;
-                }
-                comparison = comparison + index;
-            }
-            return comparison;
+    private int addTypeScore(int current, int index, Class<?> candidateType) {
+        Class<?> target = typeArguments[index];
+        if (target == Object.class || candidateType == target) {
+            return current;
         }
-    }
-
-    private <BT extends BeanType<T>> List<Class<?>> getTypeArguments(Class<T> beanType, BT candidate) {
-        if (candidate instanceof BeanDefinition) {
-            BeanDefinition<BT> definition = (BeanDefinition<BT>) candidate;
-            return definition.getTypeArguments(beanType).stream().map(Argument::getType).collect(Collectors.toList());
-        } else {
-            return Arrays.asList(GenericTypeUtils.resolveTypeArguments(candidate.getBeanType(), beanType));
-        }
+        int distance = hierarchies[index].indexOf(candidateType);
+        return distance == -1 ? -1 : current + distance;
     }
 
     @Override
