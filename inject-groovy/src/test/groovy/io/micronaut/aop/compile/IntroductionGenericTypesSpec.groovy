@@ -363,7 +363,7 @@ interface MyBus extends JavaCommandBus {
         when:
         ApplicationContext context = ApplicationContext.run()
         def instance = ((InstantiatableBeanDefinition) beanDefinition).instantiate(context)
-        JavaCommand<String> command = { -> 'test' } as JavaCommand<String>
+        JavaCommand<Object> command = { -> 'test' } as JavaCommand<Object>
 
         then:"the method is invocable"
         instance.send(command) == command
