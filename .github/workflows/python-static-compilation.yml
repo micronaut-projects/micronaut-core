@@ -86,7 +86,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: "🔧 Setup GraalVM CE"
-        uses: graalvm/setup-graalvm@f70bc8032f90a104502824a54bcb94b6f01715bc # v1
+        uses: graalvm/setup-graalvm@aa9f8f0403ea5923f3136e7d965d41f98c28ac37 # v1
         with:
           distribution: 'graalvm'
           java-version: '25'
@@ -149,7 +149,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: "🔧 Setup GraalVM CE"
-        uses: graalvm/setup-graalvm@f70bc8032f90a104502824a54bcb94b6f01715bc # v1
+        uses: graalvm/setup-graalvm@aa9f8f0403ea5923f3136e7d965d41f98c28ac37 # v1
         with:
           distribution: 'graalvm'
           java-version: '25'
