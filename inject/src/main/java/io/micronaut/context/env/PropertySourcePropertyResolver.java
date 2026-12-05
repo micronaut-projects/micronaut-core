@@ -44,6 +44,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.ListIterator;
@@ -93,25 +94,48 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
     private volatile ResolverState state = new ResolverState();
     /**
      * The state that catalog writes go into. The same instance as {@link #state}, except while a
-     * refresh builds a replacement that is not published yet. Guarded by {@link #catalogLock}.
+     * refresh builds a replacement, or {@link #addToCopy(Runnable)} writes into a copy, or a start
+     * processes its property sources into a copy, see
+     * {@link #processReadPropertySource(PropertySource, PropertySource.PropertyConvention)}, that is
+     * not published yet. Guarded by {@link #catalogLock}.
      */
     private ResolverState writeState = state;
     /**
      * Changed by every change that can change what a lookup or a placeholder resolution
      * returns: a property source processed, the caches reset, the state reset or a refreshed state
-     * published. See {@link #getRevision()}. It is odd while a property source is being processed
-     * into the published catalogs, and lookups neither read nor fill the caches then. A cached
-     * value is kept with the revision read before the catalogs, and is only used while the
-     * revision is the same, so a lookup that read the catalogs before a change cannot leave its
-     * value for the lookups after it.
+     * or a copy written by {@link #addToCopy(Runnable)} or by a start published. See {@link #getRevision()}. It
+     * is odd while a property source is being processed into the published catalogs, and lookups
+     * neither read nor fill the caches then. A cached value is kept with the revision read before
+     * the catalogs, and is only used while the revision is the same, so a lookup that read the
+     * catalogs before a change cannot leave its value for the lookups after it.
      */
     private final AtomicLong revision = new AtomicLong();
     /**
-     * The thread {@link #refresh(Runnable)} is building a replacement state on, or {@code null}
-     * outside a refresh. Written under {@link #catalogLock}, read without it by every lookup.
+     * The thread {@link #refresh(Runnable)} is building a replacement state on, or
+     * {@link #addToCopy(Runnable)} is writing a copy on, or a start is processing a property source
+     * into its copy on, or {@code null} otherwise. Written under {@link #catalogLock}, read without it
+     * by every lookup.
      */
     @SuppressWarnings("java:S3077") // a thread reference, not a mutable object
     private volatile Thread refreshingThread;
+    /**
+     * Whether {@link #refreshingThread} is writing a copy, in {@link #addToCopy(Runnable)} or for a
+     * start, rather than building a replacement in {@link #refresh(Runnable)}. Guarded by
+     * {@link #catalogLock}.
+     */
+    private boolean adding;
+    /**
+     * The thread whose start processes its property sources into {@link #writeState}, a copy that is
+     * not published yet, or {@code null}. Written under {@link #catalogLock}, read without it by
+     * every lookup, see {@link #readState()}.
+     */
+    private Thread startingThread;
+    /**
+     * That copy as the start's last property source has left it, which the starting thread reads
+     * between two of them, or {@code null}. Written under {@link #catalogLock}.
+     */
+    @SuppressWarnings("java:S3077") // only read while no property source is processed into it
+    private volatile ResolverState startCopy;
     /**
      * The state that the lookups of the current thread are kept on while
      * {@link #onState(ResolverState, Supplier)} runs them a second time. The outermost second run
@@ -119,6 +143,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
      * second run keeps an entry without a value, as {@link ThreadLocal#get()} leaves one. The
      * holder is a JDK type, so that a thread that outlives this resolver keeps nothing of it.
      */
+    @SuppressWarnings("ThreadLocalUsage") // per resolver by design
     private final ThreadLocal<Object[]> pinnedState = new ThreadLocal<>();
     /**
      * The number of threads whose lookups are kept on a state that way. It is zero unless a
@@ -182,6 +207,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
 
     void reset() {
         synchronized (catalogLock) {
+            publishStartCopy();
             ResolverState empty = new ResolverState();
             writeState = empty;
             if (refreshingThread == null) {
@@ -199,12 +225,14 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
      * cannot resolve) must be answered from the catalog being built, not from the one the rebuild
      * is replacing. Every other thread keeps reading the published state until the rebuild is
      * published in one step, except for a thread that {@link #onState(ResolverState, Supplier)}
-     * keeps on the state a lookup has started with.
+     * keeps on the state a lookup has started with. The starting thread also reads its start's copy
+     * between two of its property sources, such as in {@link PropertySource#getConvention()}.
      *
      * @return The state to read the catalogs and the caches from
      */
     private ResolverState readState() {
-        if (refreshingThread == Thread.currentThread()) {
+        Thread current = Thread.currentThread();
+        if (refreshingThread == current) {
             // Only the refreshing thread takes this branch, and it holds `catalogLock` for the
             // whole rebuild, so it reads a field that no other thread can be writing.
             return writeState;
@@ -216,6 +244,14 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
             Object[] pinned = pinnedState.get();
             if (pinned != null && pinned[0] != null) {
                 return (ResolverState) pinned[0];
+            }
+        }
+        // A plain read, a hint: a stale value only leads to the checks below. A start notes its thread
+        // before it keeps its copy in the volatile field, so the second check rules out another's.
+        if (startingThread == current) {
+            ResolverState copy = startCopy;
+            if (copy != null && startingThread == current) {
+                return copy;
             }
         }
         return state;
@@ -284,19 +320,204 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
      */
     void refresh(Runnable rebuild) {
         synchronized (catalogLock) {
-            if (refreshingThread != null) {
+            publishStartCopy();
+            if (refreshingThread != null && !adding) {
                 // Already inside a refresh, its outermost call publishes.
                 rebuild.run();
                 return;
             }
+            // A refresh that a property source runs while it is added publishes as any other refresh
+            // does, and the add goes on writing into a copy of what it published. If it fails, the
+            // add goes on writing into its copy.
+            boolean insideAdd = adding;
+            ResolverState before = writeState;
+            boolean published = false;
+            adding = false;
             refreshingThread = Thread.currentThread();
             try {
                 rebuild.run();
                 state = writeState;
                 revision.addAndGet(2);
+                published = true;
+            } finally {
+                adding = insideAdd;
+                refreshingThread = insideAdd ? Thread.currentThread() : null;
+                if (!published) {
+                    writeState = before;
+                } else if (insideAdd) {
+                    writeState = copyForAdd(state);
+                } else {
+                    writeState = state;
+                }
+            }
+        }
+    }
+
+    /**
+     * Adds property sources to the published catalogs. The writes of {@code add} go into a copy of
+     * the published state, which shares the first-letter maps the add does not write into, and the
+     * copy is published in a single step once {@code add} completes, also if it fails, as the writes
+     * of a failed add have always been kept. A lookup on another thread therefore never iterates a
+     * first-letter map that is being written. The lists and maps that indexed keys expand into are
+     * written in place, as before. Inside a refresh, the add writes into the state the refresh is
+     * building, as before.
+     *
+     * @param add The add to run
+     */
+    void addToCopy(Runnable add) {
+        synchronized (catalogLock) {
+            publishStartCopy();
+            if (refreshingThread != null) {
+                // the refresh or the add that this thread runs publishes what is written
+                add.run();
+                return;
+            }
+            writeState = copyForAdd(state);
+            adding = true;
+            refreshingThread = Thread.currentThread();
+            try {
+                add.run();
+            } finally {
+                state = writeState;
+                // processing into the copy and resetting its caches leave it unchanged, as they do while a refresh builds
+                revision.addAndGet(2);
+                refreshingThread = null;
+                adding = false;
+            }
+        }
+    }
+
+    /**
+     * A copy of the published state for an add to write into.
+     *
+     * @param published The published state
+     * @return The copy
+     */
+    private static ResolverState copyForAdd(ResolverState published) {
+        // Odd from now on, as while a property source is processed into a state: a lookup that
+        // reads the published state no longer caches what it reads, nor replaces what is
+        // remembered for the copy, which shares those remembered values. A loop rather than
+        // getAndUpdate, whose lambda would be one more class for every start to load.
+        long revision = published.revision.get();
+        while (!published.revision.compareAndSet(revision, revision | 1)) {
+            revision = published.revision.get();
+        }
+        return new ResolverState(published);
+    }
+
+    /**
+     * Processes a property source that a start or a refresh reads. Within a refresh, or an add on
+     * this thread, it is processed into what they write, as before. Otherwise it is one of a start's
+     * property sources, which all go into one copy of the published state, as an add's do, see
+     * {@link #addToCopy(Runnable)}. {@link #publishStartCopy()} publishes the copy in one step once
+     * the start has processed them, also if it fails, or first when anything else writes or compares
+     * the catalogs between two of them. Until then lookups on other threads see the properties from
+     * before the start, never a first-letter map being written; the starting thread sees the copy.
+     *
+     * <p>As with an add, the copy shares with the published state the lists and maps that indexed
+     * keys expand into, which are written in place, and the remembered random values, which a lookup
+     * on the starting thread replaces if the text has changed. So if the published state is not
+     * empty, as after a refresh of a stopped environment, a lookup on another thread can see such a
+     * list change, or get a new random value each time, before the copy is published.</p>
+     *
+     * @param propertySource The property source
+     * @param convention     The property convention
+     */
+    void processReadPropertySource(PropertySource propertySource, PropertySource.PropertyConvention convention) {
+        synchronized (catalogLock) {
+            if (refreshingThread != null) {
+                // under the lock only this thread can be writing, within its own refresh or add, which publishes what is written
+                processPropertySource(propertySource, convention);
+                return;
+            }
+            Thread current = Thread.currentThread();
+            if (startingThread != current) {
+                // the first property source of this start, or the first after its copy was published
+                publishStartCopy();
+                writeState = copyForAdd(state);
+                startingThread = current;
+            }
+            // as addToCopy does: this thread's lookups read the copy, and calls nested in the property source see an add
+            adding = true;
+            refreshingThread = current;
+            try {
+                processPropertySource(propertySource, convention);
             } finally {
                 refreshingThread = null;
-                writeState = state;
+                adding = false;
+                // what this thread reads until its next property source, see readState()
+                startCopy = writeState;
+            }
+        }
+    }
+
+    /**
+     * Publishes the copy that a start processes its property sources into, if there is one: when the
+     * start has processed them, also if it fails, and first by everything else that writes or
+     * compares the catalogs, which then finds them as the start has left them. Does nothing within a
+     * refresh, or within a property source that this thread processes.
+     */
+    void publishStartCopy() {
+        synchronized (catalogLock) {
+            if (startingThread != null && refreshingThread == null) {
+                state = writeState;
+                // processing into the copy left it unchanged, as an add's does
+                revision.addAndGet(2);
+                startingThread = null;
+                startCopy = null;
+            }
+        }
+    }
+
+    /**
+     * Notes that a start or a refresh is about to process the property sources of the given
+     * snapshot into the catalogs that writes go into now. Until it has processed them all, the
+     * catalogs hold no processed snapshot.
+     *
+     * @param snapshot The snapshot
+     */
+    void startProcessing(RegistrySnapshot snapshot) {
+        synchronized (catalogLock) {
+            publishStartCopy();
+            writeState.pendingSnapshot = snapshot;
+            writeState.processedSnapshot = null;
+        }
+    }
+
+    /**
+     * Keeps the given snapshot with the catalogs once all of its property sources are processed,
+     * if they were all processed into the catalogs that writes go into now.
+     *
+     * @param snapshot The snapshot
+     */
+    void finishProcessing(RegistrySnapshot snapshot) {
+        synchronized (catalogLock) {
+            if (writeState.pendingSnapshot == snapshot) {
+                writeState.processedSnapshot = snapshot;
+            }
+        }
+    }
+
+    /**
+     * Processes a property source added to a running environment, see {@link #addToCopy(Runnable)},
+     * unless the catalogs that writes go into hold it already: a start or a refresh that took its
+     * snapshot after the add registered the property source processed it there, in its order, and
+     * the add does not process it a second time, on top of the others.
+     *
+     * @param propertySource          The property source
+     * @param convention              The property convention
+     * @param snapshotsWhenRegistered How many snapshots had been taken when the add registered it
+     */
+    void processAddedPropertySource(PropertySource propertySource, PropertySource.PropertyConvention convention, long snapshotsWhenRegistered) {
+        synchronized (catalogLock) {
+            publishStartCopy();
+            RegistrySnapshot snapshot = writeState.processedSnapshot;
+            if (snapshot == null || snapshot.number() <= snapshotsWhenRegistered || !snapshot.propertySources().contains(propertySource)) {
+                log.debug("Processing property source: {} convention: {}", propertySource.getName(), convention);
+                // into a copy of the published catalogs, which lookups on other threads keep reading until it is published
+                addToCopy(() -> processPropertySource(propertySource, convention));
+            } else {
+                log.debug("Property source {} was already processed, in its order, by the read of snapshot {}", propertySource.getName(), snapshot.number());
             }
         }
     }
@@ -314,9 +535,11 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
         // lock is taken before the change runs, as a refresh takes it before the environment locks
         // its property sources, so the two locks are always taken in the same order.
         synchronized (catalogLock) {
-            Map<String, DefaultPropertyEntry>[] copiedCatalog = copyCatalog(state.catalog);
+            publishStartCopy();
+            // inside an add, with what it has written so far, as before
+            Map<String, DefaultPropertyEntry>[] copiedCatalog = copyCatalog((adding ? writeState : state).catalog);
             change.run();
-            return diffCatalog(copiedCatalog, state.catalog);
+            return diffCatalog(copiedCatalog, (adding ? writeState : state).catalog);
         }
     }
 
@@ -673,7 +896,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
                 Optional<T> converted;
                 if (entries != null) {
                     // iff entries is null, the value is from placeholderResolutionCache and doesn't need this step
-                    value = resolvePlaceHoldersIfNecessary(currentState, value);
+                    value = resolvePlaceHoldersIfNecessary(currentState, value, name, lookupRevision);
                     cache(currentState.placeholderResolutionCache, name, value, lookupRevision);
                 }
                 if (requiredType.isInstance(value) && !CollectionUtils.isIterableOrMap(requiredType)) {
@@ -971,6 +1194,7 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
     @SuppressWarnings("MagicNumber")
     protected void processPropertySource(PropertySource properties, PropertySource.PropertyConvention convention) {
         synchronized (catalogLock) {
+            publishStartCopy();
             // The state the writes go into: the published one, or the replacement a refresh publishes
             ResolverState target = writeState;
             // odd while its catalogs change
@@ -1340,6 +1564,11 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
                 if (allowCreate && entries == null) {
                     entries = new LinkedHashMap<>(5);
                     catalog[index] = entries;
+                } else if (allowCreate && resolverState.sharedMaps != null && !resolverState.sharedMaps.isEmpty() && resolverState.sharedMaps.remove(entries)) {
+                    // A map that a copy shares with the published state is copied before the copy writes into it. A start's
+                    // copy usually shares none, as it starts from nothing, and skips the lookup for each of its writes.
+                    entries = new LinkedHashMap<>(entries);
+                    catalog[index] = entries;
                 }
                 return entries;
             }
@@ -1392,6 +1621,98 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
             // the caches of a replacement being refreshed are not the published ones
             revision.incrementAndGet();
         }
+    }
+
+    /**
+     * Resets the caches, and forgets what the expressions of the properties have resolved to, as a
+     * property source added to or removed from a running environment does.
+     */
+    void resetCachesAndRememberedValues() {
+        // Forgotten before the revision changes: a lookup that reads the new revision then finds the
+        // values forgotten, so what it caches for that revision is what is remembered again.
+        readState().rememberedValues.clear();
+        resetCaches();
+    }
+
+    /**
+     * Resolves the placeholders of a property's text, with the memory of its expressions.
+     *
+     * @param resolverState  The state the text was read from
+     * @param text           The text
+     * @param place          Where the text was found: the name it was looked up by, a {@link ListElement} or a {@link MapValue}
+     * @param lookupRevision The revision read before the catalogs
+     * @return The text with its placeholders resolved
+     */
+    private Object resolvePlaceholders(ResolverState resolverState, String text, Object place, long lookupRevision) {
+        if (propertyPlaceholderResolver instanceof DefaultPropertyPlaceholderResolver placeholderResolver) {
+            return placeholderResolver.resolveRequiredPlaceholdersObject(text, (placeholder, expression) ->
+                value -> remember(resolverState, place, text, new ExpressionPosition(placeholder, expression), value, lookupRevision));
+        }
+        return propertyPlaceholderResolver.resolveRequiredPlaceholdersObject(text);
+    }
+
+    /**
+     * What an expression of a property's text resolves to, the value remembered for it if there is one.
+     *
+     * <p>Some expressions, such as {@code random.port}, resolve to another value every time, and the
+     * cache of resolved values is not used after a property source is processed. A property source
+     * that reads such a value while the property sources are being processed would be left with one
+     * that no later lookup returns. So the resolvers of such expressions, the
+     * {@link RememberingPropertyExpressionResolver}s, remember what an expression has resolved to
+     * here, with the text, by the place the text was found at and the position of the expression in
+     * it. It is used again for as long as a lookup finds the same text there. The other expressions
+     * of the text, such as the property that {@code http://${app.host}:${random.port}/} names, are
+     * resolved as before, by every lookup that does not find the value cached.</p>
+     *
+     * <p>A lookup that read the text before a property source replaced it can finish after a later
+     * lookup has remembered the replacement. Like the caches, the memory only takes a text from a
+     * lookup that has read the catalogs as they still are, or from the thread that is changing them,
+     * which holds their lock and so reads them as they are. It also takes it when nothing is
+     * remembered at the place: what is remembered for a text is only used by a lookup that finds the
+     * same text.</p>
+     *
+     * @param resolverState  The state the text was read from
+     * @param place          Where the text was found, see {@link #resolvePlaceholders(ResolverState, String, Object, long)}
+     * @param text           The text
+     * @param position       The position of the expression in the text
+     * @param value          Resolves the expression
+     * @param lookupRevision The revision read before the catalogs
+     * @return What the expression resolves to
+     */
+    private Object remember(ResolverState resolverState, Object place, String text, ExpressionPosition position,
+                            Supplier<Object> value, long lookupRevision) {
+        RememberedText remembered = resolverState.rememberedValues.get(place);
+        if (remembered != null && remembered.text().equals(text)) {
+            Object rememberedValue = remembered.values().get(position);
+            if (rememberedValue != null) {
+                return rememberedValue;
+            }
+        }
+        Object resolved = value.get();
+        boolean changingCatalogs = Thread.holdsLock(catalogLock);
+        Object[] result = {resolved};
+        // Checked within compute, which a lookup at the place by another thread waits for: by the time
+        // another lookup can read a text that this one has not read, the revision has changed.
+        resolverState.rememberedValues.compute(place, (key, earlier) -> {
+            if (earlier != null && earlier.text().equals(text)) {
+                // what a lookup of another thread may have remembered for the expression meanwhile
+                Object other = earlier.values().putIfAbsent(position, resolved);
+                if (other != null) {
+                    result[0] = other;
+                }
+                return earlier;
+            }
+            boolean current = earlier == null
+                || changingCatalogs
+                || ((lookupRevision & 1) == 0 && resolverState.revision.get() == lookupRevision);
+            if (!current) {
+                return earlier;
+            }
+            Map<ExpressionPosition, Object> values = new ConcurrentHashMap<>(2);
+            values.put(position, resolved);
+            return new RememberedText(text, values);
+        });
+        return result[0];
     }
 
     /**
@@ -1463,10 +1784,28 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
      * @return The value with its placeholders resolved
      */
     private Object resolvePlaceHoldersIfNecessary(ResolverState resolverState, Object value) {
+        return resolvePlaceHoldersIfNecessary(resolverState, value, null, 0);
+    }
+
+    /**
+     * Resolves the placeholders of a value. The expressions that remember what they resolve to,
+     * such as the random ones, keep it for the place the text was found at.
+     *
+     * @param resolverState  The state the value was read from, which the properties the
+     *                       placeholders name are read from too
+     * @param value          The value
+     * @param place          Where the value was found: the name it was looked up by, a {@link ListElement}
+     *                       or a {@link MapValue}; {@code null} if nothing is remembered
+     * @param lookupRevision The revision read before the catalogs
+     * @return The value with its placeholders resolved
+     */
+    private Object resolvePlaceHoldersIfNecessary(ResolverState resolverState, Object value, @Nullable Object place, long lookupRevision) {
         if (value instanceof CharSequence) {
             String str = value.toString();
             if (str.contains(propertyPlaceholderResolver.getPrefix())) {
-                return onState(resolverState, () -> propertyPlaceholderResolver.resolveRequiredPlaceholdersObject(str));
+                return onState(resolverState, () -> place != null
+                    ? resolvePlaceholders(resolverState, str, place, lookupRevision)
+                    : propertyPlaceholderResolver.resolveRequiredPlaceholdersObject(str));
             }
             // without a placeholder there is nothing to resolve
             return str;
@@ -1474,15 +1813,17 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
             List<?> newList = new ArrayList<>(list);
             final ListIterator i = newList.listIterator();
             while (i.hasNext()) {
+                Object elementPlace = place != null ? new ListElement(place, i.nextIndex()) : null;
                 final Object o = i.next();
                 if (o instanceof CharSequence) {
-                    i.set(resolvePlaceHoldersIfNecessary(resolverState, o));
+                    i.set(resolvePlaceHoldersIfNecessary(resolverState, o, elementPlace, lookupRevision));
                 } else if (o instanceof Map<?,?> submap) {
                     Map<Object, Object> newMap = CollectionUtils.newLinkedHashMap(submap.size());
                     for (Map.Entry<?, ?> entry : submap.entrySet()) {
                         final Object k = entry.getKey();
                         final Object v = entry.getValue();
-                        newMap.put(k, resolvePlaceHoldersIfNecessary(resolverState, v));
+                        Object valuePlace = elementPlace != null ? new MapValue(elementPlace, k) : null;
+                        newMap.put(k, resolvePlaceHoldersIfNecessary(resolverState, v, valuePlace, lookupRevision));
                     }
                     i.set(newMap);
                 }
@@ -1547,17 +1888,129 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
         // place. A bare key stores its value by reference and clears the name; the next indexed key
         // targeting that base copies the value once and records it here. Guarded by `catalogLock`.
         private final Set<String> rawOwnedBases = new HashSet<>();
+        /**
+         * For a copy of a published state, see {@link PropertySourcePropertyResolver#addToCopy(Runnable)}: the first-letter maps it
+         * still shares with the published state, which it copies before it writes into them.
+         * {@code null} for a state that is not a copy.
+         */
+        private final @Nullable Set<Map<String, DefaultPropertyEntry>> sharedMaps;
 
         private final Map<String, CachedValue> containsCache = new ConcurrentHashMap<>(20);
         /**
-         * Cache for values <i>before</i> conversion. This avoids recomputing placeholders, which keeps
-         * random values (e.g. {@code ${random.port}} stable).
+         * Cache for values <i>before</i> conversion. This avoids recomputing placeholders. What
+         * expressions such as {@code ${random.port}} resolve to is kept in
+         * {@link #rememberedValues} as well, which keeps them stable for the lookups of a property.
          */
         private final Map<String, CachedValue> placeholderResolutionCache = new ConcurrentHashMap<>(20);
+        /**
+         * What the {@link RememberingPropertyExpressionResolver}s have resolved the expressions of
+         * the texts to, by the place the text was found at: the name it was looked up by, a
+         * {@link ListElement} or a {@link MapValue}. Unlike the caches it is kept when a property
+         * source is processed. It holds one entry per looked-up name, or place in a list, whose text
+         * holds, or held, such an expression. A refresh publishes another state, so the expressions
+         * are resolved again after a refresh.
+         */
+        private final Map<Object, RememberedText> rememberedValues;
         /**
          * Cache for values <i>after</i> conversion.
          */
         private final Map<ConversionCacheKey, CachedValue> resolvedValueCache = new ConcurrentHashMap<>(20);
+        /**
+         * The snapshot of the start or the refresh that last started to process its property sources into these
+         * catalogs. Guarded by the monitor of {@code catalogLock}, the lock object of the resolver.
+         */
+        private @Nullable RegistrySnapshot pendingSnapshot;
+        /**
+         * The snapshot of the start or the refresh that processed all of its property sources into these
+         * catalogs, in their order, and was the last to start to. Catalogs that are new or reset have none, and a
+         * start or a refresh clears it when it starts to process into them. It keeps the property sources it
+         * holds reachable while these catalogs, or copies of them, are published: one removed since stays
+         * referenced until the next refresh or stop. Guarded by the monitor of {@code catalogLock}, the lock
+         * object of the resolver.
+         */
+        private @Nullable RegistrySnapshot processedSnapshot;
+
+        ResolverState() {
+            rememberedValues = new ConcurrentHashMap<>(4);
+            sharedMaps = null;
+        }
+
+        /**
+         * A copy of a published state, which shares its first-letter maps until it writes into them,
+         * and the values remembered for its expressions. The caches start empty, as a property source
+         * processed into the published state leaves them. It keeps the snapshots of the published
+         * state: the catalogs it holds are the same ones, written on.
+         *
+         * @param published The published state
+         */
+        ResolverState(ResolverState published) {
+            System.arraycopy(published.catalog, 0, catalog, 0, CATALOG_SIZE);
+            System.arraycopy(published.rawCatalog, 0, rawCatalog, 0, CATALOG_SIZE);
+            System.arraycopy(published.nonGenerated, 0, nonGenerated, 0, CATALOG_SIZE);
+            rememberedValues = published.rememberedValues;
+            sharedMaps = Collections.newSetFromMap(new IdentityHashMap<>());
+            addMaps(sharedMaps, catalog);
+            addMaps(sharedMaps, rawCatalog);
+            addMaps(sharedMaps, nonGenerated);
+            rawOwnedBases.addAll(published.rawOwnedBases);
+            // a start that is processing into the published state goes on into the copy once it is published
+            pendingSnapshot = published.pendingSnapshot;
+            processedSnapshot = published.processedSnapshot;
+        }
+
+        private static void addMaps(Set<Map<String, DefaultPropertyEntry>> maps, @Nullable Map<String, DefaultPropertyEntry>[] catalog) {
+            for (Map<String, DefaultPropertyEntry> entries : catalog) {
+                if (entries != null) {
+                    maps.add(entries);
+                }
+            }
+        }
+    }
+
+    /**
+     * The registered property sources that a start or a refresh of an environment took and processes, by
+     * identity.
+     *
+     * @param number          Which snapshot it is
+     * @param propertySources The property sources
+     */
+    record RegistrySnapshot(long number, Set<PropertySource> propertySources) {
+    }
+
+    /**
+     * What the expressions of a text have resolved to.
+     *
+     * @param text   The text
+     * @param values What its expressions have resolved to, by their position in the text
+     */
+    private record RememberedText(String text, Map<ExpressionPosition, Object> values) {
+    }
+
+    /**
+     * The position of an expression in a text.
+     *
+     * @param placeholder The index of its placeholder among the segments of the text
+     * @param expression  Its index among the expressions of the placeholder
+     */
+    private record ExpressionPosition(int placeholder, int expression) {
+    }
+
+    /**
+     * The place of an element of a list, the key of what its expressions have resolved to.
+     *
+     * @param list  The place of the list
+     * @param index The index of the element
+     */
+    private record ListElement(Object list, int index) {
+    }
+
+    /**
+     * The place of a value of a map, the key of what its expressions have resolved to.
+     *
+     * @param map The place of the map
+     * @param key The key of the value, compared with {@code equals}
+     */
+    private record MapValue(Object map, @Nullable Object key) {
     }
 
     /**

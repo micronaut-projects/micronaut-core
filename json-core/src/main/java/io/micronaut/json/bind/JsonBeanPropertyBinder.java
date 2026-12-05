@@ -52,6 +52,11 @@ import java.util.Set;
 @Primary
 final class JsonBeanPropertyBinder implements BeanPropertyBinder {
 
+    /**
+     * The maximum number of nested objects and arrays a single key may describe.
+     */
+    private static final int MAX_NESTING_DEPTH = 100;
+
     private final JsonMapper jsonMapper;
     private final int arraySizeThreshold;
     private final BeanProvider<JsonBeanPropertyBinderExceptionHandler> exceptionHandlers;
@@ -143,16 +148,44 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
     }
 
     private JsonNode buildSourceObjectNode(Set<? extends Map.Entry<? extends CharSequence, Object>> source) throws IOException {
+        if (isFlatSource(source)) {
+            Map<String, JsonNode> values = CollectionUtils.newLinkedHashMap(source.size());
+            for (Map.Entry<? extends CharSequence, Object> entry : source) {
+                String property = entry.getKey().toString();
+                if (property.isEmpty()) {
+                    continue;
+                }
+                JsonNode valueNode = jsonMapper.writeValueToTree(entry.getValue());
+                if (valueNode.isValueNode()) {
+                    // Store root values as an array of a single value to
+                    // simplify deserialization cases of usersId=1&usersId=2 vs usersId=1 into a collection
+                    values.put(property, JsonNode.createArrayNode(List.of(valueNode)));
+                } else {
+                    values.put(property, valueNode);
+                }
+            }
+            return JsonNode.createObjectNode(values);
+        }
         var rootNode = new ObjectBuilder();
+        // array padding is bounded by the threshold plus the size of the keys, so a key can not
+        // allocate much more than its own length, however deeply it nests indexed segments
+        long paddingBudget = arraySizeThreshold;
         for (Map.Entry<? extends CharSequence, ? super Object> entry : source) {
             CharSequence key = entry.getKey();
             Object value = entry.getValue();
             String property = key.toString();
+            paddingBudget += property.length();
+            int depth = 0;
             ObjectBuilder current = rootNode;
             String index = null;
             Iterator<String> tokenIterator = StringUtils.splitOmitEmptyStringsIterator(property, '.');
             while (tokenIterator.hasNext()) {
                 String token = tokenIterator.next();
+                if (++depth > MAX_NESTING_DEPTH) {
+                    throw new IllegalArgumentException(
+                        "Property " + property.substring(0, Math.min(property.length(), 100)) + " exceeds the maximum nesting depth of " + MAX_NESTING_DEPTH
+                    );
+                }
                 int j = token.indexOf('[');
                 if (j > -1 && token.endsWith("]")) {
                     index = token.substring(j + 1, token.length() - 1);
@@ -178,7 +211,12 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
                         if (StringUtils.isDigits(index)) {
                             ArrayBuilder arrayNode = getOrCreateArrayAtKey(current, token);
                             int arrayIndex = Integer.parseInt(index);
-                            expandArrayToThreshold(arrayIndex, arrayNode);
+                            paddingBudget -= expandArrayToThreshold(arrayIndex, arrayNode);
+                            if (paddingBudget < 0) {
+                                throw new IllegalArgumentException(
+                                    "Array indexes exceed the maximum allowed threshold of " + arraySizeThreshold
+                                );
+                            }
                             current = getOrCreateNodeAtIndex(arrayNode, arrayIndex);
                         } else {
                             ObjectBuilder objectNode = getOrCreateObjectAtKey(current, token);
@@ -192,6 +230,19 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
             }
         }
         return rootNode.build();
+    }
+
+    private static boolean isFlatSource(Set<? extends Map.Entry<? extends CharSequence, Object>> source) {
+        for (Map.Entry<? extends CharSequence, Object> entry : source) {
+            CharSequence key = entry.getKey();
+            for (int i = 0, len = key.length(); i < len; i++) {
+                char c = key.charAt(i);
+                if (c == '.' || c == '[') {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     private ObjectBuilder getOrCreateObjectAtKey(ObjectBuilder objectNode, String key) {
@@ -224,15 +275,18 @@ final class JsonBeanPropertyBinder implements BeanPropertyBinder {
         return objectBuilder;
     }
 
-    private void expandArrayToThreshold(int arrayIndex, ArrayBuilder arrayNode) {
+    private int expandArrayToThreshold(int arrayIndex, ArrayBuilder arrayNode) {
         if (arrayIndex >= arraySizeThreshold) {
             throw new IllegalArgumentException(
                 "Array index " + arrayIndex + " exceeds the maximum allowed threshold of " + arraySizeThreshold
             );
         }
+        int added = 0;
         while (arrayNode.values.size() < arrayIndex + 1) {
             arrayNode.values.add(FixedValue.NULL);
+            added++;
         }
+        return added;
     }
 
     private interface ValueBuilder {

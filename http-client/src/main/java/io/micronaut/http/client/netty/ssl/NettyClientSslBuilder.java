@@ -21,6 +21,7 @@ import io.micronaut.core.io.ResourceResolver;
 import io.micronaut.http.HttpVersion;
 import io.micronaut.http.client.HttpVersionSelection;
 import io.micronaut.http.netty.NettyTlsUtils;
+import io.micronaut.http.netty.QuicTlsUtils;
 import io.micronaut.http.ssl.AbstractClientSslConfiguration;
 import io.micronaut.http.ssl.ClientAuthentication;
 import io.micronaut.http.ssl.SslBuilder;
@@ -87,10 +88,23 @@ public class NettyClientSslBuilder extends SslBuilder<SslContext> implements Cli
     @Override
     public final SslContext build(SslConfiguration ssl, HttpVersionSelection versionSelection) {
         try {
-            return createSslContextBuilder(ssl, versionSelection).build();
+            return NettyTlsUtils.withKeyExchangeGroups(createSslContext(ssl, versionSelection), ssl);
         } catch (SSLException ex) {
             throw new SslConfigurationException("An error occurred while setting up SSL", ex);
         }
+    }
+
+    /**
+     * Builds the TCP context, retaining the existing stock builder extension by default.
+     *
+     * @param ssl The SSL configuration
+     * @param versionSelection The allowed HTTP versions
+     * @return The SSL context
+     * @throws SSLException If the context cannot be built
+     * @since 5.3.0
+     */
+    protected SslContext createSslContext(SslConfiguration ssl, HttpVersionSelection versionSelection) throws SSLException {
+        return createSslContextBuilder(ssl, versionSelection).build();
     }
 
     /**
@@ -106,6 +120,8 @@ public class NettyClientSslBuilder extends SslBuilder<SslContext> implements Cli
             .keyManager(getKeyManagerFactory(ssl))
             .trustManager(getTrustManagerFactory(ssl))
             .sslProvider(NettyTlsUtils.sslProvider(ssl));
+        boolean openssl = NettyTlsUtils.useOpenssl(ssl);
+        NettyTlsUtils.applyKeyExchangeGroups(sslBuilder, NettyTlsUtils.keyExchangeGroups(ssl, openssl), openssl);
         Optional<String[]> protocols = ssl.getProtocols();
         if (protocols.isPresent()) {
             sslBuilder.protocols(protocols.get());
@@ -142,6 +158,7 @@ public class NettyClientSslBuilder extends SslBuilder<SslContext> implements Cli
             .keyManager(getKeyManagerFactory(ssl), ssl.getKeyStore().getPassword().orElse(null))
             .trustManager(getTrustManagerFactory(ssl))
             .applicationProtocols(Http3.supportedApplicationProtocols());
+        QuicTlsUtils.applyKeyExchangeGroups(sslBuilder, QuicTlsUtils.keyExchangeGroups(ssl));
         Optional<ClientAuthentication> clientAuthentication = ssl.getClientAuthentication();
         if (clientAuthentication.isPresent()) {
             ClientAuthentication clientAuth = clientAuthentication.get();

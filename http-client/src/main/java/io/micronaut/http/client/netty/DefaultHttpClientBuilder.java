@@ -15,6 +15,7 @@
  */
 package io.micronaut.http.client.netty;
 
+import io.micronaut.http.netty.compression.NettyZlibCodecFactory;
 import io.micronaut.context.BeanProvider;
 import io.micronaut.core.annotation.AnnotationMetadataResolver;
 import io.micronaut.core.annotation.Internal;
@@ -146,6 +147,18 @@ public final class DefaultHttpClientBuilder {
     }
 
     /**
+     * Sets the factory for fresh gzip and deflate response decoders.
+     *
+     * @param zlibCodecFactory The codec factory
+     * @return This builder
+     * @since 5.3.0
+     */
+    public DefaultHttpClientBuilder zlibCodecFactory(NettyZlibCodecFactory zlibCodecFactory) {
+        delegate.zlibCodecFactory(zlibCodecFactory);
+        return this;
+    }
+
+    /**
      * Set the codec registry. This has mostly been replaced by body handlers by now.
      *
      * @param codecRegistry The codec registry
@@ -231,6 +244,11 @@ public final class DefaultHttpClientBuilder {
 
     DefaultHttpClientBuilder blockingExecutor(@Nullable ExecutorService blockingExecutor) {
         delegate.blockingExecutor(blockingExecutor);
+        return this;
+    }
+
+    DefaultHttpClientBuilder retainedConnections(@Nullable RetainedClientConnections retainedConnections) {
+        delegate.retainedConnections(retainedConnections);
         return this;
     }
 

@@ -62,6 +62,7 @@ import io.micronaut.inject.ast.TypedElement;
 import io.micronaut.inject.processing.BeanDefinitionCreatorFactory;
 import io.micronaut.inject.processing.ProcessingException;
 import io.micronaut.python.processing.model.ArgumentDef;
+import io.micronaut.python.processing.model.AttributeDef;
 import io.micronaut.python.processing.model.DecoratorDef;
 import io.micronaut.python.processing.model.DefaultFactoryDef;
 import io.micronaut.python.processing.model.FunctionDef;
@@ -101,6 +102,7 @@ import io.micronaut.python.processing.element.PythonParameterElement;
 import io.micronaut.python.processing.element.PythonPropertyElement;
 import io.micronaut.python.processing.element.PythonScriptElement;
 import io.micronaut.python.processing.model.ScriptDef;
+import io.micronaut.python.processing.model.TypeRef;
 import io.micronaut.sourcegen.generator.SourceGenerator;
 import io.micronaut.sourcegen.generator.SourceGenerators;
 import io.micronaut.sourcegen.model.ClassDef;
@@ -165,6 +167,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     private static final String AS_FLOAT = "asFloat";
     private static final String JAVA_LANG_STRING = "java.lang.String";
     private static final String SERIAL_VERSION_UID = "serialVersionUID";
+    private static final String CONTEXT_POOLED_ANNOTATION = "io.micronaut.context.python.scope.ContextPooled";
     private static final String AS_OBJECT_METHOD = "asObject";
     private static final String CONVERT_VALUE = "convertValue";
     private static final String EQUALS_METHOD = "equals";
@@ -176,6 +179,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     private static final String VALUE_PARAMETER = "value";
     private static final String NEW_INSTANCE = "newInstance";
     private static final String NEW_INTRODUCTION = "newIntroduction";
+    private static final String NEW_INSTANCE_OMITTING_DEFAULTED_NULLS = "newInstanceOmittingDefaultedNulls";
     private static final String IS_NONE = "isNone";
     private static final String SUBCLASS_WRAPPER = "subclassWrapper";
     private static final Set<String> IMMUTABLE_PROPERTY_TYPES = Set.of(
@@ -314,7 +318,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
      */
     private static final Set<String> INJECTION_ANNOTATION_PACKAGE_PREFIXES = Set.of("jakarta.inject.", "javax.inject.", "jakarta.annotation.", "javax.annotation.");
     private static final String JAVA_LANG_PACKAGE_PREFIX = "java.lang.";
-    private static final String WITH_VARARGS = "withVarargs";
+    static final String WITH_VARARGS = "withVarargs";
     private static final String PYTHON_METHOD_KEY_PREFIX = "python:";
     static final Set<String> TYPE_ANNOTATIONS_TO_SKIP_IN_SOURCE = Set.of(
         "io.micronaut.core.annotation.NonNull",
@@ -354,6 +358,8 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     private static final String JUNIT_PACKAGE_PREFIX = "org.junit.";
     private static final String ANN_MICRONAUT_TEST = "io.micronaut.test.extensions.junit5.annotation.MicronautTest";
     public static final String ANN_JSON_PROPERTY = "com.fasterxml.jackson.annotation.JsonProperty";
+    private static final String ANN_SERDE_CONFIG = "io.micronaut.serde.config.annotation.SerdeConfig";
+    private static final String JSON_PROPERTY_ACCESS = "access";
     public static final String ANN_JSON_CREATOR = "com.fasterxml.jackson.annotation.JsonCreator";
 
     @Override
@@ -484,6 +490,36 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     }
 
     /**
+     * Whether the stub of a Python class has the public constructor wrapping an existing Python value
+     * ({@code Value}) and every Python superclass stub it delegates that value to has one too: no stub
+     * in the chain is a test, a pooled class or extends a host class, each of which is constructed
+     * otherwise. Such a stub only stores the value (an introspected one reads its bean properties from
+     * it unless it is {@code null}), so the stub of a subclass that overrides
+     * {@code asPolyglotValue()} can construct it with {@code null}.
+     *
+     * @param element The class element
+     * @return {@code true} when the stub and its Python superclass stubs wrap a value
+     */
+    static boolean hasValueConstructorChain(ClassElement element) {
+        ClassElement current = element;
+        while (current instanceof AbstractPythonClassElement) {
+            if (current.hasStereotype(CONTEXT_POOLED_ANNOTATION)
+                || current.getEnclosedElement(ElementQuery.ALL_METHODS.onlyInstance().annotated(PythonStubGenerator::isJunit5TestMethod)).isPresent()) {
+                return false;
+            }
+            ClassElement parent = current.getSuperType().orElse(null);
+            if (parent != null
+                && !(parent instanceof AbstractPythonClassElement)
+                && !Object.class.getName().equals(parent.getName())
+                && !parent.isInterface()) {
+                return false;
+            }
+            current = parent;
+        }
+        return true;
+    }
+
+    /**
      * Whether the stub of a Python class owns the Python object it creates through its no-argument
      * constructor: such a stub has the protected constructor taking the class reference of the object,
      * which the stubs of its subclasses create their objects through, and creates the object again in
@@ -564,7 +600,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                 if (decoratorDef != null) {
                     return;
                 }
-                if (scriptElement.hasStereotype("io.micronaut.context.python.scope.ContextPooled")) {
+                if (scriptElement.hasStereotype(CONTEXT_POOLED_ANNOTATION)) {
                     if (classBuilders.containsKey(scriptElement.getName())) {
                         return;
                     }
@@ -585,7 +621,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                     return;
                 }
 
-                if (classElement.hasStereotype("io.micronaut.context.python.scope.ContextPooled")) {
+                if (classElement.hasStereotype(CONTEXT_POOLED_ANNOTATION)) {
                     if (classBuilders.containsKey(classElement.getName())) {
                         return;
                     }
@@ -1321,7 +1357,15 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                                 } else if (pythonValueFinal != null) {
                                     assigns.add(aThis.field(pythonValueFinal).assign(val));
                                 }
-                                assigns.addAll(polyglotValuePropertyAssignments(aThis, val, beanProperties, propertyFields, syncSnapshotFields));
+                                if (!beanProperties.isEmpty()) {
+                                    // A null value is the stub of a pooled subclass constructing this one
+                                    // (see hasValueConstructorChain): it serves an object per context, so
+                                    // there are no properties to read here.
+                                    List<StatementDef> propertyAssigns = new ArrayList<>();
+                                    propertyAssigns.add(registerConverting(aThis, val));
+                                    propertyAssigns.addAll(polyglotValuePropertyAssignments(aThis, val, beanProperties, propertyFields, syncSnapshotFields));
+                                    assigns.add(val.isNonNull().doIf(StatementDef.multi(propertyAssigns)));
+                                }
                                 assigns.add(bindWrapper(model, val));
                                 return StatementDef.multi(assigns);
                             })
@@ -1397,6 +1441,9 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                     statements.add((StatementDef) methodParameters.get(1).invoke("finished", TypeDef.VOID));
                     statements.add(assignPythonValue(model, aThis, value));
                     if (isIntrospectedBean) {
+                        if (!beanProperties.isEmpty()) {
+                            statements.add(registerConverting(aThis, value));
+                        }
                         statements.addAll(polyglotValuePropertyAssignments(aThis, value, beanProperties, propertyFields, syncSnapshotFields));
                     }
                     statements.add(PYTHON_JAVA_BASES.invokeStatic("bind", TypeDef.VOID, value, aThis));
@@ -2201,10 +2248,35 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             // A dataclass takes the fields of its dataclass base first; an introspected base is constructed from
             // them. Any other Python base only wraps the Python object, which then has to exist up front.
             final int[] superConstructorParameterIndexes = extendsPythonClass ? pythonSuperConstructorParameterIndexes(superType, parameters) : null;
-            final boolean requiresPythonInstance = extendsPythonClass && superConstructorParameterIndexes == null;
+            // A handwritten __init__, the class's own or one of a base the generated constructor chains to, has to
+            // run: it may compute an attribute or call super().__init__ with other arguments, which assigning the
+            // arguments to the fields would skip.
+            final boolean runsHandwrittenInit = !assignsConstructorArgumentsToFields(element, parameters);
+            final boolean requiresPythonInstance = (extendsPythonClass && superConstructorParameterIndexes == null)
+                || runsHandwrittenInit;
+            // A null for a parameter whose annotation admits None is a value the field-assigning constructor kept,
+            // so a handwritten __init__ the class runs, its own or the nearest inherited one, receives it as None
+            // instead of its default. The __init__ a dataclass generates gets no trailing null, so that its
+            // defaults and default factories apply, even when a base it does not call has a handwritten one.
+            final int keptConstructorArgumentCount = hasHandwrittenInit(element)
+                ? keptConstructorArgumentCount(parameters, requiredConstructorParameterCount)
+                : requiredConstructorParameterCount;
+            final boolean omitsTrailingNullArguments = keptConstructorArgumentCount < parameters.length;
+            // A dataclass with a default the generated code cannot reproduce (an enum member, a call, a name) is
+            // created through its __init__, which applies the defaults it declares to the arguments left out and
+            // runs its __post_init__: a deserializer passes null for a field the document omits. Every argument is
+            // passed by name, so a keyword-only field without a default may follow a defaulted one.
+            // A field declared field(init=False) is not a constructor argument: only __init__ (or __post_init__)
+            // initializes it, from its default, its default factory or code. A class with a __post_init__ is always
+            // created through __init__, so that the hook runs even when every default is a literal. A handwritten
+            // __init__ receives the arguments as the other Python constructors do (see keptConstructorArgumentCount).
+            final boolean appliesPythonDefaults = !isAbstractIntroCtor
+                && isPythonDataclass(element)
+                && !hasHandwrittenInit(element)
+                && (hasDefaultOnlyPythonCanApply(parameters) || hasFieldInitializedOnlyByPython(element, parameters));
             if (!constructsJavaBaseFirst(model, isAbstractIntroCtor) && !(extendsJavaBase && !isJunit5Test)
                 && isIntrospectedBean && constructorParametersBackedByFields
-                && !hasConfigurationBuilderProperty && !hasDynamicBeanProperties && !extendsPythonClass) {
+                && !hasConfigurationBuilderProperty && !hasDynamicBeanProperties && !extendsPythonClass && !runsHandwrittenInit && !appliesPythonDefaults) {
                 // the constructor below only assigns the Java fields: the Python object is created when first needed
                 pythonFreeConstructors.add(element.getName() + "#" + parameters.length);
             }
@@ -2218,10 +2290,19 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                         return invokeValueConstructor(aThis, newPythonInstance(element, pythonClassReference, parameters, methodParameters, isAbstractIntroCtor, requiredConstructorParameterCount));
                     }
                     if (isIntrospectedBean && (constructorParametersBackedByFields || hasDynamicBeanProperties)) {
-                        if (hasConfigurationBuilderProperty || hasDynamicBeanProperties || requiresPythonInstance) {
+                        if (hasConfigurationBuilderProperty || hasDynamicBeanProperties || requiresPythonInstance || appliesPythonDefaults) {
                             List<ExpressionDef> arguments = new ArrayList<>(List.of(pythonClassReference(element, pythonClassReference)));
-                            if (hasDefaultedConstructorParameters) {
-                                arguments.add(ExpressionDef.constant(requiredConstructorParameterCount));
+                            if (appliesPythonDefaults) {
+                                List<ExpressionDef> parameterNames = new ArrayList<>(parameters.length);
+                                List<ExpressionDef> defaulted = new ArrayList<>(parameters.length);
+                                for (ParameterElement parameter : parameters) {
+                                    parameterNames.add(ExpressionDef.constant(parameter.getName()));
+                                    defaulted.add(ExpressionDef.constant(hasDefaultValue(parameter)));
+                                }
+                                arguments.add(TypeDef.STRING.array().instantiate(parameterNames));
+                                arguments.add(TypeDef.Primitive.BOOLEAN.array().instantiate(defaulted));
+                            } else if (omitsTrailingNullArguments) {
+                                arguments.add(ExpressionDef.constant(keptConstructorArgumentCount));
                             }
                             for (int i = 0; i < parameters.length; i++) {
                                 @NonNull ParameterElement parameter = parameters[i];
@@ -2231,7 +2312,9 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                                 arguments.set(lastArgIndex, arguments.get(lastArgIndex).cast(TypeDef.OBJECT));
                             }
                             ExpressionDef pythonInstance = PYTHON_CONTEXT_RUNTIME.invokeStatic(
-                                constructorFactoryMethod(isAbstractIntroCtor, hasDefaultedConstructorParameters),
+                                appliesPythonDefaults
+                                    ? NEW_INSTANCE_OMITTING_DEFAULTED_NULLS
+                                    : constructorFactoryMethod(isAbstractIntroCtor, omitsTrailingNullArguments),
                                 POLYGLOT_VALUE,
                                 arguments
                             );
@@ -2269,6 +2352,14 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                             ExpressionDef defaultValue = defaultedConstructorParameterValue(parameter);
                             if (defaultValue != null) {
                                 parameterValue = parameterValue.isNull().doIfElse(defaultValue, parameterValue);
+                            } else if (field.getType() instanceof TypeDef.Primitive primitiveField && !parameter.getType().isPrimitive()) {
+                                // a defaulted primitive (count: int = 5) is taken as its wrapper: null is the default
+                                ExpressionDef literal = new PythonParameterDefaultValueProvider().defaultValueExpression(parameter, null)
+                                    .filter(value -> !(value instanceof ExpressionDef.Constant constant && constant.value() == null))
+                                    .orElse(null);
+                                parameterValue = literal == null
+                                    ? parameterValue.cast(primitiveField)
+                                    : parameterValue.isNull().doIfElse(literal, parameterValue.cast(primitiveField));
                             }
                             assignments.add(aThis.field(field).assign(convertPojoSetterValue(beanProperty, parameterValue)));
                         }
@@ -2357,9 +2448,13 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                         POLYGLOT_VALUE,
                         List.of(pythonClassReference(element, pythonClassReference))
                     ));
-                } else if (isIntrospectedBean && !hasConfigurationBuilderProperty && !appliesPythonDefaults) {
+                } else if (isIntrospectedBean && !hasConfigurationBuilderProperty && !appliesPythonDefaults
+                    && (!extendsPythonClass || isCallableWithoutArguments(superType))) {
                     // Keep ordinary introspected beans lazy; resolving their Python class here
-                    // would break beans whose Python constructor requires arguments.
+                    // would break beans whose Python constructor requires arguments. A lazy constructor calls the
+                    // no-argument constructor of the stub of a Python base, which a base whose __init__ requires
+                    // arguments does not have: a dataclass redeclaring every field of such a base init=False
+                    // creates its Python object up front instead.
                     return StatementDef.multi();
                 } else {
                     return pythonInstanceConstructorBody(model, isAbstractIntroNoArg, aThis, methodParameters);
@@ -2557,6 +2652,17 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         return beanProperty instanceof PythonPropertyElement pythonProperty
             && pythonProperty.getNativeType().field() != null
             && pythonProperty.getNativeType().field().hasDefaultValue();
+    }
+
+    /**
+     * Whether the effective constructor of a class (for a dataclass, the {@code __init__} completed with the fields
+     * of its dataclass bases) takes no required argument, so that the stub of the class has a no-argument
+     * constructor.
+     */
+    private static boolean isCallableWithoutArguments(ClassElement type) {
+        return type.getPrimaryConstructor()
+            .map(constructor -> requiredConstructorParameterCount(constructor.getParameters()) == 0)
+            .orElse(true);
     }
 
     /**
@@ -3224,6 +3330,29 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         return requiredParameterCount;
     }
 
+    /**
+     * The number of leading constructor arguments always passed to a handwritten {@code __init__}: the required
+     * ones and those up to the last defaulted parameter whose annotation admits {@code None}, for which a null
+     * argument is the value {@code None} rather than an omitted argument. Trailing null arguments past it are
+     * omitted, so their defaults apply.
+     */
+    private static int keptConstructorArgumentCount(ParameterElement[] parameters, int requiredParameterCount) {
+        for (int i = parameters.length - 1; i >= requiredParameterCount; i--) {
+            if (admitsNone(parameters[i])) {
+                return i + 1;
+            }
+        }
+        return requiredParameterCount;
+    }
+
+    private static boolean admitsNone(ParameterElement parameter) {
+        if (!(parameter.getNativeType() instanceof ArgumentDef argumentDef) || argumentDef.typeAnnotation() == null) {
+            return false;
+        }
+        TypeRef type = argumentDef.typeAnnotation();
+        return type.isNullableUnion() || type.isNone() || "Optional".equals(type.name()) || "typing.Optional".equals(type.name());
+    }
+
     private static boolean constructorParametersBackedByFields(ParameterElement[] parameters, Map<String, FieldDef> propertyFields) {
         for (ParameterElement parameter : parameters) {
             if (!propertyFields.containsKey(parameter.getName())) {
@@ -3267,6 +3396,46 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         return indexes;
     }
 
+    /**
+     * Whether constructing the class from the arguments of its {@code __init__} amounts to assigning them to its
+     * fields, so that the generated constructor may do that without creating the Python object: the constructor
+     * is the {@code __init__} a dataclass generates (no {@code __init__} written by hand, declared or inherited),
+     * and the same holds for the introspected Python base whose generated constructor it calls with some of the
+     * arguments. A {@code @Creator} function is not a constructor, and a base constructed without arguments is
+     * constructed as before.
+     */
+    private static boolean assignsConstructorArgumentsToFields(ClassElement type, ParameterElement[] parameters) {
+        if (hasHandwrittenInit(type)) {
+            return false;
+        }
+        ClassElement superType = type.getSuperType().orElse(null);
+        if (!(superType instanceof AbstractPythonClassElement)) {
+            return true;
+        }
+        int[] superIndexes = pythonSuperConstructorParameterIndexes(superType, parameters);
+        if (superIndexes == null) {
+            // the generated constructor of the base creates the Python object
+            return false;
+        }
+        ParameterElement[] superParameters = new ParameterElement[superIndexes.length];
+        for (int i = 0; i < superIndexes.length; i++) {
+            superParameters[i] = parameters[superIndexes[i]];
+        }
+        return assignsConstructorArgumentsToFields(superType, superParameters);
+    }
+
+    /**
+     * Whether the effective {@code __init__} of the class, its own or the nearest one in its MRO, is written by hand
+     * and takes parameters, rather than being the {@code __init__} a dataclass generates.
+     */
+    private static boolean hasHandwrittenInit(ClassElement type) {
+        MethodElement constructor = type.getPrimaryConstructor().orElse(null);
+        return constructor instanceof ConstructorElement
+            && constructor.getParameters().length > 0
+            && constructor.getNativeType() instanceof FunctionDef function
+            && function.decorators().stream().noneMatch(decorator -> "dataclass".equals(decorator.name()) || "dataclasses.dataclass".equals(decorator.name()));
+    }
+
     private static int indexOfParameter(ParameterElement[] parameters, String name) {
         for (int i = 0; i < parameters.length; i++) {
             if (parameters[i].getName().equals(name)) {
@@ -3305,6 +3474,80 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             return ClassTypeDef.of(LinkedHashSet.class).instantiate().cast(constructorParameterType(parameter));
         }
         return null;
+    }
+
+    /**
+     * Whether a constructor parameter has a default that only the Python constructor can apply: neither a
+     * literal the generated code reproduces nor the default factory of a built-in collection.
+     */
+    private static boolean hasDefaultOnlyPythonCanApply(ParameterElement[] parameters) {
+        PythonParameterDefaultValueProvider defaultValueProvider = new PythonParameterDefaultValueProvider();
+        for (ParameterElement parameter : parameters) {
+            if (hasDefaultValue(parameter)
+                && defaultedConstructorParameterValue(parameter) == null
+                && defaultValueProvider.defaultValueExpression(parameter, null).isEmpty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether only Python can initialize a dataclass: it defines (or inherits) {@code __post_init__}, which may
+     * normalize any field or set one its constructor does not take, or it declares (or inherits from a dataclass
+     * base) a field that its constructor does not take ({@code field(init=False)}) with a default or default
+     * factory. Assigning the constructor arguments to the generated fields would skip {@code __post_init__} and
+     * leave such a field {@code null}.
+     */
+    private static boolean hasFieldInitializedOnlyByPython(ClassElement element, ParameterElement[] parameters) {
+        if (!(element instanceof AbstractPythonClassElement pythonClassElement)) {
+            return false;
+        }
+        if (definesPostInit(pythonClassElement)) {
+            return true;
+        }
+        for (AbstractPythonClassElement pythonType : pythonClassAndMro(pythonClassElement)) {
+            if (pythonType != element && !isPythonDataclass(pythonType)) {
+                continue;
+            }
+            for (AttributeDef attribute : pythonType.getNativeType().attributes()) {
+                if (attribute.annotation() == null
+                    || attribute.isStatic()
+                    || !attribute.hasDefaultValue()
+                    || indexOfParameter(parameters, attribute.name()) >= 0) {
+                    continue;
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean definesPostInit(AbstractPythonClassElement element) {
+        for (AbstractPythonClassElement pythonType : pythonClassAndMro(element)) {
+            if (pythonType.getNativeType().functions().stream().anyMatch(function -> "__post_init__".equals(function.name()))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The class followed by the Python classes it inherits from in Python's method resolution order: every
+     * base of a class with several bases ({@code class Item(Named, Tagged)}), not only the first one that
+     * {@link ClassElement#getSuperType()} follows.
+     */
+    private static List<AbstractPythonClassElement> pythonClassAndMro(AbstractPythonClassElement element) {
+        List<AbstractPythonClassElement> types = new ArrayList<>();
+        types.add(element);
+        if (element instanceof PythonClassElement pythonClassElement) {
+            types.addAll(pythonClassElement.inheritedPythonClasses());
+        } else {
+            for (ClassElement type = element.getSuperType().orElse(null); type instanceof AbstractPythonClassElement pythonType; type = pythonType.getSuperType().orElse(null)) {
+                types.add(pythonType);
+            }
+        }
+        return types;
     }
 
     private static boolean hasDataclassDefaultFactory(ParameterElement parameter, String factoryName) {
@@ -4255,7 +4498,9 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         boolean listOfPython = genericType.isAssignable(List.class) && genericType.getTypeArguments().get("E") instanceof PythonClassElement;
         if (targetContext != null) {
             // Generated Python-class arguments stay as host bridges for ordinary methods, including
-            // inside lists and maps, so Python consistently uses their generated Java accessors; enum
+            // inside lists and maps, so Python consistently uses their generated Java accessors; an
+            // introspected one passed directly is replaced by its Python object when the method is
+            // invoked (PythonInvocation.invokePythonMethod), so that it is an instance of its class; enum
             // constants inside them become Python enum members, as bare enum arguments do.
             // Pooled bridges instead pass raw arguments to invokePooled, which converts them after
             // borrowing the target context.
@@ -6454,7 +6699,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
      * implementation declares {@code *args}. When the bridged method is the Java interface method itself
      * (the Python type hints did not match its signature), the Python method is looked up by name and arity.
      */
-    private static boolean spreadsVarargs(MethodElement methodElement, ClassElement owner) {
+    static boolean spreadsVarargs(MethodElement methodElement, ClassElement owner) {
         ParameterElement[] parameters = methodElement.getParameters();
         if (parameters.length == 0 || !parameters[parameters.length - 1].getType().isArray()) {
             return false;
@@ -6992,6 +7237,19 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             .addParameter("key", TypeDef.STRING)
             .returns(TypeDef.STRING)
             .build((aThis, methodParameters) -> propertyNameMatchBody(methodParameters.getFirst(), setterMappings)));
+        List<ExpressionDef> propertyNames = new ArrayList<>(beanProperties.size());
+        for (PropertyElement beanProperty : beanProperties) {
+            if (propertyFields.containsKey(beanProperty.getName())) {
+                propertyNames.add(ExpressionDef.constant(beanProperty.getName()));
+            }
+        }
+        // declared even when empty: the interface default (null) marks a wrapper generated before the
+        // method existed, which the runtime keeps passing to Python methods as the wrapper
+        builder.addMethod(MethodDef.builder("micronautValueCoerciblePropertyNames")
+            .addAnnotation(Override.class)
+            .addModifiers(Modifier.PUBLIC)
+            .returns(TypeDef.STRING.array())
+            .build((aThis, methodParameters) -> TypeDef.STRING.array().instantiate(propertyNames).returning()));
         if (!overridePropertyMemberHooks) {
             // the interface defaults return false, which is all the bodies below would do without property fields
             return;
@@ -7148,12 +7406,71 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             .addModifiers(Modifier.PUBLIC)
             .returns(returnType);
         copyAccessorAnnotations(beanProperty, wm, propertySetter, visitorContext);
+        addReadOnlyJsonProperty(beanProperty, propertySetter, visitorContext);
 
         propertySetter.addParameter(propertySourceType(beanProperty));
 
         builder.addMethod(propertySetter.build(((aThis, methodParameters) ->
             aThis.field(field).assign(convertPojoSetterValue(beanProperty, methodParameters.getFirst()))
         )));
+    }
+
+    /**
+     * Marks the setter of a property that a deserializer must not write ({@code field(init=False)} of a dataclass,
+     * annotated {@code @SerdeConfig(readOnly = true)} by the class element) read-only for Jackson, which binds a
+     * document to the generated Java class: Micronaut Serde reads the annotation of the introspected property.
+     * An access the property declares other than {@code AUTO} is left as it is. The other members of a
+     * {@code @JsonProperty} the property declares (its JSON name) are kept when the generated field carries that
+     * annotation too (the reflection gate allows it), so that Jackson sees one renamed property; otherwise Jackson
+     * sees neither and the setter keeps the name of the field, as a renamed setter would split the property.
+     * Jackson also applies the annotations of an overridden setter: a subclass that makes a read-only field of
+     * a base an {@code __init__} argument again marks its setter {@code AUTO}, which replaces that of the base.
+     */
+    private void addReadOnlyJsonProperty(PropertyElement beanProperty, MethodDef.MethodDefBuilder setter, VisitorContext visitorContext) {
+        if (beanProperty.getWriteMethod().filter(method -> !method.isSynthetic() && method.hasDeclaredAnnotation(ANN_JSON_PROPERTY)).isPresent()) {
+            return;
+        }
+        String access;
+        if (beanProperty.booleanValue(ANN_SERDE_CONFIG, "readOnly").orElse(false)) {
+            access = "READ_ONLY";
+        } else if (isReadOnlyInPythonSuperType(beanProperty)) {
+            access = "AUTO";
+        } else {
+            return;
+        }
+        AnnotationValue<Annotation> declared = beanProperty.getAnnotation(ANN_JSON_PROPERTY);
+        if (declared != null && declared.stringValue(JSON_PROPERTY_ACCESS).filter(declaredAccess -> !"AUTO".equals(declaredAccess)).isPresent()) {
+            return;
+        }
+        String owningTypeName = beanProperty.getOwningType().getName();
+        boolean fieldCarriesJsonProperty = declared != null && attributeField(beanProperty)
+            .filter(field -> field.hasDeclaredAnnotation(ANN_JSON_PROPERTY))
+            .filter(field -> isCopiedRuntimeAnnotation(ANN_JSON_PROPERTY, ElementType.FIELD, owningTypeName, field, visitorContext))
+            .isPresent();
+        AnnotationValue<Annotation> jsonPropertyAccess = (fieldCarriesJsonProperty ? AnnotationValue.builder(declared) : AnnotationValue.builder(ANN_JSON_PROPERTY))
+            .member(JSON_PROPERTY_ACCESS, access)
+            .build();
+        visitorContext.getClassElement(ANN_JSON_PROPERTY).ifPresent(jsonProperty -> setter.addAnnotation(
+            reflectiveAnnotationDef(jsonPropertyAccess, beanProperty, visitorContext)
+        ));
+    }
+
+    /**
+     * Whether a Python class the generated class extends (its super type chain, which the generated Java classes
+     * follow) has a read-only property of the same name, whose generated setter the setter of this property overrides.
+     */
+    private static boolean isReadOnlyInPythonSuperType(PropertyElement beanProperty) {
+        for (ClassElement type = beanProperty.getOwningType().getSuperType().orElse(null);
+             type instanceof AbstractPythonClassElement pythonType;
+             type = pythonType.getSuperType().orElse(null)) {
+            boolean readOnly = pythonType.getBeanProperties().stream()
+                .filter(property -> property.getName().equals(beanProperty.getName()))
+                .anyMatch(property -> property.booleanValue(ANN_SERDE_CONFIG, "readOnly").orElse(false));
+            if (readOnly) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private ExpressionDef convertPojoSetterValue(PropertyElement beanProperty, ExpressionDef methodParameter) {
@@ -7619,17 +7936,34 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                 .doIf(ExpressionDef.nullValue().returning()),
             PYTHON_JAVA_BASES.invokeStatic("bound", thisType, value, thisType.getStaticField(CLASS_FIELD, TypeDef.CLASS))
                 .newLocal("bound", bound -> bound.isNonNull().doIf(bound.returning())),
+            convertedOrNew(thisType, value)
+        );
+    }
+
+    /**
+     * The end of the {@code fromPolyglotValue} factory: the wrapper the running conversion already built for
+     * the value, the wrapper of a generated Python subclass, or a new wrapper of this type built within the
+     * running conversion.
+     */
+    private static StatementDef convertedOrNew(ClassTypeDef thisType, VariableDef.MethodParameter value) {
+        return StatementDef.multi(
+            PYTHON_CONVERSION.invokeStatic("converted", TypeDef.OBJECT, value, thisType.getStaticField(CLASS_FIELD, TypeDef.CLASS))
+                .newLocal("converted", converted -> converted.isNonNull()
+                    .doIf(converted.cast(thisType).returning())),
             PYTHON_CONVERSION.invokeStatic(SUBCLASS_WRAPPER, thisType, value, thisType.getStaticField(CLASS_FIELD, TypeDef.CLASS))
                 .newLocal(SUBCLASS_WRAPPER, subclassWrapper ->
                     subclassWrapper.isNonNull().doIf(subclassWrapper.returning())),
-            thisType.instantiate(value).returning()
+            PYTHON_CONVERSION.invokeStatic("wrapOnce", TypeDef.OBJECT, value, valueConstructorReference(thisType))
+                .cast(thisType)
+                .returning()
         );
     }
 
     /**
      * The body of the static {@code fromPolyglotValue} factory: {@code None} is {@code null}, an instance
      * of a generated Python subclass is wrapped by that subclass so it keeps its runtime type, and any other
-     * value is wrapped by this type.
+     * value is wrapped by this type. A Python object the running conversion already wrapped (one reached
+     * through two attributes of the converted graph, or through a cycle) is the wrapper built for it.
      */
     private static StatementDef fromPolyglotValueBody(ClassTypeDef thisType, VariableDef.MethodParameter value) {
         return StatementDef.multi(
@@ -7642,11 +7976,30 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             VALUE_COERCIBLES.invokeStatic("hostObject", TypeDef.OBJECT, value, thisType.getStaticField(CLASS_FIELD, TypeDef.CLASS))
                 .newLocal("hostObject", hostObject -> hostObject.isNonNull()
                     .doIf(hostObject.cast(thisType).returning())),
-            PYTHON_CONVERSION.invokeStatic(SUBCLASS_WRAPPER, thisType, value, thisType.getStaticField(CLASS_FIELD, TypeDef.CLASS))
-                .newLocal(SUBCLASS_WRAPPER, subclassWrapper ->
-                    subclassWrapper.isNonNull().doIf(subclassWrapper.returning())),
-            thisType.instantiate(value).returning()
+            convertedOrNew(thisType, value)
         );
+    }
+
+    /**
+     * A {@code PolyglotValueConverter} that calls the {@code Value} constructor of a generated type.
+     */
+    private static ExpressionDef valueConstructorReference(ClassTypeDef thisType) {
+        MethodDef convertMethod = MethodDef.builder(CONVERT_METHOD)
+            .addModifiers(Modifier.PUBLIC, Modifier.ABSTRACT)
+            .addParameter(ParameterDef.of("element", POLYGLOT_VALUE))
+            .returns(TypeDef.OBJECT)
+            .build();
+        MethodDef implementation = MethodDef.override(convertMethod)
+            .build((aThis, methodParameters) -> thisType.instantiate(methodParameters.get(0)).returning());
+        return new ExpressionDef.Lambda(POLYGLOT_VALUE_CONVERTER, convertMethod, implementation);
+    }
+
+    /**
+     * Registers the wrapper under construction with the running inbound conversion before its attributes
+     * are converted, so an attribute leading back to the object (a cycle) is this wrapper.
+     */
+    private static StatementDef registerConverting(VariableDef.This aThis, ExpressionDef value) {
+        return PYTHON_CONVERSION.invokeStatic("converting", TypeDef.VOID, value, aThis.cast(TypeDef.OBJECT));
     }
 
     private StatementDef initializeFromPolyglotValue(

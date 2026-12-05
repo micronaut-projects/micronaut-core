@@ -315,7 +315,7 @@ public class AopProxyWriter extends ProxyingBeanDefinitionWriter {
                           VisitorContext visitorContext,
                           AnnotationValue<?>... interceptorBinding) {
         super(
-            createProxyConstructor(targetType, createProxyType(parent), settings, visitorContext),
+            createProxyConstructor(targetType, createProxyType(parent), settings),
 //            null,
             createProxyType(parent),
             targetType,
@@ -344,7 +344,7 @@ public class AopProxyWriter extends ProxyingBeanDefinitionWriter {
                           VisitorContext visitorContext,
                           AnnotationValue<?>... interceptorBinding) {
         super(
-            createProxyConstructor(targetType, createProxyType(targetType), visitorContext),
+            createProxyConstructor(targetType, createProxyType(targetType)),
 //            null,
             createProxyType(targetType),
             targetType,
@@ -376,11 +376,11 @@ public class AopProxyWriter extends ProxyingBeanDefinitionWriter {
         return ClassElement.of(proxyName, false, annotationMetadata, Map.of(), target, List.of());
     }
 
-    private static MethodElement createProxyConstructor(ClassElement target, ClassElement proxyClass, VisitorContext visitorContext) {
-        return createProxyConstructor(target, proxyClass, OptionalValues.empty(), visitorContext);
+    private static MethodElement createProxyConstructor(ClassElement target, ClassElement proxyClass) {
+        return createProxyConstructor(target, proxyClass, OptionalValues.empty());
     }
 
-    private static MethodElement createProxyConstructor(ClassElement target, ClassElement proxyClass, OptionalValues<Boolean> settings, VisitorContext visitorContext) {
+    private static MethodElement createProxyConstructor(ClassElement target, ClassElement proxyClass, OptionalValues<Boolean> settings) {
         MethodElement constructor = selectProxyConstructor(target, settings);
 
         final ClassElement interceptorList = ClassElement.of(List.class, AnnotationMetadata.EMPTY_METADATA, Collections.singletonMap(
@@ -540,8 +540,9 @@ public class AopProxyWriter extends ProxyingBeanDefinitionWriter {
                                 method
                             )));
                     }
-                    if (!hotswap) {
-                        // a lazy proxy that caches its target takes the target of a call from the registration it caches
+                    if (!hotswap || lazy) {
+                        // a lazy proxy that caches its target takes the target of a call from the registration it caches;
+                        // a lazy proxy is not swapped, so it has no lock to read the target under, even with hotswap set
                         return aThis.invoke(METHOD_RESOLVE_TARGET_REGISTRATION, TYPE_BEAN_REGISTRATION).newLocal(LOCAL_TARGET_REGISTRATION, targetRegistration ->
                             targetRegistration.invoke(METHOD_REGISTRATION_GET_BEAN).newLocal(LOCAL_TARGET, target -> proceed(
                                 aThis,
