@@ -952,4 +952,67 @@ import io.micronaut.context.annotation.*;
 {"groups":[{"name":"alpha","type":"test.AlphaConfig"},{"name":"middle.*","type":"test.MiddleConfig"},{"name":"zeta","type":"test.ZetaConfig"}],"properties":[{"name":"alpha.enabled","type":"boolean","sourceType":"test.AlphaConfig"},{"name":"alpha.url","type":"java.lang.String","sourceType":"test.AlphaConfig"},{"name":"middle.*.name","type":"java.lang.String","sourceType":"test.MiddleConfig"},{"name":"middle.*.size","type":"int","sourceType":"test.MiddleConfig"},{"name":"zeta.host","type":"java.lang.String","sourceType":"test.ZetaConfig"},{"name":"zeta.port","type":"int","sourceType":"test.ZetaConfig"}]}
 ''')
     }
+
+    void "test @Property name on setter is used for metadata"() {
+        when:
+        String metadataJson = buildConfigurationMetadata('''
+package test;
+
+import io.micronaut.context.annotation.*;
+
+@ConfigurationProperties("foo")
+class FooConfig {
+
+    @Property(name = "foo.allow-x-forwarded")
+    public void setAllowXForwarded(boolean allowXForwarded) {
+    }
+}
+''')
+
+        then:
+        jsonEquals(metadataJson, [
+                groups    : [
+                        [name: 'foo', type: "test.FooConfig"],
+                ],
+                properties: [
+                        [name: 'foo.allow-x-forwarded', type: "boolean", sourceType: "test.FooConfig"],
+                ]
+        ])
+    }
+
+    void "test class-level @Property is not used as setter name in metadata"() {
+        when:
+        String metadataJson = buildConfigurationMetadata('''
+package test;
+
+import io.micronaut.context.annotation.*;
+
+@ConfigurationProperties("foo")
+@Property(name = "shared")
+class FooConfig {
+
+    public void setHost(String host) {
+    }
+
+    public void setShared(String shared) {
+    }
+
+    @Property(name = "foo.explicit-x")
+    public void setExplicitX(int explicitX) {
+    }
+}
+''')
+
+        then:
+        jsonEquals(metadataJson, [
+                groups    : [
+                        [name: 'foo', type: "test.FooConfig"],
+                ],
+                properties: [
+                        [name: 'foo.explicit-x', type: "int", sourceType: "test.FooConfig"],
+                        [name: 'foo.host', type: "java.lang.String", sourceType: "test.FooConfig"],
+                        [name: 'foo.shared', type: "java.lang.String", sourceType: "test.FooConfig"]
+                ]
+        ])
+    }
 }
