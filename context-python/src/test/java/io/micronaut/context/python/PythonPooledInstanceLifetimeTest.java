@@ -16,9 +16,20 @@
 package io.micronaut.context.python;
 
 import org.graalvm.polyglot.Context;
+import org.graalvm.polyglot.Value;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A pooled bean's instances are released when their context closes.
@@ -62,6 +73,131 @@ class PythonPooledInstanceLifetimeTest {
             assertEquals(1, holder.contextCount());
 
             PythonContextRegistry.unregisterContext(context);
+        }
+    }
+
+    @Test
+    void aLatePublisherOfADroppedStateLeavesTheReplacementInPlace() {
+        try (Context context = Context.create()) {
+            AtomicInteger constructed = new AtomicInteger();
+            PythonPooledInstance holder = PythonPooledInstance.producedBy(
+                "Test", ctx -> ctx.asValue("instance " + constructed.incrementAndGet())
+            );
+            // the old publisher stored its instance and registered with the state of the time
+            PythonContextRegistry.ContextState dropped = PythonContextRegistry.state(context);
+            Value first = holder.in(context);
+            // the context is reset before that publisher checks the state: clear() forgets the instance, and
+            // another thread publishes a replacement into the state created since
+            PythonContextRegistry.unregisterContext(context);
+            Value replacement = holder.in(context);
+            assertEquals(2, constructed.get());
+
+            // the old publisher resumes and sees its state dropped
+            holder.releaseIfDropped(dropped, context, first);
+
+            assertEquals(replacement, holder.in(context), "the replacement was evicted");
+            assertEquals(2, constructed.get(), "the bean was constructed again");
+            PythonContextRegistry.unregisterContext(context);
+            assertEquals(0, holder.contextCount());
+        }
+    }
+
+    @Test
+    void instancesPublishedConcurrentlyAreAllReleasedWhenTheContextCloses() throws Exception {
+        int threads = 16;
+        int holders = 64;
+        ExecutorService executor = Executors.newFixedThreadPool(threads);
+        try {
+            for (int round = 0; round < 200; round++) {
+                try (Context context = Context.create()) {
+                    List<PythonPooledInstance> published = new ArrayList<>();
+                    for (int i = 0; i < holders; i++) {
+                        published.add(PythonPooledInstance.producedBy("Test", ctx -> ctx.asValue("instance")));
+                    }
+                    CountDownLatch start = new CountDownLatch(1);
+                    List<Future<?>> workers = new ArrayList<>();
+                    for (int t = 0; t < threads; t++) {
+                        int offset = t;
+                        workers.add(executor.submit(() -> {
+                            start.await();
+                            // each thread publishes the holders in another order, so the adds to the context's set overlap
+                            for (int i = 0; i < holders; i++) {
+                                published.get((i + offset * 7) % holders).in(context);
+                            }
+                            return null;
+                        }));
+                    }
+                    start.countDown();
+                    for (Future<?> worker : workers) {
+                        worker.get(1, TimeUnit.MINUTES);
+                    }
+
+                    PythonContextRegistry.unregisterContext(context);
+                    for (PythonPooledInstance holder : published) {
+                        assertEquals(0, holder.contextCount(), "round " + round + ": a holder published concurrently kept the instance of the closed context");
+                    }
+                }
+            }
+        } finally {
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(1, TimeUnit.MINUTES));
+        }
+    }
+
+    @Test
+    void anInstancePublishedWhileTheContextIsUnregisteredIsNotKeptUntracked() throws Exception {
+        int threads = 8;
+        int holders = 32;
+        ExecutorService executor = Executors.newFixedThreadPool(threads + 1);
+        try {
+            for (int round = 0; round < 200; round++) {
+                try (Context context = Context.create()) {
+                    PythonContextRegistry.state(context);
+                    List<PythonPooledInstance> published = new ArrayList<>();
+                    for (int i = 0; i < holders; i++) {
+                        published.add(PythonPooledInstance.producedBy("Test", ctx -> ctx.asValue("instance")));
+                    }
+                    CountDownLatch start = new CountDownLatch(1);
+                    List<Future<?>> workers = new ArrayList<>();
+                    for (int t = 0; t < threads; t++) {
+                        int offset = t;
+                        workers.add(executor.submit(() -> {
+                            start.await();
+                            for (int i = 0; i < holders; i++) {
+                                published.get((i + offset * 5) % holders).in(context);
+                            }
+                            return null;
+                        }));
+                    }
+                    workers.add(executor.submit(() -> {
+                        start.await();
+                        PythonContextRegistry.unregisterContext(context);
+                        return null;
+                    }));
+                    start.countDown();
+                    for (Future<?> worker : workers) {
+                        worker.get(1, TimeUnit.MINUTES);
+                    }
+
+                    // a holder that published before the unregistration was told to forget the context; one that
+                    // published after it registered with the state created since. None may hold an instance
+                    // that no state of the context knows about: nothing would ever release it
+                    PythonContextRegistry.ContextState live = PythonContextRegistry.existingState(context);
+                    for (PythonPooledInstance holder : published) {
+                        if (holder.contextCount() != 0) {
+                            assertTrue(live != null && live.pooledHolders.contains(holder),
+                                "round " + round + ": a holder kept an instance of a context whose state was dropped");
+                        }
+                    }
+                    PythonContextRegistry.unregisterContext(context);
+                    for (PythonPooledInstance holder : published) {
+                        assertEquals(0, holder.contextCount());
+                    }
+                }
+            }
+        } finally {
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(1, TimeUnit.MINUTES));
         }
     }
 }
