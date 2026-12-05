@@ -66,6 +66,7 @@ public final class PythonContextRuntime {
     public static final String PYTHON = "python";
 
     private static final String NEW_UNINITIALIZED_INSTANCE = "__micronaut_new_uninitialized_instance";
+    private static final String NEW_INSTANCE_OMITTING_DEFAULTS = "__micronaut_new_instance_omitting_defaults";
     private static final String ALLOCATE_INSTANCE = "__micronaut_allocate_instance";
     private static final String INITIALIZE_INSTANCE = "__micronaut_initialize_instance";
     private static final String SET_INSTANCE_PROPERTY = "__micronaut_set_instance_property";
@@ -74,6 +75,9 @@ public final class PythonContextRuntime {
     private static final String HAS_COROUTINE_METHODS = "__micronaut_has_coroutine_methods";
     private static final String IS_PLAIN_BEAN_INSTANCE = "__micronaut_is_plain_bean_instance";
     private static final String ASYNC_FUNCTION_KIND = "__micronaut_async_function_kind";
+    private static final String ENUM_MEMBER_KEY = "__micronaut_enum_member_key";
+    private static final String ENUM_MEMBER = "__micronaut_enum_member";
+    private static final String NONE = "__micronaut_none";
     private static final String INSTANCE_MEMBER_PREFIX = "instance:";
     private static final ClassValue<Optional<PythonClassReference>> PYTHON_CLASS_REFERENCES = new ClassValue<>() {
         @Override
@@ -381,12 +385,10 @@ public final class PythonContextRuntime {
      * @return A function for the calling context, or {@code null} when the member is used as it is
      */
     static @Nullable Object crossContextAsyncMember(Value owner, String name, Value member) {
-        if (!member.canExecute()) {
-            return null;
-        }
         Context caller = currentPolyglotContext();
         Context ownerContext = owner.getContext();
-        if (caller == null || caller.equals(ownerContext)) {
+        // the context checks are host-side: a read in the owner's context makes no interop call here
+        if (caller == null || caller.equals(ownerContext) || !member.canExecute()) {
             return null;
         }
         return switch (asyncFunctionKind(ownerContext, owner, name, member)) {
@@ -404,6 +406,59 @@ public final class PythonContextRuntime {
      * guest once per Python class and member name. Not when the member is an attribute of the object itself, which
      * another object of the class need not share, nor with a reused context, which reloads its modules.
      */
+    /**
+     * The member of the caller's own Enum class that a member of an Enum class of another context
+     * stands for: {@code module.qualname[name]} as the caller's context imports it.
+     * <p>
+     * An entity Java created keeps its Python object in the primary context, so a pooled route that
+     * reads its Enum attribute got the member of that context, a {@code ForeignObject} that compared
+     * equal to no member of the route's own class: {@code task.status == TaskStatus.DONE} was always
+     * {@code False}. The answer is cached per caller context, by the foreign member.
+     *
+     * @param member A value of another context than the caller's
+     * @param caller The context the caller runs in
+     * @return The Enum member of the caller's context, or {@code null} when the value is not an Enum
+     * member or the caller has no such class
+     */
+    static @Nullable Value enumMemberInContext(Value member, Context caller) {
+        Map<Value, Value> members = PythonContextRegistry.state(caller).foreignEnumMembers;
+        Value known = members.get(member);
+        if (known != null) {
+            return known.equals(member) ? null : known;
+        }
+        Value key = helper(member.getContext(), ENUM_MEMBER_KEY).execute(member);
+        if (key.isNull()) {
+            return null;
+        }
+        Value resolved;
+        try {
+            resolved = helper(caller, ENUM_MEMBER).execute(
+                key.getArrayElement(0).asString(), key.getArrayElement(1).asString(), key.getArrayElement(2).asString());
+        } catch (PolyglotException e) {
+            // a class the caller cannot import (one defined in a function body, a __main__ module)
+            resolved = member;
+        }
+        Value raced = members.putIfAbsent(member, resolved);
+        if (raced != null) {
+            resolved = raced;
+        }
+        return resolved == member ? null : resolved;
+    }
+
+    /**
+     * The {@code None} of a context, which a proxy member returns for a Python {@code None} so the
+     * caller reads its own {@code None} rather than a {@code ForeignNone} for a Java {@code null}, and
+     * which a Java {@code null} becomes when it is assigned to an attribute of a Python object: a
+     * {@code ForeignNone} is not {@code None} ({@code type(x)} is not {@code NoneType}), and
+     * {@code copy.deepcopy}, and so {@code dataclasses.asdict}, cannot copy it.
+     *
+     * @param context The context
+     * @return The {@code None} object of the context
+     */
+    static Value none(Context context) {
+        return helper(context, NONE);
+    }
+
     private static String asyncFunctionKind(Context context, Value owner, String name, Value member) {
         Value type = isReuseContext() ? null : owner.getMetaObject();
         Map<String, String> kinds = type == null
@@ -443,7 +498,7 @@ public final class PythonContextRuntime {
      * An instance of a class with coroutine methods is constructed with its dependencies adapted for async code: a
      * Java bean returns awaitables for its async results, a Python bean of the same context is its Python object.
      */
-    private static Object[] constructorArguments(Context context, PythonClassReference classReference, Value pythonClass, Object[] args) {
+    private static Object[] constructorArguments(Context context, PythonClassReference classReference, Value pythonClass, @Nullable Object[] args) {
         if (args.length == 0 || !hasCoroutineMethods(context, classReference, pythonClass)) {
             return args;
         }
@@ -809,11 +864,7 @@ public final class PythonContextRuntime {
      */
     @UsedByGeneratedCode
     public static Value invokePooled(PythonClassReference classReference, String methodName, Object... args) {
-        return withPooled(classReference, v -> PythonInvocation.invokePythonMethod(
-            v,
-            methodName,
-            PythonCoercion.coerceArgumentsToContext(v.getContext(), args)
-        ));
+        return withPooled(classReference, v -> PythonInvocation.invokePooledMethod(v, methodName, args));
     }
 
     /**
@@ -828,11 +879,9 @@ public final class PythonContextRuntime {
      */
     @UsedByGeneratedCode
     public static CompletionStage<?> invokePooledAsync(PythonClassReference classReference, String methodName, Object... args) {
-        return withPooledStage(classReference, v -> PythonAsyncioRuntime.toCompletionStage(PythonInvocation.invokePythonMethod(
-            v,
-            methodName,
-            PythonCoercion.coerceArgumentsToContext(v.getContext(), args)
-        )));
+        return withPooledStage(classReference, v -> PythonAsyncioRuntime.toCompletionStage(
+            PythonInvocation.invokePooledMethod(v, methodName, args)
+        ));
     }
 
     /**
@@ -848,9 +897,9 @@ public final class PythonContextRuntime {
      */
     @UsedByGeneratedCode
     public static CompletionStage<?> invokePooledScriptAsync(String packageName, String scriptName, String methodName, Object... args) {
-        return withPooledScriptStage(packageName, scriptName, v -> PythonAsyncioRuntime.toCompletionStage(v.getMember(methodName).execute(
-            PythonCoercion.coerceArgumentsToContext(v.getContext(), args)
-        )));
+        return withPooledScriptStage(packageName, scriptName, v -> PythonAsyncioRuntime.toCompletionStage(
+            PythonInvocation.executePooledFunction(v, methodName, args)
+        ));
     }
 
     /**
@@ -867,11 +916,9 @@ public final class PythonContextRuntime {
      */
     @UsedByGeneratedCode
     public static Publisher<?> invokePooledPublisher(PythonClassReference classReference, String methodName, Object... args) {
-        return withPooled(classReference, v -> PythonAsyncioRuntime.generatorToPublisher(PythonInvocation.invokePythonMethod(
-            v,
-            methodName,
-            PythonCoercion.coerceArgumentsToContext(v.getContext(), args)
-        )));
+        return withPooled(classReference, v -> PythonAsyncioRuntime.generatorToPublisher(
+            PythonInvocation.invokePooledMethod(v, methodName, args)
+        ));
     }
 
     /**
@@ -887,9 +934,9 @@ public final class PythonContextRuntime {
      */
     @UsedByGeneratedCode
     public static Publisher<?> invokePooledScriptPublisher(String packageName, String scriptName, String methodName, Object... args) {
-        return withPooledScript(packageName, scriptName, v -> PythonAsyncioRuntime.generatorToPublisher(v.getMember(methodName).execute(
-            PythonCoercion.coerceArgumentsToContext(v.getContext(), args)
-        )));
+        return withPooledScript(packageName, scriptName, v -> PythonAsyncioRuntime.generatorToPublisher(
+            PythonInvocation.executePooledFunction(v, methodName, args)
+        ));
     }
 
     private static CompletionStage<?> withPooledStage(PythonClassReference classReference, Function<Value, CompletionStage<?>> fn) {
@@ -963,9 +1010,7 @@ public final class PythonContextRuntime {
 
     @UsedByGeneratedCode
     public static Value invokePooledScript(String packageName, String scriptName, String methodName, Object... args) {
-        return withPooledScript(packageName, scriptName, v -> v.getMember(methodName).execute(
-            PythonCoercion.coerceArgumentsToContext(v.getContext(), args)
-        ));
+        return withPooledScript(packageName, scriptName, v -> PythonInvocation.executePooledFunction(v, methodName, args));
     }
 
     /**
@@ -1166,6 +1211,68 @@ public final class PythonContextRuntime {
     }
 
     /**
+     * Create a new instance through the constructor of the Python class, leaving out every defaulted
+     * argument that is {@code null}, wherever it is, so that Python applies its default. Every argument
+     * is passed by name, so keyword-only parameters work too: a dataclass deserialized from a document
+     * that omits a field gets the default the class declares for it, whatever its kind (an enum member,
+     * a call, a {@code default_factory}), and its {@code __post_init__} runs.
+     *
+     * <p>A {@code null} argument means that there is no value: as a deserializer passes {@code null} both
+     * for a property the document omits and for an explicit {@code null}, a defaulted argument that is
+     * {@code null} gets the default, even where the default is not {@code None}. An empty
+     * {@link Optional}, which a deserializer passes for an {@code Optional[T]} property that is omitted or
+     * {@code null}, is no value either.</p>
+     *
+     * @param classReference The Python class reference
+     * @param parameterNames The names of the constructor parameters, in the order of the arguments
+     * @param defaulted Whether each constructor parameter declares a default, in the order of the arguments
+     * @param args The arguments
+     * @return The new instance
+     * @since 5.2.27
+     */
+    @Internal
+    @UsedByGeneratedCode
+    public static Value newInstanceOmittingDefaultedNulls(PythonClassReference classReference,
+                                                          String[] parameterNames,
+                                                          boolean[] defaulted,
+                                                          @Nullable Object... args) {
+        Context context = getContext();
+        @Nullable Object[] givenArgs = withoutEmptyDefaultedOptionals(defaulted, args);
+        return PythonContextRegistry.withExecutionFrame(context, () -> {
+            Value pythonClass = findClass(classReference, context);
+            Object[] constructorArguments = PythonCoercion.coerceArgumentsToContext(
+                context,
+                constructorArguments(context, classReference, pythonClass, givenArgs)
+            );
+            return withContextClassLoader(() -> {
+                Object[] helperArguments = new Object[constructorArguments.length + 3];
+                helperArguments[0] = pythonClass;
+                helperArguments[1] = parameterNames;
+                helperArguments[2] = defaulted;
+                System.arraycopy(constructorArguments, 0, helperArguments, 3, constructorArguments.length);
+                return helper(context, NEW_INSTANCE_OMITTING_DEFAULTS).execute(helperArguments);
+            });
+        });
+    }
+
+    /**
+     * The arguments with every empty {@link Optional} of a defaulted parameter replaced by {@code null}, so
+     * that it gets the default of the class rather than overriding it.
+     */
+    private static @Nullable Object[] withoutEmptyDefaultedOptionals(boolean[] defaulted, @Nullable Object[] args) {
+        @Nullable Object[] result = args;
+        for (int i = 0; i < args.length && i < defaulted.length; i++) {
+            if (defaulted[i] && args[i] instanceof Optional<?> optional && optional.isEmpty()) {
+                if (result == args) {
+                    result = args.clone();
+                }
+                result[i] = null;
+            }
+        }
+        return result;
+    }
+
+    /**
      * Create a Python instance without invoking {@code __init__}.
      *
      * @param classReference The Python class reference
@@ -1351,11 +1458,7 @@ public final class PythonContextRuntime {
         if (props != null && !props.isEmpty()) {
             Value propertySetter = propertySetter(instance.getContext());
             for (java.util.Map.Entry<String, Object> e : props.entrySet()) {
-                propertySetter.execute(
-                    instance,
-                    e.getKey(),
-                    PythonCoercion.coerceToContext(e.getValue(), instance.getContext())
-                );
+                propertySetter.execute(instance, e.getKey(), attributeValue(e.getValue(), instance.getContext()));
             }
         }
     }
@@ -1370,11 +1473,15 @@ public final class PythonContextRuntime {
      */
     @UsedByGeneratedCode
     public static void setInstanceProperty(Value instance, String name, @Nullable Object value) {
-        propertySetter(instance.getContext()).execute(
-            instance,
-            name,
-            PythonCoercion.coerceToContext(value, instance.getContext())
-        );
+        propertySetter(instance.getContext()).execute(instance, name, attributeValue(value, instance.getContext()));
+    }
+
+    /**
+     * The value an attribute is set to for a Java value: a Java {@code null} is the {@link #none(Context) None}
+     * of the context, as it is when a wrapper writes the attribute.
+     */
+    private static @Nullable Object attributeValue(@Nullable Object value, Context context) {
+        return value == null ? none(context) : PythonCoercion.coerceToContext(value, context);
     }
 
     private static Value uninitializedInstanceFactory(Context context, PythonClassReference classReference) {

@@ -388,7 +388,7 @@ class StaticPlanner:
         if script is not None:
             return script.qualifiedName()
         visitor = module.visitor
-        script_def = ScriptDef(visitor.script_name, visitor.package_name, [], [], None, [])
+        script_def = _with_module_classes(module, ScriptDef(visitor.script_name, visitor.package_name, [], [], None, []))
         simple = script_def.javaSimpleName()
         return f"{visitor.package_name}.{simple}" if visitor.package_name else simple
 
@@ -462,7 +462,8 @@ class StaticPlanner:
             return
         if any(script.name() == visitor.script_name and script.packageName() == visitor.package_name for script in self.scripts):
             return
-        self.scripts.append(ScriptDef(visitor.script_name, visitor.package_name, [], [], None, []).withSpan(visitor._module_span()))
+        script_def = ScriptDef(visitor.script_name, visitor.package_name, [], [], None, []).withSpan(visitor._module_span())
+        self.scripts.append(_with_module_classes(module, script_def))
 
     def _lower(self, module, class_def, function_def, node, java_layout=None):
         """The compiled body of a candidate, or None with the reasons: what the inference flags, then what the lowering refuses."""
@@ -1142,6 +1143,14 @@ def _declared_names(statement):
     if isinstance(statement, (ast.Import, ast.ImportFrom)):
         return [(alias.asname or alias.name).split(".")[0] for alias in statement.names]
     return []
+
+
+def _with_module_classes(module, script):
+    """
+    The script with the top-level classes of its module, which name its generated class as the parser
+    names it: a widget.py defining the class Widget has the class WidgetModule (ScriptDef.toJavaClassName).
+    """
+    return script.withModuleClassNames(module.top_level_class_names())
 
 
 def _generates_class(script):

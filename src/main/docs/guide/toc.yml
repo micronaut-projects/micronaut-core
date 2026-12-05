@@ -244,6 +244,8 @@ httpServer:
     nettyServerPipeline: Configuring the Netty Server Pipeline
     nettyExtensions: Netty Transport and Codec Extensions
     listener: Advanced Listener Configuration
+    proxyProtocol: PROXY Protocol Support
+    loopbackHostCheck: Host Check on Loopback Listeners
     corsCrossOriginEmbedderPolicy: Cross-Origin-Embedder-Policy
     corsCrossOriginResourcePolicy: Cross-Origin-Resource-Policy
     cors:
@@ -258,6 +260,7 @@ httpServer:
       corsAllowPrivateNetwork: Allow Private Network
       corsMaxAge: Max Age
       corsMultipleHeaderValues: Multiple Header Values
+      corsOriginCheck: Requests from Other Origins
     https: Securing the Server with HTTPS
     dualProtocol: Enabling HTTP and HTTPS
     accessLogger: Enabling Access Logger
@@ -281,6 +284,7 @@ httpClient:
     clientUploads: Multipart Client Uploads
     clientStreaming: Streaming JSON over HTTP
     clientConfiguration: Configuring HTTP clients
+    clientForwardProxy: Connecting Through a Forward Proxy
     lowLevelClientError: Error Responses
     bindErrors: Bind Errors
   proxyClient: Proxying Requests with ProxyHttpClient

@@ -468,10 +468,22 @@ public final class PythonStatic {
         if (right == 0) {
             throw new PythonArithmeticError(ZERO_DIVISION_ERROR, "float floor division by zero");
         }
-        // The parity target is the runtime the Python body would run on: GraalPy floors the
-        // quotient (1.0 // 0.1 is 10.0 there), where CPython derives it from the fmod remainder
-        // (9.0). The harness pins this against GraalPy.
-        return Math.floor(left / right);
+        // CPython's float_floor_div, which GraalPy follows from 25.6: the quotient comes from the
+        // fmod remainder, so 1.0 // 0.1 is 9.0 rather than floor(1.0 / 0.1), 10.0, and -1.0 // inf
+        // is -1.0. Java's % on doubles is C's fmod.
+        double remainder = left % right;
+        double quotient = (left - remainder) / right;
+        if (remainder != 0 && (right < 0) != (remainder < 0)) {
+            quotient -= 1.0;
+        }
+        if (quotient == 0) {
+            return Math.copySign(0.0, left / right);
+        }
+        double floored = Math.floor(quotient);
+        if (quotient - floored > 0.5) {
+            floored += 1.0;
+        }
+        return floored;
     }
 
     /**

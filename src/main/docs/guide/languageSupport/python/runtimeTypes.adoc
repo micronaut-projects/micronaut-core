@@ -25,7 +25,7 @@ This applies to every `Class` parameter, including the type arguments of `Argume
 
 === Generated Wrappers Returned by Java Calls
 
-A Java API that returns an instance of a compiled Python class returns the generated Java wrapper of the Python object: an `HttpClient.retrieve(request, Book)` call, `ObjectMapper.readValue(json, Book)` or `ApplicationContext.getBean(BookService)`. In Python such a wrapper behaves as the Python object it wraps:
+A Java API that returns an instance of a compiled Python class returns the generated Java wrapper of the Python object: an `HttpClient.retrieve(request, Book)` call, `ObjectMapper.readValue(json, Book)` or `ApplicationContext.getBean(BookService)`. Python is often handed the Python object instead (see <<runtimeTypes, Python objects handed over>> below); where it gets the wrapper, the wrapper behaves as the Python object it wraps:
 
 * `==`, `!=` and `hash()` are those of the Python object (a dataclass compares by value), so a deserialized `Book` compares equal to a `Book` constructed in Python. It can be looked up in a set or a dictionary when the Python class is hashable: a frozen dataclass, or one declared with `unsafe_hash=True` or a `__hash__` method. A non-frozen dataclass sets `__hash__` to `None`, so its wrapper is unhashable too (`TypeError: unhashable type`), as the Python object is.
 * `isinstance(book, Book)` is `True` and `book.__class__` is the Python class; `type(book)` is the interop view of the wrapper.
@@ -33,6 +33,66 @@ A Java API that returns an instance of a compiled Python class returns the gener
 * Attributes and methods are those of the Python object, together with the public Java members of the wrapper.
 
 `book.asPolyglotValue()` returns the wrapped Python object itself.
+
+=== Dataclass Request Bodies and Missing Fields
+
+A deserializer, such as the one that reads a request body, creates a dataclass through the constructor its fields define, so the dataclass decides which properties a document must contain:
+
+[source,python]
+----
+import enum
+from dataclasses import dataclass, field
+from typing import Annotated, Optional
+
+from micronaut.http.annotation import Body, Controller, Post
+from micronaut.serde.annotation import Serdeable
+
+
+class Priority(enum.Enum):
+    LOW = "LOW"
+    NORMAL = "NORMAL"
+
+
+@Serdeable
+@dataclass
+class Order:
+    product: str                                        # required
+    note: str | None                                    # may be omitted: None
+    quantity: int = 1                                   # omitted or null: 1
+    priority: Priority = Priority.NORMAL                # omitted or null: Priority.NORMAL
+    gift_message: Optional[str] = "none"                # omitted or null: "none"
+    tags: list[str] = field(default_factory=list)       # omitted or null: a new empty list
+    summary: str = field(init=False, default="")        # ignored in the document
+
+    def __post_init__(self):
+        self.summary = f"{self.quantity} x {self.product}"
+
+
+@Controller("/orders")
+class OrderController:
+    @Post
+    def place(self, order: Annotated[Order, Body]) -> str:
+        return order.summary
+----
+
+* A field without a default that is not nullable (`product`) is required: a body that leaves it out is rejected with `400 Bad Request` before the method runs. A `field(...)` without `default=` or `default_factory=` is required too.
+* A field without a default typed `X | None`, `Optional[X]` or `Union[X, None]` (`note`) may be left out; it is then `None`.
+* A field with a default (`quantity`, `priority`, `gift_message`, `tags`) gets that default when the body leaves it out, whatever the default is: a literal, an enum member, a call or a `default_factory`. The dataclass is created through its `__init__`, so `__post_init__` runs and a factory creates a new value for each object.
+* An explicit JSON `null` for a field with a default selects the default too, even where the default is not `None`: `{"product": "pen", "priority": null}` gets `Priority.NORMAL`. The deserializer passes the same `null` for an omitted property and for an explicit one, so the two cannot be told apart. Give a field the default `None` (`note: str | None = None`) where `null` has to mean `None`.
+* A field declared `field(init=False)` (`summary`) is not a constructor argument and is read-only for deserialization: a value the document supplies for it is ignored, and Python initializes it from its default or in `__post_init__`. It is still written when the object is serialized, and code can still assign it. This holds for a dataclass with a handwritten `__init__` that does not take the field, and for a field renamed with `JsonProperty("...")`; a field that declares its own `JsonProperty(access=...)` keeps it.
+* A dataclass that defines `__post_init__` is always created through its `__init__`, so the hook runs for every deserialized object, even when all of its defaults are literals.
+
+=== Python Objects Handed Over
+
+In the most common cases Python is given the Python object itself rather than the wrapper, so that `type(book) is Book`, attribute reads are plain Python attribute reads, and `dataclasses.asdict` and `dataclasses.replace` apply:
+
+* an element of a Java collection that Python iterates (`for book in repository.findAll()`), and an element of a Java list it indexes or slices (`books[0]`, `books[1:3]`);
+* the content of a Java `Optional` that Python reads with `get()`, `orElse(...)`, `orElseGet(...)`, `orElseThrow()`, `ifPresent(...)` or `ifPresentOrElse(...)`;
+* the result of a method of an introduction bean that Python calls, such as a Micronaut Data repository (`repository.save(book)`, `repository.findByTitle(title)`) or a declarative HTTP client.
+
+An attribute Python assigns on such an object reaches the Java wrapper it was handed over from, so `repository.update(book)` or `repository.updateAll(books)` after editing the objects saves the edits, and the JavaBean accessors of the wrapper (`book.getTitle()`, `book.setTitle(...)`) are also available on the object. The object is not otherwise changed: its `__dict__` holds its own attributes only, so it compares, serializes (`vars(book)`, `pickle`) and copies as before, and a copy of it (`copy.copy`, `copy.deepcopy`, `dataclasses.replace`) is independent of the wrapper. Once Java no longer refers to the wrapper, the writes reach no wrapper, and Java wraps the object anew when it is passed back. In a pooled context (see <<pythonThreading, Python threading>>) the object is a copy made in that context. The context reads the same copy again until a property of the wrapper changes or Python assigns a property on the copy: a value Java sets on the wrapper, like any value after an assignment in Python (even `book.pages = book.pages`), is read from a new copy the next time the wrapper is handed over. An object with a collection or a nested object among its properties, which Java can change without replacing them, is copied each time it is handed over.
+
+The wrapper is still returned in the other cases: by a Java method of a bean that is not an introduction bean (including other AOP beans, such as a `@Transactional` service), as the value of an awaited Java future or publisher, as an entry of a Java map, as a nested attribute of another object, and for an AOP proxy, an enum constant, or an object without an instance `__dict__` or weak-reference support (a dataclass with `slots=True`, or a class whose `__slots__` lists `__dict__` but not `__weakref__`).
 
 === `java.time` Values
 

@@ -23,6 +23,7 @@ import io.micronaut.retry.event.CircuitOpenEvent
 import io.micronaut.retry.exception.CircuitOpenException
 import jakarta.inject.Singleton
 import org.reactivestreams.Publisher
+import reactor.core.Disposable
 import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
 import spock.lang.Specification
@@ -319,6 +320,82 @@ class WindowedCircuitBreakerCallSpec extends Specification {
 
         then: "no further attempt ran"
         attempts.get() == 1
+    }
+
+    void "a publisher cancelled while its retry is pending attempts no more, and returns its trial permit"() {
+        given:
+        CircuitBreakerWindow window = CircuitBreakerWindow.builder().requestVolumeThreshold(1).failureRatio(1).successThreshold(1).build()
+        CircuitBreakerOperations fast = registry.circuitBreaker("cancelled-publisher-retry", CircuitBreakerPolicy.builder()
+            .resetTimeout(Duration.ofMillis(300)).maxAttempts(1).delay(Duration.ofMillis(1)).build(), window)
+        CircuitBreakerOperations slow = registry.circuitBreaker("cancelled-publisher-retry", CircuitBreakerPolicy.builder()
+            .resetTimeout(Duration.ofMillis(300)).maxAttempts(3).delay(Duration.ofMillis(50)).build(), window)
+        AtomicInteger attempts = new AtomicInteger()
+
+        when: "a failure opens the circuit, and it half-opens"
+        try {
+            fast.execute { throw new IllegalStateException("down") }
+        } catch (IllegalStateException ignored) {
+        }
+        conditions.eventually {
+            assert registry.findState("cancelled-publisher-retry").get() == CircuitState.HALF_OPEN
+        }
+
+        and: "the trial call fails, its retry is pending, and its subscriber cancels it"
+        Disposable subscription = Flux.from(slow.executePublisher {
+            attempts.incrementAndGet()
+            Mono.<String>error(new IllegalStateException("still down"))
+        }).subscribe({}, {})
+        subscription.dispose()
+
+        then: "the trial permit is taken again at once"
+        attempts.get() == 1
+        fast.execute { "ok" } == "ok"
+        registry.findState("cancelled-publisher-retry").get() == CircuitState.CLOSED
+
+        when: "the time of the pending retries passes"
+        Thread.sleep(150)
+
+        then: "no further attempt ran"
+        attempts.get() == 1
+    }
+
+    void "a publisher whose retry decision fails returns its trial permit"() {
+        given: "a retry whose second delay is too long for Reactor"
+        CircuitBreakerWindow window = CircuitBreakerWindow.builder().requestVolumeThreshold(1).failureRatio(1).successThreshold(1).build()
+        CircuitBreakerOperations fast = registry.circuitBreaker("failing-decision", CircuitBreakerPolicy.builder()
+            .resetTimeout(Duration.ofSeconds(2)).maxAttempts(1).delay(Duration.ofMillis(1)).build(), window)
+        CircuitBreakerOperations overflowing = registry.circuitBreaker("failing-decision", CircuitBreakerPolicy.builder()
+            .resetTimeout(Duration.ofSeconds(2)).maxAttempts(3).delay(Duration.ofMillis(1)).multiplier(1e300d).build(), window)
+        AtomicInteger attempts = new AtomicInteger()
+
+        when: "a failure opens the circuit, and it half-opens"
+        try {
+            fast.execute { throw new IllegalStateException("down") }
+        } catch (IllegalStateException ignored) {
+        }
+        conditions.eventually {
+            assert registry.findState("failing-decision").get() == CircuitState.HALF_OPEN
+        }
+
+        and: "the trial call fails twice, and the delay of its second retry cannot be scheduled"
+        Throwable failure = null
+        try {
+            Mono.from(overflowing.executePublisher {
+                attempts.incrementAndGet()
+                Mono.<String>error(new IllegalStateException("still down"))
+            }).block()
+        } catch (ArithmeticException e) {
+            failure = e
+        }
+
+        then: "the call fails without an outcome for the circuit"
+        failure != null
+        attempts.get() == 2
+        registry.findState("failing-decision").get() == CircuitState.HALF_OPEN
+
+        and: "the trial permit is taken again at once"
+        fast.execute { "ok" } == "ok"
+        registry.findState("failing-decision").get() == CircuitState.CLOSED
     }
 
     void "a completion stage cancelled while its retry is scheduled attempts no more"() {

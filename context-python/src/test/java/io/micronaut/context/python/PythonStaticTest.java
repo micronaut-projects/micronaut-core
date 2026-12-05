@@ -161,6 +161,22 @@ final class PythonStaticTest {
     }
 
     @Test
+    void floatFloorDivisionDerivesTheQuotientFromTheRemainder() {
+        // the values CPython answers, and GraalPy from 25.6, where floor(left / right) would differ
+        assertEquals(9.0, PythonStatic.floorDiv(1.0, 0.1));
+        assertEquals(-10.0, PythonStatic.floorDiv(1.0, -0.1));
+        assertEquals(-1.0, PythonStatic.floorDiv(-1.0, Double.POSITIVE_INFINITY));
+        assertEquals(0.0, PythonStatic.floorDiv(1.0, Double.POSITIVE_INFINITY));
+        assertEquals(-0.0, PythonStatic.floorDiv(0.0, -5.0));
+        assertEquals(-0.0, PythonStatic.floorDiv(-0.0, 5.0));
+        assertEquals(3.0, PythonStatic.floorDiv(7.5, 2.0));
+        assertEquals(-4.0, PythonStatic.floorDiv(-7.5, 2.0));
+        assertTrue(Double.isNaN(PythonStatic.floorDiv(Double.POSITIVE_INFINITY, 2.0)));
+        assertTrue(Double.isNaN(PythonStatic.floorDiv(Double.NaN, 2.0)));
+        assertThrows(ArithmeticException.class, () -> PythonStatic.floorDiv(1.0, 0.0));
+    }
+
+    @Test
     void anIntAndAFloatCompareExactly() {
         long above = (1L << 53) + 1;
         double rounded = 9007199254740992.0;  // (double) above

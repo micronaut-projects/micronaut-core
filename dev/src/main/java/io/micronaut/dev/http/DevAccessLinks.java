@@ -19,6 +19,7 @@ import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.BeanRegistration;
 import io.micronaut.context.env.Environment;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.io.socket.LoopbackHosts;
 import io.micronaut.dev.DevAccess;
 import io.micronaut.dev.management.DevEndpoint;
 import io.micronaut.http.HttpMethod;
@@ -86,9 +87,9 @@ public final class DevAccessLinks {
                 .filter(host -> !host.isEmpty())
                 .orElse(null);
             String named = bound == null || bound.equals("0.0.0.0") || bound.equals("::") || bound.equals("[::]") ? null : bracketed(bound);
-            String name = named == null ? null : DevAccess.hostName(named);
+            String name = named == null ? null : LoopbackHosts.hostName(named);
             // every interface, or an address other machines route to
-            boolean reachable = name == null || !DevAccess.isLoopback(name);
+            boolean reachable = name == null || !LoopbackHosts.isLoopbackName(name);
             String host = named == null ? "localhost" : named;
             String contextPath = normalizedPath(environment.getProperty(CONTEXT_PATH, String.class).orElse(""));
             String controlPanel = contextPath + controlPanelPath(environment);

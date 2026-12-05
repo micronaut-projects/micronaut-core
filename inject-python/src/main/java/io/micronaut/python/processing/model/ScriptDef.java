@@ -16,9 +16,12 @@
 package io.micronaut.python.processing.model;
 
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.Nullable;
 
+import java.text.Normalizer;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
 
@@ -37,6 +40,9 @@ import java.util.Objects;
  * @param documentation The script documentation string.
  * @param decorators The annotations invoked at module level.
  * @param span The location of the definition in its Python source, or {@code null} for a generated definition
+ * @param moduleClassNames The names of the top-level classes defined in the same source, which decide
+ *                         whether the Java class of the module needs the {@code Module} suffix
+ *                         (see {@link #toJavaClassName(String, Collection)}). Internal to the Python processing.
  */
 @Experimental
 public record ScriptDef(
@@ -46,8 +52,15 @@ public record ScriptDef(
     List<AttributeDef> attributes,
     String documentation,
     List<DecoratorDef> decorators,
-    @Nullable SourceSpan span
+    @Nullable SourceSpan span,
+    @Internal
+    List<String> moduleClassNames
 ) implements ElementDef {
+
+    /**
+     * The suffix of the Java class of a module that defines a top-level class named like the module.
+     */
+    private static final String MODULE_SUFFIX = "Module";
 
     public ScriptDef {
         Objects.requireNonNull(name, "Script name cannot be null");
@@ -64,13 +77,42 @@ public record ScriptDef(
         } else {
             decorators = List.copyOf(decorators);
         }
+        moduleClassNames = moduleClassNames == null ? List.of() : List.copyOf(moduleClassNames);
     }
 
     /**
-     * Creates a definition without a source position.
+     * Constructor for a script whose source defines no top-level classes yet; see {@link #withModuleClassNames(List)}.
+     *
+     * @param name The script name
+     * @param packageName The package name
+     * @param functions The functions
+     * @param attributes The attributes
+     * @param documentation The documentation
+     * @param decorators The annotations invoked at module level
+     * @param span The location of the definition in its Python source, or {@code null} for a generated definition
+     */
+    public ScriptDef(String name,
+                     String packageName,
+                     List<FunctionDef> functions,
+                     List<AttributeDef> attributes,
+                     String documentation,
+                     List<DecoratorDef> decorators,
+                     @Nullable SourceSpan span) {
+        this(name, packageName, functions, attributes, documentation, decorators, span, List.of());
+    }
+
+    /**
+     * Creates a definition without a source position, whose source defines no top-level classes yet.
+     *
+     * @param name The script name
+     * @param packageName The package name
+     * @param functions The functions
+     * @param attributes The attributes
+     * @param documentation The documentation
+     * @param decorators The annotations invoked at module level
      */
     public ScriptDef(String name, String packageName, List<FunctionDef> functions, List<AttributeDef> attributes, String documentation, List<DecoratorDef> decorators) {
-        this(name, packageName, functions, attributes, documentation, decorators, null);
+        this(name, packageName, functions, attributes, documentation, decorators, null, List.of());
     }
 
     /**
@@ -87,11 +129,22 @@ public record ScriptDef(
                      List<FunctionDef> functions,
                      List<AttributeDef> attributes,
                      String documentation) {
-        this(name, packageName, functions, attributes, documentation, List.of(), null);
+        this(name, packageName, functions, attributes, documentation, List.of(), null, List.of());
     }
 
     public ScriptDef(String name) {
-        this(name, "", List.of(), List.of(), null, List.of(), null);
+        this(name, "", List.of(), List.of(), null, List.of(), null, List.of());
+    }
+
+    /**
+     * The script with the names of the top-level classes defined in its source.
+     *
+     * @param classNames The class names, a list so the static compilation planner can pass a Python list
+     * @return The script
+     */
+    @Internal
+    public ScriptDef withModuleClassNames(List<String> classNames) {
+        return new ScriptDef(name, packageName, functions, attributes, documentation, decorators, span, List.copyOf(classNames));
     }
 
     public ScriptDef withFunction(FunctionDef function) {
@@ -105,7 +158,8 @@ public record ScriptDef(
             attributes,
             documentation,
             decorators,
-            span
+            span,
+            moduleClassNames
         );
     }
 
@@ -116,7 +170,7 @@ public record ScriptDef(
         }
         List<AttributeDef> attributes = new ArrayList<>(this.attributes);
         attributes.add(attribute);
-        return new ScriptDef(name, packageName, functions, attributes, documentation, decorators, span);
+        return new ScriptDef(name, packageName, functions, attributes, documentation, decorators, span, moduleClassNames);
     }
 
     public String qualifiedName() {
@@ -124,27 +178,61 @@ public record ScriptDef(
     }
 
     /**
-     * The simple name of the Java class generated for the script.
+     * The simple name of the Java class generated for the script; see {@link #toJavaClassName(String, Collection)}.
      *
      * @return The simple name
      */
     public String javaSimpleName() {
         if (name.endsWith(".py")) {
-            return toJavaClassName(name.substring(0, name.length() - 3));
+            return toJavaClassName(name.substring(0, name.length() - 3), moduleClassNames);
         }
         return name.equals("Unnamed") ? "Script" : name;
     }
 
     /**
+     * The top-level class of the same source whose Java name the module would otherwise have.
+     *
+     * @return The class name, or {@code null} when the module keeps its plain Java name
+     */
+    @Internal
+    public String clashingClassName() {
+        if (!name.endsWith(".py")) {
+            return null;
+        }
+        String plainName = toJavaClassName(name.substring(0, name.length() - 3));
+        return moduleClassNames.contains(plainName) ? plainName : null;
+    }
+
+    /**
+     * The Java simple name of the class generated for a Python module. It is the module name in upper camel
+     * case ({@link #toJavaClassName(String)}), unless the module itself defines a top-level class of that
+     * name ({@code widget.py} defining {@code Widget}): the class keeps its name and the module's Java class
+     * gets the {@code Module} suffix ({@code WidgetModule}). The name depends on the classes of the
+     * module only, so processing, incremental compilation and the generated stubs all agree on it.
+     *
+     * @param moduleName The Python module name without the {@code .py} suffix
+     * @param moduleClassNames The names of the top-level classes the module defines
+     * @return A valid Java class name
+     */
+    @Internal
+    public static String toJavaClassName(String moduleName, Collection<String> moduleClassNames) {
+        String plainName = toJavaClassName(moduleName);
+        return moduleClassNames.contains(plainName) ? plainName + MODULE_SUFFIX : plainName;
+    }
+
+    /**
      * Converts a Python module name into the Java simple name used for its generated stub.
      * Separators and underscores are treated as word boundaries, and names beginning with a
-     * digit are prefixed with an underscore.
+     * digit are prefixed with an underscore. The name is NFKC-normalised first, as Python normalises
+     * identifiers, so a file name in decomposed form (common on macOS) gives the same Java name as
+     * the class names the parser reports.
      *
      * @param moduleName The Python module name without the {@code .py} suffix
      * @return A valid Java class name
      */
     public static String toJavaClassName(String moduleName) {
         Objects.requireNonNull(moduleName, "moduleName");
+        moduleName = Normalizer.normalize(moduleName, Normalizer.Form.NFKC);
         StringBuilder result = new StringBuilder();
         boolean capitalize = true;
         for (int i = 0; i < moduleName.length(); i++) {
@@ -187,6 +275,6 @@ public record ScriptDef(
      * @since 5.3.0
      */
     public ScriptDef withSpan(@Nullable SourceSpan span) {
-        return new ScriptDef(name, packageName, functions, attributes, documentation, decorators, span);
+        return new ScriptDef(name, packageName, functions, attributes, documentation, decorators, span, moduleClassNames);
     }
 }

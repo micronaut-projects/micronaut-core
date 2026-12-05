@@ -15,7 +15,9 @@
  */
 package io.micronaut.python.processing;
 
+import io.micronaut.python.processing.model.ClassDef;
 import org.graalvm.polyglot.Context;
+import org.graalvm.polyglot.Source;
 import org.graalvm.polyglot.io.IOAccess;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -23,8 +25,13 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 class PythonAnnotationProcessorTest {
 
@@ -59,5 +66,61 @@ class PythonAnnotationProcessorTest {
                 "micronaut\\__pycache__\\forecast_controller.graalpy253-313.pyc"
             )
         );
+    }
+
+    @Test
+    void generatedTypesAreOwnedByTheFileOfTheirSourceAndExcludeClassesLeftOut(@TempDir Path directory) throws IOException {
+        Path srcDir = directory.resolve("src");
+        Path file = srcDir.resolve("bookshelf").resolve("\u00E9clair.py");
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, """
+            class \u00C9clair:
+                pass
+
+
+            class Internal:
+                pass
+
+
+            LIMIT: int = 1
+            """);
+        PythonAstParser parser = new PythonAstParser();
+        List<PythonAstParser.TransformResult> transformed = parser.transform(
+            null,
+            Source.newBuilder(PythonAstParser.PYTHON, file.toFile()).build()
+        );
+        PythonAstParser.ParsedModel model = parser.parseModel(
+            transformed.stream().map(PythonAstParser.TransformResult::transformedSource).toList(),
+            List.of(srcDir.toString()),
+            null
+        );
+        try (PythonEnvironment environment = model.environment()) {
+            Map<String, ClassDef> retained = PythonClassExclusions.retain(environment.classes(), "bookshelf.Internal");
+            Set<String> excluded = new HashSet<>(environment.classes().keySet());
+            excluded.removeAll(retained.keySet());
+
+            Map<String, String> typeSources = PythonAnnotationProcessor.generatedTypeSources(
+                transformed,
+                model.typeSources(),
+                excluded
+            );
+
+            // the file as the original source reads it, which is the path incremental compilation keys it by
+            String original = transformed.get(0).originalSource().getPath();
+            assertEquals(file.toRealPath(), Path.of(original).toRealPath());
+            // the parser reports the encoded name: take it after the reported path's own last separator
+            String reported = model.typeSources().get("bookshelf.\u00C9clair");
+            int separator = Math.max(reported.lastIndexOf('/'), reported.lastIndexOf('\\'));
+            assertEquals("%C3%A9clair.py", reported.substring(separator + 1));
+            assertEquals(Set.of("bookshelf.Internal"), excluded);
+            assertEquals(
+                Map.of(
+                    "bookshelf.\u00C9clair", original,
+                    "bookshelf.\u00C9clairModule", original
+                ),
+                typeSources
+            );
+            assertFalse(typeSources.containsKey("bookshelf.Internal"));
+        }
     }
 }

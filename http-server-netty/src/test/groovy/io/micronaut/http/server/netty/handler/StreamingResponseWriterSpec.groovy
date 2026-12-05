@@ -568,14 +568,12 @@ class StreamingResponseWriterSpec extends Specification {
         writer.attach(new PipeliningServerHandlerSpec.RecordingUpstream())
         def a = Unpooled.copiedBuffer("a", StandardCharsets.UTF_8)
         def b = Unpooled.copiedBuffer("b", StandardCharsets.UTF_8)
-        ByteBuf aggregate
 
         when:
         onLoop {
             writer.open()
             writer.add(piece(a))
             writer.add(piece(b))
-            aggregate = writer.accumulator.held
             writer.dispose()
         }
 
@@ -583,7 +581,36 @@ class StreamingResponseWriterSpec extends Specification {
         sink.events == ["open", "responseWritten"]
         a.refCnt() == 0
         b.refCnt() == 0
-        aggregate.refCnt() == 0
+        writer.accumulator.held == null
+        writer.accumulator.unacknowledged() == 0
+    }
+
+    def 'empty pieces combined in a turn leave no staging array once drained, also before a piece #next'() {
+        given:
+        def sink = new RecordingSink()
+        def writer = new StreamingResponseWriter(loop, sink)
+        writer.attach(new PipeliningServerHandlerSpec.RecordingUpstream())
+
+        when:
+        onLoop {
+            writer.open()
+            writer.add(piece(Unpooled.buffer(0)))
+            writer.add(piece(Unpooled.buffer(0)))
+            if (next != null) {
+                writer.add(piece(next))
+            }
+        }
+        // the drain scheduled at the end of the turn
+        onLoop { }
+
+        then:
+        sink.events.findAll { it.startsWith("write(") && it != "write()" } == (next == null ? [] : ["write(" + next + ")"])
+        writer.accumulator.held == null
+        writer.accumulator.staging == null
+        writer.accumulator.unacknowledged() == 0
+
+        where:
+        next << [null, "abc"]
     }
 
     def 'cancellation from a sink write releases the following piece instead of retaining it'() {
