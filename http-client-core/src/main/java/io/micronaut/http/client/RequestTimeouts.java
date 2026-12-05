@@ -81,10 +81,10 @@ public final class RequestTimeouts {
      * the client.
      * <p>The JDK client applies it until the response headers are received, and then as the
      * longest wait for the next piece of a response body that is read whole, of the body of a raw
-     * exchange, and of the body of a redirect it follows. It does not apply it to a response body
-     * that is streamed, e.g. by {@link io.micronaut.http.client.StreamingHttpClient}, and derives
-     * no overall limit from it: set a {@link #getRequestTimeout() request timeout} to limit the
-     * time to read the body.
+     * exchange, and of the body of a redirect it follows. It derives no overall limit from it:
+     * set a {@link #getRequestTimeout() request timeout} to limit the time to read a body that is
+     * read whole. Once the response headers are received, neither timeout limits a response body
+     * that is streamed, e.g. by {@link io.micronaut.http.client.StreamingHttpClient}.
      * <p>On the Netty client, a {@link RawRequestOptions#getReadIdleTimeout() read idle timeout}
      * of a raw exchange takes precedence. Defaults to {@code null}, the read timeout of the
      * client.

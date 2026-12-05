@@ -61,6 +61,15 @@ class ClientTimeoutsTest {
     }
 
     @Test
+    void theTimeoutsOfAnInterfaceTheClientExtends() {
+        InheritingClient client = ctx.getBean(InheritingClient.class);
+        long start = System.nanoTime();
+        Assertions.assertThrows(ReadTimeoutException.class, () -> client.inheritedSlow(3000));
+        Duration timedOutAfter = Duration.ofNanos(System.nanoTime() - start);
+        Assertions.assertTrue(timedOutAfter.compareTo(Duration.ofMillis(900)) < 0, "Timed out after " + timedOutAfter);
+    }
+
+    @Test
     void theRequestTimeoutOfAMethod() {
         TimeoutsClient client = ctx.getBean(TimeoutsClient.class);
         Assertions.assertThrows(ReadTimeoutException.class, () -> Mono.from(client.shorterRequest(3000)).block());
@@ -138,6 +147,17 @@ class ClientTimeoutsTest {
         @Get(value = "/slow", consumes = MediaType.TEXT_PLAIN)
         @ClientTimeouts(request = "-1s")
         String negative(@QueryValue long delay);
+    }
+
+    @ClientTimeouts(read = "200ms")
+    interface TimeoutsApi {
+        @Get(value = "/slow", consumes = MediaType.TEXT_PLAIN)
+        String inheritedSlow(@QueryValue long delay);
+    }
+
+    @Client("/client-timeouts")
+    @Requires(property = "spec.name", value = "ClientTimeoutsTest")
+    interface InheritingClient extends TimeoutsApi {
     }
 
     @Controller("/client-timeouts")
