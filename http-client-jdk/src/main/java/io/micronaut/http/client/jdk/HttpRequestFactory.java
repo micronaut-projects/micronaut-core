@@ -106,15 +106,27 @@ public final class HttpRequestFactory {
         if (hasBody && mutableHttpRequest.getContentType().isEmpty()) {
             builder.header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON);
         }
-        // the read timeout of the request replaces the one of the client; the JDK applies it until
-        // the response headers are received
-        Duration readTimeout = ClientAttributes.getTimeouts(request).map(RequestTimeouts::getReadTimeout).orElse(null);
+        // the JDK applies the read timeout until the response headers are received, the client
+        // applies it to the response body
+        Duration readTimeout = readTimeout(request, configuration);
         if (readTimeout != null) {
             builder.timeout(readTimeout);
-        } else {
-            configuration.getReadTimeout().ifPresent(builder::timeout);
         }
         return builder;
+    }
+
+    /**
+     * The read timeout of the exchange of a request: the
+     * {@link RequestTimeouts#getReadTimeout() read timeout of the request}, which replaces the
+     * {@link HttpClientConfiguration#getReadTimeout() read timeout of the client}.
+     *
+     * @param request       The request
+     * @param configuration The configuration of the client
+     * @return The read timeout, or {@code null} for none
+     */
+    static @Nullable Duration readTimeout(io.micronaut.http.HttpRequest<?> request, HttpClientConfiguration configuration) {
+        Duration readTimeout = ClientAttributes.getTimeouts(request).map(RequestTimeouts::getReadTimeout).orElse(null);
+        return readTimeout != null ? readTimeout : configuration.getReadTimeout().orElse(null);
     }
 
     private static <I> HttpRequest.BodyPublisher publisherForRequest(
