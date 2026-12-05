@@ -27,6 +27,7 @@ import java.util.function.Supplier;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 import org.reactivestreams.Subscriber;
+import reactor.core.CoreSubscriber;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.util.context.Context;
@@ -84,6 +85,22 @@ public final class PythonPublishers {
         Supplier<CompletableFuture<Object>> started = SupplierUtil.memoized(() -> starter.apply(new PythonReactiveContext(null, PropagatedContext.getOrEmpty())));
         // each subscriber cancels a copy, never the shared future
         return Publishers.fromCompletableFuture(() -> started.get().copy());
+    }
+
+    /**
+     * The reactive context of a subscriber: its Reactor context, when it is a Reactor subscriber, and
+     * the propagated context found there or else the one of the subscribing thread.
+     *
+     * @param subscriber The subscriber
+     * @return The reactive context, or {@code null} when the subscriber has neither
+     */
+    static @Nullable PythonReactiveContext subscriberContext(Subscriber<?> subscriber) {
+        if (REACTOR_AVAILABLE) {
+            return Reactor.subscriberContext(subscriber);
+        }
+        return PropagatedContext.find()
+            .map(propagatedContext -> new PythonReactiveContext(null, propagatedContext))
+            .orElse(null);
     }
 
     /**
@@ -161,6 +178,17 @@ public final class PythonPublishers {
             } else {
                 ((Flux<Object>) Flux.from(publisher)).contextWrite(context).subscribe(subscriber);
             }
+        }
+
+        static @Nullable PythonReactiveContext subscriberContext(Subscriber<?> subscriber) {
+            ContextView contextView = subscriber instanceof CoreSubscriber<?> coreSubscriber ? coreSubscriber.currentContext() : Context.empty();
+            PropagatedContext propagatedContext = ReactorPropagation.findPropagatedContext(contextView)
+                .orElseGet(PropagatedContext::getOrEmpty);
+            if (contextView.isEmpty() && propagatedContext.isEmpty()) {
+                // nothing to carry: the generator's tasks run as they did without a context
+                return null;
+            }
+            return new PythonReactiveContext(contextView.isEmpty() ? null : Context.of(contextView), propagatedContext);
         }
 
         static Object withPropagatedContext(Object reactorContext, PropagatedContext propagatedContext) {

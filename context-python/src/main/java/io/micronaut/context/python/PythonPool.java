@@ -636,7 +636,10 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         AtomicBoolean released = new AtomicBoolean();
         stage.whenComplete((ignored, ignoredFailure) -> {
             if (released.compareAndSet(false, true)) {
-                release(c);
+                // the stage can complete while Python still runs in the context: a cancel or a timeout of
+                // the caller, or the coroutine completing the future before it has unwound. The context
+                // is lent to the next caller only once nothing executes in it any longer
+                PythonContextRegistry.onNoActiveExecutions(c, () -> release(c));
             }
         });
         return stage;

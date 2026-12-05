@@ -4,11 +4,17 @@ import io.micronaut.context.ApplicationContext;
 import io.micronaut.inject.qualifiers.Qualifiers;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.PolyglotException;
+import org.graalvm.polyglot.Value;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 
 import static io.micronaut.context.python.PythonContextRuntime.PYTHON;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -140,6 +146,70 @@ final class PythonApplicationRuntimeTest {
             assertEquals(3, outerContext.eval(PYTHON, "1 + 2").asInt(), "the enclosing context is still open");
         }
         assertNull(PythonApplicationRuntime.current());
+    }
+
+    @Test
+    void aNestedApplicationThatClosesLeavesTheAsyncioSettingsOfTheEnclosingOne() {
+        PythonEventLoop outerLoop = new IdleEventLoop();
+        try (ApplicationContext outer = ApplicationContext.run()) {
+            // the settings in effect are the enclosing application's: the loop provider joins them
+            PythonAsyncioRuntime.setEventLoopProviders(List.of(() -> Optional.of(outerLoop)));
+            assertSame(outerLoop, PythonAsyncioRuntime.currentEventLoopForContext());
+            assertNotNull(PythonAsyncioRuntime.ExecutorAdapter.blockingExecutor());
+
+            try (ApplicationContext nested = ApplicationContext.run(Map.of("micronaut.python.asyncio.enabled", false))) {
+                assertNotNull(nested.getBean(PythonApplicationRuntime.class));
+                assertNull(PythonAsyncioRuntime.currentEventLoopForContext(), "the nested application has its own settings while it runs");
+            }
+
+            assertSame(outerLoop, PythonAsyncioRuntime.currentEventLoopForContext(), "the enclosing application keeps its event loops");
+            assertNotNull(PythonAsyncioRuntime.ExecutorAdapter.blockingExecutor(), "the enclosing application keeps its blocking executor");
+            Value none = outer.getBean(Context.class, Qualifiers.byName(PYTHON)).eval(PYTHON, "None");
+            assertDoesNotThrow(() -> PythonAsyncioRuntime.toCompletionStage(none), "asyncio stays enabled for the enclosing application");
+        } finally {
+            PythonAsyncioRuntime.setEventLoopProviders(List.of());
+        }
+        assertNull(PythonAsyncioRuntime.currentEventLoopForContext());
+        assertNull(PythonAsyncioRuntime.ExecutorAdapter.blockingExecutor(), "no application, no blocking executor");
+    }
+
+    @Test
+    void anEnclosingApplicationThatClosesFirstLeavesTheAsyncioSettingsOfTheNestedOne() {
+        ApplicationContext outer = ApplicationContext.run();
+        try (ApplicationContext nested = ApplicationContext.run()) {
+            outer.close();
+            assertNotNull(PythonAsyncioRuntime.ExecutorAdapter.blockingExecutor(), "the nested application keeps its blocking executor");
+        } finally {
+            if (outer.isRunning()) {
+                outer.close();
+            }
+        }
+        assertNull(PythonAsyncioRuntime.ExecutorAdapter.blockingExecutor());
+    }
+
+    /**
+     * A loop nothing runs on: only its identity matters.
+     */
+    private static final class IdleEventLoop implements PythonEventLoop {
+        @Override
+        public boolean inEventLoop() {
+            return false;
+        }
+
+        @Override
+        public void execute(Runnable runnable) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public ScheduledFuture<?> schedule(Runnable runnable, long delay, TimeUnit unit) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public double time() {
+            return 0;
+        }
     }
 
     /**

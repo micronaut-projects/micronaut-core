@@ -1211,7 +1211,8 @@ def _micronaut_schedule_awaitable(awaitable, java_future, exception_completer, j
         loop = __micronaut_install_asyncio_event_loop(java_loop, time_unit, executor_adapter)
         with _CurrentLoopForCall(loop):
             task = loop.create_task(awaitable)
-        java_future.setCancelCallback(lambda: loop.call_soon_threadsafe(task.cancel))
+        # the cancelling thread runs no guest code: Java queues the cancel on the loop, in a frame
+        java_future.cancelOnLoop(java_loop, lambda: loop._run_handle(_MicronautAsyncioHandle(task.cancel, ())))
         def done(completed):
             try:
                 if completed.cancelled():
@@ -1237,6 +1238,10 @@ def _micronaut_schedule_awaitable(awaitable, java_future, exception_completer, j
             fallback_loop = _new_fallback_loop(executor_adapter)
             try:
                 completed = asyncio.ensure_future(awaitable, loop=fallback_loop)
+                # the loop runs on a worker when the caller is a non-blocking thread: a cancel of the
+                # Java future must reach the coroutine, which otherwise keeps its pooled context until
+                # it ends by itself
+                java_future.cancelInContext(lambda: fallback_loop.call_soon_threadsafe(completed.cancel))
                 try:
                     fallback_loop.run_until_complete(completed)
                 except BaseException:
@@ -1255,7 +1260,7 @@ def _micronaut_schedule_awaitable(awaitable, java_future, exception_completer, j
             exception_completer.completeExceptionally(java_future, exc.__class__.__name__, "".join(traceback.format_exception(exc)))
         return java_future
     task = asyncio.ensure_future(awaitable, loop=loop)
-    java_future.setCancelCallback(lambda: loop.call_soon_threadsafe(task.cancel))
+    java_future.cancelInContext(lambda: loop.call_soon_threadsafe(task.cancel))
     def done(completed):
         try:
             if completed.cancelled():
@@ -1507,11 +1512,15 @@ class _MicronautGeneratorDriver:
     been released.
     """
 
-    def __init__(self, loop, source, java_subscription):
+    def __init__(self, loop, source, java_subscription, reactive_context=None):
         self._loop = loop
         self._micronaut_loop = getattr(loop, "_java_loop", None)
         self._source = source
         self._java = java_subscription
+        # the reactive context of the Java subscriber: every task of the generator runs in it, so the
+        # publishers its body awaits subscribe within the subscriber's Reactor context and its steps run
+        # in the subscriber's propagated context, as those of a coroutine scheduled by Java do
+        self._context = _micronaut_generator_context(reactive_context)
         self._iterator = None
         self._demand = 0
         self._advancing = None
@@ -1536,19 +1545,29 @@ class _MicronautGeneratorDriver:
     def _drain(self):
         if self._advancing is not None or self._demand <= 0 or self._done or self._cancelled:
             return
+        with _CurrentLoopForCall(self._loop):
+            self._advancing = self._loop.create_task(self._advance(), context=self._context)
+        self._advancing.add_done_callback(self._advanced)
+
+    def _advanced(self, task):
+        # a task cancelled before its first step never ran _advance, which releases the stream itself
+        # otherwise: it opened no iterator either
+        if task.cancelled() and self._iterator is None:
+            self._advancing = None
+            self._release()
+
+    async def _advance(self):
         if self._iterator is None:
+            # opened in the task, so a factory runs in the context of the subscriber, as __anext__ does
             try:
                 with _CurrentLoopForCall(self._loop):
                     self._iterator = _open_async_iterator(self._source)
             except BaseException as exc:
+                self._advancing = None
                 self._finish()
                 self._java.error(exc)
                 self._release()
                 return
-        with _CurrentLoopForCall(self._loop):
-            self._advancing = self._loop.create_task(self._advance())
-
-    async def _advance(self):
         try:
             item = await self._iterator.__anext__()
         except StopAsyncIteration:
@@ -1597,7 +1616,7 @@ class _MicronautGeneratorDriver:
             self._advancing.cancel()
         elif self._iterator is not None:
             with _CurrentLoopForCall(self._loop):
-                self._loop.create_task(self._close_iterator())
+                self._loop.create_task(self._close_iterator(), context=self._context)
         else:
             self._release()
 
@@ -1626,6 +1645,22 @@ class _MicronautGeneratorDriver:
             return
         self._released = True
         self._java.released()
+
+
+def _micronaut_generator_context(reactive_context):
+    """The contextvars of the tasks of a generator stream, or ``None`` for the current ones.
+
+    Started from within a task, a subscriber without a Reactor context of its own inherits the one of
+    that task, as a coroutine started by Java does (``__micronaut_asyncio_to_completion_stage``).
+    """
+    if reactive_context is None:
+        return None
+    enclosing = _micronaut_reactive_context.get()
+    if enclosing is not None:
+        reactive_context = reactive_context.inheriting(enclosing)
+    context = contextvars.copy_context()
+    context.run(_micronaut_reactive_context.set, reactive_context)
+    return context
 
 
 def _open_async_iterator(source):
@@ -1710,8 +1745,8 @@ def as_publisher(source):
     elif not callable(source) and not hasattr(source, "__aiter__"):
         raise TypeError(f"as_publisher expects an async generator function or an async iterable, got {type(source).__name__}")
 
-    def start(java_subscription):
-        return _MicronautGeneratorDriver(loop, source, java_subscription)
+    def start(java_subscription, reactive_context=None):
+        return _MicronautGeneratorDriver(loop, source, java_subscription, reactive_context)
 
     return _AsyncioStreams.publisher(start, getattr(loop, "_java_loop", None))
 

@@ -287,6 +287,14 @@ final class PythonContextRegistry {
      * untracked and {@code createState} is false
      */
     private static @Nullable ContextState tryEnterExecution(Context context, boolean nested, boolean createState) {
+        return tryEnterExecution(context, nested, createState, false);
+    }
+
+    /**
+     * {@link #tryEnterExecution(Context, boolean, boolean)}, also entering a closing context that
+     * something still executes in when {@code whileBusy} is set.
+     */
+    private static @Nullable ContextState tryEnterExecution(Context context, boolean nested, boolean createState, boolean whileBusy) {
         while (true) {
             ContextState state = CONTEXT_STATES.get(context);
             if (state == null) {
@@ -299,7 +307,7 @@ final class PythonContextRegistry {
             }
             // counted in the aggregate first: it never reads below what the states count
             ACTIVE_EXECUTIONS.increment();
-            int entered = state.tryEnter(nested);
+            int entered = state.tryEnter(nested, whileBusy);
             if (entered == ContextState.ENTERED) {
                 return state;
             }
@@ -342,10 +350,28 @@ final class PythonContextRegistry {
      * @return {@code false} when the callback was skipped because the context is closing or closed
      */
     static boolean tryWithExecutionFrame(Context ctx, Runnable operation) {
+        return tryWithExecutionFrame(ctx, operation, false);
+    }
+
+    /**
+     * Run a callback inside an execution frame like {@link #tryWithExecutionFrame(Context, Runnable)},
+     * also in a closing context while something still executes in it: for a callback that helps
+     * those executions end (the cancellation of a task a worker waits for), which the close waits for.
+     * A context that is idle once closing still refuses it, since its close may run.
+     *
+     * @param ctx The context of the callback
+     * @param operation The callback
+     * @return {@code false} when the callback was skipped because the context is closed or closing and idle
+     */
+    static boolean tryWithExecutionFrameWhileBusy(Context ctx, Runnable operation) {
+        return tryWithExecutionFrame(ctx, operation, true);
+    }
+
+    private static boolean tryWithExecutionFrame(Context ctx, Runnable operation, boolean whileBusy) {
         CallableOp<Boolean, RuntimeException> run = () -> {
             ExecutionFrame frame = CURRENT_EXECUTION.get();
             boolean nested = frame.contexts.contains(ctx);
-            ContextState state = tryEnterExecution(ctx, nested, false);
+            ContextState state = tryEnterExecution(ctx, nested, false, whileBusy);
             if (state == null) {
                 return false;
             }
@@ -1056,18 +1082,20 @@ final class PythonContextRegistry {
         private final AtomicLong executions = new AtomicLong();
 
         /**
-         * Count an execution in, unless the context is closing and the execution is an outermost one.
+         * Count an execution in, unless the context is closing and the execution is an outermost one
+         * (that does not join executions still in flight, when {@code whileBusy} is set).
          *
          * @param nested Whether the execution is nested in one of the same context
+         * @param whileBusy Whether a closing context still counts the execution in while others run in it
          * @return {@link #ENTERED}, {@link #REFUSED} or {@link #DROPPED}
          */
-        int tryEnter(boolean nested) {
+        int tryEnter(boolean nested, boolean whileBusy) {
             long current = executions.get();
             while (true) {
                 if ((current & DROPPED_STATE) != 0) {
                     return DROPPED;
                 }
-                if ((current & CLOSING) != 0 && !nested) {
+                if ((current & CLOSING) != 0 && !nested && !(whileBusy && (current & COUNT) != 0)) {
                     return REFUSED;
                 }
                 long witness = executions.compareAndExchange(current, current + 1);

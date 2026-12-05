@@ -29,7 +29,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.Objects;
+import java.util.Queue;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -296,9 +299,9 @@ public final class PythonAsyncioStreams {
         @Override
         public void subscribe(Subscriber<? super Object> subscriber) {
             Objects.requireNonNull(subscriber, "subscriber");
-            GeneratorSubscription subscription = new GeneratorSubscription(subscriber, start, eventLoop, context);
-            subscriber.onSubscribe(subscription);
-            subscription.start();
+            // the generator's tasks run in the reactive context of the subscriber, as a coroutine's do
+            GeneratorSubscription subscription = new GeneratorSubscription(subscriber, start, eventLoop, context, PythonPublishers.subscriberContext(subscriber));
+            subscription.subscribe();
         }
     }
 
@@ -312,6 +315,13 @@ public final class PythonAsyncioStreams {
      * once, and no element after it. The stream counts as an active execution of its context from
      * the subscription until the driver has released the iterator, so a graceful shutdown waits
      * for the generator's cleanup.
+     * <p>
+     * Signals reach the subscriber one at a time (Reactive Streams 1.3), {@code onSubscribe} included,
+     * although they start on several threads: {@code onSubscribe} on the subscribing thread, elements
+     * on the loop, and a failure on the thread of a {@code request(n <= 0)} or of a refused dispatch. A signal that arrives while another is being delivered is queued and
+     * delivered by the thread delivering, once that one has returned. No monitor is held while a
+     * signal is delivered: the subscriber's own code runs there, and a subscriber waiting for a
+     * thread that signals this subscription would deadlock against it.
      */
     @Internal
     public static final class GeneratorSubscription implements Subscription {
@@ -323,16 +333,25 @@ public final class PythonAsyncioStreams {
         private final AtomicBoolean terminated = new AtomicBoolean();
         private final AtomicBoolean released = new AtomicBoolean();
         private final AtomicBoolean executing = new AtomicBoolean();
+        private final @Nullable PythonReactiveContext reactiveContext;
+        /** The signals waiting for the one being delivered, see {@link #signal}. */
+        private final Queue<Runnable> signals = new ConcurrentLinkedQueue<>();
+        /** The signals queued or being delivered; the thread that raises it from zero delivers. */
+        private final AtomicInteger signalling = new AtomicInteger();
+        /** Whether a terminal signal was delivered; only read and written by the delivering thread. */
+        private boolean terminalDelivered;
         // driver and pendingDemand are only touched on the loop (or, without a loop, under the GIL)
         private @Nullable Value driver;
         private long pendingDemand;
         private boolean startFailed;
 
-        private GeneratorSubscription(Subscriber<? super Object> subscriber, Value start, @Nullable PythonEventLoop eventLoop, Context context) {
+        private GeneratorSubscription(Subscriber<? super Object> subscriber, Value start, @Nullable PythonEventLoop eventLoop, Context context,
+                                      @Nullable PythonReactiveContext reactiveContext) {
             this.subscriber = subscriber;
             this.start = start;
             this.eventLoop = eventLoop;
             this.context = context;
+            this.reactiveContext = reactiveContext;
         }
 
         private void start() {
@@ -349,7 +368,7 @@ public final class PythonAsyncioStreams {
         private void createDriver() {
             Value created;
             try {
-                created = start.execute(this);
+                created = start.execute(this, reactiveContext);
             } catch (RuntimeException e) {
                 // no driver: no Python code of this stream will run, so the lease ends here
                 startFailed = true;
@@ -430,14 +449,20 @@ public final class PythonAsyncioStreams {
                 fail(new NullPointerException("The Python async iterator yielded None; Reactive Streams does not allow null elements"));
                 return;
             }
-            try {
-                subscriber.onNext(element);
-            } catch (RuntimeException e) {
-                // Reactive Streams 2.13: the subscriber must not throw; treat it as a cancellation
-                LOG.debug("The subscriber threw from onNext; cancelling the Python stream", e);
-                terminated.set(true);
-                cancel();
-            }
+            signal(() -> {
+                if (terminalDelivered) {
+                    // an element that lost the race against a failure from another thread
+                    return;
+                }
+                try {
+                    subscriber.onNext(element);
+                } catch (RuntimeException e) {
+                    // Reactive Streams 2.13: the subscriber must not throw; treat it as a cancellation
+                    LOG.debug("The subscriber threw from onNext; cancelling the Python stream", e);
+                    terminated.set(true);
+                    cancel();
+                }
+            });
         }
 
         /**
@@ -462,7 +487,10 @@ public final class PythonAsyncioStreams {
             if (cancelled.get() || !terminated.compareAndSet(false, true)) {
                 return;
             }
-            subscriber.onComplete();
+            signal(() -> {
+                terminalDelivered = true;
+                subscriber.onComplete();
+            });
         }
 
         /**
@@ -486,7 +514,10 @@ public final class PythonAsyncioStreams {
         private void fail(Throwable throwable) {
             boolean emit = terminated.compareAndSet(false, true) && !cancelled.get();
             if (emit) {
-                subscriber.onError(throwable);
+                signal(() -> {
+                    terminalDelivered = true;
+                    subscriber.onError(throwable);
+                });
             } else {
                 LOG.debug("Dropping a Python stream failure after a terminal signal or cancellation", throwable);
             }
@@ -505,6 +536,67 @@ public final class PythonAsyncioStreams {
         private void release() {
             if (executing.get() && released.compareAndSet(false, true)) {
                 PythonContextRegistry.exitExecution(context);
+            }
+        }
+
+        /**
+         * Deliver a signal to the subscriber now, or, when another thread is delivering one, queue it
+         * for that thread to deliver after its own (a work-in-progress counter, as in Reactor's
+         * serialized subscribers).
+         *
+         * @param signal The signal
+         */
+        private void signal(Runnable signal) {
+            if (signalling.get() == 0 && signalling.compareAndSet(0, 1)) {
+                deliver(signal);
+                if (signalling.decrementAndGet() == 0) {
+                    return;
+                }
+            } else {
+                signals.offer(signal);
+                if (signalling.getAndIncrement() != 0) {
+                    return;
+                }
+            }
+            int missed = 1;
+            while (missed != 0) {
+                Runnable queued;
+                while ((queued = signals.poll()) != null) {
+                    deliver(queued);
+                }
+                missed = signalling.addAndGet(-missed);
+            }
+        }
+
+        /**
+         * Signal {@code onSubscribe}, then start the driver. {@code onSubscribe} is a signal like the
+         * others: a failure that another thread raises through the subscription before it returns is
+         * delivered after it. A subscriber throwing from {@code onSubscribe} has its subscription
+         * cancelled, and the exception reaches the caller of {@code subscribe} (Reactive Streams 2.13).
+         */
+        private void subscribe() {
+            AtomicReference<@Nullable RuntimeException> thrown = new AtomicReference<>();
+            signal(() -> {
+                try {
+                    subscriber.onSubscribe(this);
+                } catch (RuntimeException e) {
+                    thrown.set(e);
+                }
+            });
+            RuntimeException failure = thrown.get();
+            if (failure != null) {
+                cancelled.set(true);
+                throw failure;
+            }
+            start();
+        }
+
+        private void deliver(Runnable signal) {
+            try {
+                signal.run();
+            } catch (RuntimeException e) {
+                // Reactive Streams 2.13: a subscriber must not throw; the signals queued behind it are still delivered
+                LOG.debug("The subscriber of a Python stream threw from a terminal signal", e);
             }
         }
     }
