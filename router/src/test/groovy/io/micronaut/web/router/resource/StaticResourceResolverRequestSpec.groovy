@@ -62,7 +62,7 @@ class StaticResourceResolverRequestSpec extends Specification {
         '/%69ntranet/index.html' | '/intranet/index.html' | false
     }
 
-    void "a subclass without mappings resolves the request itself"() {
+    void "a subclass without mappings resolves only a request path that the decoding does not change"() {
         given:
         URL url = new URL('file:/index.html')
         StaticResourceResolver resolver = new StaticResourceResolver([]) {
@@ -73,8 +73,67 @@ class StaticResourceResolverRequestSpec extends Specification {
         }
 
         expect:
-        resolver.resolveRequest('/%69ntranet/index.html', '/intranet/index.html').get().url() == url
+        resolver.resolveRequest('/intranet/index.html', '/intranet/index.html').get().url() == url
+        !resolver.resolveRequest('/%69ntranet/index.html', '/intranet/index.html').isPresent()
         !resolver.resolveRequest('/intranet/other.html', '/intranet/other.html').isPresent()
+    }
+
+    void "a subclass does not resolve a path spelled for a broader mapping to the resource of a narrower one"() {
+        given:
+        ResourceResolver rr = new ResourceResolver()
+        StaticResourceConfiguration narrow = new StaticResourceConfiguration(rr, null)
+        narrow.setPaths(['classpath:public'])
+        narrow.setMapping('/intranet/**')
+        StaticResourceConfiguration broad = new StaticResourceConfiguration(rr, null)
+        broad.setPaths(['classpath:other'])
+        broad.setMapping('/**')
+        StaticResourceResolver resolver = new StaticResourceResolver([narrow, broad]) {
+            @Override
+            Optional<URL> resolve(String resourcePath) {
+                return super.resolve(resourcePath)
+            }
+        }
+
+        expect:
+        resolver.resolveRequest('/intranet/index.html', '/intranet/index.html').get().url().toString().endsWith('public/index.html')
+        !resolver.resolveRequest('/%69ntranet/index.html', '/intranet/index.html').isPresent()
+        resolver.resolveRequest('/%69ndex.html', '/index.html').get().url().toString().endsWith('other/index.html')
+    }
+
+    @Unroll
+    void "the mapping #mapping is spelled by #rawPath: #resolves"() {
+        given:
+        ResourceResolver rr = new ResourceResolver()
+        StaticResourceConfiguration config = new StaticResourceConfiguration(rr, null)
+        config.setPaths([paths])
+        config.setMapping(mapping)
+        StaticResourceResolver resolver = new StaticResourceResolver([config])
+
+        expect:
+        resolver.resolveRequest(rawPath, URI.create(rawPath).getPath()).isPresent() == resolves
+
+        where:
+        mapping           | paths                      | rawPath                       | resolves
+        '/team files/**'  | 'classpath:team files'     | '/team%20files/index.html'    | true
+        '/team files/**'  | 'classpath:team files'     | '/team%20files'               | true
+        '/team files/**'  | 'classpath:team files'     | '/t%65am%20files/index.html'  | false
+        '/équipe/**'      | 'classpath:team files'     | '/%C3%A9quipe/index.html'     | true
+        '/équipe/**'      | 'classpath:team files'     | '/%c3%a9quipe/index.html'     | true
+        '/équipe/**'      | 'classpath:team files'     | '/%C3%A9quip%65/index.html'   | false
+        '/équipe/**'      | 'classpath:team files'     | '/%C3%A8quipe/index.html'     | false
+        '/intranet/**'    | 'classpath:public'         | '/intranet/x/../index.html'   | false
+        '/intranet/**'    | 'classpath:public'         | '/intranet/x/%2e%2e/index.html' | false
+        '/intranet/**'    | 'classpath:public'         | '/intranet/./index.html'      | false
+    }
+
+    void "a dot segment is a single or double dot"() {
+        expect:
+        StaticResourceResolver.hasDotSegment('a/../b')
+        StaticResourceResolver.hasDotSegment('./b')
+        StaticResourceResolver.hasDotSegment('a/..')
+        !StaticResourceResolver.hasDotSegment('a/.well-known/b')
+        !StaticResourceResolver.hasDotSegment('a/b..c')
+        !StaticResourceResolver.hasDotSegment('')
     }
 
     private static List<StaticResourceConfiguration> configurations() {
