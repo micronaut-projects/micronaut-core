@@ -10,10 +10,13 @@ import io.micronaut.http.MediaType
 import io.micronaut.http.annotation.Get
 import io.micronaut.http.client.DefaultHttpClientConfiguration
 import io.micronaut.http.client.HttpClient
+import io.micronaut.http.client.exceptions.HttpClientResponseException
 import io.micronaut.http.client.multipart.MultipartBody
 import io.micronaut.json.JsonMapper
 import io.micronaut.python.annotation.processing.test.AbstractPythonTypeElementSpec
 import io.micronaut.runtime.server.EmbeddedServer
+import io.micronaut.scheduling.executor.ExecutorSelector
+import io.micronaut.scheduling.executor.ThreadSelection
 import io.micronaut.validation.Validated
 import jakarta.inject.Singleton
 
@@ -175,6 +178,48 @@ class ReactiveController:
         then:
         response.status().code == 303
         response.header("Location") == "/target/sherlock"
+
+        cleanup:
+        client.close()
+        context?.close()
+    }
+
+    void "test python controller returning a http response of a publisher runs where a publisher route runs"() {
+        given:
+        def context = buildContext('''
+import java
+from java.lang import Thread
+from micronaut.http import HttpResponse, MediaType
+from micronaut.http.annotation import Controller, Get
+
+Flux = java.type("reactor.core.publisher.Flux")
+Publisher = java.type("org.reactivestreams.Publisher")
+
+@Controller("/streamed")
+class StreamedController:
+    @Get(value="/response", produces=MediaType.TEXT_PLAIN)
+    def response(self) -> HttpResponse[Publisher[str]]:
+        return HttpResponse.ok(Flux.just(Thread.currentThread().getName()))
+
+    @Get(value="/publisher", produces=MediaType.TEXT_PLAIN)
+    def publisher(self) -> Publisher[str]:
+        return Flux.just(Thread.currentThread().getName())
+
+''', true)
+
+        def embeddedServer = context.getBean(EmbeddedServer)
+        embeddedServer.start()
+        def client = context.createBean(HttpClient, embeddedServer.URL)
+        def definition = context.getBeanDefinition(context.classLoader.loadClass('python.StreamedController'))
+        def selector = context.getBean(ExecutorSelector)
+
+        expect: "the response wrapper is looked through, as DefaultExecutorSelector does for a Java route"
+        selector.select(definition.getRequiredMethod("response"), ThreadSelection.MANUAL) == Optional.empty()
+        selector.select(definition.getRequiredMethod("publisher"), ThreadSelection.MANUAL) == Optional.empty()
+
+        and: "both routes run on the event loop, not on the io executor"
+        !client.toBlocking().retrieve("/streamed/response").startsWith("io-")
+        !client.toBlocking().retrieve("/streamed/publisher").startsWith("io-")
 
         cleanup:
         client.close()
@@ -479,6 +524,164 @@ def model() -> HttpResponse:
         room.getMessages().get(0).getText() == "hello"
 
         cleanup:
+        context?.close()
+    }
+
+    void "test raw http response copies a Python dict body before the call returns"() {
+        given:
+        def context = buildContext('''
+from micronaut.http.annotation import Get
+from micronaut.http import HttpResponse
+
+@Get("/classless/containers")
+def containers() -> HttpResponse:
+    return HttpResponse.ok({"a": [1, {"b": 2}]})
+
+''', true)
+
+        def controllerClass = context.classLoader.loadClass("python.Script")
+        def controller = context.getBean(controllerClass)
+        def body = controllerClass.getDeclaredMethod("containers").invoke(controller).getBody().get()
+        def embeddedServer = context.getBean(EmbeddedServer)
+        embeddedServer.start()
+        def client = context.createBean(HttpClient, embeddedServer.URL)
+
+        expect: "Java copies, not views of the Python objects the serializer would read after the call"
+        body.getClass() == LinkedHashMap
+        body["a"].getClass() == ArrayList
+        body["a"][1].getClass() == LinkedHashMap
+        body == [a: [1, [b: 2]]]
+        client.toBlocking().retrieve("/classless/containers") == '{"a":[1,{"b":2}]}'
+
+        cleanup:
+        client?.close()
+        context?.close()
+    }
+
+    void "test server-sent events carrying Python dict data are served as JSON"() {
+        given:
+        def context = buildContext('''
+import java
+from micronaut.http import MediaType
+from micronaut.http.annotation import Get
+from micronaut.http.sse import Event
+
+Flux = java.type("reactor.core.publisher.Flux")
+Publisher = java.type("org.reactivestreams.Publisher")
+
+@Get(value="/classless/events", produces=MediaType.TEXT_EVENT_STREAM)
+def events() -> Publisher[Event]:
+    return Flux.just(Event.of({"n": [1, 2]}).id("1"), Event.of({"n": [3]}).id("2"))
+
+''', true)
+
+        def embeddedServer = context.getBean(EmbeddedServer)
+        embeddedServer.start()
+        def client = context.createBean(HttpClient, embeddedServer.URL)
+
+        when:
+        def body = client.toBlocking().retrieve(HttpRequest.GET("/classless/events").accept(MediaType.TEXT_EVENT_STREAM_TYPE), String)
+
+        then:
+        body.contains('data: {"n":[1,2]}')
+        body.contains('data: {"n":[3]}')
+        body.contains('id: 2')
+
+        cleanup:
+        client?.close()
+        context?.close()
+    }
+
+    void "test streamed Python dicts in a response of a publisher or a publisher of responses are copied"() {
+        given:
+        def context = buildContext('''
+import java
+from micronaut.http import HttpResponse, MediaType
+from micronaut.http.annotation import Controller, Get
+from micronaut.http.sse import Event
+
+Flux = java.type("reactor.core.publisher.Flux")
+Publisher = java.type("org.reactivestreams.Publisher")
+
+@Controller("/streamed-bodies")
+class StreamedBodies:
+    @Get("/dicts")
+    def dicts(self) -> HttpResponse[Publisher[dict]]:
+        return HttpResponse.ok(Flux.just({"a": [1, {"b": 2}]}))
+
+    @Get(value="/events", produces=MediaType.TEXT_EVENT_STREAM)
+    def events(self) -> HttpResponse[Publisher[Event]]:
+        return HttpResponse.ok(Flux.just(Event.of({"n": [1, 2]}).id("1")))
+
+    @Get("/responses")
+    def responses(self) -> Publisher[HttpResponse]:
+        return Flux.just(HttpResponse.ok({"a": [1]}))
+
+''', true)
+
+        def controller = context.getBean(context.classLoader.loadClass("python.StreamedBodies"))
+        def dict = reactor.core.publisher.Flux.from(controller.dicts().body()).blockFirst()
+        def event = reactor.core.publisher.Flux.from(controller.events().body()).blockFirst()
+        def response = reactor.core.publisher.Flux.from(controller.responses()).blockFirst()
+        def embeddedServer = context.getBean(EmbeddedServer)
+        embeddedServer.start()
+        def client = context.createBean(HttpClient, embeddedServer.URL)
+
+        expect: "the items of a publisher body are Java copies, as the elements of a publisher route are"
+        dict.getClass() == LinkedHashMap
+        dict["a"][1].getClass() == LinkedHashMap
+        dict == [a: [1, [b: 2]]]
+        event.data.getClass() == LinkedHashMap
+        event.data == [n: [1, 2]]
+
+        and: "the body of a streamed response is copied too"
+        response.body().getClass() == LinkedHashMap
+        response.body() == [a: [1]]
+
+        and: "they are served"
+        client.toBlocking().retrieve("/streamed-bodies/dicts") == '[{"a":[1,{"b":2}]}]'
+        client.toBlocking().retrieve(HttpRequest.GET("/streamed-bodies/events").accept(MediaType.TEXT_EVENT_STREAM_TYPE), String)
+            .contains('data: {"n":[1,2]}')
+
+        cleanup:
+        client?.close()
+        context?.close()
+    }
+
+    void "test typed http response whose body does not convert fails instead of serving the raw body"() {
+        given:
+        def context = buildContext('''
+from dataclasses import dataclass
+from typing import cast
+from micronaut.core.annotation import Introspected
+from micronaut.http.annotation import Get
+from micronaut.http import HttpResponse
+
+@Introspected
+@dataclass
+class Book:
+    title: str
+
+@Get("/classless/book")
+def book() -> HttpResponse[Book]:
+    # cast: the static compiler would otherwise reject the dict where a Book is declared
+    return HttpResponse.ok(cast(Book, {"unknown": 1}))
+
+''', true)
+
+        def embeddedServer = context.getBean(EmbeddedServer)
+        embeddedServer.start()
+        def client = context.createBean(HttpClient, embeddedServer.URL)
+
+        when:
+        client.toBlocking().exchange("/classless/book", String)
+
+        then:
+        def e = thrown(HttpClientResponseException)
+        e.status.code == 500
+
+        cleanup:
+        client?.close()
         context?.close()
     }
 
