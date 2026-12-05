@@ -72,7 +72,6 @@ public final class ClientAttributes {
      *
      * @param request  The request
      * @param timeouts The timeouts
-     * @since 5.3.0
      */
     public static void setTimeouts(HttpRequest<?> request, RequestTimeouts timeouts) {
         request.setAttribute(AbstractHttpClient.TIMEOUTS, timeouts);
@@ -84,7 +83,6 @@ public final class ClientAttributes {
      * @param request The request
      * @return The timeouts, if set
      * @see #setTimeouts(HttpRequest, RequestTimeouts)
-     * @since 5.3.0
      */
     public static Optional<RequestTimeouts> getTimeouts(HttpRequest<?> request) {
         return request.getAttribute(AbstractHttpClient.TIMEOUTS, RequestTimeouts.class);

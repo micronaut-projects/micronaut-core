@@ -28,10 +28,10 @@ import java.util.Objects;
  * {@link ClientAttributes#setTimeouts(io.micronaut.http.HttpRequest, RequestTimeouts)}, or
  * declare them on a declarative client with
  * {@link io.micronaut.http.client.annotation.ClientTimeouts}.
- * <p>A timeout that is {@code null} is taken from the client configuration.
+ * <p>A timeout that is {@code null} is taken from the client configuration. A timeout that is
+ * set must be positive: a request cannot turn off a timeout of the client.
  *
  * @author Adam Kobor
- * @since 5.3.0
  */
 @Experimental
 public final class RequestTimeouts {
@@ -144,6 +144,7 @@ public final class RequestTimeouts {
         /**
          * @param readTimeout See {@link RequestTimeouts#getReadTimeout()}
          * @return This builder
+         * @throws IllegalArgumentException if the read timeout is zero or negative
          */
         public Builder readTimeout(@Nullable Duration readTimeout) {
             if (readTimeout != null && (readTimeout.isNegative() || readTimeout.isZero())) {
@@ -156,6 +157,7 @@ public final class RequestTimeouts {
         /**
          * @param requestTimeout See {@link RequestTimeouts#getRequestTimeout()}
          * @return This builder
+         * @throws IllegalArgumentException if the request timeout is zero or negative
          */
         public Builder requestTimeout(@Nullable Duration requestTimeout) {
             if (requestTimeout != null && (requestTimeout.isNegative() || requestTimeout.isZero())) {

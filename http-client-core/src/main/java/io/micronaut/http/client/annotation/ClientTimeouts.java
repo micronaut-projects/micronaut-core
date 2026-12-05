@@ -31,10 +31,11 @@ import static java.lang.annotation.RetentionPolicy.RUNTIME;
  * {@link io.micronaut.http.client.RequestTimeouts}. A timeout set on a method overrides the same
  * timeout set on its client, and the timeouts the method does not set are taken from the client.
  * The values are durations, e.g. {@code 30s} or {@code 2m}, and can be property placeholders. A
- * timeout set on neither is taken from the client configuration.
+ * timeout set on neither is taken from the client configuration. A timeout must be positive: a
+ * zero or negative value, e.g. {@code -1s}, does not turn the timeout off, the call fails with an
+ * {@link IllegalArgumentException} instead.
  *
  * @author Adam Kobor
- * @since 5.3.0
  */
 @Documented
 @Retention(RUNTIME)

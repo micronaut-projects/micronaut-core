@@ -13,7 +13,7 @@ String report = client.toBlocking().retrieve(request);
 <1> Replaces the `read-timeout` of the client for this exchange. It can be longer or shorter than the one of the client
 <2> Replaces the `request-timeout` of the client for this exchange
 
-A timeout that is not set is taken from the configuration of the client. With the Netty client, when neither the request nor the configuration sets a request timeout, the overall limit of an exchange whose body is read whole is the read timeout plus one second, using the read timeout of the request if it sets one. Streaming exchanges have no overall limit, only the read timeout.
+A timeout that is not set is taken from the configuration of the client. A timeout that is set must be positive: a request cannot turn off a timeout of the client, and api:http.client.RequestTimeouts[] rejects a zero or negative value with an `IllegalArgumentException`. With the Netty client, when neither the request nor the configuration sets a request timeout, the overall limit of an exchange whose body is read whole is the read timeout plus one second, using the read timeout of the request if it sets one. Streaming exchanges have no overall limit, only the read timeout.
 
 The overall limit is decided when the request is handed to the client, before the <<clientFilter, client filters>> run, so the timeouts must be set on the request before then. A filter can still change the read timeout of the exchange, but not its overall limit.
 

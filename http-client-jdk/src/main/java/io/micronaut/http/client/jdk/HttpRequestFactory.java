@@ -125,8 +125,9 @@ public final class HttpRequestFactory {
      * @return The read timeout, or {@code null} for none
      */
     static @Nullable Duration readTimeout(io.micronaut.http.HttpRequest<?> request, HttpClientConfiguration configuration) {
-        Duration readTimeout = ClientAttributes.getTimeouts(request).map(RequestTimeouts::getReadTimeout).orElse(null);
-        return readTimeout != null ? readTimeout : configuration.getReadTimeout().orElse(null);
+        return ClientAttributes.getTimeouts(request)
+            .map(RequestTimeouts::getReadTimeout)
+            .orElseGet(() -> configuration.getReadTimeout().orElse(null));
     }
 
     private static <I> HttpRequest.BodyPublisher publisherForRequest(

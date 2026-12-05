@@ -77,6 +77,7 @@ class ClientTimeoutsTest {
         IllegalArgumentException invalid = Assertions.assertThrows(IllegalArgumentException.class, () -> client.invalid(0));
         Assertions.assertTrue(invalid.getMessage().contains("soon"), invalid.getMessage());
         Assertions.assertThrows(IllegalArgumentException.class, () -> client.zero(0));
+        Assertions.assertThrows(IllegalArgumentException.class, () -> client.negative(0));
     }
 
     @Client("/client-timeouts")
@@ -105,6 +106,10 @@ class ClientTimeoutsTest {
         @Get(value = "/slow", consumes = MediaType.TEXT_PLAIN)
         @ClientTimeouts(read = "0s")
         String zero(@QueryValue long delay);
+
+        @Get(value = "/slow", consumes = MediaType.TEXT_PLAIN)
+        @ClientTimeouts(request = "-1s")
+        String negative(@QueryValue long delay);
     }
 
     @Controller("/client-timeouts")

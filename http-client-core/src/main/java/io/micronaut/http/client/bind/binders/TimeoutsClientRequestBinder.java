@@ -34,7 +34,6 @@ import java.time.Duration;
  * An {@link AnnotatedClientRequestBinder} implementation for {@link ClientTimeouts}.
  *
  * @author Adam Kobor
- * @since 5.3.0
  */
 @Experimental
 public class TimeoutsClientRequestBinder implements AnnotatedClientRequestBinder<ClientTimeouts> {
